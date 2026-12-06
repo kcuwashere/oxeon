@@ -24,6 +24,8 @@ mod net;
 mod process;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
 mod threads;
+#[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
+mod tls;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{LoadedModule, ModInstance, Runtime};
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]

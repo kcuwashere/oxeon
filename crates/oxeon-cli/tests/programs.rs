@@ -552,6 +552,134 @@ fn fetch_fetches() {
     }
 }
 
+/// An HTTPS server on a port of its own, answering as [`http_server`]
+/// does, with `tests/tls/localhost.pem` (for `localhost` and `127.0.0.1`,
+/// signed by `tests/tls/ca.pem`): its port.
+fn https_server() -> u16 {
+    use std::io::Read;
+    use std::sync::Arc;
+    let tls = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tls");
+    let pem = |name: &str| std::fs::read(tls.join(name)).unwrap();
+    use rustls::pki_types::pem::PemObject;
+    let certs = rustls::pki_types::CertificateDer::pem_slice_iter(&pem("localhost.pem"))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(&pem("localhost.key")).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+    let config = Arc::new(config);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for tcp in listener.incoming() {
+            let Ok(tcp) = tcp else { continue };
+            let config = config.clone();
+            // A client that won't trust the certificate hangs up mid-handshake:
+            // each connection on a thread of its own.
+            std::thread::spawn(move || {
+                let conn = rustls::ServerConnection::new(config).unwrap();
+                let mut stream = rustls::StreamOwned::new(conn, tcp);
+                let mut request = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&request);
+                let path = text.split(' ').nth(1).unwrap_or("/").to_owned();
+                let _ = stream.write_all(http_response(&path).as_bytes());
+                stream.conn.send_close_notify();
+                let _ = stream.flush();
+            });
+        }
+    });
+    port
+}
+
+/// `fetch`'s HTTPS cases, against the server on `port`, trusting the test
+/// CA (`ca`, copied into the folder `fetch` may use) where they say so.
+fn https_cases(port: u16, ca: &str) -> Vec<(Vec<String>, &'static str, i32)> {
+    let ca = || vec!["--cacert".to_owned(), ca.to_owned()];
+    let with_ca = |mut args: Vec<String>, url: String| {
+        let mut all = ca();
+        all.append(&mut args);
+        all.push(url);
+        all
+    };
+    vec![
+        (
+            with_ca(
+                vec!["-b".to_owned()],
+                format!("https://localhost:{port}/ok"),
+            ),
+            "HTTP/1.1 200 OK\nhello\n",
+            0,
+        ),
+        (
+            with_ca(
+                vec!["-H".to_owned(), "content-type".to_owned()],
+                format!("https://127.0.0.1:{port}/chunked"),
+            ),
+            "HTTP/1.1 200 OK\ncontent-type: (none)\nbody: 12 bytes\n",
+            0,
+        ),
+        (
+            with_ca(vec![], format!("https://localhost:{port}/missing")),
+            "HTTP/1.1 404 Not Found\nbody: 9 bytes\n",
+            22,
+        ),
+        // Without the test CA, its certificate isn't trusted.
+        (vec![format!("https://localhost:{port}/ok")], "", 60),
+        (
+            vec![
+                "--cacert".to_owned(),
+                "out/none.pem".to_owned(),
+                format!("https://localhost:{port}/ok"),
+            ],
+            "",
+            77,
+        ),
+        (
+            with_ca(vec![], format!("https://localhost:{}/", closed_port())),
+            "",
+            7,
+        ),
+    ]
+}
+
+/// Program 4 over `https://`: TLS through the host (`native_tls`).
+#[test]
+fn fetch_fetches_over_https() {
+    let fetch = programs().join("fetch");
+    // A name of its own: another run of the tests may be using the folder.
+    let ca = format!("out/test-ca-{}.pem", std::process::id());
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tls/ca.pem"),
+        fetch.join(&ca),
+    )
+    .unwrap();
+    let port = https_server();
+    let results: Vec<_> = https_cases(port, &ca)
+        .into_iter()
+        .map(|(args, stdout, status)| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxeon"));
+            cmd.args(["run", "fetch.ox", "--"]);
+            (output_of(cmd, &args), (stdout.to_owned(), status), args)
+        })
+        .collect();
+    let _ = std::fs::remove_file(fetch.join(&ca));
+    for (got, expected, args) in results {
+        assert_eq!(got, expected, "`fetch` {args:?}");
+    }
+}
+
 /// Built by rustc, `fetch` does the same.
 #[cfg(unix)]
 #[test]
@@ -565,13 +693,19 @@ fn fetch_is_rust() {
         .status()
         .expect("rustc runs");
     assert!(status.success(), "rustc failed on `fetch`");
-    for (args, stdout, status) in fetch_cases(http_server()) {
+    let port = http_server();
+    for (args, stdout, status) in fetch_cases(port) {
         assert_eq!(
             output_of(Command::new(&exe), &args),
             (stdout.to_owned(), status),
             "`fetch` {args:?} built by rustc"
         );
     }
+    // Without `native_tls` (`#[cfg(not(oxeon))]`), it can't do HTTPS.
+    assert_eq!(
+        output_of(Command::new(&exe), &[format!("https://127.0.0.1:{port}/")]),
+        (String::new(), 1),
+    );
 }
 
 /// What the chat server prints for [`chat_session`] (after the line with

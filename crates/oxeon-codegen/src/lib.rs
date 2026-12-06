@@ -1510,6 +1510,8 @@ pub(crate) fn wasi_signature(name: &str) -> Option<(Vec<ValType>, Vec<ValType>)>
         }
         "oxeon_net/udp_set" => (vec![I32, I32, I64], vec![I32]),
         "oxeon_net/udp_send_addr" => (vec![I32, I32, I32, I32, I32], vec![I32]),
+        // TLS (`oxeon-runtime`'s `tls.rs`).
+        "oxeon_net/tls_connect" => (vec![I32; 10], vec![I32]),
         "sched_yield" => (vec![], vec![I32]),
         // Threads (`oxeon-runtime`'s `threads.rs`): table slot,
         // environment, stack size, the thread's handle; an error number.

@@ -29,7 +29,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 
 **Done:**
 
-- **`oxeon build`** writes one executable: `oxeon-standalone`, a runner without the compiler (about 6 MB), with the program, its code compiled ahead of time, its log sites and its `[sandbox]` appended. Programs start without compiling: 2 ms for the to-do list, against 19 ms when they were compiled at each start. Without the runner installed, the executable is a copy of `oxeon` (about 36 MB), as before.
+- **`oxeon build`** writes one executable: `oxeon-standalone`, a runner without the compiler (about 6 MB; 10.6 MB with TLS), with the program, its code compiled ahead of time, its log sites and its `[sandbox]` appended. Programs start without compiling: 2 ms for the to-do list, against 19 ms when they were compiled at each start. Without the runner installed, the executable is a copy of `oxeon` (about 36 MB), as before.
 - **Output and exits behave as in Rust:**
   - output streams as it's printed;
   - `main` returning `Err` exits with status 1, `std::process::exit` with its code, a panic with 101.
@@ -42,7 +42,8 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 - **Reference programs 1 to 3:** `wc`, `grep` and the to-do list (a JSON file it reads and writes, with a JSON reader and writer of its own) are in `examples/programs/`. `crates/oxeon-cli/tests/programs.rs` runs each with `oxeon run` and, on Unix, built by rustc, and checks both print the same and exit the same.
 - **Program 6:** `examples/programs/service/` ticks, sleeping between ticks: it takes jobs from clients (`Rc`, `Weak`, `RefCell`, `Cell`, a `Drop` that counts the clients who leave), works through a `VecDeque` of them and drops each when it's done. Its sandbox gives it unlimited fuel and 4 MiB: 40,000 ticks move 198 MB of jobs through those 4 MiB (the whole process stays at 5.2 MB) and print what rustc's build prints. Built, 1000 ticks of 1 ms take 1.17 s, against 1.12 s for rustc's build.
 - **Program 9:** `examples/programs/semver/` is a library (versions and requirements: parsing, ordering, matching) with ten `#[test]`s, `#[should_panic]`, `#[ignore]` and a test returning `Result` among them. `examples/programs/pick/` picks versions from an index with `semver`, which it depends on from git. Both are also Cargo packages, and `programs.rs` checks that `oxeon test` prints what `cargo test` prints for the same source, with and without the ignored tests, a filter and `--exact`.
-- **Program 4, over `http://`:** `examples/programs/fetch/` fetches a page with HTTP/1.1 over `std::net::TcpStream` and reports its status, the headers asked for and the body (by length, chunked, or to the end), exiting as `curl --fail` does. Its sandbox grants `net = { connect = ["localhost:*", "127.0.0.1:*"] }`; `programs.rs` serves it from a test server and checks it does what rustc's build does. `https://` waits for TLS through the host.
+- **Program 4:** `examples/programs/fetch/` fetches a page with HTTP/1.1 over `std::net::TcpStream` and reports its status, the headers asked for and the body (by length, chunked, or to the end), exiting as `curl --fail` does. Its sandbox grants `net = { connect = ["localhost:*", "127.0.0.1:*"] }`; `programs.rs` serves it from a test server and checks it does what rustc's build does.
+- **TLS through the host:** `fetch` does `https://` with the `native_tls` crate, which Oxeon has built in: the host does the handshake and the encryption (rustls with aws-lc-rs, Mozilla's roots) over a connection the program opened, so TLS needs no grant of its own, and a mod can't name it. `programs.rs` serves it over HTTPS with a test CA (`--cacert`), and checks an untrusted certificate is refused (exit 60). `#[cfg(oxeon)]` holds its TLS code, so rustc still builds it (without `https://`): `cfg` decides as rustc does for `wasm32-wasip1`. The runner grows from 6.3 MB to 10.6 MB (stripped: 4.0 to 7.7 MB).
 - **Program 5:** `examples/programs/chat/` is a chat server: a thread per client, `Arc<Mutex<HashMap<id, TcpStream>>>` of their connections (`TcpStream::try_clone` gives each a writing half), and an `mpsc` channel to a thread that logs each event and broadcasts it. Its sandbox gives it unlimited fuel, `net = { listen = ["127.0.0.1:*"] }` and `threads = 64`. `programs.rs` has three clients join, talk and leave, each step waiting until everyone has heard it, and checks that the server prints what rustc's build prints. Built, 50 clients saying 20 lines each (50,000 lines delivered) take 103 ms (rustc's build: 67 ms), and the process peaks at 13.6 MB (3.5 MB).
 - **Mods stay mods:** the compiler refuses a mod that names the operating system (`std::fs`, `std::env`, `std::net`, threads, processes, standard input and output, the clocks) where it names it, for the plugin's mods, packages with `[package] kind = "mod"` and, in the language server, files with a game's bindings; a mod's module that still imports the OS is refused, and the runtime never gives a mod an OS function.
 - **Panics unwind:** a panic drops what the frames it leaves hold, up to the `catch_unwind` that catches it or out of `main`, as in Rust, so a program that catches panics doesn't leak (MEMORY.md).
@@ -57,7 +58,6 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 
 **Missing:**
 
-- **The outside world:** TLS (the network is TCP both ways and UDP, without it).
 - **Language gaps** programs hit (STD.md step 10):
   - lifetimes in signatures (checked conservatively).
 - **Distribution:** an executable builds only for the platform it's built on (its code runs on any machine of that platform), and `oxeon-standalone` is installed with `cargo install`, not downloaded.
@@ -97,7 +97,7 @@ Programs reach the OS through WASI (Preview 2, `wasmtime-wasi`), each part behin
 | `std::fs` | `fs = { "data" = "rw", "assets" = "r" }` | directories mapped in, read-only or read-write; nothing else on the disk |
 | `std::time::SystemTime`, `Instant` | `clock` | |
 | `std::net::{TcpStream, TcpListener, UdpSocket}` | `net = { connect = ["example.com:443"], listen = ["0.0.0.0:8080"] }` | hosts and ports listed |
-| HTTP (a small client in `std`, outside Rust's `std`) | `net` | through `wasi-http`: the host does TLS |
+| TLS (`native_tls`, built in) | `net` | the host does TLS over a connection the program opened |
 | `std::process::Command` | `process = ["git"]` | programs listed, by name on the host's `PATH` or by path; no shell; not WASI: a host capability of Oxeon's (done) |
 | Terminal: raw mode, keys, cursor, size | `terminal` | a small `oxeon::term` module, as `crossterm` provides in Rust |
 
@@ -175,7 +175,7 @@ The reference programs, in the order they can work:
 1. **Programs 1–3: tools that read and write.** WASI for arguments, stdin and files; the freeing allocator; the runner binary with ahead-of-time code; `oxeon inspect` (done).
 2. **Program 9: tests and packages.** `oxeon test` and dependencies from git (done); then a registry.
 3. **Program 6: long-running.** Unlimited fuel, `[run]` frame loops, `Instant`/`sleep`, `Rc`/`RefCell`, unwinding panics (done).
-4. **Programs 4–5: the network and threads.** `std::net::TcpStream` going out and program 4 over `http://`, `TcpListener`, THREADS.md's `std::thread` and `std::sync`, and program 5 (done); TLS through the host for `https://`.
+4. **Programs 4–5: the network and threads.** `std::net::TcpStream` going out and program 4 over `http://`, `TcpListener`, THREADS.md's `std::thread` and `std::sync`, and program 5; TLS through the host for `https://` (done).
 5. **Program 7: the terminal.** Raw terminal input as a capability.
 6. **Cross-platform builds,** with downloaded, checked runners; bundled files.
 7. **Host extensions,** then **program 8: the Bevy runner.**

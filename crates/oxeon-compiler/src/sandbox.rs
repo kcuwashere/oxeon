@@ -53,6 +53,11 @@ const REFUSED: &[Refused] = &[
         path: &["net"],
         help: None,
     },
+    // (A crate of its own, not `std`'s: see `shown`.)
+    Refused {
+        path: &["native_tls"],
+        help: None,
+    },
     Refused {
         path: &["thread"],
         help: Some("Bevy runs a mod's systems in parallel by itself"),
@@ -180,8 +185,8 @@ pub fn os_uses(resolution: &Resolution, types: &TypeckResults, own_len: usize) -
         let refused = &REFUSED[rule];
         let mut d = Diagnostic::error(
             format!(
-                "`std::{}` isn't available to mods: they reach the game only through its systems",
-                refused.path.join("::")
+                "`{}` isn't available to mods: they reach the game only through its systems",
+                shown(refused.path)
             ),
             span,
         )
@@ -215,9 +220,21 @@ fn refused(resolution: &Resolution, def: DefId, own_len: usize) -> Option<usize>
         at = d.parent;
     }
     path.reverse();
-    let std_at = path.iter().position(|n| *n == "std")?;
-    let under_std = &path[std_at + 1..];
+    // Under `std`, or the built-in crate `native_tls`.
+    let under_std = match path.iter().position(|n| *n == "std") {
+        Some(at) => &path[at + 1..],
+        None => &path[path.iter().position(|n| *n == "native_tls")?..],
+    };
     REFUSED.iter().position(|r| under_std.starts_with(r.path))
+}
+
+/// A refused path as code names it: `std::fs`, or `native_tls`, a crate.
+fn shown(path: &[&str]) -> String {
+    if path.first() == Some(&"native_tls") {
+        path.join("::")
+    } else {
+        format!("std::{}", path.join("::"))
+    }
 }
 
 /// The operating system functions a module imports (`wasi_snapshot_preview1

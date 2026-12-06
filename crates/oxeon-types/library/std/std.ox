@@ -6690,6 +6690,11 @@ pub mod std {
             pub fn local_addr(&self) -> io::Result<SocketAddr> {
                 self.addr(0)
             }
+
+            /// The host's handle for it (`native_tls` runs TLS over it).
+            pub fn __handle(&self) -> u32 {
+                self.handle
+            }
         }
 
         impl Read for TcpStream {
@@ -8428,4 +8433,322 @@ pub mod core {
 /// Rust's `alloc` paths: the parts of `std` that allocate.
 pub mod alloc {
     pub use crate::std::{borrow, boxed, collections, fmt, string, vec};
+}
+
+/// TLS over a `TcpStream`, as the `native-tls` crate gives it: the host
+/// does the handshake and the encryption (rustls), and checks the server's
+/// certificate against Mozilla's roots and any the program adds. TLS runs
+/// over a connection the sandbox's `net` grant allowed, so it needs no
+/// grant of its own.
+///
+/// ```ignore
+/// let tcp = std::net::TcpStream::connect("example.com:443")?;
+/// let mut tls = native_tls::TlsConnector::new()?.connect("example.com", tcp)?;
+/// tls.write_all(b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")?;
+/// ```
+pub mod native_tls {
+    use crate::std::fmt;
+    use crate::std::io::{self, Read, Write};
+    use crate::std::net::TcpStream;
+
+    /// What went wrong setting up TLS, or in a handshake: the host's
+    /// message.
+    pub struct Error {
+        message: crate::String,
+    }
+
+    impl fmt::Debug for Error {
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            write!(f, "Error({:?})", self.message)
+        }
+    }
+
+    impl fmt::Display for Error {
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str(&self.message)
+        }
+    }
+
+    impl crate::std::error::Error for Error {}
+
+    /// `native_tls`'s results.
+    pub type Result<T> = crate::Result<T, Error>;
+
+    /// A certificate the program trusts (`add_root_certificate`), in PEM
+    /// or DER.
+    #[derive(Clone, Debug)]
+    pub struct Certificate {
+        pem: bool,
+        bytes: crate::Vec<u8>,
+    }
+
+    impl Certificate {
+        /// A certificate in PEM (`-----BEGIN CERTIFICATE-----`).
+        pub fn from_pem(buf: &[u8]) -> Result<Certificate> {
+            let text = crate::String::from_utf8_lossy(buf).to_string();
+            if !text.contains("-----BEGIN CERTIFICATE-----") {
+                return Err(Error { message: "no certificate in this PEM".to_string() });
+            }
+            Ok(Certificate { pem: true, bytes: buf.to_vec() })
+        }
+
+        /// A certificate in DER (an ASN.1 sequence).
+        pub fn from_der(der: &[u8]) -> Result<Certificate> {
+            if der.len() < 2 || der[0] != 0x30 {
+                return Err(Error { message: "not a certificate in DER".to_string() });
+            }
+            Ok(Certificate { pem: false, bytes: der.to_vec() })
+        }
+    }
+
+    /// What a `TlsConnector` checks and trusts: `TlsConnector::builder()`.
+    #[derive(Clone, Debug)]
+    pub struct TlsConnectorBuilder {
+        roots: crate::Vec<Certificate>,
+        built_in_roots: bool,
+        invalid_certs: bool,
+        invalid_hostnames: bool,
+    }
+
+    impl TlsConnectorBuilder {
+        /// Trusts `cert` too, as a root.
+        pub fn add_root_certificate(&mut self, cert: Certificate) -> &mut TlsConnectorBuilder {
+            self.roots.push(cert);
+            self
+        }
+
+        /// Trusts only the roots added, not Mozilla's.
+        pub fn disable_built_in_roots(&mut self, disable: bool) -> &mut TlsConnectorBuilder {
+            self.built_in_roots = !disable;
+            self
+        }
+
+        /// Accepts any certificate. Anyone between the program and the
+        /// server can then read and change what they send.
+        pub fn danger_accept_invalid_certs(&mut self, accept: bool) -> &mut TlsConnectorBuilder {
+            self.invalid_certs = accept;
+            self
+        }
+
+        /// Accepts a trusted certificate for another name.
+        pub fn danger_accept_invalid_hostnames(&mut self, accept: bool) -> &mut TlsConnectorBuilder {
+            self.invalid_hostnames = accept;
+            self
+        }
+
+        pub fn build(&self) -> Result<TlsConnector> {
+            Ok(TlsConnector {
+                roots: self.roots.clone(),
+                built_in_roots: self.built_in_roots,
+                invalid_certs: self.invalid_certs,
+                invalid_hostnames: self.invalid_hostnames,
+            })
+        }
+    }
+
+    /// Starts TLS over connections: `TlsConnector::new()?.connect(domain,
+    /// tcp)`.
+    #[derive(Clone, Debug)]
+    pub struct TlsConnector {
+        roots: crate::Vec<Certificate>,
+        built_in_roots: bool,
+        invalid_certs: bool,
+        invalid_hostnames: bool,
+    }
+
+    /// What TLS runs over. (`native-tls` takes any `Read + Write`; here the
+    /// host does TLS, over a connection it opened: a `TcpStream`.)
+    pub trait TlsTransport: Read + Write {
+        fn __handle(&self) -> u32;
+    }
+
+    impl TlsTransport for TcpStream {
+        fn __handle(&self) -> u32 {
+            TcpStream::__handle(self)
+        }
+    }
+
+    impl TlsConnector {
+        /// A connector that checks certificates against Mozilla's roots.
+        pub fn new() -> Result<TlsConnector> {
+            TlsConnector::builder().build()
+        }
+
+        pub fn builder() -> TlsConnectorBuilder {
+            TlsConnectorBuilder {
+                roots: crate::Vec::new(),
+                built_in_roots: true,
+                invalid_certs: false,
+                invalid_hostnames: false,
+            }
+        }
+
+        /// TLS over `stream` to the server named `domain`, whose certificate
+        /// must be for that name: the handshake is done when it returns.
+        pub fn connect<S: TlsTransport>(
+            &self,
+            domain: &str,
+            stream: S,
+        ) -> crate::Result<TlsStream<S>, HandshakeError<S>> {
+            let mut roots: crate::Vec<u8> = crate::Vec::new();
+            for cert in &self.roots {
+                roots.push(if cert.pem { 1 } else { 0 });
+                roots.extend_from_slice(&(cert.bytes.len() as u32).to_le_bytes());
+                roots.extend_from_slice(&cert.bytes);
+            }
+            let mut flags = 0;
+            if !self.built_in_roots {
+                flags = flags | 1;
+            }
+            if self.invalid_certs {
+                flags = flags | 2;
+            }
+            if self.invalid_hostnames {
+                flags = flags | 4;
+            }
+            let out = crate::__alloc(4, 4);
+            let msg = crate::__alloc(512, 1);
+            let msg_len = crate::__alloc(4, 4);
+            let errno = crate::__net_tls_connect(
+                stream.__handle(),
+                crate::__str_ptr(domain),
+                domain.len(),
+                roots.__addr(),
+                roots.len(),
+                flags,
+                out,
+                msg,
+                512,
+                msg_len,
+            );
+            let handle: u32 = crate::__read(out);
+            let message = if errno == 0 {
+                crate::String::new()
+            } else {
+                let n: u32 = crate::__read(msg_len);
+                crate::__str_from(msg, n as usize).to_string()
+            };
+            crate::__free(out, 4, 4);
+            crate::__free(msg, 512, 1);
+            crate::__free(msg_len, 4, 4);
+            if errno != 0 {
+                let message = if message.is_empty() {
+                    io::wasi_error(errno).to_string()
+                } else {
+                    message
+                };
+                return Err(HandshakeError::Failure(Error { message: message }));
+            }
+            Ok(TlsStream { handle: handle, stream: stream })
+        }
+    }
+
+    /// A handshake that failed. (`WouldBlock` is `native-tls`'s for
+    /// connections that don't block; Oxeon's handshakes always finish.)
+    pub enum HandshakeError<S> {
+        Failure(Error),
+        WouldBlock(MidHandshakeTlsStream<S>),
+    }
+
+    impl<S> fmt::Debug for HandshakeError<S> {
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            match self {
+                HandshakeError::Failure(e) => write!(f, "Failure({:?})", e),
+                HandshakeError::WouldBlock(_) => f.write_str("WouldBlock(..)"),
+            }
+        }
+    }
+
+    impl<S> fmt::Display for HandshakeError<S> {
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            match self {
+                HandshakeError::Failure(e) => write!(f, "{}", e),
+                HandshakeError::WouldBlock(_) => f.write_str("the handshake was interrupted"),
+            }
+        }
+    }
+
+    impl<S> crate::std::error::Error for HandshakeError<S> {}
+
+    impl<S> crate::From<Error> for HandshakeError<S> {
+        fn from(e: Error) -> HandshakeError<S> {
+            HandshakeError::Failure(e)
+        }
+    }
+
+    /// A handshake not finished yet (never, here: see `HandshakeError`).
+    pub struct MidHandshakeTlsStream<S> {
+        stream: S,
+    }
+
+    impl<S> MidHandshakeTlsStream<S> {
+        pub fn get_ref(&self) -> &S {
+            &self.stream
+        }
+    }
+
+    /// A TLS stream over a connection: what it reads and writes is
+    /// decrypted and encrypted by the host. Closed when it's dropped.
+    pub struct TlsStream<S> {
+        handle: u32,
+        stream: S,
+    }
+
+    impl<S> TlsStream<S> {
+        /// The connection it runs over (for `peer_addr`, timeouts, ...).
+        pub fn get_ref(&self) -> &S {
+            &self.stream
+        }
+
+        pub fn get_mut(&mut self) -> &mut S {
+            &mut self.stream
+        }
+
+        /// Tells the server it's done (TLS's `close_notify`).
+        pub fn shutdown(&mut self) -> io::Result<()> {
+            let errno = crate::__net_tcp_shutdown(self.handle, 2);
+            if errno == 0 { Ok(()) } else { Err(io::wasi_error(errno)) }
+        }
+    }
+
+    impl<S: fmt::Debug> fmt::Debug for TlsStream<S> {
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            write!(f, "TlsStream {{ stream: {:?} }}", self.stream)
+        }
+    }
+
+    impl<S> Read for TlsStream<S> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let out = crate::__alloc(4, 4);
+            let errno = crate::__net_tcp_read(self.handle, buf.__addr(), buf.len(), out);
+            let n: u32 = crate::__read(out);
+            crate::__free(out, 4, 4);
+            if errno != 0 {
+                return Err(io::wasi_error(errno));
+            }
+            Ok(n as usize)
+        }
+    }
+
+    impl<S> Write for TlsStream<S> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let out = crate::__alloc(4, 4);
+            let errno = crate::__net_tcp_write(self.handle, buf.__addr(), buf.len(), out);
+            let n: u32 = crate::__read(out);
+            crate::__free(out, 4, 4);
+            if errno != 0 {
+                return Err(io::wasi_error(errno));
+            }
+            Ok(n as usize)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<S> crate::Drop for TlsStream<S> {
+        fn drop(&mut self) {
+            crate::__net_tcp_close(self.handle);
+        }
+    }
 }

@@ -1402,7 +1402,7 @@ fn has_attr(item: &Item, name: &str) -> bool {
 }
 
 /// Crates in the prelude, which every module sees by name.
-const BUILTIN_CRATES: &[&str] = &["rand"];
+const BUILTIN_CRATES: &[&str] = &["rand", "native_tls"];
 /// Names in Rust's prelude, which the type checker knows without a
 /// definition (`FnOnce`, `Copy`) or which the prelude defines.
 const RUST_PRELUDE: &[&str] = &[

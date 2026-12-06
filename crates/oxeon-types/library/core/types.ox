@@ -1584,6 +1584,11 @@ pub fn __net_udp_recv(handle: u32, buf: usize, len: usize, peek: i32, out: usize
 pub fn __net_udp_set(handle: u32, which: i32, value: u64) -> i32;
 #[net]
 pub fn __net_udp_get(handle: u32, which: i32, out: usize) -> i32;
+/// TLS over the connection `handle` (`native_tls`): the host does the
+/// handshake, and reading and writing go through `__net_tcp_read` and
+/// `__net_tcp_write` with the handle it gives.
+#[net]
+pub fn __net_tls_connect(handle: u32, domain: usize, len: usize, roots: usize, roots_len: usize, flags: i32, out: usize, msg: usize, msg_len: usize, out_len: usize) -> i32;
 /// Threads (`std::thread`): Oxeon's own functions, imported from
 /// `oxeon_thread`. `spawn` starts a thread that calls `f(env)`, with a
 /// stack of `stack` bytes (0, or a WASI error number); `current` is the

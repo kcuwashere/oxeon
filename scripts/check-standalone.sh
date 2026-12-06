@@ -23,9 +23,10 @@ if [ "${1:-}" = "size" ]; then
     exe=target/release/oxeon-standalone
     size=$(wc -c <"$exe")
     echo "oxeon-standalone: $size bytes"
-    # About 6 MB on Linux: the budget leaves room, not a compiler.
-    if [ "$size" -gt 10000000 ]; then
-        echo "error: oxeon-standalone is over 10 MB" >&2
+    # About 10.6 MB on Linux, 4.3 MB of it TLS (rustls, aws-lc-rs): the
+    # budget leaves room, not a compiler.
+    if [ "$size" -gt 12000000 ]; then
+        echo "error: oxeon-standalone is over 12 MB" >&2
         exit 1
     fi
 fi
