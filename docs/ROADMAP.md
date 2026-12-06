@@ -355,6 +355,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `&mut I` as an iterator (`impl Iterator for &mut I`) and `by_ref()`: `f(&mut it)`, `it.by_ref().take(n)`, adapters on an `r: &mut I`
 - [ ] Items collected through `by_ref()` borrow what the iterator borrows, not the iterator (`let head: Vec<&str> = it.by_ref().take(2).collect();` keeps `it` borrowed while `head` lives)
 - [x] `dyn Iterator<Item = T>` (boxed or borrowed: `next` through the method table, the adapters through `impl Iterator for Box<I>` and `&mut I`, `for` loops), and `dyn Trait<Assoc = T>` for any trait; a method table leaves out what a `dyn` can't call (`self` by value, generic methods)
+- [x] Slices' `sort_by_cached_key`, `partition_point`, `select_nth_unstable`, `dedup_by`, `is_sorted` and `is_sorted_by_key`, `rchunks`, `chunk_by` and `split`, `chunks_exact(n).remainder()`; `is_sorted` false with a NaN
 - [x] `str`'s `rsplit`, `rsplitn`, `rsplit_terminator`, `split_inclusive`, `rmatches`, `rmatch_indices`, `split_ascii_whitespace`, `split_at` and `escape_default`; `char_indices().rev()` and `split(..).rev()`
 - [x] Integers' `reverse_bits`, `swap_bytes`, `to_be`/`to_le`/`from_be`/`from_le`, `isqrt`, `checked_ilog2`/`checked_ilog10`, and unsigned `div_ceil` and `midpoint`
 - [x] Arrays of any length as `IntoIterator`, by value and by reference (`impl<T> IntoIterator for [T; _]`): arrays of arrays flattened (`[[1, 2], [3, 4]].into_iter().flatten()`, `grid.iter().flatten()`, `g.iter_mut().flatten()`) and `flat_map` to arrays; `[T; _]` in a `let`'s type

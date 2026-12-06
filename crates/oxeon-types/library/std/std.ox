@@ -2013,9 +2013,7 @@ pub mod std {
     /// Slices' iterators: `v.iter()`, `v.iter_mut()`, `v.windows(n)`,
     /// `v.chunks(n)`.
     pub mod slice {
-        pub use crate::iter::{Chunks, Iter, IterMut, Windows};
-        /// `v.chunks_exact(n)`.
-        pub type ChunksExact<'a, T> = crate::iter::Chunks<'a, T>;
+        pub use crate::iter::{ChunkBy, Chunks, ChunksExact, Iter, IterMut, RChunks, Windows};
     }
     /// `String`.
     pub mod string {

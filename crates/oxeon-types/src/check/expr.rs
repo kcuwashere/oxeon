@@ -697,6 +697,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             | "copy_from_slice"
                             | "rotate_left"
                             | "rotate_right"
+                            | "sort_by_cached_key"
+                            | "select_nth_unstable"
+                            | "partition_point"
+                            | "is_sorted"
+                            | "is_sorted_by_key"
+                            | "rchunks"
+                            | "chunk_by"
+                            | "split"
                             | "__addr"
                     );
                     // Changing the elements of a `&[T]`.
@@ -720,6 +728,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             | "copy_from_slice"
                             | "rotate_left"
                             | "rotate_right"
+                            | "sort_by_cached_key"
+                            | "select_nth_unstable"
                     );
                     if changes
                         && matches!(base, Ty::Slice(_))
