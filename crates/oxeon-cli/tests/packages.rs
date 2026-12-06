@@ -275,6 +275,54 @@ fn build_makes_a_standalone_executable() {
     assert_eq!(out, again);
 }
 
+/// `[profile] overflow-checks`: arithmetic panics on overflow, as in
+/// Rust's debug builds, unless the package (or else its workspace) says
+/// `false`; then it wraps, as in release builds.
+#[test]
+fn overflow_checks_follow_the_profile() {
+    let d = workspace("overflow");
+    write(
+        &d.join("crates/tool/src/main.ox"),
+        "fn main() {\n    let x: u8 = \"255\".parse().unwrap();\n    println!(\"{}\", x + 1);\n}\n",
+    );
+    let file = "crates/tool/src/main.ox";
+    let (ok, _, err) = oxeon(&d, &["run", "-p", "tool"]);
+    assert!(!ok);
+    assert!(err.contains("attempt to add with overflow"), "{err}");
+    // The workspace's setting applies to its members, and to their files.
+    write(
+        &d.join("Oxeon.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\n\n[profile]\noverflow-checks = false\n",
+    );
+    let (ok, out, err) = oxeon(&d, &["run", "-p", "tool"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "0\n");
+    let (ok, out, err) = oxeon(&d, &["run", file]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "0\n");
+    // A member's own setting comes first.
+    write(
+        &d.join("crates/tool/Oxeon.toml"),
+        "[package]\nname = \"tool\"\n\n[profile]\noverflow-checks = true\n",
+    );
+    for args in [&["run", "-p", "tool"][..], &["run", file]] {
+        let (ok, _, err) = oxeon(&d, args);
+        assert!(!ok, "{args:?}");
+        assert!(
+            err.contains("attempt to add with overflow"),
+            "{args:?}: {err}"
+        );
+    }
+    // Other keys are refused, as `[profile]` has only this one.
+    write(
+        &d.join("crates/tool/Oxeon.toml"),
+        "[package]\nname = \"tool\"\n\n[profile]\nopt-level = 3\n",
+    );
+    let (ok, _, err) = oxeon(&d, &["run", "-p", "tool"]);
+    assert!(!ok);
+    assert!(err.contains("opt-level"), "{err}");
+}
+
 #[test]
 fn experimental_features_are_checked() {
     let d = fresh("features");

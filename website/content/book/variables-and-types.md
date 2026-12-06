@@ -95,7 +95,7 @@ fn main() {
 44 3.5 3
 ```
 
-`300 as u8` keeps the low 8 bits (300 - 256 = 44); a float becomes an integer by dropping its fraction. Integer arithmetic wraps around when it overflows, so `255u8 + 1` is 0. Dividing an integer by zero stops the program.
+`300 as u8` keeps the low 8 bits (300 - 256 = 44); a float becomes an integer by dropping its fraction. Integer arithmetic that overflows stops the program, as Rust's debug builds do: `255u8 + 1` panics with `attempt to add with overflow`. When wrapping around is what you want, say so: `255u8.wrapping_add(1)` is 0, and `checked_add` gives `None` instead. Dividing an integer by zero stops the program too.
 
 Numbers have Rust's methods: `abs`, `pow`, `min`, `max`, `clamp`, `count_ones`, `sqrt`, `sin`, `powf`, `floor`, `round` and the rest.
 

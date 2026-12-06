@@ -120,6 +120,12 @@ impl Builder<'_> {
                 let needs = self.drop_cx().needs_drop(&t, self.checking);
                 return Ok(Self::int_const(Ty::Bool, u128::from(needs)));
             }
+            I::OverflowChecks => {
+                return Ok(Self::int_const(
+                    Ty::Bool,
+                    u128::from(self.overflow.is_some()),
+                ));
+            }
             I::IsCopy => {
                 let t = self.first_type_arg(span);
                 return Ok(Self::int_const(Ty::Bool, u128::from(self.plainly_copy(&t))));

@@ -1592,6 +1592,11 @@ pub fn __needs_drop<T>() -> bool;
 /// Whether `T` is `Copy`: its values can be copied byte for byte.
 #[intrinsic]
 pub fn __is_copy<T>() -> bool;
+/// Whether the program's arithmetic panics on overflow (Rust's debug
+/// builds) rather than wrapping (`[profile] overflow-checks = false`):
+/// for the library's `pow`, which says so in its own words.
+#[intrinsic]
+pub fn __overflow_checks() -> bool;
 #[intrinsic]
 pub fn __align_of<T>() -> usize;
 /// The size of `count` values of `T`; too many to address traps.

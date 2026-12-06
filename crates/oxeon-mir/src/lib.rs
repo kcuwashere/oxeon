@@ -65,6 +65,16 @@ pub struct Context<'a> {
     /// dropping) out of what it captured ([`drops::closure_moves_out`]):
     /// a second call is then a use of a moved value.
     pub moves_out: std::sync::Mutex<HashMap<(u32, Vec<Ty>), bool>>,
+    /// Integer arithmetic that overflows panics, as in Rust's debug builds
+    /// (`attempt to add with overflow`), in the program's own code (the
+    /// file's first `own_len` bytes) and in the library's functions marked
+    /// `#[inherit_overflow_checks]` (`abs`, `pow`, `sum`, ...). Elsewhere,
+    /// and when it's off, it wraps, as in release builds. Set by the
+    /// compiler; off by default.
+    pub overflow_checks: bool,
+    pub own_len: u32,
+    /// The library's functions that check overflow when the program does.
+    pub inherit_overflow: Vec<oxeon_diagnostics::Span>,
 }
 
 impl<'a> Context<'a> {
@@ -83,6 +93,9 @@ impl<'a> Context<'a> {
             impl_refs: collect_impl_refs(&file.items, res),
             consumes: Default::default(),
             moves_out: Default::default(),
+            overflow_checks: false,
+            own_len: u32::MAX,
+            inherit_overflow: collect_inherit_overflow(&file.items),
         }
     }
 
@@ -117,6 +130,9 @@ impl<'a> Context<'a> {
             impl_refs: collect_impl_refs(&file.items, res),
             consumes: Default::default(),
             moves_out: Default::default(),
+            overflow_checks: false,
+            own_len: u32::MAX,
+            inherit_overflow: library.inherit_overflow.clone(),
         }
     }
 
@@ -133,6 +149,7 @@ impl<'a> Context<'a> {
 pub struct LibraryParts {
     adts: AdtTable,
     closures: HashMap<u32, ast::Closure>,
+    inherit_overflow: Vec<oxeon_diagnostics::Span>,
 }
 
 /// Collects the library's parts: `items` are its module, resolved as
@@ -142,7 +159,38 @@ pub fn library_parts(items: &[ast::Item], res: &Resolution) -> LibraryParts {
     LibraryParts {
         adts: AdtTable::new(items, res),
         closures: collect_closures(items),
+        inherit_overflow: collect_inherit_overflow(items),
     }
+}
+
+/// The functions marked `#[inherit_overflow_checks]` in `items`: where
+/// they are.
+fn collect_inherit_overflow(items: &[ast::Item]) -> Vec<oxeon_diagnostics::Span> {
+    let marked = |attrs: &[ast::Attribute]| {
+        attrs.iter().any(|a| {
+            a.path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident.name == "inherit_overflow_checks")
+        })
+    };
+    let mut out = Vec::new();
+    for item in items {
+        match &item.kind {
+            ast::ItemKind::Fn(_) if marked(&item.attrs) => out.push(item.span),
+            ast::ItemKind::Impl(ast::ImplItem { items, .. })
+            | ast::ItemKind::Trait(ast::TraitItem { items, .. }) => {
+                out.extend(items.iter().filter(|a| marked(&a.attrs)).map(|a| a.span));
+            }
+            ast::ItemKind::Mod(m) => {
+                if let Some(items) = &m.items {
+                    out.extend(collect_inherit_overflow(items));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The standard library's module (`#[oxeon_library]`).

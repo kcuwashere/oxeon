@@ -46,6 +46,7 @@ The same functions in Oxeon (compiled to WebAssembly, run by Wasmtime with fuel 
 - **Function calls** cost more: each one charges fuel and checks it, which is how an infinite recursion is stopped.
 - **`sin` and `cos`** are implemented in Oxeon itself (after fdlibm), because WebAssembly has no instructions for them; native Rust uses the platform's optimized math library. `sqrt` is a WebAssembly instruction and costs the same as natively.
 - **`Vec`** is written in Oxeon on memory intrinsics, with a bounds check per access; native Rust's iterators avoid both.
+- **Overflow checks** are on, as in Rust's debug builds ([Variables and types](/docs/latest/variables-and-types/)). Turning them off (`[profile] overflow-checks = false`) changes none of these times by more than the 3% they vary between runs. They do use fuel, which counts instructions: a loop of additions and multiplications, then a `sum`, uses about 20% more.
 
 ## A system each frame
 

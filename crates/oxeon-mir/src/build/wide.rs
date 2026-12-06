@@ -27,7 +27,7 @@ fn is_signed(ty: &Ty) -> bool {
 }
 
 impl Builder<'_> {
-    fn operand_type(&self, op: &Operand) -> Ty {
+    pub(super) fn operand_type(&self, op: &Operand) -> Ty {
         match op {
             Operand::Copy(p) => place_ty_in(&self.locals, p),
             Operand::Const(c) => c.ty.clone(),
@@ -180,6 +180,11 @@ impl Builder<'_> {
     }
 
     /// A call of the library's method `name` for the 128-bit type `ty`.
+    /// Whether `a * b` overflows, for 128-bit `a` and `b` of type `ty`.
+    pub(super) fn wide_mul_overflows(&mut self, ty: &Ty, a: Operand, b: Operand) -> Operand {
+        self.wide_call(ty, "mul_overflows", vec![a, b], Ty::Bool)
+    }
+
     fn wide_call(&mut self, ty: &Ty, name: &str, args: Vec<Operand>, ret: Ty) -> Operand {
         let full = format!("{}{name}", prefix(ty));
         self.library_method_call(&full, args, ret)

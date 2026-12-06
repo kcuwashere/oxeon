@@ -222,6 +222,11 @@ pub struct Options {
     /// A program, or a mod, which can't reach the operating system
     /// ([`sandbox`]).
     pub target: Target,
+    /// Integer arithmetic wraps when it overflows, as in Rust's release
+    /// builds (`[profile] overflow-checks = false`). By default it panics
+    /// (`attempt to add with overflow`), as in debug builds, which `cargo
+    /// run`, `cargo test` and `cargo build` make.
+    pub overflow_wraps: bool,
 }
 
 /// [`compile_with_prelude`], with options.
@@ -535,7 +540,10 @@ pub fn mir(source: &str) -> Result<String, Vec<Diagnostic>> {
     if !errors.is_empty() {
         return Err(errors);
     }
-    let cx = oxeon_mir::Context::new(&parsed.file, &resolution, &types);
+    let mut cx = oxeon_mir::Context::new(&parsed.file, &resolution, &types);
+    // With overflow checks, as programs are compiled by default.
+    cx.overflow_checks = true;
+    cx.own_len = user_len as u32;
     let mut fns = Vec::new();
     collect_fns(&parsed.file.items, "", &mut fns);
     let mut out = String::new();
@@ -867,12 +875,14 @@ fn compile_file(
         .partition(|d| d.severity == Severity::Error);
     // Ownership and borrowing, as in Rust: for every function that
     // type-checked, whatever the others have.
-    let cx = match library {
+    let mut cx = match library {
         Some(library) => {
             oxeon_mir::Context::with_library(file, &resolution, &types, &library.parts)
         }
         None => oxeon_mir::Context::new(file, &resolution, &types),
     };
+    cx.overflow_checks = !options.overflow_wraps;
+    cx.own_len = own_len as u32;
     let failed: Vec<oxeon_diagnostics::Span> = errors.iter().map(|d| d.span).collect();
     errors.extend(oxeon_mir::borrowck_file_except(&cx, file, own_len, &failed));
     if !errors.is_empty() {
