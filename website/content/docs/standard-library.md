@@ -115,6 +115,8 @@ pub fn totals() -> u32 {
 
 `unzip` (into any two collections), `cycle`, `rposition` (which asks its closure about every value, from the front, unlike Rust's), `eq` and `ne` work too.
 
+`Box<dyn Iterator<Item = T>>` and `&mut dyn Iterator<Item = T>` work as Rust's: a function can return one of several iterators as one type, and the adapters and `for` loops take them. `&mut it` is an iterator too, as in Rust: `f(&mut it)`, `it.by_ref().take(3)` (the rest stays in `it`), `for x in &mut it`. Items collected through `by_ref()` keep `it` borrowed while they're used, for now.
+
 `IntoIterator` is Rust's: `extend`, `zip`, `chain`, `flatten` and `flat_map` take collections and `Option`s as well as iterators (`v.extend(vec![3, 4])`, `.flat_map(|n| vec![n; 2])`), and a function can be generic over `I: IntoIterator<Item = T>`.
 
 Arrays of any length are too, by value and by reference (`&a`, `&mut a`): `[[1, 2], [3, 4]].into_iter().flatten()`, `grid.iter().flatten()`, `.flat_map(|x| [x, x * 10])`, and where generic code takes an `IntoIterator` (`summarize([1, 2])`, `v.extend(&[1, 2])`, `.chain([x])`, `HashSet::from_iter([..])`). References to collections are `IntoIterator`s too, of references (`&v`, `&mut v`, `&slice`, `&map`, `&set`, `&deque`): `vs.iter().flatten()` over `&Vec`s, `a.iter().zip(&b)`, `(&map).into_iter()`. `extend` takes references to `Copy` values too, as Rust's `Extend<&T>` does: `v.extend(&other)`, `set.extend(other.iter())`.

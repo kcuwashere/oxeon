@@ -267,6 +267,22 @@ impl Builder<'_> {
     }
 
     pub(super) fn iterator_of_ty(&self, iter_ty: Ty) -> Option<(DefId, Ty, Ty)> {
+        // A boxed iterator (`Box<dyn Iterator<Item = T>>`): `Iterator`'s
+        // `next`, for the box (whose impl calls through the method table).
+        if let Ty::Box(_) = &iter_ty {
+            let trait_def = self.res.lang(LangItem::Iterator)?;
+            let next = self.method_of(trait_def, "next").ok()?;
+            let assoc = self.res.defs.iter().enumerate().find_map(|(i, def)| {
+                (def.kind == DefKind::AssocType
+                    && def.parent == Some(trait_def)
+                    && def.name == "Item")
+                    .then_some(DefId(i as u32))
+            })?;
+            let elem = self
+                .types
+                .normalize(&Ty::Assoc(Box::new(iter_ty.clone()), assoc));
+            return Some((next, iter_ty, elem));
+        }
         let (owner, args) = match &iter_ty {
             Ty::Adt(owner, args) => (*owner, args.clone()),
             Ty::Ref(_, inner) => match &**inner {
@@ -360,6 +376,9 @@ impl Builder<'_> {
     ) -> Result<Operand> {
         let iterator = self.temp(iter_ty.clone());
         self.assign(Place::local(iterator), Rvalue::Use(value));
+        if let Ty::Box(_) = &iter_ty {
+            return self.for_boxed_iterator(label, pat, iterator, next, iter_ty, elem, body);
+        }
 
         let (owner, args) = match &iter_ty {
             Ty::Adt(owner, args) => (*owner, args.clone()),
@@ -434,6 +453,81 @@ impl Builder<'_> {
         });
         // The item is the turn's own: dropped at its end (or by `break` and
         // `continue`, which leave the scope), as each of Rust's is.
+        self.loops.push(LoopScope {
+            block: false,
+            depth: self.drop_scopes.len(),
+            label: label.map(|l| l.name.clone()),
+            break_to: exit,
+            continue_to: latch,
+            result: None,
+        });
+        self.push_scope();
+        self.bind_pat(pat, item, elem)?;
+        self.block(body)?;
+        self.pop_scope();
+        self.loops.pop();
+        self.goto(latch);
+        self.current = latch;
+        self.goto(header);
+        self.current = exit;
+        Ok(Operand::unit())
+    }
+
+    /// The loop over a boxed iterator in `iterator`: `Iterator::next`
+    /// for the box, until `None`.
+    #[allow(clippy::too_many_arguments)]
+    fn for_boxed_iterator(
+        &mut self,
+        label: Option<&ast::Lifetime>,
+        pat: &ast::Pat,
+        iterator: Local,
+        next: DefId,
+        iter_ty: Ty,
+        elem: Ty,
+        body: &ast::Block,
+    ) -> Result<Operand> {
+        let option = self.lang(LangItem::Option, "Option")?;
+        let some = self.lang(LangItem::Some, "Some")?;
+        let some_index = self.adts.variants.get(&some).map(|(_, i)| *i).unwrap_or(1);
+        let next_ty = Ty::Adt(option, vec![elem.clone()]);
+        let header = self.new_block();
+        let body_bb = self.new_block();
+        let latch = self.new_block();
+        let exit = self.new_block();
+        self.goto(header);
+        self.current = header;
+        let receiver = self.temp(Ty::Ref(true, Box::new(iter_ty.clone())));
+        self.assign_as(
+            Place::local(receiver),
+            Rvalue::Ref(true, Place::local(iterator)),
+            StatementKind::TwoPhaseBorrow,
+        );
+        let result = self.temp(next_ty);
+        let call_target = self.new_block();
+        self.terminate(Terminator::Call {
+            func: next,
+            type_args: vec![iter_ty],
+            args: vec![Operand::Copy(Place::local(receiver))],
+            dest: Place::local(result),
+            target: Some(call_target),
+        });
+        self.current = call_target;
+        let discr = self.rvalue_temp(
+            Ty::Int(IntTy::U32),
+            Rvalue::Discriminant(Place::local(result)),
+        );
+        self.terminate(Terminator::SwitchInt {
+            discr,
+            targets: vec![(some_index as u128, body_bb)],
+            otherwise: exit,
+        });
+        self.current = body_bb;
+        let mut item = Place::local(result);
+        item.projection.push(Projection::Downcast(some));
+        item.projection.push(Projection::Field {
+            name: "0".to_owned(),
+            ty: elem.clone(),
+        });
         self.loops.push(LoopScope {
             block: false,
             depth: self.drop_scopes.len(),

@@ -230,14 +230,51 @@ impl<'a> Tables<'a> {
             .collect()
     }
 
+    /// A trait's associated types, in the order it declares them.
+    pub(super) fn trait_assoc_types(&self, tr: DefId) -> Vec<DefId> {
+        self.res
+            .defs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.kind == DefKind::AssocType && d.parent == Some(tr))
+            .map(|(i, _)| DefId(i as u32))
+            .collect()
+    }
+
     /// The arguments of a `dyn` type's trait: for `dyn Fn(A, B) -> R`,
-    /// `(A, B)` and `R`; none for other traits (yet).
+    /// `(A, B)` and `R`; for another trait, its type arguments, then what
+    /// each of its associated types is (`dyn Iterator<Item = u32>`: `u32`).
     fn dyn_args(
         &self,
         bounds: &[ast::GenericBound],
         self_ty: &Ty,
         allowed: &HashSet<DefId>,
     ) -> Vec<Ty> {
+        for b in bounds {
+            if let ast::GenericBound::Trait { path, .. } = b
+                && let Some(seg) = path.segments.last()
+                && let Some(ast::GenericArgs::AngleBracketed { args, .. }) = &seg.args
+                && let Some(tr) = self.path_def(path)
+                && self.res.def(tr).kind == DefKind::Trait
+            {
+                let mut out: Vec<Ty> = args
+                    .iter()
+                    .filter_map(|a| match a {
+                        ast::GenericArg::Type(t) => Some(self.lower(t, self_ty, allowed)),
+                        _ => None,
+                    })
+                    .collect();
+                for decl in self.trait_assoc_types(tr) {
+                    let name = &self.res.def(decl).name;
+                    let bound = args.iter().find_map(|a| match a {
+                        ast::GenericArg::Binding { name: n, ty } if n.name == *name => Some(ty),
+                        _ => None,
+                    });
+                    out.push(bound.map_or(Ty::Unknown, |t| self.lower(t, self_ty, allowed)));
+                }
+                return out;
+            }
+        }
         for b in bounds {
             if let ast::GenericBound::Trait { path, .. } = b
                 && let Some(seg) = path.segments.last()
@@ -1158,6 +1195,24 @@ impl Visitor for Collect<'_, '_> {
                 let own = self.tables.generics(&t.generics);
                 if let Some(tr) = trait_def {
                     self.tables.trait_generics.insert(tr, own.len());
+                    // `dyn Iterator<Item = u32>`'s `Item` is `u32`: the
+                    // type's arguments (the trait's, then its associated
+                    // types', in order) give each, as an impl
+                    // `impl<T, A> Trait<T> for dyn Trait<T, Item = A>` would.
+                    let assoc = self.tables.trait_assoc_types(tr);
+                    if !assoc.is_empty() {
+                        let mut pattern: Vec<Ty> = own.iter().map(|g| Ty::Param(*g)).collect();
+                        pattern.extend(assoc.iter().map(|a| Ty::Param(*a)));
+                        let self_ty = Ty::Dyn(tr, pattern, AutoTraits::default());
+                        for a in assoc {
+                            self.tables.assoc_values.push(AssocValue {
+                                decl: a,
+                                self_ty: self_ty.clone(),
+                                value: Ty::Param(a),
+                                wheres: Vec::new(),
+                            });
+                        }
+                    }
                     // `trait Greeter: Named`.
                     let supers: Vec<DefId> = t
                         .supertraits

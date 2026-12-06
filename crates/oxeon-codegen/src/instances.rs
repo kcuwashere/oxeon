@@ -247,13 +247,28 @@ impl Instances<'_> {
                         && d.name_span.end <= decl.end
                 })
                 .and_then(|p| self.types.binding_types.get(&DefId(p as u32)));
-            if !matches!(self_param, Some(Ty::Ref(..))) {
-                return Err(format!(
-                    "uses `dyn {trait_name}`, but its method `{}` doesn't take `&self` or `&mut self`",
-                    self.res.def(m).name
-                ));
+            // A method that takes `self` (`Iterator`'s adapters), or is
+            // generic, isn't called through the table (Rust's `where Self:
+            // Sized`): a `&mut dyn Iterator` or `Box<dyn Iterator>` is an
+            // iterator of its own for those. Its slot is filled below.
+            let generic = self.res.defs.iter().any(|d| {
+                d.kind == DefKind::GenericParam
+                    && decl.start <= d.name_span.start
+                    && d.name_span.end <= decl.end
+            });
+            if !matches!(self_param, Some(Ty::Ref(..))) || generic {
+                slots.push(u32::MAX);
+                continue;
             }
             slots.push(self.callee(m, std::slice::from_ref(ty), None)?);
+        }
+        // The slots of methods not called through the table: another's
+        // (slot 0, the drop, is always there).
+        let filler = slots[0];
+        for s in &mut slots {
+            if *s == u32::MAX {
+                *s = filler;
+            }
         }
         let base = self.table.len() as u32;
         self.table.extend(slots);

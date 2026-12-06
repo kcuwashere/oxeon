@@ -6,6 +6,19 @@ pub trait IntoIterator {
     fn into_iter(self) -> Self::IntoIter;
 }
 
+/// `&mut it` is an iterator too: what it takes comes out of `it`, which
+/// keeps the rest (`for x in &mut it`, `f(&mut it)`, `it.by_ref()`).
+impl<'a, I: Iterator> Iterator for &'a mut I {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<I::Item> { (**self).next() }
+}
+
+/// A boxed iterator (`Box<dyn Iterator<Item = T>>`) is an iterator.
+impl<I: Iterator + ?Sized> Iterator for Box<I> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<I::Item> { (**self).next() }
+}
+
 impl<I: Iterator> IntoIterator for I {
     type Item = I::Item;
     type IntoIter = I;
@@ -21,6 +34,9 @@ pub trait Iterator {
     type Item;
     /// The next value, or `None` when there are no more.
     fn next(&mut self) -> Option<Self::Item>;
+    /// The iterator itself, borrowed: `it.by_ref().take(3)` takes three
+    /// and leaves the rest in `it`.
+    fn by_ref(&mut self) -> &mut Self { self }
 
     /// The iterator itself (as Rust's `IntoIterator` gives it).
     fn into_iter(self) -> Self { self }

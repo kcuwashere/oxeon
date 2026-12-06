@@ -117,7 +117,25 @@ impl<'t, 'a> FnCx<'t, 'a> {
         // A method call's receiver is the `self` argument; matching it
         // decides the impl's type arguments (`Wrapper<i32>`).
         if let (Some(recv), true) = (receiver, has_self) {
-            let recv = self.deep(recv).strip_refs().clone();
+            // `r.map(f)` on an `r: &mut I`: `Iterator`'s methods that take
+            // `self` are `&mut I`'s, which is an iterator too, so `r` isn't
+            // moved out of (Rust's `impl Iterator for &mut I`).
+            // So are a `Box<dyn Iterator>`'s (`Box<I>` is an iterator).
+            let by_ref_iterator = !matches!(params[0], Ty::Ref(..))
+                && self.t.res.def(def).parent == self.t.iterator_trait()
+                && match self.deep(recv) {
+                    Ty::Ref(true, inner) => !matches!(
+                        self.deep(&inner),
+                        Ty::Param(_) | Ty::Infer(_) | Ty::Unknown | Ty::Ref(..)
+                    ),
+                    Ty::Box(inner) => matches!(self.deep(&inner), Ty::Dyn(..)),
+                    _ => false,
+                };
+            let recv = if by_ref_iterator {
+                self.deep(recv)
+            } else {
+                self.deep(recv).strip_refs().clone()
+            };
             let self_param = params[0].strip_refs().clone();
             self.unify(&self_param, &recv);
         }
@@ -524,6 +542,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Param(g) => self.t.trait_bounds.get(g).is_some_and(|b| b.contains(&tr)),
             // `I::IntoIter`, bounded by `Iterator` in its trait.
             Ty::Assoc(..) => self.t.bounds_of(ty).contains(&tr),
+            // `Box<dyn Iterator<Item = T>>` (`impl Iterator for Box<I>`).
+            Ty::Box(inner) => matches!(self.deep(inner), Ty::Dyn(d, ..) if d == tr),
             _ => false,
         };
         // `deep`, not `finalize`: `for i in 0..n` keeps `i`'s integer type

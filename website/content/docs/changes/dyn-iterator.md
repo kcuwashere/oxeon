@@ -1,0 +1,2 @@
+- `dyn Iterator<Item = T>`, boxed or borrowed, as in Rust: a function can return one of several iterators as `Box<dyn Iterator<Item = T>>`, and `next`, the adapters (`map`, `sum`, `zip`, ...) and `for` loops work on it. `Box<I>` is an iterator when `I` is.
+- A `dyn` trait can say its associated types (`dyn Source<Out = u32>`), and a trait whose methods take `self` by value or are generic can be a `dyn` (those methods aren't called through it, as Rust's `where Self: Sized`).
