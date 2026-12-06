@@ -346,3 +346,81 @@ fn fused_multiply_add_and_large_trigonometric_arguments() {
         &failures[..failures.len().min(5)]
     );
 }
+
+/// `%` on floats, which WebAssembly has no instruction for, gives exactly
+/// Rust's result (C's `fmod`) bit for bit: on random bit patterns, values of
+/// ordinary size, and the special ones (zeros, infinities, NaN, subnormals).
+#[test]
+fn float_remainder_is_exact() {
+    let src = "pub fn d_rem(x: f64, y: f64) -> f64 { x % y }\npub fn s_rem(x: f32, y: f32) -> f32 { let mut r = x; r %= y; r }\n";
+    let compiled = oxeon_compiler::compile(src).unwrap();
+    let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+    let m = rt.load(&compiled.wasm).unwrap();
+    let mut inst = rt.instantiate(&m).unwrap();
+    let special = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        7.5,
+        -2.0,
+        0.1,
+        3.0,
+        1e300,
+        f64::MAX,
+        f64::MIN_POSITIVE,
+        5e-324,
+        1e-310,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ];
+    let mut pairs: Vec<(f64, f64)> = Vec::new();
+    for &a in &special {
+        for &b in &special {
+            pairs.push((a, b));
+        }
+    }
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for _ in 0..10_000 {
+        pairs.push((f64::from_bits(next()), f64::from_bits(next())));
+        let a = (next() % 100_000) as f64 / 7.0 - 5000.0;
+        let b = (next() % 1000) as f64 / 13.0 - 30.0;
+        pairs.push((a, b));
+    }
+    let same64 = |a: f64, b: f64| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan();
+    let same32 = |a: f32, b: f32| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan();
+    let mut failures = Vec::new();
+    for (x, y) in pairs {
+        inst.refuel().unwrap();
+        let Value::F64(got) = inst.call("d_rem", &[Value::F64(x), Value::F64(y)]).unwrap()[0]
+        else {
+            panic!("an f64")
+        };
+        if !same64(got, x % y) {
+            failures.push(format!("{x:e} % {y:e}: {got:e}, not {:e}", x % y));
+        }
+        let (xs, ys) = (x as f32, y as f32);
+        let Value::F32(got) = inst
+            .call("s_rem", &[Value::F32(xs), Value::F32(ys)])
+            .unwrap()[0]
+        else {
+            panic!("an f32")
+        };
+        if !same32(got, xs % ys) {
+            failures.push(format!("{xs:e} % {ys:e} (f32): {got:e}, not {:e}", xs % ys));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} off: {:#?}",
+        failures.len(),
+        &failures[..failures.len().min(10)]
+    );
+}

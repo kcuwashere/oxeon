@@ -1,7 +1,8 @@
 //! 128-bit integers: WebAssembly has no number that wide, so a `u128` or
 //! `i128` is two `u64`s in memory, and an operator on one is a call of the
 //! library's method for it (`a + b` is `a.__u128_add(b)`, `x as f64` is
-//! `x.__u128_to_f64()`; see `library/core/wide.ox`).
+//! `x.__u128_to_f64()`; see `library/core/wide.ox`). A float's `%` is a
+//! call too (`a.__f64_rem(b)`, in `library/core/libm.ox`).
 
 use super::*;
 use crate::place_ty_in;
@@ -40,6 +41,15 @@ impl Builder<'_> {
         match rvalue {
             Rvalue::Binary(op, a, b) => {
                 let (ta, tb) = (self.operand_type(a), self.operand_type(b));
+                // A float's `%`, which WebAssembly has no instruction for:
+                // the library's `fmod`.
+                if let (BinaryOp::Rem, Ty::Float(f)) = (op, &ta) {
+                    let name = match f {
+                        oxeon_types::FloatTy::F32 => "__f32_rem",
+                        oxeon_types::FloatTy::F64 => "__f64_rem",
+                    };
+                    return Some(self.library_method_call(name, vec![a.clone(), b.clone()], dest));
+                }
                 if !is_wide(&ta) && !is_wide(&tb) {
                     return None;
                 }
@@ -172,6 +182,12 @@ impl Builder<'_> {
     /// A call of the library's method `name` for the 128-bit type `ty`.
     fn wide_call(&mut self, ty: &Ty, name: &str, args: Vec<Operand>, ret: Ty) -> Operand {
         let full = format!("{}{name}", prefix(ty));
+        self.library_method_call(&full, args, ret)
+    }
+
+    /// A call of the library's method `full`, which the compiler calls
+    /// for an operator.
+    fn library_method_call(&mut self, full: &str, args: Vec<Operand>, ret: Ty) -> Operand {
         let def = self
             .res
             .defs

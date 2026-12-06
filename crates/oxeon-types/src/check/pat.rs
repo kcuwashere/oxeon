@@ -8,7 +8,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// default binding modes): the variables then hold references.
     pub(super) fn pat(&mut self, pat: &ast::Pat, expected: &Ty, by_ref: Option<bool>) {
         // Structural patterns look through references.
-        let mut expected = self.shallow(expected);
+        let mut expected = self.shallow_normalized(expected);
         let mut by_ref = by_ref;
         if !matches!(
             pat.kind,
@@ -16,7 +16,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         ) {
             while let Ty::Ref(m, inner) = expected {
                 by_ref = Some(by_ref.map_or(m, |b| b && m));
-                expected = self.shallow(&inner);
+                expected = self.shallow_normalized(&inner);
             }
         }
         match &pat.kind {
@@ -146,6 +146,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     self.instantiate_owner(d, Some(&expected));
                 }
             }
+        }
+    }
+}
+
+impl FnCx<'_, '_> {
+    /// The type's outer layer, with an associated type normalized
+    /// (`Some(&(i, c))` against `peek()`'s `Option<&I::Item>`).
+    fn shallow_normalized(&self, ty: &Ty) -> Ty {
+        match self.shallow(ty) {
+            t @ Ty::Assoc(..) => self.deep(&t),
+            t => t,
         }
     }
 }

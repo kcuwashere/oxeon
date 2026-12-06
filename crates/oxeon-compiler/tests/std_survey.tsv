@@ -89,6 +89,8 @@ num	ok		let _ = 5i32.overflowing_add(1).0;
 num	ok		let _ = i32::MAX.leading_zeros();
 num	ok		let _ = 7u32.is_power_of_two() || 7u32.next_power_of_two() > 0;
 num	ok		let _ = (-7i32).rem_euclid(3) + 7i32.div_euclid(2);
+num	ok		let _ = 7.5f64 % 2.0 + (-30.0f64).rem_euclid(360.0) + 7.5f64.div_euclid(2.0); let mut a = 10.5f32; a %= 3.0;
+num	ok		let (a, b) = (&3u8, &7u8); let _: &u8 = a.max(b); let _ = *a.min(b);
 num	ok		let _ = 2.5f64.powf(2.0).sqrt().ln().exp();
 num	ok		let _ = 2.5f32.clamp(0.0, 1.0).to_radians();
 num	ok		let _ = f64::from(3u8) + 3u8 as f64;
@@ -126,6 +128,7 @@ iter	ok		let _ = (1..4).rposition(|x| x == 2);
 iter	ok		let _ = (1..4).product::<i32>();
 iter	ok		let _ = (1..4).max_by(|a, b| a.cmp(b));
 iter	ok		let _ = (1..4).peekable().peek().is_some();
+iter	ok		let mut it = "ab".char_indices().peekable(); while let Some(&(i, c)) = it.peek() { let _ = (i, c); it.next(); }
 iter	ok		let _ = (1..4).chain(5..6).skip_while(|x| *x < 2).count();
 iter	ok		let _ = (1..4).eq(1..4);
 iter	ok		let _ = (1..4).is_sorted();

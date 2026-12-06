@@ -1413,18 +1413,18 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 248 everyday uses of Rust's standard library, **248 work** today. The test suite checks each one, so this table is always current:
+Of 251 everyday uses of Rust's standard library, **251 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
 | `Option` | 11 of 11 |
 | `Result` | 7 of 7 |
 | `Vec` and slices | 32 of 32 |
-| Iterators | 31 of 31 |
+| Iterators | 32 of 32 |
 | `str` | 18 of 18 |
 | `String` | 15 of 15 |
 | `char` | 8 of 8 |
-| Numbers | 21 of 21 |
+| Numbers | 23 of 23 |
 | Collections | 15 of 15 |
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
@@ -1551,7 +1551,7 @@ Arrays of any length are too, by value and by reference (`&a`, `&mut a`): `[[1, 
 
 ### Numbers
 
-Rust's methods on integers and floats, compiled to WebAssembly instructions where there's one (`count_ones`, `sqrt`, `floor`, `min`, `max`, `copysign`, `to_bits`, ...). Float functions WebAssembly lacks are implemented in software after fdlibm: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions. They give the same results as Rust's `libm` crate (`exp2` and `cbrt` within 1 ULP of it).
+Rust's methods on integers and floats, compiled to WebAssembly instructions where there's one (`count_ones`, `sqrt`, `floor`, `min`, `max`, `copysign`, `to_bits`, ...). Float functions WebAssembly lacks are implemented in software after fdlibm: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions. They give the same results as Rust's `libm` crate (`exp2` and `cbrt` within 1 ULP of it). `%` on floats is exact, as Rust's (C's `fmod`), and so are `rem_euclid` and `div_euclid`.
 
 Integers have Rust's checked, saturating, overflowing and wrapping arithmetic (`checked_add` gives `None` on overflow, `saturating_sub` stops at the type's limit, `overflowing_mul` gives the wrapped value and whether it wrapped), `checked_div`, `checked_pow`, `checked_neg` and `checked_abs`, `unsigned_abs`, `abs_diff`, `ilog2` and `ilog10`, `div_euclid` and `rem_euclid`, `next_power_of_two` (and `checked_`), `wrapping_shl` and `wrapping_shr`, and their bytes: `to_le_bytes`, `to_be_bytes`, `to_ne_bytes` and `from_*_bytes`. `i64::from_str_radix("ff", 16)` reads any base from 2 to 36, as `parse` reads base 10. Plain arithmetic wraps on overflow, as in Rust's release builds.
 
@@ -4404,6 +4404,9 @@ Merged, not yet released:
 - Arrays of any length are `IntoIterator`s, by value and by reference, as in Rust: arrays of arrays can be flattened (`[[1, 2], [3, 4]].into_iter().flatten()`, `grid.iter().flatten()`, `g.iter_mut().flatten()`), and `flat_map` can give arrays (`.flat_map(|x| [x, x * 10])`). An array type's length can be left to infer in a `let` (`let a: [i32; _] = [1, 2, 3];`).
 - `flatten` and `flat_map` go backwards, as in Rust: `.rev()`, `next_back()`, and both ends at once (`grid.iter().flatten().rev()`, `(1..4).flat_map(|x| vec![x, x * 10]).rev()`).
 - Enums whose variants hold no data cast to numbers with `as` (`suit as usize`), as in Rust: the variant's index, or the value the enum sets (`enum Op { Push = 0x10, Pop, Add = 0x20 }`), negative values and constants included. `std::cmp::Ordering` casts to `-1`, `0` and `1`. Casting an enum with fields (E0605) or to a float (E0606) is an error. Constants can use `<<`, `>>`, `&`, `|` and `^`.
+- `a.max(b)`, `a.min(b)` and `a.clamp(lo, hi)` on references to numbers give a reference, as `Ord`'s do in Rust (`*a.max(b)`, `v.iter().fold(&v[0], |m, x| m.max(x))`); they gave the number, and code written for Rust didn't compile.
+- `%` on `f32` and `f64` compiles, exactly as Rust's (C's `fmod`, bit for bit), and floats have `rem_euclid` and `div_euclid`.
+- A pattern against an iterator's item through a reference compiles: `while let Some(&(i, c)) = chars.peek()` over `char_indices().peekable()`.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

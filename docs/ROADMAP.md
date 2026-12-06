@@ -68,6 +68,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `IntoIterator` for references to collections (`&Vec<T>`, `&mut Vec<T>`, `&[T]`, `&HashMap`, `&BTreeMap`, `&HashSet`, `&VecDeque`), so `v.iter().flatten()` over `&Vec`s and `zip(&v)` work; `collect` refused without a `FromIterator` for the items (E0277)
 - [x] `Extend<&T>` for `Copy` elements (`v.extend(&other)`, `v.extend(other.iter())`) in `Vec`, `VecDeque`, `HashSet`, `BTreeSet` and `BinaryHeap`; an integer literal typed by the only impl that fits; `for` over `copied()` and `cloned()`
 - [x] Enums cast to numbers (`suit as usize`), with the values they set (`Push = 0x10`, negative ones, constants) and `Ordering`'s `-1`/`0`/`1`; casting an enum with fields (E0605) or to a float (E0606) refused
+- [x] Found by probe programs: `a.max(b)`, `min` and `clamp` on references to numbers give a reference, as `Ord`'s do (`*a.max(b)`); `%` on floats (exact, as C's `fmod`), with `rem_euclid` and `div_euclid`; patterns against an associated type (`while let Some(&(i, c)) = chars.peek()`)
 - [ ] Hygiene for `macro_rules!` (a macro's own `let`s apart from the code it's given), and hover and navigation in what a macro expands to
 - [x] Lifetime bounds: `'a: 'b` (in the parameters or `where`) lets a `'b` result borrow an `'a` parameter, and a caller's borrow then lasts as long as the result; `T: 'a` and `for<'a>` are accepted, their borrows followed conservatively
 

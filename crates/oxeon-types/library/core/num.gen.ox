@@ -1132,6 +1132,10 @@ pub fn ceil(self) -> f32 { __ceil(self) }
 pub fn trunc(self) -> f32 { __trunc(self) }
 /// The part after the point: `self - self.trunc()`.
 pub fn fract(self) -> f32 { self - __trunc(self) }
+/// The remainder of division rounded down, never negative: `self % rhs`, plus `|rhs|` when that's below zero.
+pub fn rem_euclid(self, rhs: f32) -> f32 { let r = self % rhs; if r < 0.0 { r + __fabs(rhs) } else { r } }
+/// The quotient that goes with `rem_euclid`: `self / rhs` rounded toward the lower remainder.
+pub fn div_euclid(self, rhs: f32) -> f32 { let q = __trunc(self / rhs); if self % rhs < 0.0 { if rhs > 0.0 { q - 1.0 } else { q + 1.0 } } else { q } }
 /// The nearest integer, rounding halves away from zero (`2.5` gives `3.0`).
 pub fn round(self) -> f32 { let t = __trunc(self); if __fabs(self - t) >= 0.5 { t + __copysign(1.0, self) } else { t } }
 /// The nearest integer, rounding halves to the even one (`2.5` gives `2.0`).
@@ -1210,6 +1214,10 @@ pub fn ceil(self) -> f64 { __ceil(self) }
 pub fn trunc(self) -> f64 { __trunc(self) }
 /// The part after the point: `self - self.trunc()`.
 pub fn fract(self) -> f64 { self - __trunc(self) }
+/// The remainder of division rounded down, never negative: `self % rhs`, plus `|rhs|` when that's below zero.
+pub fn rem_euclid(self, rhs: f64) -> f64 { let r = self % rhs; if r < 0.0 { r + __fabs(rhs) } else { r } }
+/// The quotient that goes with `rem_euclid`: `self / rhs` rounded toward the lower remainder.
+pub fn div_euclid(self, rhs: f64) -> f64 { let q = __trunc(self / rhs); if self % rhs < 0.0 { if rhs > 0.0 { q - 1.0 } else { q + 1.0 } } else { q } }
 /// The nearest integer, rounding halves away from zero (`2.5` gives `3.0`).
 pub fn round(self) -> f64 { let t = __trunc(self); if __fabs(self - t) >= 0.5 { t + __copysign(1.0, self) } else { t } }
 /// The nearest integer, rounding halves to the even one (`2.5` gives `2.0`).
