@@ -148,6 +148,12 @@ enum Command {
         /// `oxeon` itself].
         #[arg(long, value_name = "PATH", value_hint = clap::ValueHint::FilePath, conflicts_with_all = ["file", "wasm"])]
         runner: Option<PathBuf>,
+        /// Build the executables for another platform, into `target/<TRIPLE>/`:
+        /// `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`,
+        /// `aarch64-apple-darwin` or `x86_64-pc-windows-msvc` [default: this one]. For another
+        /// platform than this one, give its runner with `--runner`.
+        #[arg(long, value_name = "TRIPLE", conflicts_with_all = ["file", "wasm"])]
+        target: Option<String>,
     },
     /// Run the package's program, or call a file's function, in the sandbox
     ///
@@ -321,8 +327,16 @@ fn oxeon() -> ExitCode {
             package,
             wasm,
             runner,
+            target,
             ..
-        } => return project::build(package.as_deref(), *wasm, runner.as_deref()),
+        } => {
+            return project::build(
+                package.as_deref(),
+                *wasm,
+                runner.as_deref(),
+                target.as_deref(),
+            );
+        }
         Command::Run {
             file: None,
             package,

@@ -108,9 +108,10 @@ fn a_runner_without_a_program() {
     let bytes = std::fs::read(RUNNER).unwrap();
     assert_eq!(
         oxeon_standalone::runner_marker(&bytes),
-        Some((
-            env!("CARGO_PKG_VERSION").to_owned(),
-            oxeon_standalone::VERSION
-        ))
+        Some(oxeon_standalone::RunnerMarker {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            format: oxeon_standalone::VERSION,
+            platform: Some(oxeon_standalone::platform()),
+        })
     );
 }

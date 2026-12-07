@@ -1,0 +1,1 @@
+- `oxeon build --target <triple>` builds a package's executables for another platform (Linux and macOS on x86_64 or aarch64, Windows on x86_64), into `target/<triple>/`, on a runner given for it with `--runner`. Runners now say which platform they're for, and `oxeon build` refuses one for another.

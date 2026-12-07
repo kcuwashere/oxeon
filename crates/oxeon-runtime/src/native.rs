@@ -134,9 +134,16 @@ impl Runtime {
     /// features, so it runs on any machine of the same platform.
     #[cfg(feature = "compiler")]
     pub fn precompile(&self, wasm: &[u8]) -> Result<Vec<u8>, RuntimeError> {
+        self.precompile_for(wasm, &target_lexicon::HOST.to_string())
+    }
+
+    /// [`Runtime::precompile`] for another platform, by its target triple
+    /// (`aarch64-unknown-linux-gnu`): that platform's baseline CPU.
+    #[cfg(feature = "compiler")]
+    pub fn precompile_for(&self, wasm: &[u8], triple: &str) -> Result<Vec<u8>, RuntimeError> {
         let mut config = engine_config(&self.config);
         config
-            .target(&target_lexicon::HOST.to_string())
+            .target(triple)
             .map_err(|e| RuntimeError::Compile(format!("{e:#}")))?;
         let engine = Engine::new(&config).map_err(|e| RuntimeError::Compile(format!("{e:#}")))?;
         engine
