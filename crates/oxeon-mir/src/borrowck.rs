@@ -64,7 +64,8 @@ pub(crate) fn is_copy(res: &Resolution, types: &TypeckResults, ty: &Ty) -> bool 
         Ty::Tuple(ts) => ts.iter().all(|t| is_copy(res, types, t)),
         Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => is_copy(res, types, t),
         Ty::Adt(d, args) => {
-            res.copy_types.contains(d) && args.iter().all(|t| is_copy(res, types, t))
+            res.copy_types.contains(d)
+                && (res.copy_whatever_args(*d) || args.iter().all(|t| is_copy(res, types, t)))
         }
         Ty::Closure(id, args) => types.closures.get(id).is_none_or(|c| {
             let map = c

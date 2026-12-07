@@ -646,6 +646,20 @@ impl Builder<'_> {
         Local(self.locals.len() as u32 - 1)
     }
 
+    /// The library's struct for a raw pointer type (`*const T`, `*mut T`),
+    /// if `ty` is one.
+    fn raw_ptr(&self, ty: &Ty) -> Option<DefId> {
+        match ty {
+            Ty::Adt(d, _)
+                if Some(*d) == self.res.lang(LangItem::ConstPtr)
+                    || Some(*d) == self.res.lang(LangItem::MutPtr) =>
+            {
+                Some(*d)
+            }
+            _ => None,
+        }
+    }
+
     /// A variable: mutable only if declared `mut`.
     /// A function's parameters, in order: a variable each, or the argument
     /// bound to its pattern once they're all there.

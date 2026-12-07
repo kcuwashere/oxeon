@@ -164,6 +164,7 @@ mem	ok		let mut a = vec![1]; let _ = std::mem::take(&mut a);
 mem	ok		let mut a = 1; let _ = std::mem::replace(&mut a, 2);
 mem	ok		let _ = std::mem::size_of::<u64>();
 mem	ok		let _ = std::hint::black_box(1u32) + 1;
+mem	ok		let v = vec![1u8, 2]; let p = v.as_ptr(); let _ = (p as usize, p.is_null(), "x".as_ptr() == std::ptr::null(), format!("{:?}", p));
 cmp	ok		let _ = std::cmp::max(1, 2) + std::cmp::min(3, 4);
 cmp	ok	use std::cmp::Reverse;	let mut v = vec![1, 2]; v.sort_by_key(|x| Reverse(*x));
 cmp	ok	use std::cmp::Ordering;	let _ = 1.cmp(&2) == Ordering::Less;

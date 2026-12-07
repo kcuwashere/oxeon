@@ -202,6 +202,9 @@ pub enum LangItem {
     /// The auto traits `Send` and `Sync`.
     Send,
     Sync,
+    /// Raw pointers, `*const T` and `*mut T`: what the types are.
+    ConstPtr,
+    MutPtr,
 }
 
 impl LangItem {
@@ -268,6 +271,8 @@ impl LangItem {
         ("exit_code_report", LangItem::ExitCodeReport),
         ("send", LangItem::Send),
         ("sync", LangItem::Sync),
+        ("const_ptr", LangItem::ConstPtr),
+        ("mut_ptr", LangItem::MutPtr),
     ];
 
     pub fn from_name(name: &str) -> Option<LangItem> {
@@ -993,6 +998,13 @@ fn collect_wasi(items: &[Item], out: &mut Resolution) {
 }
 
 impl Resolution {
+    /// Whether values of the struct or enum `d` are copied whatever its
+    /// type arguments are: raw pointers (`*const T` is `Copy` for any `T`,
+    /// as in Rust), where a derived `Copy` needs the arguments to be.
+    pub fn copy_whatever_args(&self, d: DefId) -> bool {
+        Some(d) == self.lang(LangItem::ConstPtr) || Some(d) == self.lang(LangItem::MutPtr)
+    }
+
     /// The library's lang item `item`, if the library has it.
     pub fn lang(&self, item: LangItem) -> Option<DefId> {
         self.lang_items.get(&item).copied()

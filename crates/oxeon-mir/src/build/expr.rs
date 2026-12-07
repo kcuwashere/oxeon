@@ -465,6 +465,26 @@ impl Builder<'_> {
             {
                 self.expr(expr)
             }
+            // `p as usize`, `p as *const U`: a raw pointer's address, as a
+            // number or another pointer.
+            ExprKind::Cast { expr, .. } if self.raw_ptr(&self.ty(expr)?).is_some() => {
+                let mut place = self.place_or_temp(expr)?;
+                place.projection.push(Projection::Field {
+                    name: "__addr".to_owned(),
+                    ty: Ty::Int(IntTy::Usize),
+                });
+                let addr = Operand::Copy(place);
+                match self.raw_ptr(&ty) {
+                    Some(d) => Ok(self.rvalue_temp(
+                        ty.clone(),
+                        Rvalue::Aggregate(
+                            AggregateKind::Struct(d),
+                            vec![("__addr".to_owned(), addr)],
+                        ),
+                    )),
+                    None => Ok(self.rvalue_temp(ty.clone(), Rvalue::Cast(addr, ty))),
+                }
+            }
             // `suit as usize`: the variant's discriminant.
             ExprKind::Cast { expr, .. } if self.variants_of(&self.ty(expr)?).is_some() => {
                 let from = self.ty(expr)?;
@@ -1868,7 +1888,9 @@ impl Builder<'_> {
             Ty::Tuple(ts) => ts.iter().all(|t| self.plainly_copy(t)),
             Ty::Array(t, _) => self.plainly_copy(t),
             Ty::Adt(d, args) => {
-                self.res.copy_types.contains(d) && args.iter().all(|t| self.plainly_copy(t))
+                self.res.copy_types.contains(d)
+                    && (self.res.copy_whatever_args(*d)
+                        || args.iter().all(|t| self.plainly_copy(t)))
             }
             _ => false,
         }

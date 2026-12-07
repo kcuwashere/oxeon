@@ -147,7 +147,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Let chains (`if let Some(x) = a && let Ok(y) = f(x)`, Rust 2024) in `if` and `while`
 - [ ] `core::arch::wasm32`: SIMD (`v128`, `f32x4_add`, ...) and memory intrinsics, with Rust's names
 - [ ] Collections and boxes in components
-- [ ] Raw pointers (`*const T`, `*mut T`), `&raw const`/`&raw mut` and `addr_of!`/`addr_of_mut!`, dereferenced in `unsafe` code (Rust 2024's way to a `static mut`)
+- [x] Raw pointers as far as their address: `*const T` and `*mut T`, `as_ptr`/`as_mut_ptr` on text, slices and `Vec`s, `std::ptr::null`, `is_null`, `addr`, `cast`, comparisons, `p as usize`, `{:?}`
+- [ ] Raw pointers dereferenced in `unsafe` code, `&x as *const T`, `&raw const`/`&raw mut` and `addr_of!`/`addr_of_mut!` (Rust 2024's way to a `static mut`)
 
 ## M4: Bevy bridge
 
