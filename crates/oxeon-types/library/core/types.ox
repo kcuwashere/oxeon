@@ -880,7 +880,7 @@ impl<T> Vec<T> {
     }
     /// Sorts the elements by the key `f` gives each (as `sort_by_key`).
     pub fn sort_unstable_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, f: F) {
-        self.sort_by_key(f);
+        self.sort_by_key::<K, F>(f);
     }
     /// Where `x` is in this sorted list: `Ok(index)` if it's there, or
     /// `Err(index)` where it would go.

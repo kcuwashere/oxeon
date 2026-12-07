@@ -22,7 +22,14 @@ git fetch -q origin
 if [ -n "$branch" ]; then
     git switch -q "$branch"
 fi
-if ! git merge -q origin/main -m "Merge main into $(git branch --show-current)" 2>/dev/null; then
+if ! merged=$(git merge -q origin/main -m "Merge main into $(git branch --show-current)" 2>&1); then
+    # A merge that didn't start (uncommitted changes in the way) has no
+    # conflicts to settle: say why, and stop.
+    if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+        echo "$merged" >&2
+        echo "the merge didn't start: commit or put aside the changes first" >&2
+        exit 1
+    fi
     base=$(git merge-base HEAD origin/main)
     for f in $(git diff --name-only --diff-filter=U); do
         case "$f" in

@@ -1986,3 +1986,71 @@ fn main() {
         "{errs:?}"
     );
 }
+
+/// `sum` and `product` of `Result`s and `Option`s, as Rust's `Sum` and
+/// `Product` for them: the values added up, or the first `Err` or `None`.
+#[test]
+fn probe_round_sum_of_results_and_options() {
+    let out = run(r#"fn main() {
+    let sum: Result<i32, String> = [Ok(1), Err("x".to_string()), Ok(3), Err("y".into())].into_iter().sum();
+    let ok: Result<u64, String> = vec![Ok(2u64), Ok(5)].into_iter().sum();
+    let parsed: Result<i64, std::num::ParseIntError> = "4 5 6".split(' ').map(str::parse::<i64>).sum();
+    let bad: Result<i64, std::num::ParseIntError> = "4 x 6".split(' ').map(str::parse::<i64>).sum();
+    let prod: Result<f64, &str> = [Ok(1.5), Ok(4.0)].into_iter().product();
+    let some: Option<u32> = [Some(1u32), Some(2), Some(3)].into_iter().sum();
+    let none: Option<u32> = [Some(1u32), None, Some(3)].into_iter().sum();
+    let p: Option<i32> = (1..=5).map(|x| if x > 0 { Some(x) } else { None }).product();
+    println!("{sum:?} {ok:?} {parsed:?} {} {prod:?}", bad.is_err());
+    println!("{some:?} {none:?} {p:?}");
+}
+"#);
+    assert_eq!(
+        out,
+        "Err(\"x\") Ok(7) Ok(15) true Ok(6.0)\nSome(6) None Some(120)\n"
+    );
+}
+
+/// `sort_unstable_by_key` with a key that owns something (`String`): it
+/// passed its closure on to `sort_by_key` with the key's type unknown, and
+/// wasn't compiled.
+#[test]
+fn probe_round_sort_unstable_by_an_owned_key() {
+    let out = run(r#"fn main() {
+    let mut words: Vec<&str> = "the quick The brown Quick fox".split(' ').collect();
+    words.sort_unstable_by_key(|w| w.to_lowercase());
+    words.dedup_by_key(|w| w.to_lowercase());
+    println!("{}", words.join(" "));
+}
+"#);
+    assert_eq!(out, "brown fox quick the\n");
+}
+
+/// A generic method returning a value of a type parameter (`-> Option<K>`,
+/// a clone of a key) doesn't borrow `self`: the caller chose `K` before the
+/// borrow began, even when it's a reference (`K = &str`).
+#[test]
+fn probe_round_type_parameter_results_dont_borrow_self() {
+    let out = run(r#"use std::collections::HashMap;
+
+struct Lru<K> { map: HashMap<K, u64> }
+
+impl<K: Clone + std::hash::Hash + Eq> Lru<K> {
+    fn oldest(&self) -> Option<K> {
+        self.map.iter().min_by_key(|(_, t)| **t).map(|(k, _)| k.clone())
+    }
+}
+
+struct List<K> { v: Vec<K> }
+
+impl<K: Clone> List<K> {
+    fn first(&self) -> Option<K> { self.v.first().map(|k| k.clone()) }
+}
+
+fn main() {
+    let l = Lru { map: HashMap::from([("a", 3u64), ("b", 1)]) };
+    let s = List { v: vec![String::from("x")] };
+    println!("{:?} {:?}", l.oldest(), s.first());
+}
+"#);
+    assert_eq!(out, "Some(\"b\") Some(\"x\")\n");
+}
