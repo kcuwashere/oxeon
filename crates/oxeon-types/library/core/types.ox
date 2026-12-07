@@ -1418,6 +1418,20 @@ impl<T: ?Sized> DerefMut for Box<T> {
     fn deref_mut(&mut self) -> &mut T { &mut **self }
 }
 
+/// A reference as a `Deref` type (`get(&node)` for `get<T: Deref<Target =
+/// Node>>(t: T)`), as in Rust; `*r` itself the compiler does.
+impl<'a, T: ?Sized> Deref for &'a T {
+    type Target = T;
+    fn deref(&self) -> &T { *self }
+}
+impl<'a, T: ?Sized> Deref for &'a mut T {
+    type Target = T;
+    fn deref(&self) -> &T { &**self }
+}
+impl<'a, T: ?Sized> DerefMut for &'a mut T {
+    fn deref_mut(&mut self) -> &mut T { &mut **self }
+}
+
 /// `b.as_ref()`: the value, borrowed (`&dyn Shape` from a `Box<dyn Shape>`).
 impl<T: ?Sized> AsRef<T> for Box<T> {
     fn as_ref(&self) -> &T { &**self }

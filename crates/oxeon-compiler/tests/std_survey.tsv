@@ -294,3 +294,4 @@ traits	ok		fn fill<C: Extend<u8>>(c: &mut C) { c.extend(0..3); } let mut v = Vec
 result	ok	use std::error::Error;	let e: Box<dyn Error> = "x".parse::<i32>().unwrap_err().into(); let _ = e.downcast_ref::<std::num::ParseIntError>(); let _ = e.is::<std::num::ParseIntError>(); let _ = e.downcast::<std::num::ParseIntError>();
 option	ok		let n = 3; let _ = (n > 2).then_some(n); let _ = (n > 5).then(|| n * 2);
 num	ok		let _ = 5usize.checked_add_signed(-2); let _ = 5u8.saturating_add_signed(-9); let _ = (-5i32).wrapping_add_unsigned(3); let _ = 120i8.checked_add_unsigned(10);
+ops	ok	use std::ops::Deref; struct N { v: i32 } struct W(N); impl Deref for W { type Target = N; fn deref(&self) -> &N { &self.0 } } fn get<T: Deref<Target = N>>(t: &T) -> i32 { t.v }	let _ = get(&W(N { v: 1 })) + get(&Box::new(N { v: 2 }));
