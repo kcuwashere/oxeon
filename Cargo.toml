@@ -38,6 +38,8 @@ libm = "0.2"
 # ahead of time. `oxeon-runtime`'s `compiler` feature turns the rest on.
 wasmtime = { version = "51", default-features = false, features = ["runtime", "std"] }
 wasmtime-wasi = { version = "51", default-features = false, features = ["p1"] }
+# Raw mode and the size of the terminal a program runs in (`crossterm::terminal`).
+crossterm = { version = "0.29", default-features = false, features = ["windows"] }
 # The host's triple, for compiling programs ahead of time without its CPU's
 # own features (the code then runs on any machine of the same platform)
 target-lexicon = "0.13"

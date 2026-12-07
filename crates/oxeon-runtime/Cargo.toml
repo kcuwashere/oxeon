@@ -16,6 +16,7 @@ wasmparser.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wasmtime.workspace = true
 wasmtime-wasi = { workspace = true, optional = true }
+crossterm = { workspace = true, optional = true }
 target-lexicon = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
@@ -31,7 +32,7 @@ compiler = ["wasmtime/default", "dep:target-lexicon"]
 # runtime can't link the operating system at all. Programs' threads share
 # memory (Wasmtime's `threads`), and share WASI's context behind a lock that
 # its call hook gives back (`call-hook`).
-wasi = ["dep:wasmtime-wasi", "wasmtime/threads", "wasmtime/call-hook"]
+wasi = ["dep:wasmtime-wasi", "dep:crossterm", "wasmtime/threads", "wasmtime/call-hook"]
 # TLS over programs' connections (`native_tls`), done by the host with
 # rustls (aws-lc-rs, which builds C: it needs a C compiler and CMake) and
 # Mozilla's roots. Without it, a program's `connect` is an error that says so.

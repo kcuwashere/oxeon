@@ -19,12 +19,13 @@ pub enum Target {
 }
 
 /// The modules programs import the operating system from: WASI, and
-/// Oxeon's own for the network, threads and processes.
-pub const OS_MODULES: [&str; 4] = [
+/// Oxeon's own for the network, threads, processes and the terminal.
+pub const OS_MODULES: [&str; 5] = [
     "wasi_snapshot_preview1",
     "oxeon_net",
     "oxeon_thread",
     "oxeon_process",
+    "oxeon_term",
 ];
 
 /// A part of `std` that reaches the operating system, and what a mod does
@@ -57,6 +58,10 @@ const REFUSED: &[Refused] = &[
     Refused {
         path: &["native_tls"],
         help: None,
+    },
+    Refused {
+        path: &["crossterm"],
+        help: Some("a mod gets the player's input from Bevy's `ButtonInput`"),
     },
     Refused {
         path: &["thread"],
@@ -220,17 +225,20 @@ fn refused(resolution: &Resolution, def: DefId, own_len: usize) -> Option<usize>
         at = d.parent;
     }
     path.reverse();
-    // Under `std`, or the built-in crate `native_tls`.
+    // Under `std`, or the built-in crates `native_tls` and `crossterm`.
     let under_std = match path.iter().position(|n| *n == "std") {
         Some(at) => &path[at + 1..],
-        None => &path[path.iter().position(|n| *n == "native_tls")?..],
+        None => &path[path.iter().position(|n| CRATES.contains(n))?..],
     };
     REFUSED.iter().position(|r| under_std.starts_with(r.path))
 }
 
+/// The built-in crates that reach the operating system.
+const CRATES: [&str; 2] = ["native_tls", "crossterm"];
+
 /// A refused path as code names it: `std::fs`, or `native_tls`, a crate.
 fn shown(path: &[&str]) -> String {
-    if path.first() == Some(&"native_tls") {
+    if path.first().is_some_and(|c| CRATES.contains(c)) {
         path.join("::")
     } else {
         format!("std::{}", path.join("::"))

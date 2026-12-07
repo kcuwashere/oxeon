@@ -185,9 +185,10 @@ impl Runtime {
             .imports()
             .filter_map(|i| match i.module() {
                 crate::WASI_MODULE => Some(i.name().to_owned()),
-                crate::NET_MODULE | crate::THREAD_MODULE | crate::PROCESS_MODULE => {
-                    Some(format!("{}/{}", i.module(), i.name()))
-                }
+                crate::NET_MODULE
+                | crate::THREAD_MODULE
+                | crate::PROCESS_MODULE
+                | crate::TERM_MODULE => Some(format!("{}/{}", i.module(), i.name())),
                 _ => None,
             })
             .collect();
@@ -240,8 +241,9 @@ impl Runtime {
                 })?;
         }
         let processes = crate::process::ProcessState::new(grants, self.config.max_memory_bytes);
-        let net =
+        let mut net =
             crate::net::NetState::new(grants.connect.clone(), grants.listen.clone(), processes);
+        net.terminal = crate::term::TermState::new(grants);
         self.instantiate_inner(module, Some((wasi.build_p1(), net, grants.threads)))
     }
 
@@ -360,6 +362,7 @@ impl Runtime {
             crate::tls::add_to_linker(&mut linker).map_err(instantiate)?;
             crate::threads::add_to_linker(&mut linker).map_err(instantiate)?;
             crate::process::add_to_linker(&mut linker).map_err(instantiate)?;
+            crate::term::add_to_linker(&mut linker).map_err(instantiate)?;
         }
         // Threads share one memory, which the host makes: as big as the
         // module may grow it, within the limit (a memory made by the host

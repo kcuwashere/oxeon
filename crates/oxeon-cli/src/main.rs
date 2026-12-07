@@ -1167,7 +1167,7 @@ struct SandboxArgs {
     #[arg(long, value_name = "N")]
     seed: Option<u64>,
     /// Allow only these capabilities (comma-separated); a program's
-    /// operating system too: `stdin`, `clock`, `args`
+    /// operating system too: `stdin`, `clock`, `args`, `terminal`
     #[arg(long, value_delimiter = ',', value_name = "CAPS", value_parser = clap::builder::PossibleValuesParser::new(all_capability_names()))]
     allow: Option<Vec<String>>,
     /// Deny these capabilities (comma-separated)
@@ -1402,8 +1402,8 @@ fn sandbox_from(
 }
 
 /// A program's operating-system capabilities, off unless granted:
-/// `allow = ["stdin", "clock", "args"]` (or `--allow`).
-const OS_NAMES: [&str; 3] = ["stdin", "clock", "args"];
+/// `allow = ["stdin", "clock", "args", "terminal"]` (or `--allow`).
+const OS_NAMES: [&str; 4] = ["stdin", "clock", "args", "terminal"];
 
 /// The capability names `allow` and `deny` take: mods' and programs'.
 fn all_capability_names() -> Vec<&'static str> {

@@ -176,6 +176,29 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
+## The terminal
+
+`std::io::IsTerminal` says whether a stream is a terminal (`std::io::stdin().is_terminal()`, `stdout()`, `stderr()`), as in Rust. For a game or another program that reads keys as they're pressed, Oxeon has the `crossterm` crate's `crossterm::terminal` built in, behind the `terminal` capability (with `stdin`): `enable_raw_mode()` and `disable_raw_mode()` (in raw mode, input isn't line-buffered or echoed, and Ctrl-C is a key like the others), `is_raw_mode_enabled()` and `size()` (columns and rows). Oxeon leaves raw mode when the program ends, however it ends. Moving the cursor, clearing the screen and colors are ANSI escape codes the program prints. `crossterm`'s events aren't there: a thread that reads the input and sends the bytes over a channel, with `recv_timeout` for a frame's ticks, does what `event::poll` does, in Rust's `std` alone ([`examples/programs/snake`](https://github.com/kcuwashere/oxeon/tree/main/examples/programs/snake)).
+
+```rust
+use std::io::{IsTerminal, Read};
+
+fn main() -> std::io::Result<()> {
+    if !std::io::stdin().is_terminal() {
+        eprintln!("run me in a terminal");
+        return Ok(());
+    }
+    crossterm::terminal::enable_raw_mode()?;
+    let (columns, rows) = crossterm::terminal::size()?;
+    print!("{columns}x{rows}: press a key\r\n");
+    let mut key = [0u8; 1];
+    std::io::stdin().read_exact(&mut key)?;
+    crossterm::terminal::disable_raw_mode()?;
+    println!("you pressed {:?}", key[0] as char);
+    Ok(())
+}
+```
+
 ## Defaults, `std::mem` and `Duration`
 
 `Default` is Rust's: `T::default()` (with `T: Default`), `Default::default()`, and `Type::default()` for numbers (zero), `bool`, `char`, `()`, tuples, `String`, `Vec`, `Option`, `HashMap`, `HashSet`, types that derive it (each field's default, or an enum's `#[default]` variant) and types with their own `impl Default`.

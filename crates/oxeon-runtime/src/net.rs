@@ -38,6 +38,8 @@ pub(crate) struct NetState {
     streams: Arc<Mutex<Vec<Option<Arc<Socket>>>>>,
     /// The programs it runs (`std::process::Command`), shared the same way.
     pub(crate) processes: crate::process::ProcessState,
+    /// What it may do with the terminal (`crossterm::terminal`).
+    pub(crate) terminal: crate::term::TermState,
 }
 
 /// What a handle is: a connection, a socket listening for them, or a UDP
@@ -88,6 +90,7 @@ impl NetState {
             listen,
             streams: Arc::default(),
             processes,
+            terminal: Default::default(),
         }
     }
 

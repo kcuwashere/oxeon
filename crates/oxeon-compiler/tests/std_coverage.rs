@@ -57,17 +57,19 @@ fn works(runtime: &Runtime, u: &Use) -> Result<(), String> {
     {
         return Err(note.message.clone());
     }
-    // A use of threads, sockets or processes runs as a program, with a
-    // grant for them (a mod can't start threads, reach the network or run
-    // programs). The program it may run is `rustc`, which is wherever the
+    // A use of threads, sockets, processes or the clock runs as a program,
+    // with a grant for them (a mod can't start threads, reach the network,
+    // run programs or read the clock). The program it may run is `rustc`, which is wherever the
     // tests are.
     let mut instance = if u.body.contains("thread::")
+        || u.body.contains("Instant::")
         || u.items.contains("std::net::UdpSocket")
         || u.items.contains("std::process::")
     {
         let loopback = vec!["127.0.0.1:*".to_owned()];
         let grants = oxeon_runtime::OsGrants {
             threads: 4,
+            clock: true,
             connect: loopback.clone(),
             listen: loopback,
             process: vec![oxeon_runtime::ProcessGrant {

@@ -1,0 +1,7 @@
+# A game in the terminal: raw mode for keys as they're pressed, a thread
+# that reads them, and the clock for its ticks. It runs as long as it's
+# played.
+[sandbox]
+fuel = "unlimited"
+allow = ["log", "stdin", "clock", "terminal"]
+threads = 1

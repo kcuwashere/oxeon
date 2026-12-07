@@ -1,0 +1,5 @@
+- The terminal, for programs: `crossterm::terminal` is built in (`enable_raw_mode`, `disable_raw_mode`, `is_raw_mode_enabled`, `size`), behind a new `terminal` grant (raw mode needs `stdin` too). In raw mode keys arrive as they're pressed, unechoed; the host leaves raw mode when the program ends, whether it returns, panics, exits or runs out of fuel. Mods can't name it, and the browser refuses it.
+- `std::io::IsTerminal` for `stdin()`, `stdout()` and `stderr()`, with no grant.
+- `Instant::checked_duration_since`, `saturating_duration_since`, `checked_sub`, and `+=`, `-` and `-=` with a `Duration`. A `const` whose value calls the library (`const TICK: Duration = Duration::from_millis(150)`) now compiles.
+- Reference program 7, `snake`: a terminal game that reads keys on a thread and ticks with `recv_timeout`.
+- A thread waiting for standard input no longer holds a program's other threads up: before, they waited until input came to print, read the clock or time out a `recv_timeout`.

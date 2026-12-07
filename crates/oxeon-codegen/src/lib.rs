@@ -1475,6 +1475,7 @@ pub(crate) fn wasi_signature(name: &str) -> Option<(Vec<ValType>, Vec<ValType>)>
         "clock_time_get" => (vec![I32, I64, I32], vec![I32]),
         "fd_write" | "fd_read" | "poll_oneoff" => (vec![I32, I32, I32, I32], vec![I32]),
         "fd_close" | "fd_sync" => (vec![I32], vec![I32]),
+        "fd_fdstat_get" => (vec![I32, I32], vec![I32]),
         "fd_seek" => (vec![I32, I64, I32, I32], vec![I32]),
         "fd_prestat_dir_name"
         | "path_create_directory"
@@ -1496,6 +1497,9 @@ pub(crate) fn wasi_signature(name: &str) -> Option<(Vec<ValType>, Vec<ValType>)>
             (vec![I32, I32, I32, I32], vec![I32])
         }
         "oxeon_process/take" => (vec![I32, I32], vec![I32]),
+        "oxeon_term/raw" | "oxeon_term/size" => (vec![I32], vec![I32]),
+        "oxeon_term/is_raw" => (vec![], vec![I32]),
+        "oxeon_term/read" => (vec![I32, I32, I32], vec![I32]),
         "oxeon_net/tcp_read" | "oxeon_net/tcp_write" => (vec![I32, I32, I32, I32], vec![I32]),
         "oxeon_net/tcp_shutdown" => (vec![I32, I32], vec![I32]),
         "oxeon_net/tcp_close" => (vec![I32], vec![I32]),

@@ -841,6 +841,7 @@ pub fn run(payload: Result<Payload, String>, load: Loader) -> ExitCode {
                 }
             }
         });
+    oxeon_runtime::restore_terminal();
     match result {
         Ok(_) => ExitCode::SUCCESS,
         // A failure as a Rust program that panics: status 101.
@@ -858,6 +859,7 @@ pub fn on_thread_failure(
     failed: u8,
 ) {
     instance.set_thread_failure(std::sync::Arc::new(move |error, calls| {
+        oxeon_runtime::restore_terminal();
         if let Err(stop) = outcome(Err(error), &calls, &sites) {
             let _ = stop.report(&prefix, failed);
         }
@@ -893,6 +895,8 @@ impl Stop {
     /// `main`'s `Err`, and the program's own for `exit`.
     pub fn report(self, prefix: &str, failed: u8) -> ExitCode {
         use std::io::Write;
+        // (A program that stops in raw mode leaves the terminal as it was.)
+        oxeon_runtime::restore_terminal();
         let _ = std::io::stdout().flush();
         match self {
             Stop::Failed(message) => {
@@ -1005,7 +1009,7 @@ pub fn print_log(site: &oxeon_syntax::format::Site, args: &[(u32, u64)]) {
 /// executable, whose variables' values are read where it runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProgramGrants {
-    /// `stdin`, `clock`, `args`.
+    /// `stdin`, `clock`, `args`, `terminal`.
     pub os: Vec<String>,
     /// The environment variables it can read.
     pub env: Vec<String>,
@@ -1092,6 +1096,7 @@ impl ProgramGrants {
                 .collect(),
             stdin: has("stdin"),
             clock: has("clock"),
+            terminal: has("terminal"),
             dirs,
             connect: self.net_connect.clone(),
             listen: self.net_listen.clone(),

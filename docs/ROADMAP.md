@@ -214,7 +214,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The book's programs run in the page (Run, with editable code), on the compiler and the browser runtime in a Web Worker; the book's tests and the page share `oxeon-runner`
 - [x] The Oxeon book (oxeon.dev/book/): the language, programs and modding, from the start; every example is compiled, and every program's output checked, by `cargo test`
 - [x] The language server analyzes once per edit, not several times: requests share the analysis of the text they ask about, and the open files of a program share their program's; inlay hints look up only the calls in their range
-- [ ] Programs' command-line arguments, and terminal input (keys, cursor) for `oxeon run`, behind a capability
+- [x] Programs' command-line arguments, and terminal input for `oxeon run` and executables, behind capabilities (`args`, `terminal`): `crossterm::terminal`'s raw mode and size built in, `std::io::IsTerminal`, and the terminal restored however the program ends
 - [x] Dependencies from git (`git`, with a `branch`, `tag` or `rev`), fetched with the `git` command into `~/.oxeon`, locked to a commit in `Oxeon.lock`, moved by `oxeon update`; the language server reads them without fetching
 - [ ] Dependencies from a registry
 - [x] The language server analyzes a package (or a mod with `mod name;`) as a whole, each file a window of the program's text (`Layout::Contiguous`): diagnostics for every file, definition, references, implementations, rename and hover across files, with open documents' unsaved text
@@ -249,8 +249,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `&v[a..b]` of a `Vec` or a `String` seen as a borrow of it: changing it while the slice is used is an error (E0502), and so is returning a slice of a local one (E0515)
 - [x] `oxeon explain <code>` and an error index on oxeon.dev, from one source per code (`crates/oxeon-diagnostics/errors/`, each example checked)
 - [x] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
-- [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep`, a to-do list, a service that ticks in 4 MiB, an HTTP client over `http://` and `https://` (`fetch`, TLS through the host), libraries with tests (`semver`, and `pick`, which depends on it from git), whose `oxeon test` output is compared with `cargo test`'s, and a chat server with a thread per client (`chat`), done; a terminal game and a Bevy game to come
+- [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep`, a to-do list, a service that ticks in 4 MiB, an HTTP client over `http://` and `https://` (`fetch`, TLS through the host), libraries with tests (`semver`, and `pick`, which depends on it from git), whose `oxeon test` output is compared with `cargo test`'s, a chat server with a thread per client (`chat`), and a terminal game (`snake`, live in a terminal and compared with a recorded game), done; a Bevy game to come
 - [x] Backtraces on panic with `RUST_BACKTRACE=1`: function names (the `name` section) and lines (`oxeon.lines`), in `oxeon run` and executables
+- [ ] The formatter overflows an `if .. else` as a call's last argument as rustfmt does (`out.push(if a {` on one line); Oxeon's puts the `if` on a line of its own
 - [ ] Backtraces for caught panics (a joined thread's), as Rust's panic hook prints them, and DWARF for debugging
 - [ ] Host extensions: native capabilities from Rust crates, declared in WIT, linked into custom runners
 - [ ] The Bevy runner: whole Bevy games in Oxeon (`oxeon-game`, Bevy's types exposed)
