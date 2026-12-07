@@ -195,6 +195,10 @@ pub enum LangItem {
     HashMix,
     HashStr,
     App,
+    /// `std::process::ExitCode`, and `__report_exit_code` (what `main`
+    /// returning one does with it).
+    ExitCode,
+    ExitCodeReport,
     /// The auto traits `Send` and `Sync`.
     Send,
     Sync,
@@ -260,6 +264,8 @@ impl LangItem {
         ("hash_mix", LangItem::HashMix),
         ("hash_str", LangItem::HashStr),
         ("app", LangItem::App),
+        ("exit_code", LangItem::ExitCode),
+        ("exit_code_report", LangItem::ExitCodeReport),
         ("send", LangItem::Send),
         ("sync", LangItem::Sync),
     ];
@@ -302,6 +308,7 @@ pub enum IntrinsicFn {
     Catch,
     PanicMessage,
     Exit,
+    Abort,
     SizeOf,
     NeedsDrop,
     IsCopy,
@@ -369,6 +376,7 @@ impl IntrinsicFn {
         ("catch", IntrinsicFn::Catch),
         ("panic_message", IntrinsicFn::PanicMessage),
         ("exit", IntrinsicFn::Exit),
+        ("abort", IntrinsicFn::Abort),
         ("size_of", IntrinsicFn::SizeOf),
         ("needs_drop", IntrinsicFn::NeedsDrop),
         ("is_copy", IntrinsicFn::IsCopy),

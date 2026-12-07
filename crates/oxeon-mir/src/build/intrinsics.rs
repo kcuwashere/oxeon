@@ -113,6 +113,7 @@ impl Builder<'_> {
             I::Random => Intrinsic::Random,
             I::PanicMessage => Intrinsic::PanicMessage,
             I::Exit => Intrinsic::Exit,
+            I::Abort => Intrinsic::Abort,
             I::Copy => Intrinsic::Copy,
             I::Fill => Intrinsic::Fill,
             I::Catch => Intrinsic::Catch(self.first_type_arg(span)),

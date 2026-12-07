@@ -272,6 +272,10 @@ fn one(
             output.push_str(&format!("the test called `std::process::exit({code})`\n"));
             Verdict::Failed(output)
         }
+        (Err(Stop::Aborted), _) => {
+            output.push_str("the test called `std::process::abort()`\n");
+            Verdict::Failed(output)
+        }
     }
 }
 

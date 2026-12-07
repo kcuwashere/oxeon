@@ -7933,6 +7933,58 @@ pub mod std {
             loop {}
         }
 
+        /// Ends the program now, abnormally, as Rust's does: no
+        /// destructors run, and it ends as `SIGABRT` ends a program (on
+        /// Unix; status 3 on Windows). In a mod, it's a failure.
+        pub fn abort() -> ! {
+            crate::__abort();
+            loop {}
+        }
+
+        /// The operating system's id for this program's process: its
+        /// runner's. It needs no grant (a browser can't give it).
+        pub fn id() -> u32 {
+            crate::__process_self_id()
+        }
+
+        /// What `main` returns to say how the program ended: its status
+        /// (`fn main() -> ExitCode`).
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        #[lang = "exit_code"]
+        pub struct ExitCode {
+            code: u8,
+        }
+
+        impl ExitCode {
+            /// Status 0.
+            pub const SUCCESS: ExitCode = ExitCode { code: 0 };
+            /// Status 1.
+            pub const FAILURE: ExitCode = ExitCode { code: 1 };
+
+        }
+
+        /// `main`'s `ExitCode`: ends the program with its status, unless
+        /// it's 0.
+        #[lang = "exit_code_report"]
+        pub fn __report_exit_code(code: ExitCode) {
+            if code.code != 0 {
+                crate::__exit(code.code as i32);
+            }
+        }
+
+        impl super::fmt::Debug for ExitCode {
+            /// As Rust on Unix shows it.
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "ExitCode(unix_exit_status({}))", self.code)
+            }
+        }
+
+        impl crate::From<u8> for ExitCode {
+            fn from(code: u8) -> ExitCode {
+                ExitCode { code: code }
+            }
+        }
+
         fn error(errno: i32) -> io::Error {
             match errno {
                 1001 => io::Error::new(
@@ -7965,27 +8017,72 @@ pub mod std {
             buf.extend_from_slice(text.as_bytes());
         }
 
-        /// How a child's input, output or error is set up.
+        /// How a child's input, output or error is set up: by `code` (0
+        /// null, 1 inherited, 2 piped, 3 another child's pipe, `pipe`).
         #[derive(Debug)]
         pub struct Stdio {
             code: i32,
+            pipe: u32,
+        }
+
+        impl crate::Drop for Stdio {
+            fn drop(&mut self) {
+                if self.pipe != 0 {
+                    crate::__process_close(self.pipe);
+                }
+            }
+        }
+
+        impl Stdio {
+            /// Gives the pipe to what it's set up for.
+            fn take(self) -> (i32, u32) {
+                let parts = (self.code, self.pipe);
+                super::mem::forget(self);
+                parts
+            }
+        }
+
+        /// One child's output as another's input (`a | b`): `Stdio::from(
+        /// a.stdout.take().unwrap())`.
+        impl crate::From<ChildStdout> for Stdio {
+            fn from(pipe: ChildStdout) -> Stdio {
+                let handle = pipe.handle;
+                super::mem::forget(pipe);
+                Stdio { code: 3, pipe: handle }
+            }
+        }
+
+        impl crate::From<ChildStderr> for Stdio {
+            fn from(pipe: ChildStderr) -> Stdio {
+                let handle = pipe.handle;
+                super::mem::forget(pipe);
+                Stdio { code: 3, pipe: handle }
+            }
+        }
+
+        impl crate::From<ChildStdin> for Stdio {
+            fn from(pipe: ChildStdin) -> Stdio {
+                let handle = pipe.handle;
+                super::mem::forget(pipe);
+                Stdio { code: 3, pipe: handle }
+            }
         }
 
         impl Stdio {
             /// A pipe the program reads or writes (`child.stdout`).
             pub fn piped() -> Stdio {
-                Stdio { code: 2 }
+                Stdio { code: 2, pipe: 0 }
             }
 
             /// The program's own (its input only if its sandbox gives it
             /// `stdin`).
             pub fn inherit() -> Stdio {
-                Stdio { code: 1 }
+                Stdio { code: 1, pipe: 0 }
             }
 
             /// Nothing: no input, and output that goes nowhere.
             pub fn null() -> Stdio {
-                Stdio { code: 0 }
+                Stdio { code: 0, pipe: 0 }
             }
         }
 
@@ -8001,9 +8098,10 @@ pub mod std {
             clear: bool,
             vars: BTreeMap<String, Option<String>>,
             dir: Option<String>,
-            stdin: Option<i32>,
-            stdout: Option<i32>,
-            stderr: Option<i32>,
+            /// How each is set up, and the pipe it's given (see `Stdio`).
+            stdin: Option<(i32, u32)>,
+            stdout: Option<(i32, u32)>,
+            stderr: Option<(i32, u32)>,
         }
 
         impl Command {
@@ -8071,23 +8169,43 @@ pub mod std {
                 self
             }
 
-            pub fn stdin(&mut self, cfg: Stdio) -> &mut Command {
-                self.stdin = Some(cfg.code);
+            pub fn stdin<T: crate::Into<Stdio>>(&mut self, cfg: T) -> &mut Command {
+                if let Some((3, pipe)) = self.stdin {
+                    crate::__process_close(pipe);
+                }
+                self.stdin = Some(cfg.into().take());
                 self
             }
 
-            pub fn stdout(&mut self, cfg: Stdio) -> &mut Command {
-                self.stdout = Some(cfg.code);
+            pub fn stdout<T: crate::Into<Stdio>>(&mut self, cfg: T) -> &mut Command {
+                if let Some((3, pipe)) = self.stdout {
+                    crate::__process_close(pipe);
+                }
+                self.stdout = Some(cfg.into().take());
                 self
             }
 
-            pub fn stderr(&mut self, cfg: Stdio) -> &mut Command {
-                self.stderr = Some(cfg.code);
+            pub fn stderr<T: crate::Into<Stdio>>(&mut self, cfg: T) -> &mut Command {
+                if let Some((3, pipe)) = self.stderr {
+                    crate::__process_close(pipe);
+                }
+                self.stderr = Some(cfg.into().take());
                 self
             }
 
             pub fn get_program(&self) -> &OsStr {
                 OsStr::__from_str(self.program.as_str())
+            }
+
+            /// Its arguments, without the program.
+            pub fn get_args(&self) -> CommandArgs<'_> {
+                CommandArgs { args: &self.args, i: 0 }
+            }
+
+            /// The variables set (`Some`) or removed (`None`) for it, by
+            /// name, not those it otherwise gets from this program's host.
+            pub fn get_envs(&self) -> CommandEnvs<'_> {
+                CommandEnvs { vars: self.vars.iter() }
             }
 
             pub fn get_current_dir(&self) -> Option<&Path> {
@@ -8123,14 +8241,28 @@ pub mod std {
                         }
                     }
                 }
-                let stdio = self.stdin.unwrap_or(default & 3)
-                    | (self.stdout.unwrap_or((default >> 2) & 3) << 2)
-                    | (self.stderr.unwrap_or((default >> 4) & 3) << 4);
+                let code = |set: Option<(i32, u32)>, default: i32| match set {
+                    Some((code, _)) => code,
+                    None => default,
+                };
+                let pipe = |set: Option<(i32, u32)>| match set {
+                    Some((3, pipe)) => pipe,
+                    _ => 0,
+                };
+                let stdio = code(self.stdin, default & 3)
+                    | (code(self.stdout, (default >> 2) & 3) << 2)
+                    | (code(self.stderr, (default >> 4) & 3) << 4);
                 let (dir, dir_len) = match &self.dir {
                     Some(d) => (crate::__str_ptr(d.as_str()), d.len() as i32),
                     None => (0, -1),
                 };
+                // (The pipes it's given go in at `out`, after the child's
+                // handle: the host takes them.)
                 let out = crate::__alloc(16, 4);
+                crate::__write(out, 0u32);
+                crate::__write(out + 4, pipe(self.stdin));
+                crate::__write(out + 8, pipe(self.stdout));
+                crate::__write(out + 12, pipe(self.stderr));
                 let errno = crate::__process_spawn(
                     crate::__str_ptr(self.program.as_str()),
                     self.program.len(),
@@ -8175,6 +8307,50 @@ pub mod std {
             pub fn status(&mut self) -> io::Result<ExitStatus> {
                 let mut child = self.spawn()?;
                 child.wait()
+            }
+        }
+
+        /// A command's arguments (`Command::get_args`).
+        #[derive(Debug)]
+        pub struct CommandArgs<'a> {
+            args: &'a Vec<String>,
+            i: usize,
+        }
+
+        impl<'a> Iterator for CommandArgs<'a> {
+            type Item = &'a OsStr;
+            fn next(&mut self) -> Option<&'a OsStr> {
+                let arg = self.args.get(self.i)?;
+                self.i += 1;
+                Some(OsStr::__from_str(arg.as_str()))
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                let n = self.args.len() - self.i;
+                (n, Some(n))
+            }
+        }
+
+        impl<'a> ExactSizeIterator for CommandArgs<'a> {
+            fn len(&self) -> usize {
+                self.args.len() - self.i
+            }
+        }
+
+        /// The variables a command sets and removes (`Command::get_envs`).
+        #[derive(Debug)]
+        pub struct CommandEnvs<'a> {
+            vars: super::collections::btree_map::Iter<'a, String, Option<String>>,
+        }
+
+        impl<'a> Iterator for CommandEnvs<'a> {
+            type Item = (&'a OsStr, Option<&'a OsStr>);
+            fn next(&mut self) -> Option<(&'a OsStr, Option<&'a OsStr>)> {
+                let (key, val) = self.vars.next()?;
+                let val = match val {
+                    Some(v) => Some(OsStr::__from_str(v.as_str())),
+                    None => None,
+                };
+                Some((OsStr::__from_str(key.as_str()), val))
             }
         }
 

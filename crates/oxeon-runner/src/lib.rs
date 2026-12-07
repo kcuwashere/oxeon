@@ -106,6 +106,7 @@ pub fn run(compiled: &oxeon_compiler::Compiled, seed: u64) -> Run {
         Err(RuntimeError::Exit(code)) => {
             return fail(&out, format!("the program exited with status {code}"));
         }
+        Err(RuntimeError::Aborted) => return fail(&out, "the program aborted".to_owned()),
         // Its panic hook showed the panic.
         Err(_) if HostCall::panic_hooked(&calls) => {
             return Run {

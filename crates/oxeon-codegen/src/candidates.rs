@@ -516,8 +516,12 @@ pub(crate) fn candidate<'a>(
     // `-> Result<(), E>`: compiled again as a system ([`Callee::System`]).
     let returns_result = matches!(&ret_ty, Ty::Adt(d, args)
         if res.lang(oxeon_types::LangItem::Result) == Some(*d) && args.first() == Some(&Ty::Unit));
+    // `fn main() -> ExitCode`: compiled again too, to end with its status.
+    let returns_exit_code = f.sig.params.is_empty()
+        && matches!(&ret_ty, Ty::Adt(d, _) if res.lang(oxeon_types::LangItem::ExitCode) == Some(*d));
     let fallible_system =
-        (system_params && returns_result && subst.is_empty()).then(|| system.clone());
+        (system_params && (returns_result || returns_exit_code) && subst.is_empty())
+            .then(|| system.clone());
     Ok(Candidate {
         def,
         // Set by the caller for instances of generic functions.

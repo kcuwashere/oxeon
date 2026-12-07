@@ -261,13 +261,37 @@ fn loads_code(key: &str) -> bool {
     key.starts_with("LD_") || key.starts_with("DYLD_")
 }
 
-/// How a child's input or output is set up, as the library passes it.
-fn stdio(code: i32, granted: bool) -> Stdio {
-    match code {
+/// How a child's input or output is set up, as the library passes it: 3
+/// gives it `pipe`, one of another child's (`a | b`), which it takes.
+fn stdio(state: &ProcessState, code: i32, granted: bool, pipe: u32) -> Result<Stdio, i32> {
+    Ok(match code {
         1 if granted => Stdio::inherit(),
         2 => Stdio::piped(),
+        3 => {
+            let entry = state.take(pipe as i32).ok_or(EBADF)?;
+            // (Not while another thread of the program reads from it.)
+            match Arc::try_unwrap(entry) {
+                Ok(Entry::Stdout(p)) => {
+                    Stdio::from(p.into_inner().unwrap_or_else(|e| e.into_inner()))
+                }
+                Ok(Entry::Stderr(p)) => {
+                    Stdio::from(p.into_inner().unwrap_or_else(|e| e.into_inner()))
+                }
+                Ok(Entry::Stdin(p)) => {
+                    Stdio::from(p.into_inner().unwrap_or_else(|e| e.into_inner()))
+                }
+                Ok(other) => {
+                    state.put(pipe as i32, other);
+                    return Err(EBADF);
+                }
+                Err(entry) => {
+                    state.table()[pipe as usize - 1] = Some(entry);
+                    return Err(EBADF);
+                }
+            }
+        }
         _ => Stdio::null(),
-    }
+    })
 }
 
 /// What the program asked for: what to run, how.
@@ -277,6 +301,8 @@ struct Request {
     env: Vec<u8>,
     dir: Option<String>,
     stdio: i32,
+    /// The pipes given to its input, output and error (`stdio`'s 3).
+    pipes: [u32; 3],
 }
 
 /// Starts the child: its handle, and its pipes' (0 for none).
@@ -326,9 +352,10 @@ fn spawn(state: &ProcessState, request: Request) -> Result<[u32; 4], i32> {
         command.current_dir(host_dir(state, dir)?);
     }
     let code = request.stdio;
-    command.stdin(stdio(code & 3, state.stdin));
-    command.stdout(stdio((code >> 2) & 3, true));
-    command.stderr(stdio((code >> 4) & 3, true));
+    let [p_in, p_out, p_err] = request.pipes;
+    command.stdin(stdio(state, code & 3, state.stdin, p_in)?);
+    command.stdout(stdio(state, (code >> 2) & 3, true, p_out)?);
+    command.stderr(stdio(state, (code >> 4) & 3, true, p_err)?);
     let mut child = command.spawn().map_err(|e| errno(&e))?;
     let stdin = child
         .stdin
@@ -477,8 +504,9 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
     // grants list it, with `args` (texts: see `texts`), the changes to its
     // environment at `env` (see `spawn`), in `dir` (`dir_len` -1: here),
     // and its input, output and error (`stdio`, two bits each: 0 null, 1
-    // inherited, 2 piped). Writes the child's handle and its pipes' at
-    // `out` (four `u32`s, 0 for a pipe it doesn't have).
+    // inherited, 2 piped, 3 the pipe whose handle is at `out` + 4, + 8 or
+    // + 12, taken). Writes the child's handle and its pipes' at `out` (four
+    // `u32`s, 0 for a pipe it doesn't have).
     linker.func_wrap(
         m,
         "spawn",
@@ -514,6 +542,14 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                     None => return EFAULT,
                 }
             };
+            // The pipes it's given, after where its handle goes (see
+            // `stdio`).
+            let Some(words) = read_bytes(&mut caller, out.wrapping_add(4), 12) else {
+                return EFAULT;
+            };
+            let word =
+                |i: usize| u32::from_le_bytes([words[i], words[i + 1], words[i + 2], words[i + 3]]);
+            let pipes = [word(0), word(4), word(8)];
             let state = caller.data().net.processes.clone();
             let request = Request {
                 program,
@@ -521,6 +557,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 env,
                 dir,
                 stdio,
+                pipes,
             };
             match spawn(&state, request) {
                 Ok(handles) if write_u32s(&mut caller, out, &handles) => 0,
@@ -584,6 +621,11 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             }
         },
     )?;
+    // `self_id()`: the program's own process id (its runner's), which needs
+    // no grant.
+    linker.func_wrap(m, "self_id", |_: Caller<'_, HostState>| -> u32 {
+        std::process::id()
+    })?;
     // `id(child, out)`: its process id, at `out`.
     linker.func_wrap(
         m,

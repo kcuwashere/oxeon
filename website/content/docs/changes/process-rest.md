@@ -1,0 +1,1 @@
+- `std::process`: `Command::get_args` and `get_envs`, `Stdio::from` a child's `stdout`, `stderr` or `stdin` (piping one child into another), `process::id()`, `process::abort()` (from any thread, past `catch_unwind`) and `fn main() -> ExitCode`.

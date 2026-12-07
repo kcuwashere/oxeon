@@ -116,6 +116,34 @@ pub fn build_fallible_system(
     let Ty::Adt(result_def, args) = &ret else {
         return Err("returns something other than a `Result`".to_owned());
     };
+    // `fn main() -> ExitCode`: ends the program with its status.
+    if cx.res.lang(LangItem::ExitCode) == Some(*result_def) {
+        let report = cx
+            .res
+            .lang(LangItem::ExitCodeReport)
+            .ok_or("returns an `ExitCode` without the library's `__report_exit_code`")?;
+        let mut b = Builder::new(cx, Ty::Unit, subst);
+        b.bind_params(params)?;
+        let code = b.temp(ret.clone());
+        b.ret_local = code;
+        let value = b.block(body)?;
+        b.assign(Place::local(code), Rvalue::Use(value));
+        let report_block = b.new_block();
+        b.goto(report_block);
+        for block in &mut b.blocks {
+            if matches!(block.terminator, Some(Terminator::Return)) {
+                block.terminator = Some(Terminator::Goto(report_block));
+            }
+        }
+        b.current = report_block;
+        b.call_with(
+            report,
+            Vec::new(),
+            vec![Operand::Copy(Place::local(code))],
+            Ty::Unit,
+        );
+        return Ok(b.finish(Operand::unit(), &Ty::Unit, params.len()));
+    }
     let err_ty = args
         .get(1)
         .cloned()

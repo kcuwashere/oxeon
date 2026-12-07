@@ -876,6 +876,8 @@ pub enum Stop {
     Panicked(String),
     /// It called `std::process::exit(code)`.
     Exit(i32),
+    /// It called `std::process::abort()`.
+    Aborted,
     /// Its `main` returned `Err`: the error's `Debug` text.
     Error(String),
     /// It panicked, and its panic hook (`std::panic::set_hook`) showed the
@@ -919,6 +921,9 @@ impl Stop {
             }
             Stop::Hooked(_) => ExitCode::from(failed),
             Stop::Exit(code) => std::process::exit(code),
+            // As a Rust program aborts: `SIGABRT` (status 3 on Windows),
+            // nothing printed.
+            Stop::Aborted => std::process::abort(),
         }
     }
 }
@@ -932,6 +937,7 @@ pub fn outcome(
     use oxeon_syntax::format::{Level, render};
     match result {
         Err(oxeon_runtime::RuntimeError::Exit(code)) => Err(Stop::Exit(code)),
+        Err(oxeon_runtime::RuntimeError::Aborted) => Err(Stop::Aborted),
         Err(e) if oxeon_runtime::HostCall::panic_hooked(calls) => {
             Err(Stop::Hooked(failure(&e, calls, sites)))
         }

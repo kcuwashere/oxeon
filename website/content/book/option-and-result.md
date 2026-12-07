@@ -182,4 +182,4 @@ fn main() -> Result<(), String> {
 3 lives
 ```
 
-`std::process::exit(code)` ends a program at once with that status. A mod can't end the game: it has no `std::process` (the compiler refuses it there).
+`std::process::exit(code)` ends a program at once with that status, and a `main` that returns `std::process::ExitCode` ends with the code it returns (`ExitCode::FAILURE`, `ExitCode::from(2)`). A mod can't end the game: it has no `std::process` (the compiler refuses it there).

@@ -1622,6 +1622,10 @@ pub fn __process_close(handle: u32) -> i32;
 pub fn __process_wait_output(child: u32, out: u32, err: u32, result: usize) -> i32;
 #[process]
 pub fn __process_take(handle: u32, buf: usize) -> i32;
+/// The program's own process id (`std::process::id`): its runner's. It
+/// needs no grant.
+#[process]
+pub fn __process_self_id() -> u32;
 /// The terminal (`crossterm::terminal`): Oxeon's own functions, imported
 /// from `oxeon_term`. Each returns a WASI error number but `is_raw`.
 #[term]
@@ -1695,6 +1699,9 @@ pub fn __catch<F: FnOnce()>(f: F) -> bool;
 /// Ends the program with `code` (`std::process::exit`); the call traps.
 #[intrinsic]
 pub fn __exit(code: i32);
+/// Ends the program abnormally (`std::process::abort`); the call traps.
+#[intrinsic]
+pub fn __abort();
 #[intrinsic]
 pub fn __size_of<T>() -> usize;
 /// Whether dropping a `T` does anything (it, or something in it, has an
