@@ -79,6 +79,19 @@ serde_json = "1"
 rand = "0.10"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 
+# Runners (`oxeon-standalone`) built small: `cargo build --profile runner
+# -p oxeon-standalone`. 4.2 MB on Linux instead of 10.8 MB, with no measured
+# cost: a program's code is Cranelift's, not this profile's, and the host's
+# calls, TLS and start-up take as long (scripts/check-standalone.sh size).
+# `cargo install` doesn't see it: the installation docs give the same
+# settings as `--config` options.
+[profile.runner]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
 [profile.dev.package."*"]
 # Bevy and Wasmtime are much faster when optimized; our own crates stay debuggable.
 opt-level = 2

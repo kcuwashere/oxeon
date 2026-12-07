@@ -1,0 +1,1 @@
+- `oxeon-standalone` can be built 4.2 MB instead of 10.8 MB on Linux, as fast (symbols stripped, fat LTO, `opt-level = "s"`): the installation docs give the `cargo install` options, and the repository's `runner` profile has the same settings.

@@ -81,7 +81,15 @@ App::new().add_plugins(OxeonPlugin {
 ## Install the tools
 
 - **VS Code:** install the Oxeon extension (`oxeon.oxeon`) from the Marketplace or Open VSX. It includes the language server: errors as you type, completion, hover, go to definition, rename, inlay hints and formatting on save.
-- **CLI:** `cargo install oxeon-cli oxeon-standalone` installs `oxeon`, the compiler and package manager, and the runner its executables are built on (`oxeon build`; without it, an executable carries the whole compiler):
+- **CLI:** `cargo install oxeon-cli oxeon-standalone` installs `oxeon`, the compiler and package manager, and the runner its executables are built on (`oxeon build`; without it, an executable carries the whole compiler). Built with these settings, the runner (and so every executable) is 4.2 MB instead of 10.8 MB on Linux, and runs programs as fast; it takes a few seconds longer to build:
+
+```sh
+cargo install oxeon-standalone --config 'profile.release.opt-level="s"' \
+    --config 'profile.release.lto="fat"' --config 'profile.release.codegen-units=1' \
+    --config 'profile.release.strip="symbols"'
+```
+
+Then:
 
 ```sh
 oxeon check mods/regen.ox   # report errors

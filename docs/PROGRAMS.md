@@ -29,7 +29,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 
 **Done:**
 
-- **`oxeon build`** writes one executable: `oxeon-standalone`, a runner without the compiler (about 6 MB; 10.6 MB with TLS), with the program, its code compiled ahead of time, its log sites and its `[sandbox]` appended. Programs start without compiling: 2 ms for the to-do list, against 19 ms when they were compiled at each start. Without the runner installed, the executable is a copy of `oxeon` (about 36 MB), as before.
+- **`oxeon build`** writes one executable: `oxeon-standalone`, a runner without the compiler (10.8 MB with TLS from a plain `cargo install`; 4.2 MB built with the `runner` profile's settings: symbols stripped, fat LTO and `opt-level = "s"`, which cost nothing measured, as a program's code is Cranelift's), with the program, its code compiled ahead of time, its log sites and its `[sandbox]` appended. Programs start without compiling: 2 ms for the to-do list, against 19 ms when they were compiled at each start. Without the runner installed, the executable is a copy of `oxeon` (about 36 MB), as before.
 - **Output and exits behave as in Rust:**
   - output streams as it's printed;
   - `main` returning `Err` exits with status 1, `std::process::exit` with its code, a panic with 101.
