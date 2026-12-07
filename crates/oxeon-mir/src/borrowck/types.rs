@@ -3,7 +3,7 @@
 //! `[&str; 2]`).
 
 use oxeon_types::Ty;
-use oxeon_types::fast::HashSet;
+use oxeon_types::fast::{HashMap, HashSet};
 
 use super::Checker;
 
@@ -15,10 +15,42 @@ impl Checker<'_> {
     /// `&'a [&'b str]` gives a `Vec<&'b str>`. When either type doesn't say
     /// (a type parameter, `dyn`, a type with a lifetime parameter, which
     /// holds an address), it may.
+    /// `ty` with its type parameters as `()`, for what a function's result
+    /// can borrow from a parameter whose lifetime it doesn't name: a value
+    /// of a type parameter (`-> Option<K>`) was chosen by the caller before
+    /// that borrow began, so it can't hold it, as in Rust.
+    pub(super) fn erase_params(ty: &Ty) -> Ty {
+        fn params(ty: &Ty, out: &mut HashMap<oxeon_types::resolve::DefId, Ty>) {
+            match ty {
+                Ty::Param(d) => {
+                    out.insert(*d, Ty::Tuple(Vec::new()));
+                }
+                Ty::Adt(_, ts) | Ty::Tuple(ts) | Ty::Dyn(_, ts, _) => {
+                    ts.iter().for_each(|t| params(t, out))
+                }
+                Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
+                    params(t, out)
+                }
+                Ty::FnPtr(ps, r) => {
+                    ps.iter().for_each(|t| params(t, out));
+                    params(r, out);
+                }
+                _ => {}
+            }
+        }
+        let mut map = HashMap::default();
+        params(ty, &mut map);
+        ty.subst(&map)
+    }
+
     pub(super) fn may_point_into(&self, holder: &Ty, target: &Ty) -> bool {
         let mut pointees = Vec::new();
         if !self.pointees(holder, &mut pointees) {
             return true;
+        }
+        // A value with no references (`Option<()>`) points at nothing.
+        if pointees.is_empty() {
+            return false;
         }
         let mut owned = HashSet::default();
         if !self.owned(target, &mut owned, &mut HashSet::default(), false) {

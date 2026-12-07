@@ -535,6 +535,62 @@ impl<A, E, V: FromIterator<A>> FromIterator<Result<A, E>> for Result<V, E> {
     }
 }
 
+/// The `Ok` values before the first `Err` (`items`), and that error, if
+/// any: what `Result`'s `Sum` and `Product` add up or give.
+fn __oks<U, E, I: Iterator<Item = Result<U, E>>>(mut iter: I) -> (Vec<U>, Option<E>) {
+    let mut items = Vec::new();
+    // (Through a list, as `FromIterator` above does.)
+    let mut failed = Vec::new();
+    while let Some(x) = iter.next() {
+        match x {
+            Ok(u) => items.push(u),
+            Err(e) => {
+                failed.push(e);
+                break;
+            }
+        }
+    }
+    (items, failed.into_iter().last())
+}
+
+/// `iter.sum()` of `Result`s: the `Ok` values added up, or the first `Err`.
+impl<T: Sum<U>, U, E> Sum<Result<U, E>> for Result<T, E> {
+    fn sum<I: Iterator<Item = Result<U, E>>>(iter: I) -> Result<T, E> {
+        match __oks(iter) {
+            (_, Some(e)) => Err(e),
+            (items, None) => Ok(T::sum(items.into_iter())),
+        }
+    }
+}
+/// `iter.product()` of `Result`s: the `Ok` values multiplied, or the first
+/// `Err`.
+impl<T: Product<U>, U, E> Product<Result<U, E>> for Result<T, E> {
+    fn product<I: Iterator<Item = Result<U, E>>>(iter: I) -> Result<T, E> {
+        match __oks(iter) {
+            (_, Some(e)) => Err(e),
+            (items, None) => Ok(T::product(items.into_iter())),
+        }
+    }
+}
+/// `iter.sum()` of `Option`s: the values added up, or `None` if one is.
+impl<T: Sum<U>, U> Sum<Option<U>> for Option<T> {
+    fn sum<I: Iterator<Item = Option<U>>>(iter: I) -> Option<T> {
+        match __oks(iter.map(|o: Option<U>| o.ok_or(()))) {
+            (_, Some(_)) => None,
+            (items, None) => Some(T::sum(items.into_iter())),
+        }
+    }
+}
+/// `iter.product()` of `Option`s: the values multiplied, or `None`.
+impl<T: Product<U>, U> Product<Option<U>> for Option<T> {
+    fn product<I: Iterator<Item = Option<U>>>(iter: I) -> Option<T> {
+        match __oks(iter.map(|o: Option<U>| o.ok_or(()))) {
+            (_, Some(_)) => None,
+            (items, None) => Some(T::product(items.into_iter())),
+        }
+    }
+}
+
 /// An iterator that also gives its values from the end, as Rust's
 /// `DoubleEndedIterator`: `rev()` needs one.
 pub trait DoubleEndedIterator: Iterator {

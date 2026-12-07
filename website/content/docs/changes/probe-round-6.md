@@ -1,0 +1,3 @@
+- `sum` and `product` of `Result`s and `Option`s, as in Rust: the values added up (or multiplied), or the first `Err` or `None`.
+- `sort_unstable_by_key` with a key that owns something (`words.sort_unstable_by_key(|w| w.to_lowercase())`) compiles.
+- A generic method returning a value of a type parameter (`fn oldest(&self) -> Option<K>`, a clone of a key) is no longer taken as borrowing `self`.

@@ -111,7 +111,7 @@ pub fn totals() -> u32 {
 }
 ```
 
-`sum` and `product` need the result's type (`let s: i32 = it.sum();` or `it.sum::<i32>()`), as in Rust; they add numbers or references to numbers. `for i in a..b` compiles to a plain counting loop. Like `sum`, `collect` needs to know what it makes; `_` works for the parts the values decide (`Vec<_>`, `HashMap<_, _>`). `std::iter` makes iterators: `once`, `empty`, `repeat`, `repeat_with`, `from_fn` and `successors`. A `Vec`'s `iter_mut()` is an iterator (`v.iter_mut().for_each(|x| *x += 1)`), and ranges have `contains` and `is_empty` (`RangeInclusive` also `start` and `end`).
+`sum` and `product` need the result's type (`let s: i32 = it.sum();` or `it.sum::<i32>()`), as in Rust; they add numbers or references to numbers, and `Result`s or `Option`s of them into a `Result` or `Option` (the first `Err` or `None` if there is one: `let total: Result<i64, _> = text.split(' ').map(str::parse::<i64>).sum();`). `for i in a..b` compiles to a plain counting loop. Like `sum`, `collect` needs to know what it makes; `_` works for the parts the values decide (`Vec<_>`, `HashMap<_, _>`). `std::iter` makes iterators: `once`, `empty`, `repeat`, `repeat_with`, `from_fn` and `successors`. A `Vec`'s `iter_mut()` is an iterator (`v.iter_mut().for_each(|x| *x += 1)`), and ranges have `contains` and `is_empty` (`RangeInclusive` also `start` and `end`).
 
 `unzip` (into any two collections), `cycle`, `rposition` (which asks its closure about every value, from the front, unlike Rust's), `eq` and `ne` work too.
 

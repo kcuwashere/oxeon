@@ -1218,7 +1218,8 @@ impl Checker<'_> {
             };
             // (`self.v.iter().map(|w| *w).collect()` as a `Vec<&'a str>`
             // holds what `self.v` holds, never a reference into `self`.)
-            if tied || !self.may_point_into(self.body.local_ty(Local::RETURN), referent) {
+            let result = Self::erase_params(self.body.local_ty(Local::RETURN));
+            if tied || !self.may_point_into(&result, referent) {
                 continue;
             }
             let mut holders: HashSet<Local> = HashSet::from_iter([param]);
