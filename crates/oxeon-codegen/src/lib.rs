@@ -629,57 +629,15 @@ fn generate_once(
             let (params, results) = wasi_signature(wasi).expect("checked when called");
             let t = type_of(params, results, &mut type_section);
             // (`oxeon_net/tcp_connect`: Oxeon's own, from its module.)
-            let (module, function) = wasi
-                .split_once('/')
-                .unwrap_or((oxeon_runtime_wasi_module(), wasi));
-            import_section.import(module, function, EntityType::Function(t));
+            let import = oxeon_host::find_os(wasi).expect("checked when called");
+            import_section.import(import.module.name(), import.name, EntityType::Function(t));
             continue;
         }
-        let (params, results) = match *name {
-            "spawn" => (vec![], vec![ValType::I64]),
-            // entity, component index, address, size
-            "insert" => (
-                vec![ValType::I64, ValType::I32, ValType::I32, ValType::I32],
-                vec![],
-            ),
-            "despawn" => (vec![ValType::I64], vec![]),
-            // type index, address, size
-            "write" | "insert_resource" => (vec![ValType::I32, ValType::I32, ValType::I32], vec![]),
-            // type index
-            "init_resource" => (vec![ValType::I32], vec![]),
-            // 64 random bits
-            "random" => (vec![], vec![ValType::I64]),
-            // kind, value bits
-            "log_arg" => (vec![ValType::I32, ValType::I64], vec![]),
-            // site index
-            "log" | "panic" => (vec![ValType::I32], vec![]),
-            // the allocation's size
-            "out_of_memory" => (vec![ValType::I32], vec![]),
-            // the exit code
-            "exit" => (vec![ValType::I32], vec![]),
-            "abort" => (vec![], vec![]),
-            // table slot, environment; whether it returned (not panicked)
-            "catch" => (vec![ValType::I32, ValType::I32], vec![ValType::I32]),
-            // site index; the text's address and length
-            "format" => (vec![ValType::I32], vec![ValType::I64]),
-            // the caught panic's message: its address, length and kind
-            "panic_message" => (vec![], vec![ValType::I64]),
-            "log_save" | "log_restore" => (vec![], vec![]),
-            // A threads module's: more fuel from the program's budget (it
-            // traps when there's none), and a stack overflow.
-            "refuel" | "stack_overflow" => (vec![], vec![]),
-            // address, expected value, timeout in nanoseconds; 0 woken, 1
-            // not equal, 2 timed out
-            "wait" => (
-                vec![ValType::I32, ValType::I32, ValType::I64],
-                vec![ValType::I32],
-            ),
-            // address, how many to wake; how many woke
-            "notify" => (vec![ValType::I32, ValType::I32], vec![ValType::I32]),
-            _ => unreachable!("emit only imports these"),
-        };
+        let import = oxeon_host::find(oxeon_host::Module::Oxeon, name)
+            .expect("emit only imports the host's functions");
+        let (params, results) = signature(import);
         let t = type_of(params, results, &mut type_section);
-        import_section.import("oxeon", name, EntityType::Function(t));
+        import_section.import(import.module.name(), name, EntityType::Function(t));
     }
     let n_imports = imports.len() as u32;
     // The types of indirect (`dyn`) calls, by provisional index.
@@ -1443,11 +1401,6 @@ type Result<T> = std::result::Result<T, String>;
 #[cfg(test)]
 mod tests;
 
-/// The module WASI Preview 1's functions are imported from.
-fn oxeon_runtime_wasi_module() -> &'static str {
-    "wasi_snapshot_preview1"
-}
-
 /// The name a WASI function is imported under in the list of imports
 /// (`wasi:fd_write`), interned once.
 pub(crate) fn wasi_import_name(name: &str) -> &'static str {
@@ -1466,64 +1419,23 @@ pub(crate) fn wasi_import_name(name: &str) -> &'static str {
     leaked
 }
 
-/// The signature of a WASI Preview 1 function the library uses, as its
-/// specification gives it.
+/// The WebAssembly signature of a host function.
+fn signature(import: &oxeon_host::Import) -> (Vec<ValType>, Vec<ValType>) {
+    let vals = |vs: &[oxeon_host::Val]| {
+        vs.iter()
+            .map(|v| match v {
+                oxeon_host::Val::I32 => ValType::I32,
+                oxeon_host::Val::I64 => ValType::I64,
+            })
+            .collect()
+    };
+    (vals(import.params), vals(import.results))
+}
+
+/// The signature of a function a program imports from the operating
+/// system (`oxeon_host`): a WASI function by its name (`fd_write`), or one
+/// of Oxeon's own OS modules' as `module/function`
+/// (`oxeon_net/tcp_connect`).
 pub(crate) fn wasi_signature(name: &str) -> Option<(Vec<ValType>, Vec<ValType>)> {
-    use ValType::{I32, I64};
-    Some(match name {
-        "args_get" | "args_sizes_get" | "environ_get" | "environ_sizes_get" | "fd_prestat_get"
-        | "fd_filestat_get" => (vec![I32, I32], vec![I32]),
-        "clock_time_get" => (vec![I32, I64, I32], vec![I32]),
-        "fd_write" | "fd_read" | "poll_oneoff" => (vec![I32, I32, I32, I32], vec![I32]),
-        "fd_close" | "fd_sync" => (vec![I32], vec![I32]),
-        "fd_fdstat_get" => (vec![I32, I32], vec![I32]),
-        "fd_seek" => (vec![I32, I64, I32, I32], vec![I32]),
-        "fd_prestat_dir_name"
-        | "path_create_directory"
-        | "path_unlink_file"
-        | "path_remove_directory" => (vec![I32, I32, I32], vec![I32]),
-        "fd_readdir" => (vec![I32, I32, I32, I64, I32], vec![I32]),
-        "path_open" => (vec![I32, I32, I32, I32, I32, I64, I64, I32, I32], vec![I32]),
-        "path_filestat_get" => (vec![I32, I32, I32, I32, I32], vec![I32]),
-        "path_rename" => (vec![I32, I32, I32, I32, I32, I32], vec![I32]),
-        "proc_exit" => (vec![I32], vec![]),
-        // A program's connections (`oxeon-runtime`'s `net.rs`).
-        "oxeon_net/tcp_connect" => (vec![I32, I32, I32], vec![I32]),
-        "oxeon_process/spawn" => (vec![I32; 10], vec![I32]),
-        "oxeon_process/self_id" => (vec![], vec![I32]),
-        "oxeon_process/wait" | "oxeon_process/try_wait" | "oxeon_process/id" => {
-            (vec![I32, I32], vec![I32])
-        }
-        "oxeon_process/kill" | "oxeon_process/close" => (vec![I32], vec![I32]),
-        "oxeon_process/read" | "oxeon_process/write" | "oxeon_process/wait_output" => {
-            (vec![I32, I32, I32, I32], vec![I32])
-        }
-        "oxeon_process/take" => (vec![I32, I32], vec![I32]),
-        "oxeon_term/raw" | "oxeon_term/size" => (vec![I32], vec![I32]),
-        "oxeon_term/is_raw" => (vec![], vec![I32]),
-        "oxeon_term/read" => (vec![I32, I32, I32], vec![I32]),
-        "oxeon_net/tcp_read" | "oxeon_net/tcp_write" => (vec![I32, I32, I32, I32], vec![I32]),
-        "oxeon_net/tcp_shutdown" => (vec![I32, I32], vec![I32]),
-        "oxeon_net/tcp_close" => (vec![I32], vec![I32]),
-        "oxeon_net/tcp_set_timeout" => (vec![I32, I32, I64], vec![I32]),
-        "oxeon_net/tcp_addr" | "oxeon_net/tcp_accept" => (vec![I32, I32, I32, I32, I32], vec![I32]),
-        "oxeon_net/tcp_listen" => (vec![I32, I32, I32], vec![I32]),
-        "oxeon_net/tcp_clone" => (vec![I32, I32], vec![I32]),
-        "oxeon_net/udp_bind" => (vec![I32, I32, I32], vec![I32]),
-        "oxeon_net/udp_connect" | "oxeon_net/udp_get" => (vec![I32, I32, I32], vec![I32]),
-        "oxeon_net/udp_send" | "oxeon_net/udp_recv" => {
-            (vec![I32, I32, I32, I32, I32, I32], vec![I32])
-        }
-        "oxeon_net/udp_set" => (vec![I32, I32, I64], vec![I32]),
-        "oxeon_net/udp_send_addr" => (vec![I32, I32, I32, I32, I32], vec![I32]),
-        // TLS (`oxeon-runtime`'s `tls.rs`).
-        "oxeon_net/tls_connect" => (vec![I32; 10], vec![I32]),
-        "sched_yield" => (vec![], vec![I32]),
-        // Threads (`oxeon-runtime`'s `threads.rs`): table slot,
-        // environment, stack size, the thread's handle; an error number.
-        "oxeon_thread/spawn" => (vec![I32, I32, I32, I32], vec![I32]),
-        "oxeon_thread/current" => (vec![], vec![I32]),
-        "oxeon_thread/next_id" => (vec![], vec![I64]),
-        _ => return None,
-    })
+    oxeon_host::find_os(name).map(signature)
 }

@@ -417,7 +417,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The library's function bodies checked once, on first use and against the library alone, then reused; its structs' layouts and closures collected for MIR once
 - [ ] The library's resolved and checked results cached on disk, so `oxeon` starts warm
 - [ ] `core`, `alloc`, `std` and `bevy` as crates of their own (`Oxeon.toml` each), with Bevy's types and the game's bindings in `bevy`
-- [ ] `oxeon-host`: one table of host imports, their signatures and capabilities, for code generation, both runtimes and `oxeon inspect`
+- [x] `oxeon-host`: one table of host imports, their signatures and what allows each (a mod's capability, a program's grant), read by code generation, the sandbox check and both runtimes; tests check the native runtime links each with its signature and the browser gives what it says
 - [ ] Targets (`Mod`, `Program`), and `oxeon-ecs` holding mods' ECS rules
 - [ ] `oxeon-resolve` and `oxeon-fmt` as their own crates
 - [ ] The type checker's `FnCx` split into inference, results and context, and its expression `match` broken up by kind

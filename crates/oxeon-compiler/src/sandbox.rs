@@ -18,16 +18,6 @@ pub enum Target {
     Mod,
 }
 
-/// The modules programs import the operating system from: WASI, and
-/// Oxeon's own for the network, threads, processes and the terminal.
-pub const OS_MODULES: [&str; 5] = [
-    "wasi_snapshot_preview1",
-    "oxeon_net",
-    "oxeon_thread",
-    "oxeon_process",
-    "oxeon_term",
-];
-
 /// A part of `std` that reaches the operating system, and what a mod does
 /// instead.
 struct Refused {
@@ -254,7 +244,9 @@ pub fn os_imports(wasm: &[u8]) -> Vec<String> {
             continue;
         };
         for import in imports.into_imports().flatten() {
-            if OS_MODULES.contains(&import.module) {
+            // WASI, and Oxeon's own for the network, threads, processes
+            // and the terminal.
+            if oxeon_host::Module::named(import.module).is_some_and(|m| m.is_os()) {
                 out.push(format!("{}::{}", import.module, import.name));
             }
         }
