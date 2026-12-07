@@ -28,31 +28,6 @@ pub(crate) mod errno {
     pub const FAULT: i32 = 21;
 }
 
-/// The WASI functions the shim gives, by name: every one `std` imports.
-/// A program importing another is refused when it loads.
-pub(crate) const FUNCTIONS: &[&str] = &[
-    "args_sizes_get",
-    "args_get",
-    "environ_sizes_get",
-    "environ_get",
-    "fd_write",
-    "fd_read",
-    "fd_close",
-    "fd_fdstat_get",
-    "clock_time_get",
-    "sched_yield",
-    "poll_oneoff",
-    "fd_prestat_get",
-    "fd_prestat_dir_name",
-    "path_open",
-    "fd_readdir",
-    "path_create_directory",
-    "path_remove_directory",
-    "path_unlink_file",
-    "path_rename",
-    "path_filestat_get",
-];
-
 /// A module that gives `path_open` (nine arguments) to the browser:
 /// it calls the import `h.f` without `rights_inheriting`, which the shim
 /// doesn't use, as JavaScript closures from Rust take at most eight.

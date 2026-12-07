@@ -2852,6 +2852,7 @@ name = "oxeon-codegen"
 version = "0.0.14"
 dependencies = [
  "oxeon-diagnostics",
+ "oxeon-host",
  "oxeon-mir",
  "oxeon-syntax",
  "oxeon-types",
@@ -2867,6 +2868,7 @@ dependencies = [
  "libm",
  "oxeon-codegen",
  "oxeon-diagnostics",
+ "oxeon-host",
  "oxeon-mir",
  "oxeon-runtime",
  "oxeon-syntax",
@@ -2877,6 +2879,10 @@ dependencies = [
 
 [[package]]
 name = "oxeon-diagnostics"
+version = "0.0.14"
+
+[[package]]
+name = "oxeon-host"
 version = "0.0.14"
 
 [[package]]
@@ -2930,6 +2936,7 @@ version = "0.0.14"
 dependencies = [
  "crossterm",
  "js-sys",
+ "oxeon-host",
  "oxeon-syntax",
  "rustls",
  "target-lexicon",

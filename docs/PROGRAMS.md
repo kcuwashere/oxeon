@@ -149,7 +149,7 @@ Some programs need what WASI doesn't give: a GPU, audio, a database, a native li
 - **Not in the browser** at first: a program that uses an extension doesn't run in the playground, which says so. An extension could add a JavaScript half later.
 - **Mods** never name extensions: native code is the game's choice, so a game passes it to its mods with the same mechanism (M10's host table: a Bevy app exposes Rust functions to its mods, as it exposes types now).
 - **In this order:**
-  1. `oxeon-host` (ARCHITECTURE.md, step 5): one table of the host's imports, their signatures, capabilities and targets, read by code generation, both runtimes and `oxeon inspect`; `#[wasi]`, `#[net]` and the rest become entries in it.
+  1. `oxeon-host` (ARCHITECTURE.md, step 5; done): one table of the host's imports, their signatures and what allows each, read by code generation, the sandbox check and both runtimes; the library's `#[wasi]`, `#[net]` and other declarations name its entries.
   2. The `Extension` trait and `#[ext]` declarations, with a test extension in the repository (`oxeon-ext-test`): numbers, text both ways, a handle, an error; `oxeon_standalone::main_with`.
   3. `[extensions]` in `Oxeon.toml` and the `ext:<name>` grant; custom runners built and cached; the marker and the payload's list; `oxeon inspect`.
   4. **Program 10:** a reference program on a real extension, a notes store on SQLite (`oxeon-ext-sqlite`, over `rusqlite`), compared with the same program built by `rustc` with `rusqlite`.

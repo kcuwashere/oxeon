@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 oxeon-diagnostics.workspace = true
+oxeon-host.workspace = true
 oxeon-syntax.workspace = true
 oxeon-types.workspace = true
 oxeon-mir.workspace = true

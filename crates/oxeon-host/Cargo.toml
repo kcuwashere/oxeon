@@ -1,0 +1,11 @@
+[package]
+name = "oxeon-host"
+description = "The host interface of Oxeon modules: every function a module may import, its signature, and what allows it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]

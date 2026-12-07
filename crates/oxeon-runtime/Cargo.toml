@@ -11,6 +11,7 @@ authors.workspace = true
 [dependencies]
 thiserror.workspace = true
 oxeon-syntax.workspace = true
+oxeon-host.workspace = true
 wasmparser.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

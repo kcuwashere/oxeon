@@ -225,25 +225,21 @@ impl Capabilities {
         })
     }
 
-    /// The capability a host function needs: its name, whether it's
-    /// allowed, and what in Oxeon uses it.
+    /// The capability a host function needs (`oxeon_host`'s table): its
+    /// name, whether it's allowed, and what in Oxeon uses it.
     fn of_import(&self, name: &str) -> Option<(&'static str, bool, &'static str)> {
-        Some(match name {
-            "log" => (
-                "log",
-                self.log,
-                "`info!`, `println!` and the other logging macros",
-            ),
-            "random" => ("random", self.random, "`rand::random` and friends"),
-            "spawn" | "insert" | "despawn" => ("commands", self.commands, "`Commands`"),
-            "write" => ("messages", self.messages, "`MessageWriter`"),
-            "init_resource" | "insert_resource" => (
-                "resources",
-                self.resources,
-                "`app.init_resource` and `app.insert_resource`",
-            ),
-            _ => return None,
-        })
+        let import = oxeon_host::find(oxeon_host::Module::Oxeon, name)?;
+        let oxeon_host::Need::Capability(c) = import.need else {
+            return None;
+        };
+        let allowed = match c {
+            oxeon_host::Capability::Log => self.log,
+            oxeon_host::Capability::Random => self.random,
+            oxeon_host::Capability::Commands => self.commands,
+            oxeon_host::Capability::Messages => self.messages,
+            oxeon_host::Capability::Resources => self.resources,
+        };
+        Some((c.name(), allowed, import.uses))
     }
 
     /// Refuses a module whose imports (from the `oxeon` module) need a
@@ -273,25 +269,25 @@ impl Capabilities {
 }
 
 /// The module WASI Preview 1's functions are imported from.
-pub const WASI_MODULE: &str = "wasi_snapshot_preview1";
+pub const WASI_MODULE: &str = oxeon_host::Module::Wasi.name();
 
 /// The module a program's network functions (`std::net`) are imported
 /// from: Oxeon's own, as WASI Preview 1 can't open a connection. Checked
 /// with WASI's, as `oxeon_net/<function>`.
-pub const NET_MODULE: &str = "oxeon_net";
+pub const NET_MODULE: &str = oxeon_host::Module::Net.name();
 
 /// The module the programs a program runs (`std::process::Command`) are
 /// reached from: Oxeon's own, as WASI has no processes. Checked with
 /// WASI's, as `oxeon_process/<function>`.
-pub const PROCESS_MODULE: &str = "oxeon_process";
+pub const PROCESS_MODULE: &str = oxeon_host::Module::Process.name();
 
 /// The module the terminal's raw mode and size (`crossterm::terminal`) are
 /// imported from: Oxeon's own, as WASI has neither.
-pub const TERM_MODULE: &str = "oxeon_term";
+pub const TERM_MODULE: &str = oxeon_host::Module::Term.name();
 
 /// The module a program's threads' functions (`std::thread`) are imported
 /// from: Oxeon's own. Checked with WASI's, as `oxeon_thread/<function>`.
-pub const THREAD_MODULE: &str = "oxeon_thread";
+pub const THREAD_MODULE: &str = oxeon_host::Module::Thread.name();
 
 /// What a program may reach of the operating system, through WASI: given
 /// per run (`[sandbox]` and `oxeon run`'s options), never to mods.
@@ -370,74 +366,33 @@ pub struct DirGrant {
     pub write: bool,
 }
 
-/// What a WASI function needs: the grant's name, whether it's granted, and
-/// what in Oxeon uses it. `None` for what every program has (output,
-/// arguments, the variables it was given, and files in the directories it
-/// was given).
+/// What a function imported from the operating system needs (`oxeon_host`'s
+/// table; `fd_write`, or `oxeon_net/tcp_connect` for Oxeon's own modules):
+/// the grant's name, whether it's granted, and what in Oxeon uses it.
+/// `None` for what every program has (output, arguments, the variables it
+/// was given, and files in the directories it was given).
 fn wasi_need(name: &str, grants: &OsGrants) -> Option<(&'static str, bool, &'static str)> {
-    Some(match name {
-        "fd_write" | "fd_read" | "fd_close" | "fd_fdstat_get" | "fd_seek" | "fd_tell"
-        | "fd_sync" | "proc_exit" | "args_get" | "args_sizes_get" | "environ_get"
-        | "environ_sizes_get" | "sched_yield" => return None,
-        "clock_time_get" | "clock_res_get" | "poll_oneoff" => {
-            ("clock", grants.clock, "`std::time` and sleeping")
-        }
-        // `std::fs`: files are reached only through the directories mapped
-        // in, so without any there's nothing to open, and the program gets
-        // `PermissionDenied` when it tries, as a Rust program would where it
-        // may not look. Refusing it up front would refuse every program that
-        // could read a file, whether it does or not.
-        n if n.starts_with("path_")
-            || n.starts_with("fd_prestat")
-            || n.starts_with("fd_filestat")
-            || n == "fd_readdir"
-            || n == "fd_renumber" =>
-        {
-            return None;
-        }
-        n if n.starts_with("sock_") => ("net", false, "WASI's sockets (not available)"),
-        "oxeon_net/tcp_listen" | "oxeon_net/tcp_accept" => (
-            "net",
-            !grants.listen.is_empty(),
-            "`std::net::TcpListener` (a `listen` grant)",
-        ),
-        "oxeon_net/udp_bind" => (
-            "net",
-            !grants.listen.is_empty(),
-            "`std::net::UdpSocket::bind` (a `listen` grant)",
-        ),
-        // Standard input, empty without the `stdin` grant (as WASI's is).
-        "oxeon_term/read" => return None,
-        n if n.starts_with("oxeon_term/") => (
-            "terminal",
-            grants.terminal,
-            "`crossterm::terminal` (raw mode and the terminal's size)",
-        ),
-        // The program's own process id: nothing to grant.
-        "oxeon_process/self_id" => return None,
-        n if n.starts_with("oxeon_process/") => (
-            "process",
-            !grants.process.is_empty(),
-            "`std::process::Command` (a `process` grant)",
-        ),
-        "oxeon_thread/spawn" => (
-            "threads",
-            grants.threads > 0,
-            "`std::thread::spawn` (a `threads` grant)",
-        ),
-        // A thread's own name and id: nothing to grant.
-        "oxeon_thread/current" | "oxeon_thread/next_id" => return None,
-        n if n.starts_with("oxeon_net/") => (
-            "net",
-            !grants.connect.is_empty() || !grants.listen.is_empty(),
-            "`std::net`",
-        ),
-        _ => (
+    use oxeon_host::{Grant, Need};
+    let Some(import) = oxeon_host::find_os(name) else {
+        return Some((
             "an unknown part of the operating system",
             false,
             "what it imports",
-        ),
-    })
+        ));
+    };
+    let granted = |g: Grant| match g {
+        Grant::Clock => grants.clock,
+        Grant::Net => !grants.connect.is_empty() || !grants.listen.is_empty(),
+        Grant::Listen => !grants.listen.is_empty(),
+        Grant::Terminal => grants.terminal,
+        Grant::Process => !grants.process.is_empty(),
+        Grant::Threads => grants.threads > 0,
+    };
+    match import.need {
+        Need::Nothing | Need::Capability(_) => None,
+        Need::Grant(g) => Some((g.name(), granted(g), import.uses)),
+        Need::Unavailable(g) => Some((g.name(), false, import.uses)),
+    }
 }
 
 /// Checks a module's WASI imports: refused for a mod (`grants` is `None`),
@@ -1464,6 +1419,60 @@ mod tests {
             ..OsGrants::default()
         };
         assert!(check_wasi(["clock_time_get"], Some(&clock)).is_ok());
+    }
+
+    /// The native runtime gives a program every function `oxeon_host`'s
+    /// table lists, with the table's signature (WASI's sockets aside, which
+    /// nothing gives): a module importing each of them links, given every
+    /// grant.
+    #[cfg(all(feature = "wasi", not(target_arch = "wasm32")))]
+    #[test]
+    fn programs_get_every_host_function_in_the_table() {
+        let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+        let grants = OsGrants {
+            stdin: true,
+            clock: true,
+            connect: vec!["localhost:1".into()],
+            listen: vec!["localhost:2".into()],
+            threads: 1,
+            terminal: true,
+            process: vec![ProcessGrant {
+                name: "true".into(),
+                path: None,
+            }],
+            ..OsGrants::default()
+        };
+        let val = |v: &oxeon_host::Val| match v {
+            oxeon_host::Val::I32 => "i32",
+            oxeon_host::Val::I64 => "i64",
+        };
+        let mut imports = String::new();
+        let mut count = 0;
+        for i in oxeon_host::IMPORTS {
+            if matches!(i.need, oxeon_host::Need::Unavailable(_)) {
+                continue;
+            }
+            let params: Vec<&str> = i.params.iter().map(val).collect();
+            let results: Vec<&str> = i.results.iter().map(val).collect();
+            imports.push_str(&format!(
+                "(import \"{}\" \"{}\" (func (param {}) (result {})))\n",
+                i.module.name(),
+                i.name,
+                params.join(" "),
+                results.join(" ")
+            ));
+            count += 1;
+        }
+        let wat = format!(
+            "(module {imports} (import \"env\" \"memory\" (memory 1 100 shared)) \
+             (global $fuel (export \"oxeon_fuel\") (mut i64) (i64.const 0)) \
+             (func (export \"oxeon_init\")))"
+        );
+        let module = rt.load_program(wat.as_bytes(), &grants).unwrap();
+        if let Err(e) = rt.instantiate_program(&module, &grants) {
+            panic!("{e}");
+        }
+        assert!(count > 90, "{count}");
     }
 
     /// A program whose threads share its memory gets no more than the

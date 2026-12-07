@@ -14,6 +14,7 @@ The pipeline is `syntax → types (resolve, check) → mir (build, borrowck, dro
 - `oxeon-runtime`: Wasmtime (`native.rs`, with WASI) and the browser's engine (`web.rs`); fuel and memory limits in `lib.rs`.
 - `oxeon-compiler`: the driver tying the stages together. Its `tests/` has one file per feature area; most language and `std` tests belong there.
 - `oxeon-cli`: the `oxeon` command (`main.rs`), packages (`project.rs`), executables (`standalone.rs`: finding the runner, compiling ahead of time), `oxeon test` (`test.rs`; `#[cfg(test)]` and collecting tests are `oxeon-compiler`'s `testing.rs`). `tests/programs.rs` compares `examples/programs/` with `rustc`'s builds.
+- `oxeon-host`: the host interface as one table (every import's module, name, signature, and what allows it), read by codegen, the sandbox check and both runtimes. A new host function goes here first.
 - `oxeon-standalone`: the runner executables are built on, without the compiler (`scripts/check-standalone.sh` keeps it so), and the payload format and run path `oxeon` shares.
 - `oxeon`: the Bevy plugin (mods as systems). `oxeon-lsp`: the language server. `oxeon-package`: `Oxeon.toml`. `oxeon-shim`: mods compiled as plain Bevy plugins.
 

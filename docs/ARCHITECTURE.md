@@ -110,7 +110,7 @@ Moves first, behaviour unchanged, each its own pull request:
 
 ### Targets and the host interface
 
-- **`oxeon-host`** declares every function a module may import from the host (`oxeon.log`, `oxeon.spawn`, `oxeon.write`, WASI's), with its signature, the capability that allows it, and which targets have it. Code generation, the runtime, the browser runtime and `oxeon inspect` all read this one table. Today the list of imports is repeated in four places.
+- **`oxeon-host`** (done) declares every function a module may import from the host (`oxeon.log`, `oxeon.spawn`, `oxeon.write`, WASI's, and Oxeon's own `oxeon_net`, `oxeon_thread`, `oxeon_process` and `oxeon_term`), with its signature, what allows it (a mod's capability, a program's grant, or nothing) and whether the browser gives it. Code generation (the imports' signatures), the compiler's sandbox check (which modules are the operating system's), the native runtime (grants and capabilities) and the browser runtime (what its shim gives) read this one table, which has no dependencies, so `oxeon-standalone` has it without the compiler. Tests check that the native runtime links every function in it with its signature, and that the browser's shim gives exactly the ones it says. The library's body-less `#[wasi]`, `#[net]`, `#[thread]`, `#[process]` and `#[term]` functions name its entries.
 - **A `Target`** is the libraries a module links and the host interface it can use:
   - `Target::Mod { bindings }`: `core`, `alloc`, `bevy`, the game's bindings, the per-call arena;
   - `Target::Program`: `core`, `alloc`, `std`, WASI, the freeing allocator.
@@ -125,7 +125,7 @@ Each step keeps every test passing and lands on its own.
 2. **Split `check.rs` and `build.rs`** into the modules above (moves only), and MIR passes behind a pass list.
 3. **The library as source:** `library/core`, `alloc`, `std`, `bevy`, with the generator script; `prelude.rs` goes.
 4. **Compile the library once:** resolve and check it once per process; then cache it on disk.
-5. **`oxeon-host`:** one table of imports and capabilities, read by code generation, both runtimes and `inspect`.
+5. **`oxeon-host`:** one table of imports and capabilities, read by code generation, the sandbox check and both runtimes (done).
 6. **Targets:** `Target::Mod` and `Target::Program`; `oxeon-ecs` out of the checker, MIR and code generation.
 7. **Crates:** `oxeon-resolve` and `oxeon-fmt` out of `oxeon-types` and `oxeon-syntax`.
 

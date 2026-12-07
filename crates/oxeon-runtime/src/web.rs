@@ -1159,9 +1159,12 @@ fn panic_trap(message: &str) -> bool {
 /// [`ModuleInfo`] lists it), checked after its grants.
 fn browser_refusals(os: &[String]) -> Result<(), RuntimeError> {
     for name in os {
+        // What the browser gives (`oxeon_host`'s table): its WASI shim, and
+        // standard input, which is empty here.
+        if oxeon_host::find_os(name).is_some_and(|i| i.web) {
+            continue;
+        }
         let (what, import) = match name.split_once('/') {
-            // Standard input, which is empty in the browser.
-            Some((crate::TERM_MODULE, "read")) => continue,
             Some((crate::NET_MODULE, f)) => ("`std::net`", format!("{}.{f}", crate::NET_MODULE)),
             Some((crate::PROCESS_MODULE, f)) => (
                 "`std::process` (`Command`, `id`)",
@@ -1172,7 +1175,6 @@ fn browser_refusals(os: &[String]) -> Result<(), RuntimeError> {
                 format!("{}.{f}", crate::TERM_MODULE),
             ),
             Some((module, f)) => ("`std::thread`", format!("{module}.{f}")),
-            None if crate::browser_os::FUNCTIONS.contains(&name.as_str()) => continue,
             None => (
                 "part of the operating system",
                 format!("{}.{name}", crate::WASI_MODULE),
@@ -1518,4 +1520,31 @@ fn wasi_functions(
     // (The closure the adapter calls lives as long as the instance too.)
     closures.push(open);
     Ok(wasi)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
+    /// The browser's WASI shim gives exactly the WASI functions
+    /// `oxeon_host`'s table marks as given in the browser (`web`).
+    #[test]
+    fn the_shim_gives_what_the_table_says() {
+        let state = Rc::new(RefCell::new(HostState::default()));
+        let mut closures = Vec::new();
+        let wasi = wasi_functions(&state, &mut closures).unwrap();
+        let mut given: Vec<String> = Object::keys(&wasi)
+            .iter()
+            .filter_map(|k| k.as_string())
+            .collect();
+        given.sort();
+        let mut want: Vec<String> = oxeon_host::IMPORTS
+            .iter()
+            .filter(|i| i.module == oxeon_host::Module::Wasi && i.web)
+            .map(|i| i.name.to_owned())
+            .collect();
+        want.sort();
+        assert_eq!(given, want);
+    }
 }
