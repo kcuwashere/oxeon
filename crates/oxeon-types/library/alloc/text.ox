@@ -668,6 +668,8 @@ impl FromUtf8Error {
 }
 
 impl str {
+    /// Where the text's bytes are: a raw pointer to the first.
+    pub fn as_ptr(&self) -> *const u8 { crate::__ConstPtr { __addr: __str_ptr(self) } }
     /// The number of bytes (not characters).
     pub fn len(&self) -> usize { __str_len(self) }
     /// Whether it's empty.

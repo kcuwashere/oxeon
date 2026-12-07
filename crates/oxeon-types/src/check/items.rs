@@ -455,6 +455,19 @@ impl<'a> Tables<'a> {
                 self.const_int(len).unwrap_or(ARRAY_LEN_UNKNOWN),
             ),
             TyKind::Slice(t) => Ty::Slice(Box::new(self.lower(t, self_ty, allowed))),
+            // `*const T` and `*mut T`: the library's structs for them, an
+            // address (`core/types.ox`).
+            TyKind::Ptr { mutability, ty } => {
+                let lang = if *mutability == Mutability::Mut {
+                    LangItem::MutPtr
+                } else {
+                    LangItem::ConstPtr
+                };
+                match self.res.lang(lang) {
+                    Some(d) => Ty::Adt(d, vec![self.lower(ty, self_ty, allowed)]),
+                    None => Ty::Unknown,
+                }
+            }
             TyKind::Never => Ty::Never,
             TyKind::FnPtr { inputs, output, .. } => Ty::FnPtr(
                 inputs

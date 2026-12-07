@@ -8,7 +8,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 
 ## Different on purpose
 
-- **No `unsafe`, no raw pointers, no FFI.** Everything a program can do goes through the sandbox.
+- **No FFI, and raw pointers only as far as their address.** Everything a program can do goes through the sandbox. `v.as_ptr()`, `s.as_ptr()` and `std::ptr::null()` give a `*const T` (or `*mut T`) whose address a program can read (`p as usize`), compare and print, which is what a host extension's functions take; reading or writing through one (`unsafe { *p }`) isn't there.
 - **The operating system only as far as it's granted.** A program has `std::env`, `std::io::stdin`, `std::fs`, the clocks, the network (`std::net::TcpStream`, `TcpListener` and `UdpSocket`), threads (`std::thread`) and other programs (`std::process::Command`) only when its `Oxeon.toml` (or `oxeon run`'s options) grants them. A mod reaches the outside only through the game (see [The sandbox](/book/the-sandbox/)).
 - **Random numbers come from the host**, through `rand::random` and friends, which are always in scope.
 - **Mods can name the game's types without importing them.** The game's exposed components, resources and messages, Bevy's math types and `Time` are in scope in every mod. A mod can also import them as a module of the game would (`use bevy::prelude::*;`, `use crate::Health;`), and then it compiles with rustc as part of the game too (see [Mods](/book/mods/#a-mod-is-rust-too)).
@@ -39,7 +39,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 - **Closures are returned** as `impl Fn(..)` or `Box<dyn Fn(..)>`, and called straight from the call (`make_adder(2)(3)`).
 - **`macro_rules!` isn't hygienic**: a `let` in a macro's expansion is seen by the code it's given, and the other way round.
 - **No `async` or `.await`.**
-- **`static`s are set on first use**, rather than when the program is built; nothing can tell the difference, as a `static`'s initializer is constant. Under the arena (a mod's call, a frame of a frame loop) they're set again after each, as what they held is freed. A `static mut` is used in `unsafe` code, as in Rust (using one outside it is E0133). There are no raw pointers, so no `&raw mut X` or `addr_of_mut!(X)`, and a reference to a `static mut` (`&mut X`, `X.push(1)`) isn't warned about as rustc warns (`static_mut_refs`).
+- **`static`s are set on first use**, rather than when the program is built; nothing can tell the difference, as a `static`'s initializer is constant. Under the arena (a mod's call, a frame of a frame loop) they're set again after each, as what they held is freed. A `static mut` is used in `unsafe` code, as in Rust (using one outside it is E0133). There's no `&raw mut X` or `addr_of_mut!(X)` (raw pointers go only as far as their address), and a reference to a `static mut` (`&mut X`, `X.push(1)`) isn't warned about as rustc warns (`static_mut_refs`).
 
 ## Panics
 

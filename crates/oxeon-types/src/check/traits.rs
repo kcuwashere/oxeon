@@ -1601,7 +1601,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Tuple(ts) => ts.iter().all(|t| self.is_copy(t)),
             Ty::Array(t, _) | Ty::Range(t) => self.is_copy(t),
             Ty::Adt(d, args) => {
-                self.t.res.copy_types.contains(d) && args.iter().all(|t| self.is_copy(t))
+                self.t.res.copy_types.contains(d)
+                    && (self.t.res.copy_whatever_args(*d) || args.iter().all(|t| self.is_copy(t)))
             }
             Ty::Param(p) => self.t.copy_params.contains(p),
             Ty::Str | Ty::Slice(_) | Ty::Query(_) | Ty::Dyn(..) | Ty::Box(_) => false,

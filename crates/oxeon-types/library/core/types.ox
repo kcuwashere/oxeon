@@ -554,6 +554,11 @@ impl<T> Vec<T> {
     pub fn capacity(&self) -> usize { self.cap }
     /// The number of elements.
     pub fn len(&self) -> usize { self.len }
+    /// Where the elements are: a raw pointer to the first (see
+    /// [`__ConstPtr`]).
+    pub fn as_ptr(&self) -> *const T { __ConstPtr { __addr: self.ptr } }
+    /// Where the elements are, to change them.
+    pub fn as_mut_ptr(&mut self) -> *mut T { __MutPtr { __addr: self.ptr } }
     /// Whether there are no elements.
     pub fn is_empty(&self) -> bool { self.len == 0 }
     /// Adds an element at the end.
@@ -1431,6 +1436,47 @@ impl<'a, T: ?Sized> Deref for &'a mut T {
 impl<'a, T: ?Sized> DerefMut for &'a mut T {
     fn deref_mut(&mut self) -> &mut T { &mut **self }
 }
+
+/// `*const T`: the address of a `T` in the program's memory, as Rust's raw
+/// pointers are. Oxeon's go as far as taking one (`v.as_ptr()`,
+/// `s.as_ptr()`), comparing them and reading the address (`p as usize`,
+/// `p.addr()`), which is what handing a buffer to a host extension takes;
+/// reading or writing through one (`unsafe { *p }`) isn't there yet.
+#[lang = "const_ptr"]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct __ConstPtr<T: ?Sized> { __addr: usize }
+
+/// `*mut T`: as [`__ConstPtr`], for a place that may be changed.
+#[lang = "mut_ptr"]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct __MutPtr<T: ?Sized> { __addr: usize }
+
+impl<T: ?Sized> __ConstPtr<T> {
+    /// The address.
+    pub fn addr(self) -> usize { self.__addr }
+    /// Whether it's the null pointer.
+    pub fn is_null(self) -> bool { self.__addr == 0 }
+    /// The same address, as a pointer to another type.
+    pub fn cast<U>(self) -> *const U { __ConstPtr { __addr: self.__addr } }
+    /// The same address, as a `*mut T`.
+    pub fn cast_mut(self) -> *mut T { __MutPtr { __addr: self.__addr } }
+}
+
+impl<T: ?Sized> __MutPtr<T> {
+    /// The address.
+    pub fn addr(self) -> usize { self.__addr }
+    /// Whether it's the null pointer.
+    pub fn is_null(self) -> bool { self.__addr == 0 }
+    /// The same address, as a pointer to another type.
+    pub fn cast<U>(self) -> *mut U { __MutPtr { __addr: self.__addr } }
+    /// The same address, as a `*const T`.
+    pub fn cast_const(self) -> *const T { __ConstPtr { __addr: self.__addr } }
+}
+
+/// `std::ptr::null()`.
+pub fn __null<T>() -> *const T { __ConstPtr { __addr: 0 } }
+/// `std::ptr::null_mut()`.
+pub fn __null_mut<T>() -> *mut T { __MutPtr { __addr: 0 } }
 
 /// `b.as_ref()`: the value, borrowed (`&dyn Shape` from a `Box<dyn Shape>`).
 impl<T: ?Sized> AsRef<T> for Box<T> {

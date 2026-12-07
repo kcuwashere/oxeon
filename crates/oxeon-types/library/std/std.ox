@@ -2448,6 +2448,22 @@ pub mod std {
     }
     pub mod ptr {
         pub use crate::drop_in_place;
+        /// The null pointer.
+        pub fn null<T>() -> *const T { crate::__null() }
+        /// The null pointer, for a place that may be changed.
+        pub fn null_mut<T>() -> *mut T { crate::__null_mut() }
+        /// A pointer prints its address, in hexadecimal (`0x1f4a8`), as
+        /// Rust's do.
+        impl<T: ?Sized> super::fmt::Debug for crate::__ConstPtr<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "{:#x}", self.addr())
+            }
+        }
+        impl<T: ?Sized> super::fmt::Debug for crate::__MutPtr<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "{:#x}", self.addr())
+            }
+        }
     }
     /// Text: `FromStr` (what `parse` uses), and bytes checked as UTF-8.
     pub mod str {

@@ -2054,3 +2054,42 @@ fn main() {
 "#);
     assert_eq!(out, "Some(\"b\") Some(\"x\")\n");
 }
+
+/// Raw pointers, as far as their address: `as_ptr` and `as_mut_ptr` on
+/// text, slices and `Vec`s, `std::ptr::null`, `is_null`, `addr`, `cast`,
+/// comparing them, `p as usize`, and `{:?}` (the address in hexadecimal);
+/// errors name them as Rust does (`*const u8`).
+#[test]
+fn raw_pointers_as_far_as_their_address() {
+    let out = run(r#"fn twice<T>(p: *const T) -> bool {
+    p.addr() == p.addr()
+}
+
+fn main() {
+    let s = "hello";
+    let v = vec![1u8, 2, 3];
+    let p = s.as_ptr();
+    let q = v.as_ptr();
+    let n: *const i32 = std::ptr::null();
+    println!("{} {} {}", p.is_null(), q.is_null(), n.is_null());
+    println!("{} {}", p as usize != 0, q.addr() == q as usize);
+    let c = q.cast::<u32>();
+    println!("{} {}", c as usize == q as usize, n as usize);
+    let mut w = vec![0u8; 4];
+    let m = w.as_mut_ptr();
+    println!("{} {}", m.cast_const() == w.as_ptr(), std::ptr::null_mut::<u8>().is_null());
+    let p2: *const u8 = p;
+    println!("{} {}", p2 == p, format!("{:?}", q).starts_with("0x"));
+    let slice: &[u8] = &v[1..];
+    println!("{} {}", slice.as_ptr() as usize == q as usize + 1, twice(slice.as_ptr()));
+}
+"#);
+    assert_eq!(
+        out,
+        "false false true\ntrue true\ntrue 0\ntrue true\ntrue true\ntrue true\n"
+    );
+    assert_eq!(
+        errors("fn main() {\n    let p: *const u8 = \"x\".as_ptr();\n    let n: i32 = p;\n}\n"),
+        ["mismatched types: expected `i32`, found `*const u8`"]
+    );
+}

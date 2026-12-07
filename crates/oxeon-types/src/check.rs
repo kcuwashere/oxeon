@@ -277,6 +277,19 @@ impl Ty {
             Ty::Str => "str".to_owned(),
             Ty::Unit => "()".to_owned(),
             Ty::Never => "!".to_owned(),
+            // The library's structs for raw pointers, as Rust writes them.
+            Ty::Adt(d, args)
+                if args.len() == 1
+                    && (Some(*d) == res.lang(LangItem::ConstPtr)
+                        || Some(*d) == res.lang(LangItem::MutPtr)) =>
+            {
+                let m = if Some(*d) == res.lang(LangItem::MutPtr) {
+                    "mut"
+                } else {
+                    "const"
+                };
+                format!("*{m} {}", args[0].display(res))
+            }
             Ty::Adt(d, args) if !args.is_empty() => format!(
                 "{}<{}>",
                 res.def(*d).name,

@@ -680,6 +680,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     let allowed = matches!(
                         name,
                         "len"
+                            | "as_ptr"
+                            | "as_mut_ptr"
                             | "is_empty"
                             | "iter"
                             | "iter_mut"
@@ -738,6 +740,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     let changes = matches!(
                         name,
                         "iter_mut"
+                            | "as_mut_ptr"
                             | "first_mut"
                             | "last_mut"
                             | "get_mut"
