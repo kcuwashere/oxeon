@@ -6,10 +6,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
     pub(super) fn expr(&mut self, e: &ast::Expr) -> Ty {
         let expected = self.expected.take();
         // `vec![..]` where a `Vec<Box<dyn Trait>>` is expected: each element
-        // is expected to be a `Box<dyn Trait>`.
+        // is expected to be a `Box<dyn Trait>` (and where a `Vec<(&str,
+        // u8)>` is, each tuple's parts their types).
         self.vec_elements = match expected.as_ref().map(|t| self.shallow(t)) {
             Some(Ty::Adt(d, args)) if Some(d) == self.t.vec_def && args.len() == 1 => {
-                Some(args[0].clone()).filter(|t| self.is_coercion_target(t))
+                Some(args[0].clone()).filter(|t| {
+                    self.is_coercion_target(t) || matches!(self.shallow(t), Ty::Tuple(_))
+                })
             }
             _ => None,
         };
@@ -25,6 +28,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
         if matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
             self.call_expected = expected.as_ref().map(|t| (e.span, t.clone()));
         }
+        self.tuple_expected = match (&e.kind, expected.as_ref().map(|t| self.shallow(t))) {
+            (ExprKind::Tuple(es), Some(Ty::Tuple(ts)))
+                if ts.len() == es.len() && !es.is_empty() =>
+            {
+                Some(ts)
+            }
+            _ => None,
+        };
         self.branches =
             expected.filter(|t| self.is_coercion_target(t) || self.holds_coercion_target(t));
         if matches!(
@@ -610,8 +621,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 // [i32]`: the trait's method (below), not `Vec`'s.
                 let own_impl = matches!(base, Ty::Array(..) | Ty::Slice(_))
                     && self
-                        .shaped_method(&base, &method.name)
-                        .is_some_and(|m| self.t.res.def(m).name_span.start < self.t.own_len);
+                        .shaped_or_unsized(&base, &method.name)
+                        .is_some_and(|(m, _)| self.t.res.def(m).name_span.start < self.t.own_len);
                 // Methods on arrays and slices: `Vec`'s, on a `Vec` that
                 // points at their elements.
                 if let Ty::Array(elem, _) | Ty::Slice(elem) = &base
@@ -654,7 +665,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     let name = match (method.name.as_str(), self.deep(&recv)) {
                         ("into_iter", Ty::Ref(true, _)) if args.is_empty() => "iter_mut",
                         ("into_iter", Ty::Ref(false, _)) if args.is_empty() => "iter",
-                        (name, _) => name,
+                        (name, _) => self.range_method(name, args).unwrap_or(name),
                     };
                     let allowed = matches!(
                         name,
@@ -669,6 +680,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             | "last_mut"
                             | "get"
                             | "get_mut"
+                            | "get_unchecked"
+                            | "get_unchecked_mut"
+                            | "__get_range"
+                            | "__get_range_mut"
+                            | "__get_unchecked_range"
+                            | "__get_unchecked_range_mut"
                             | "binary_search"
                             | "sort"
                             | "sort_unstable"
@@ -714,6 +731,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             | "first_mut"
                             | "last_mut"
                             | "get_mut"
+                            | "get_unchecked_mut"
+                            | "__get_range_mut"
+                            | "__get_unchecked_range_mut"
                             | "sort"
                             | "sort_unstable"
                             | "sort_by_key"
@@ -827,7 +847,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
                 // The trait a type parameter's bound gave the method.
                 let mut via_bound: Option<DefId> = None;
+                let as_slice = std::cell::Cell::new(false);
                 let found = match base {
+                    // (`v.get(1..)`: the range's.)
+                    Ty::Adt(d, _) if Some(d) == self.t.vec_def => {
+                        let name = self
+                            .range_method(&method.name, args)
+                            .unwrap_or(&method.name);
+                        self.method_for_receiver(d, name, &recv)
+                    }
                     Ty::Adt(d, _) => self.method_for_receiver(d, &method.name, &recv),
                     // A trait's method, or `impl dyn Any`'s.
                     Ty::Dyn(tr, _, _) => self.t.method(tr, &method.name).or_else(|| {
@@ -897,8 +925,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     }
                     _ => None,
                 }
-                // `xs.total()` with `impl Total for [i32]`.
-                .or_else(|| self.shaped_method(&base, &method.name))
+                // `xs.total()` with `impl Total for [i32]` (an array as a
+                // slice, the receiver unsized).
+                .or_else(|| {
+                    let (m, unsize) = self.shaped_or_unsized(&base, &method.name)?;
+                    as_slice.set(unsize);
+                    Some(m)
+                })
                 // `5.shout()` with `impl<T: Display> Shout for T`.
                 .or_else(|| self.blanket_method(&base, &method.name))
                 // `e.to_string()` on a `dyn Error`: its `Display` text.
@@ -955,6 +988,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             span: method.span,
                             def: m,
                         });
+                        if as_slice.get() {
+                            self.unsized_receivers.push(method.span);
+                        }
                         // `x.f::<T>(..)`: explicit type arguments.
                         if let Some(ast::GenericArgs::AngleBracketed { args: targs, .. }) =
                             turbofish
@@ -978,6 +1014,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             self.explicit_trait_args =
                                 bound.iter().map(|t| self.lower(t)).collect();
                         }
+                        // (An array called as a slice: `[T]` is `Self`.)
+                        let recv = if as_slice.get() {
+                            fn unsize(t: Ty) -> Ty {
+                                match t {
+                                    Ty::Ref(m, inner) => Ty::Ref(m, Box::new(unsize(*inner))),
+                                    Ty::Array(elem, _) => Ty::Slice(elem),
+                                    t => t,
+                                }
+                            }
+                            unsize(self.deep(&recv))
+                        } else {
+                            recv
+                        };
                         let ret = self.call(m, args, Some(&recv), e.span);
                         // `it.copied()`, `it.cloned()`: of what the iterator's
                         // references point at.
@@ -1331,10 +1380,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             ExprKind::Tuple(es) if es.is_empty() => Ty::Unit,
             // `(n, Box::new(Sq(1.0)))` where a `(u32, Box<dyn Shape>)` is
-            // expected: each part becomes its expected type.
+            // expected, `(w, 1)` (`w: &&str`) where a `(&str, usize)` is: each
+            // part becomes its expected type.
             ExprKind::Tuple(es)
-                if let Some(Ty::Tuple(ts)) = branches.as_ref().map(|t| self.shallow(t))
-                    && ts.len() == es.len() =>
+                if let Some(ts) = self.tuple_expected.take().or_else(|| {
+                    match branches.as_ref().map(|t| self.shallow(t)) {
+                        Some(Ty::Tuple(ts)) if ts.len() == es.len() => Some(ts),
+                        _ => None,
+                    }
+                }) =>
             {
                 for (e, t) in es.iter().zip(&ts) {
                     let got = self.expr_expecting(e, t);
@@ -1911,6 +1965,49 @@ impl FnCx<'_, '_> {
                     .with_code("E0606")
                     .with_help("an enum casts to an integer type"),
             );
+        }
+    }
+}
+
+impl FnCx<'_, '_> {
+    /// `v.get(1..)`, `s.get_mut(..2)`, `v.get(r)` for a `r: Range<usize>`:
+    /// the library's method for a range in place of `get`'s index (Rust's
+    /// `get` takes either, as a `SliceIndex`).
+    fn range_method(&self, name: &str, args: &[ast::Expr]) -> Option<&'static str> {
+        let [arg] = args else { return None };
+        let mut arg = arg;
+        while let ExprKind::Paren(inner) = &arg.kind {
+            arg = inner;
+        }
+        let range = match &arg.kind {
+            ExprKind::Range { .. } => true,
+            ExprKind::Path(path) => self.t.path_def(path).is_some_and(|def| {
+                matches!(self.t.res.def(def).kind, DefKind::Local | DefKind::Param)
+                    && self
+                        .locals
+                        .get(&def)
+                        .is_some_and(|t| self.is_range_ty(&self.deep(t)))
+            }),
+            _ => false,
+        };
+        if !range {
+            return None;
+        }
+        Some(match name {
+            "get" => "__get_range",
+            "get_mut" => "__get_range_mut",
+            "get_unchecked" => "__get_unchecked_range",
+            "get_unchecked_mut" => "__get_unchecked_range_mut",
+            _ => return None,
+        })
+    }
+
+    /// Whether `ty` is one of the prelude's ranges (`1..3`, `..=2`, `..`).
+    fn is_range_ty(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Range(_) => true,
+            Ty::Adt(d, _) => self.t.is_range_struct(*d),
+            _ => false,
         }
     }
 }

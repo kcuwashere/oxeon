@@ -233,6 +233,7 @@ impl Builder<'_> {
                 | "first_mut"
                 | "last_mut"
                 | "get_mut"
+                | "get_unchecked_mut"
                 | "sort_by"
                 | "sort_unstable_by"
                 | "sort_unstable_by_key"

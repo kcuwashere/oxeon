@@ -783,6 +783,16 @@ impl str {
             None => None,
         }
     }
+    /// The text in a range of bytes, which must be in it and on character
+    /// boundaries. Rust leaves one that isn't undefined; here it panics, as
+    /// `&s[a..b]` does.
+    #[track_caller]
+    pub unsafe fn get_unchecked<R: RangeBounds<usize>>(&self, range: R) -> &str {
+        match self.get(range) {
+            Some(s) => s,
+            None => panic!("byte range is out of bounds or not on a character boundary of a string of {} bytes", __str_len(self)),
+        }
+    }
     /// Whether the texts are the same, ignoring ASCII letters' case.
     pub fn eq_ignore_ascii_case(&self, other: &str) -> bool {
         let n = __str_len(self);

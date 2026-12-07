@@ -774,7 +774,8 @@ impl Layout<'_> {
     }
 
     /// Whether an argument can overflow: a closure, or the only argument
-    /// when it ends in brackets (a call, tuple, struct, array or block).
+    /// when it's an `if` or a `match`, or ends in brackets (a call, tuple,
+    /// struct, array or block).
     pub(super) fn can_overflow(&self, item: &[&Node], n: usize) -> bool {
         let closure = |k: usize| {
             matches!(
@@ -787,6 +788,21 @@ impl Layout<'_> {
         }
         if n != 1 {
             return false;
+        }
+        // `push(if x == 0 {`: an `if` (`else if` chains too) or a `match`,
+        // whose conditions' operators are its own.
+        // (Ending with its block: not `if .. { .. }.to_string()`.)
+        if self.is_control(item.first().copied())
+            && matches!(
+                item.last(),
+                Some(Node::Seq(..))
+                    | Some(Node::Group(Group {
+                        kind: Kind::Block | Kind::Arms,
+                        ..
+                    }))
+            )
+        {
+            return true;
         }
         let top = self.top_level(item);
         if item

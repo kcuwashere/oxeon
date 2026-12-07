@@ -532,6 +532,21 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
     }
 
+    /// [`Self::shaped_method`], and for an array without one, a slice's
+    /// (`a.total()` with `impl Total for [i32]`), as Rust's lookup unsizes
+    /// the array after trying it as it is. With whether it's the slice's.
+    pub(super) fn shaped_or_unsized(&self, ty: &Ty, name: &str) -> Option<(DefId, bool)> {
+        if let Some(m) = self.shaped_method(ty, name) {
+            return Some((m, false));
+        }
+        match self.deep(ty) {
+            Ty::Array(elem, _) => self
+                .shaped_method(&Ty::Slice(elem), name)
+                .map(|m| (m, true)),
+            _ => None,
+        }
+    }
+
     /// Whether `ty` meets the bounds on the impl parameter `g`.
     pub(super) fn meets_bounds(&self, ty: &Ty, g: DefId, depth: u32) -> bool {
         // `F: Fn(char) -> bool`: something that can be called.

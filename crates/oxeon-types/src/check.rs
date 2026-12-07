@@ -687,6 +687,10 @@ pub struct TypeckResults {
     /// `sort`, `reverse` and `swap`, copied back). `a.to_vec()` is in it too,
     /// with no method.
     pub array_methods: HashSet<Span>,
+    /// Trait methods for a slice called on an array (`a.total()` with
+    /// `impl Total for [i32]`), by the method name's span: the array is
+    /// passed as a slice, as Rust's method lookup unsizes it.
+    pub unsized_receivers: HashSet<Span>,
     /// Arrays' own functions, by the call's span: `a.map(f)`,
     /// `a.each_ref()`, `a.each_mut()` and `std::array::from_fn(f)`, which
     /// the compiler builds (the array's length is the type checker's).
@@ -1393,6 +1397,9 @@ struct FnCx<'t, 'a> {
     /// or `&dyn Trait`: branches of `if` and `match` are each coerced to it,
     /// as in Rust, so they can hold different types.
     expected: Option<Ty>,
+    /// The field types a tuple expression is expected to have (`(w, 1)`
+    /// where a `(&str, usize)` is), each a coercion site of its own.
+    tuple_expected: Option<Vec<Ty>>,
     /// The expectation of the expression being checked, for its branches.
     branches: Option<Ty>,
     /// What a call expression is expected to give (where it is), for its
@@ -1443,6 +1450,7 @@ struct FnCx<'t, 'a> {
     /// `a.cmp(&b)`: the type must be comparable (`Ord` unless `partial`).
     cmp_checks: Vec<(Span, Ty, bool)>,
     array_methods: Vec<Span>,
+    unsized_receivers: Vec<Span>,
     array_fns: Vec<(Span, ArrayFn)>,
     array_into_vec: Vec<Span>,
     string_derefs: Vec<Span>,

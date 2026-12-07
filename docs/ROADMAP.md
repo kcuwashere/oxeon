@@ -76,10 +76,10 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] An `if`'s or `while`'s condition drops its temporaries before the branch runs (`if c.borrow().len() < 5 { c.borrow_mut().push(3); }` panicked with `BorrowMutError`)
 - [x] Items declared in a function's or method's body compiled (`fn main() { fn helper() {} }`, an impl's `&mut self` methods there), and seeing the names around the block (`impl fmt::Display for Tag` through the file's `use std::fmt`)
 - [ ] Hygiene for `macro_rules!` (a macro's own `let`s apart from the code it's given), and hover and navigation in what a macro expands to
-- [ ] A `map` closure that copies a reference out of the one it's given (`self.v.iter().map(|w| *w).collect()` for a `Vec<&'a str>` field) taken to borrow `self`: a false "the result borrows `self`" where the result names only `'a`
-- [ ] A `Vec` made from an array's or a slice's elements by a method (`arr.to_vec()`, `arr.iter().copied()`) taken to borrow the array: a false "`arr` does not live long enough" when the array goes first, or E0506 when a loop makes it again
-- [ ] An array calling a slice's trait method (`a.total()` with `impl Total for [i32]`), unsized as Rust's method lookup does (an error now)
-- [ ] A tuple's fields coerced to the type expected of them (`v.push((w, n))` with `w: &&str` into a `Vec<(&str, usize)>`)
+- [ ] References an array's iterator hands out (`a.iter().next()`, `a.iter().collect::<Vec<&i32>>()`) keep the array borrowed, and `str::from_utf8(&bytes)`'s result the bytes: assigning to the array, or pushing to the bytes, while they're used is accepted now (rustc: E0506, E0502)
+- [x] A call's result holds only the borrows its type can hold: a `map` closure that copies a reference out (`self.v.iter().map(|w| *w).collect()` for a `Vec<&'a str>` field) no longer "borrows `self`", and a `Vec` made from an array's elements (`arr.to_vec()`, `arr.iter().copied().collect()` of `&str`s) no longer borrows the array
+- [x] An array calling a slice's trait method (`a.total()` with `impl Total for [i32]`), unsized as Rust's method lookup does
+- [x] A tuple's fields coerced to the type expected of them (`v.push((w, n))` with `w: &&str` into a `Vec<(&str, usize)>`)
 - [x] Lifetime bounds: `'a: 'b` (in the parameters or `where`) lets a `'b` result borrow an `'a` parameter, and a caller's borrow then lasts as long as the result; `T: 'a` and `for<'a>` are accepted, their borrows followed conservatively
 
 ## M3: Codegen
@@ -253,7 +253,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
 - [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep`, a to-do list, a service that ticks in 4 MiB, an HTTP client over `http://` and `https://` (`fetch`, TLS through the host), libraries with tests (`semver`, and `pick`, which depends on it from git), whose `oxeon test` output is compared with `cargo test`'s, a chat server with a thread per client (`chat`), and a terminal game (`snake`, live in a terminal and compared with a recorded game), done; a Bevy game to come
 - [x] Backtraces on panic with `RUST_BACKTRACE=1`: function names (the `name` section) and lines (`oxeon.lines`), in `oxeon run` and executables
-- [ ] The formatter overflows an `if .. else` as a call's last argument as rustfmt does (`out.push(if a {` on one line); Oxeon's puts the `if` on a line of its own
+- [x] The formatter overflows an `if .. else if` chain or a `match` as a call's only argument as rustfmt does (`out.push(if x == 0 {` on one line)
+- [ ] The formatter breaks a method called on an `if .. else` argument as rustfmt does (`}` then `.to_string()` below it, the argument on lines of its own); Oxeon's keeps `out.push(if a {` and `}.to_string());`
 - [ ] Backtraces for caught panics (a joined thread's), as Rust's panic hook prints them, and DWARF for debugging
 - [ ] Host extensions: native capabilities from Rust crates, declared in WIT, linked into custom runners
 - [ ] The Bevy runner: whole Bevy games in Oxeon (`oxeon-game`, Bevy's types exposed)
@@ -362,8 +363,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Arrays as `IntoIterator` in generic code (`summarize([1, 2])`, `v.extend(&[1, 2])`, `.chain([x])`), `FromIterator::from_iter` taking an `IntoIterator`; slice iterators that outlive the call that made them; iterators' borrows checked (`v.push(..)` while `v.iter()` is used)
 - [x] `for x in items` over a generic `I: IntoIterator`
 - [x] `&mut I` as an iterator (`impl Iterator for &mut I`) and `by_ref()`: `f(&mut it)`, `it.by_ref().take(n)`, adapters on an `r: &mut I`
-- [ ] Items collected through `by_ref()` borrow what the iterator borrows, not the iterator (`let head: Vec<&str> = it.by_ref().take(2).collect();` keeps `it` borrowed while `head` lives)
-- [ ] `get`, `get_mut` and their `unchecked` forms with a range (`v.get(1..)`, `s.get_mut(..2)`) on slices and `Vec`s (they take a `usize`)
+- [x] Items collected through `by_ref()` borrow what the iterator borrows, not the iterator (`let head: Vec<&str> = it.by_ref().take(2).collect();` kept `it` borrowed while `head` lived, and not the `Vec` it read)
+- [x] `get`, `get_mut` and their `unchecked` forms with a range (`v.get(1..)`, `s.get_mut(..2)`) on arrays, slices and `Vec`s
 - [x] `dyn Iterator<Item = T>` (boxed or borrowed: `next` through the method table, the adapters through `impl Iterator for Box<I>` and `&mut I`, `for` loops), and `dyn Trait<Assoc = T>` for any trait; a method table leaves out what a `dyn` can't call (`self` by value, generic methods)
 - [x] Slices' `sort_by_cached_key`, `partition_point`, `select_nth_unstable`, `dedup_by`, `is_sorted` and `is_sorted_by_key`, `rchunks`, `chunk_by` and `split`, `chunks_exact(n).remainder()`; `is_sorted` false with a NaN
 - [x] `str`'s `rsplit`, `rsplitn`, `rsplit_terminator`, `split_inclusive`, `rmatches`, `rmatch_indices`, `split_ascii_whitespace`, `split_at` and `escape_default`; `char_indices().rev()` and `split(..).rev()`

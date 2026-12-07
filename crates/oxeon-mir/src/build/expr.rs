@@ -911,7 +911,29 @@ impl Builder<'_> {
                 // `rc.len()`: the receiver dereferenced through `Deref`
                 // first (`deref_mut` for a `&mut self` method).
                 let through = self.deref_steps(method.span);
-                let receiver_op = if let Some(steps) = through
+                let receiver_op = if self.types.unsized_receivers.contains(&method.span)
+                    && let Ty::Array(elem, n) = &target
+                    && let Some(m) = by_ref
+                {
+                    // `a.total()` with `impl Total for [i32]`: the array as
+                    // a slice (`&a[..]`, `&mut a[..]`).
+                    let (elem, n) = ((**elem).clone(), Self::array_len(*n)?);
+                    let mut place = self.receiver_place(receiver, m)?;
+                    for _ in &layers {
+                        place.projection.push(Projection::Deref);
+                    }
+                    let arr = Ty::Ref(m, Box::new(target.clone()));
+                    let kind = if m {
+                        StatementKind::TwoPhaseBorrow
+                    } else {
+                        StatementKind::Temp
+                    };
+                    let r = self.temp(arr);
+                    self.assign_as(Place::local(r), Rvalue::Ref(m, place), kind);
+                    let len = Self::int_const(Ty::Int(IntTy::Usize), n as u128);
+                    target = Ty::Slice(Box::new(elem.clone()));
+                    self.slice_value(Operand::Copy(Place::local(r)), len, elem, m)
+                } else if let Some(steps) = through
                     && let Some(last) = steps.last().cloned()
                 {
                     let mut place = self.receiver_place(receiver, by_ref == Some(true))?;

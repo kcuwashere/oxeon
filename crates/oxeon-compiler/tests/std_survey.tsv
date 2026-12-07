@@ -238,7 +238,7 @@ traits	ok	#[derive(PartialEq, Eq, PartialOrd, Ord)] struct P(u8);	let _ = (P::mi
 traits	ok		std::panic::set_hook(Box::new(|info| { let _ = (info.payload_as_str(), info.location().map(|l| l.line())); })); let _ = std::panic::take_hook();
 traits	ok	trait Total { fn total(&self) -> i32; } impl Total for [i32] { fn total(&self) -> i32 { self.iter().sum() } }	let v = vec![1, 2]; let _ = v.total() + v[..1].total();
 traits	ok	trait Twice { fn twice(&self) -> i64; } impl Twice for i64 { fn twice(&self) -> i64 { self * 2 } }	let x = 21; let _ = x.twice();
-traits	missing	trait Total { fn total(&self) -> i32; } impl Total for [i32] { fn total(&self) -> i32 { self.iter().sum() } }	let a = [1, 2]; let _ = a.total();
+traits	ok	trait Total { fn total(&self) -> i32; } impl Total for [i32] { fn total(&self) -> i32 { self.iter().sum() } }	let a = [1, 2]; let _ = a.total();
 net	ok		let a: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap(); let _ = (a.ip(), a.port(), a.to_string());
 net	ok	use std::net::IpAddr;	let ip: IpAddr = "::1".parse().unwrap(); let _ = (ip.is_loopback(), ip.to_string());
 net	ok		let _ = std::net::Ipv4Addr::new(10, 0, 0, 1).to_string();
@@ -253,7 +253,10 @@ process	ok	use std::process::Command;	let mut c = Command::new("git"); c.args(["
 vec	ok		let mut v = vec![String::new(); 3]; v[1].push_str("b"); let _ = vec![vec![0u8; 2]; 3];
 vec	ok		let mut v = vec![3, 1, 2]; v.sort_by_cached_key(|x| *x); let _ = v.partition_point(|&x| x < 2); let _: Vec<&[i32]> = v.chunk_by(|a, b| a < b).collect(); v.dedup_by(|a, b| a == b);
 vec	ok		let mut v = vec![1, 2, 3, 4]; v.copy_within(1..3, 0);
-vec	missing		let v = vec![1, 2, 3]; let _: Option<&[i32]> = v.get(1..);
+vec	ok		let v = vec![1, 2, 3]; let _: Option<&[i32]> = v.get(1..);
+vec	ok		let mut v = vec![1, 2, 3]; if let Some(s) = v.get_mut(..2) { s[0] = 5; }
+vec	ok		let v = vec![1, 2, 3]; let _ = unsafe { *v.get_unchecked(1) + v.get_unchecked(..1)[0] };
+vec	ok		let a = ["x", "y"]; let v: Vec<&str> = a.to_vec(); let _ = v.len();
 array	ok		let mut a = [0u8; 100_000]; a[99_999] = 1; let b = a; let _ = a == b && a.len() == 100_000;
 array	ok		let a = [String::from("x"), String::from("y")]; for s in a { let _ = s.len(); }
 array	ok		let a: [usize; 4] = std::array::from_fn(|i| i * 2); let _ = a[3];

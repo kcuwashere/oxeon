@@ -871,6 +871,17 @@ mod tests {
         );
     }
 
+    /// An `if .. else if ..` chain or a `match`, as a call's only argument,
+    /// overflows from the call's line (`out.push(if x == 0 {`), conditions
+    /// with operators too, as rustfmt does.
+    #[test]
+    fn control_flow_as_the_last_argument() {
+        check(
+            "fn main() {\n    out.push(if x == 0 { '#' } else if x == 1 { '@' } else if y == 2 { '*' } else { ' ' });\n    out.push(match x { 0 => \"a long branch text here\", 1 => \"another long branch here\", _ => \"x\" });\n}\n",
+            "fn main() {\n    out.push(if x == 0 {\n        '#'\n    } else if x == 1 {\n        '@'\n    } else if y == 2 {\n        '*'\n    } else {\n        ' '\n    });\n    out.push(match x {\n        0 => \"a long branch text here\",\n        1 => \"another long branch here\",\n        _ => \"x\",\n    });\n}\n",
+        );
+    }
+
     /// A broken chain's short root (`self`) keeps its first link at the
     /// start of a line, and not after `x = `, as rustfmt does.
     #[test]

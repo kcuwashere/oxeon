@@ -19,6 +19,8 @@
 //! reference (`*r`, `self.x` for `&self`) aren't tracked as loans: they
 //! belong to the caller, and the reference's own loan covers them.
 
+mod types;
+
 use oxeon_types::fast::{HashMap, HashSet};
 
 use oxeon_diagnostics::{Diagnostic, Span};
@@ -1206,7 +1208,12 @@ impl Checker<'_> {
         flows.retain(|(dest, _)| self.may_hold_reference(self.body.local_ty(*dest)));
         for (i, tied) in borrows.clone().into_iter().enumerate() {
             let param = Local(i as u32 + 1);
-            if tied || !matches!(self.body.local_ty(param), Ty::Ref(..)) {
+            let Ty::Ref(_, referent) = self.body.local_ty(param) else {
+                continue;
+            };
+            // (`self.v.iter().map(|w| *w).collect()` as a `Vec<&'a str>`
+            // holds what `self.v` holds, never a reference into `self`.)
+            if tied || !self.may_point_into(self.body.local_ty(Local::RETURN), referent) {
                 continue;
             }
             let mut holders: HashSet<Local> = HashSet::from_iter([param]);
@@ -1245,6 +1252,9 @@ impl Checker<'_> {
             loans.iter().map(|l| HashSet::from_iter([l.dest])).collect();
         // Each statement: the locals its result may get loans from.
         let mut flows: Vec<(Local, Vec<Local>)> = Vec::new();
+        // The same for calls, whose results hold only what their types can
+        // (see `may_point_into`).
+        let mut calls: Vec<(Local, Vec<Local>)> = Vec::new();
         // References made once, by `&x` of a local, or by reborrowing one
         // (`&*r`, as a deref coercion does): the local each points into.
         let mut pointee: HashMap<Local, Local> = HashMap::default();
@@ -1432,7 +1442,12 @@ impl Checker<'_> {
                             continue;
                         }
                         if borrows.get(i).copied().unwrap_or(true) {
-                            from.extend(roots(&mut std::iter::once(a)));
+                            // The borrow, and what's behind it: `head` in
+                            // `it.by_ref().take(2).collect()` holds what `it`
+                            // holds (`v`'s elements, for `v.iter()`).
+                            let held = roots(&mut std::iter::once(a));
+                            from.extend(held.iter().filter_map(|l| pointee.get(l)).copied());
+                            from.extend(held);
                         } else if let Some(local) = roots(&mut std::iter::once(a)).first() {
                             match pointee.get(local) {
                                 Some(p) => from.push(*p),
@@ -1441,7 +1456,7 @@ impl Checker<'_> {
                             }
                         }
                     }
-                    flows.push((dest.local, from));
+                    calls.push((dest.local, from));
                 }
                 Terminator::Call {
                     func,
@@ -1450,13 +1465,20 @@ impl Checker<'_> {
                     dest,
                     ..
                 } => {
-                    let from = args
+                    // (With what's behind a reference argument, as above.)
+                    let held: Vec<Local> = args
                         .iter()
                         .enumerate()
                         .filter(|(i, _)| reaches_result(func, type_args, *i))
                         .flat_map(|(_, a)| roots(&mut std::iter::once(a)))
                         .collect();
-                    flows.push((dest.local, from));
+                    let mut from: Vec<Local> = held
+                        .iter()
+                        .filter_map(|l| pointee.get(l))
+                        .copied()
+                        .collect();
+                    from.extend(held);
+                    calls.push((dest.local, from));
                 }
                 // A reference to an element of what a reference points to
                 // (`&v[0]`: an element of the buffer `(*r).ptr` is the
@@ -1531,11 +1553,26 @@ impl Checker<'_> {
         // A loan can only be held by a value whose type can contain a
         // reference (`describe(&sq)` returning `i32` holds nothing).
         flows.retain(|(dest, _)| self.may_hold_reference(self.body.local_ty(*dest)));
+        calls.retain(|(dest, _)| self.may_hold_reference(self.body.local_ty(*dest)));
+        // Whether each call's result may hold each loan.
+        let targets: Vec<Ty> = loans.iter().map(|l| self.body.place_ty(&l.place)).collect();
+        let holds: Vec<Vec<bool>> = calls
+            .iter()
+            .map(|(dest, _)| {
+                let ty = self.body.local_ty(*dest);
+                targets.iter().map(|t| self.may_point_into(ty, t)).collect()
+            })
+            .collect();
         let mut changed = true;
         while changed {
             changed = false;
-            for set in &mut carriers {
-                for (dest, from) in &flows {
+            for (l, set) in carriers.iter_mut().enumerate() {
+                let typed = calls
+                    .iter()
+                    .zip(&holds)
+                    .filter(|(_, holds)| holds[l])
+                    .map(|(flow, _)| flow);
+                for (dest, from) in flows.iter().chain(typed) {
                     if !set.contains(dest) && from.iter().any(|f| set.contains(f)) {
                         set.insert(*dest);
                         changed = true;
