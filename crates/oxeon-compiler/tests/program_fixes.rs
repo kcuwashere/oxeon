@@ -1498,13 +1498,54 @@ fn main() {
 
 /// An array calling a slice's trait method (`arr.bump()` with `impl Bump
 /// for [u32]`) isn't unsized yet: an error, not a call on the wrong value.
+/// Probe round 3: an array calls a trait's method for a slice (`impl
+/// Total for [i32]`), passed as a slice, as Rust's method lookup unsizes it,
+/// through references, in fields, with a generic impl, and after an impl
+/// for the array itself.
 #[test]
-fn an_array_doesnt_take_a_slice_impl_yet() {
+fn an_array_takes_a_slice_impl() {
+    let out = run(r#"trait Total { fn total(&self) -> i32; }
+impl Total for [i32] { fn total(&self) -> i32 { self.iter().sum() } }
+trait Bump { fn bump(&mut self); }
+impl Bump for [u32] { fn bump(&mut self) { for x in self.iter_mut() { *x += 1; } } }
+trait Top<T> { fn top(&self) -> Option<&T>; }
+impl<T: Ord> Top<T> for [T] { fn top(&self) -> Option<&T> { self.iter().max() } }
+trait Name { fn name(&self) -> &'static str; }
+impl Name for [u8] { fn name(&self) -> &'static str { "slice" } }
+impl Name for [u8; 2] { fn name(&self) -> &'static str { "array" } }
+struct Grid { cells: [u32; 4] }
+fn bump_all(g: &mut Grid) { g.cells.bump(); }
+fn main() {
+    let a = [1, 2, 3];
+    let r = &a;
+    println!("{} {} {}", r.total(), [4, 5].total(), (&&a).total());
+    let mut b = [1u32, 2, 3];
+    let m = &mut b;
+    m.bump();
+    b.bump();
+    println!("{:?}", b);
+    let mut g = Grid { cells: [0; 4] };
+    bump_all(&mut g);
+    g.cells.bump();
+    println!("{:?}", g.cells);
+    let words = ["pear", "apple", "zoo"];
+    let names = [String::from("b"), String::from("a")];
+    println!("{:?} {:?} {}", words.top(), [7u64, 1].top(), names.top().unwrap());
+    println!("{} {}", [1u8, 2].name(), [1u8, 2, 3].name());
+}
+"#);
+    assert_eq!(
+        out,
+        "6 9 6\n[3, 4, 5]\n[2, 2, 2, 2]\nSome(\"zoo\") Some(7) b\narray slice\n"
+    );
+    // What the slice's method returns borrows the array.
     let errors = errors(
-        "trait Bump { fn bump(&mut self); }\nimpl Bump for [u32] { fn bump(&mut self) { self[0] += 1; } }\nfn main() { let mut a = [1u32, 2]; a.bump(); }\n",
+        "trait Top<T> { fn top(&self) -> Option<&T>; }\nimpl<T: Ord> Top<T> for [T] { fn top(&self) -> Option<&T> { self.iter().max() } }\nfn main() { let mut a = [1, 2]; let t = a.top(); a[0] = 3; println!(\"{:?}\", t); }\n",
     );
     assert!(
-        errors.iter().any(|e| e.contains("no method named `bump`")),
+        errors
+            .iter()
+            .any(|e| e.contains("cannot borrow `a` as mutable")),
         "{errors:?}"
     );
 }
@@ -1551,5 +1592,154 @@ fn main() {
     assert_eq!(
         out,
         "[\"home\", \"shop\", \"park\"] 2\n[12, 3, 2] 3000000007\n5 [2, 5]\n"
+    );
+}
+
+/// Probe round 3: a call's result holds only the borrows its type can.
+/// `buf.to_vec()` and `buf.iter().copied().collect()` of a `[&str; 2]` hold
+/// the text the elements point at, never a borrow of `buf` (they were taken
+/// to: "cannot borrow `buf` as mutable" when the loop changed it), and
+/// `self.v.iter().map(|w| *w).collect()` for a `Vec<&'a str>` field holds
+/// `'a`, not `self` (a false "the result borrows `self`").
+#[test]
+fn probe_round_results_hold_what_their_types_can() {
+    let out = run(r#"struct Words<'a> { v: Vec<&'a str> }
+impl<'a> Words<'a> {
+    fn all(&self) -> Vec<&'a str> { self.v.iter().map(|w| *w).collect() }
+}
+fn main() {
+    let mut rows: Vec<Vec<&str>> = Vec::new();
+    let mut buf = ["x"; 2];
+    for i in 0..2 {
+        buf[i] = "y";
+        rows.push(buf.to_vec());
+        rows.push(buf.iter().copied().collect());
+    }
+    let kept: Vec<&str>;
+    {
+        let local = ["p", "q"];
+        kept = local.to_vec();
+    }
+    let text = String::from("a b c");
+    let w;
+    {
+        let words = Words { v: text.split(' ').collect() };
+        w = words.all();
+    }
+    println!("{:?} {:?} {:?}", rows, kept, w);
+    let mut it = text.split_whitespace();
+    let head: Vec<&str> = it.by_ref().take(2).collect();
+    let rest: Vec<&str> = it.collect();
+    let nums = vec![1, 2, 3, 4];
+    let mut ni = nums.iter();
+    let first: Vec<&i32> = ni.by_ref().take(1).collect();
+    let others: Vec<&i32> = ni.collect();
+    println!("{:?} {:?} {:?} {:?}", head, rest, first, others);
+}
+"#);
+    assert_eq!(
+        out,
+        "[[\"y\", \"x\"], [\"y\", \"x\"], [\"y\", \"y\"], [\"y\", \"y\"]] [\"p\", \"q\"] [\"a\", \"b\", \"c\"]\n[\"a\", \"b\"] [\"c\"] [1] [2, 3, 4]\n"
+    );
+    // Results that do point into what they're made from still borrow it.
+    for (src, want) in [
+        (
+            "fn main() { let mut v = vec![\"a\"]; let it = v.iter(); v.push(\"b\"); println!(\"{}\", it.count()); }",
+            "cannot borrow `v` as mutable",
+        ),
+        (
+            "fn main() { let mut s = String::from(\"x\"); let b = s.as_bytes(); s.push('y'); println!(\"{:?}\", b); }",
+            "cannot borrow `s` as mutable",
+        ),
+        (
+            "fn main() { let mut v = vec![1]; let m = v.iter().max(); v.push(2); println!(\"{:?}\", m); }",
+            "cannot borrow `v` as mutable",
+        ),
+        (
+            "use std::path::Path;\nfn main() { let mut s = String::from(\"a/b\"); let p = Path::new(&s); s.push('c'); println!(\"{:?}\", p); }",
+            "cannot borrow `s` as mutable",
+        ),
+        (
+            "fn main() { let v: Vec<&str>; { let s = String::from(\"a b\"); v = s.split(' ').collect(); } println!(\"{:?}\", v); }",
+            "`s` does not live long enough",
+        ),
+        (
+            "fn main() { let mut v = vec![1, 2]; let mut it = v.iter(); let head: Vec<&i32> = it.by_ref().take(1).collect(); v.push(3); println!(\"{:?}\", head); }",
+            "cannot borrow `v` as mutable",
+        ),
+        (
+            "fn main() { let mut words = vec![String::from(\"a\")]; let f: Vec<&str> = words.iter().map(|w| w.as_str()).collect(); words.clear(); println!(\"{:?}\", f); }",
+            "cannot borrow `words` as mutable",
+        ),
+        (
+            "struct S<'a> { name: String, v: Vec<&'a str> }\nimpl<'a> S<'a> { fn f(&self) -> Vec<&'a str> { self.name.split(' ').collect() } }\nfn main() { let s = S { name: String::new(), v: vec![] }; println!(\"{:?} {:?}\", s.f(), s.v); }",
+            "the result borrows `self`",
+        ),
+    ] {
+        let errors = errors(src);
+        assert!(errors.iter().any(|e| e.contains(want)), "{src}\n{errors:?}");
+    }
+}
+
+/// Probe round 3: a tuple's parts are coerced to the types expected of
+/// them (`(w, 1)` with `w: &&str` where a `(&str, usize)` is), in a call, a
+/// `let`, and `vec![..]`.
+#[test]
+fn probe_round_tuple_parts_coerce() {
+    let out = run(r#"fn first(p: (&str, u8)) -> u8 { p.1 }
+fn main() {
+    let words = ["x", "y"];
+    let mut v: Vec<(&str, usize)> = Vec::new();
+    for w in words.iter() {
+        v.push((w, 1));
+    }
+    let s = String::from("s");
+    let t: (&[i32], Option<&str>) = (&[1, 2], Some(&s));
+    let w: &&str = &"z";
+    let list: Vec<(&str, u8)> = vec![(w, 1), ("q", 2)];
+    println!("{:?} {:?} {:?} {}", v, t, list, first((w, 3)));
+}
+"#);
+    assert_eq!(
+        out,
+        "[(\"x\", 1), (\"y\", 1)] ([1, 2], Some(\"s\")) [(\"z\", 1), (\"q\", 2)] 3\n"
+    );
+}
+
+/// Probe round 3: `get`, `get_mut` and their `unchecked` forms with a range
+/// (`v.get(1..)`, `s.get_mut(..2)`, a `Range` in a variable) on arrays,
+/// slices and `Vec`s, and `str::get_unchecked`.
+#[test]
+fn probe_round_get_with_a_range() {
+    let out = run(
+        r#"fn tail(s: &mut [u8]) { if let Some(t) = s.get_mut(1..) { t[0] = 9; } }
+fn main() {
+    let arr = [1, 2, 3, 4, 5];
+    println!("{:?} {:?} {:?}", arr.get(1..3), arr.get(..), arr.get(4..=5));
+    let mut b = [0u8; 4];
+    tail(&mut b);
+    if let Some(s) = b.get_mut(..=1) { s[1] = 7; }
+    println!("{:?}", b);
+    let v = vec![String::from("a"), String::from("b")];
+    let first: Option<&[String]> = v.get(..1);
+    println!("{:?} {}", first, v.len());
+    let s: &[i32] = &arr;
+    unsafe {
+        println!("{} {:?}", s.get_unchecked(2), s.get_unchecked(1..2));
+        let mut w = vec![1, 2];
+        *w.get_unchecked_mut(0) = 5;
+        w.get_unchecked_mut(1..)[0] = 6;
+        println!("{:?} {}", w, "hello".get_unchecked(1..3));
+    }
+    let r = 1..3;
+    println!("{:?}", arr.get(r));
+    let words = vec!["x", "y", "z"];
+    println!("{:?}", words.get(1..).unwrap_or(&[]));
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "Some([2, 3]) Some([1, 2, 3, 4, 5]) None\n[0, 7, 0, 0]\nSome([\"a\"]) 2\n3 [2]\n[5, 6] el\nSome([2, 3])\n[\"y\", \"z\"]\n"
     );
 }

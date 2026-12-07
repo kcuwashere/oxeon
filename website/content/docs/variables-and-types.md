@@ -74,7 +74,7 @@ fn main() {
 }
 ```
 
-A range outside the list panics, with Rust's messages. Slices have arrays' methods (`len`, `iter`, `contains`, `first`, `get`, `sort`, `reverse`, `iter_mut`, ...), plus `split_at`, `windows` and `chunks`; `to_vec()` copies one into a `Vec`. Patterns match on their length: `[]`, `[one]`, `[first, .., last]`, `[head, rest @ ..]`. For lists that grow, use `Vec<T>` (see [Standard library](/docs/latest/standard-library/)).
+A range outside the list panics, with Rust's messages; `s.get(1..3)` gives `None` instead. Slices have arrays' methods (`len`, `iter`, `contains`, `first`, `get`, `sort`, `reverse`, `iter_mut`, ...), plus `split_at`, `windows` and `chunks`; `to_vec()` copies one into a `Vec`. A trait implemented for a slice (`impl Total for [i32]`) has its methods on arrays too (`[1, 2, 3].total()`), the array passed as a slice, as Rust's method lookup does. Patterns match on their length: `[]`, `[one]`, `[first, .., last]`, `[head, rest @ ..]`. For lists that grow, use `Vec<T>` (see [Standard library](/docs/latest/standard-library/)).
 
 ## Strings
 

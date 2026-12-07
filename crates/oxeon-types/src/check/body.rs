@@ -287,6 +287,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             cmp_checks: Vec::new(),
             clones: Vec::new(),
             array_methods: Vec::new(),
+            unsized_receivers: Vec::new(),
             array_fns: Vec::new(),
             array_into_vec: Vec::new(),
             string_derefs: Vec::new(),
@@ -297,6 +298,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             string_methods: Vec::new(),
             slice_coercions: Vec::new(),
             expected: None,
+            tuple_expected: None,
             branches: None,
             call_expected: None,
             explicit_type_args: Vec::new(),
@@ -1169,6 +1171,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
         }
         out.array_methods.extend(self.array_methods.iter().copied());
+        out.unsized_receivers
+            .extend(self.unsized_receivers.iter().copied());
         out.array_fns.extend(self.array_fns.iter().copied());
         out.array_into_vec
             .extend(self.array_into_vec.iter().copied());

@@ -240,6 +240,8 @@ fn merge(out: &mut TypeckResults, part: &TypeckResults) {
     out.try_conversions
         .extend(part.try_conversions.iter().map(|(k, v)| (*k, v.clone())));
     out.array_methods.extend(part.array_methods.iter().copied());
+    out.unsized_receivers
+        .extend(part.unsized_receivers.iter().copied());
     out.array_fns
         .extend(part.array_fns.iter().map(|(k, v)| (*k, *v)));
     out.dyn_fn_calls.extend(part.dyn_fn_calls.iter().copied());

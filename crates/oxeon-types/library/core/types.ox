@@ -554,6 +554,50 @@ impl<T> Vec<T> {
     pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
         if index < self.len { Some(__mut(self.ptr + index * __size_of::<T>())) } else { None }
     }
+    /// The elements in a range (`1..`, `..2`, `a..=b`), if it's in the list.
+    /// Rust's `get` takes a `SliceIndex`, an index or a range: the compiler
+    /// calls this one for a range.
+    pub fn __get_range<R: RangeBounds<usize>>(&self, range: R) -> Option<&[T]> {
+        match range.checked_positions_in(self.len) {
+            Some((a, b)) => Some(__slice_from(self.ptr + a * __size_of::<T>(), b - a)),
+            None => None,
+        }
+    }
+    /// The elements in a range, to change, if it's in the list (`get_mut`
+    /// with a range).
+    pub fn __get_range_mut<R: RangeBounds<usize>>(&mut self, range: R) -> Option<&mut [T]> {
+        match range.checked_positions_in(self.len) {
+            Some((a, b)) => Some(__slice_from_mut(self.ptr + a * __size_of::<T>(), b - a)),
+            None => None,
+        }
+    }
+    /// The element at `index`, which must be in the list. Rust leaves one
+    /// that isn't undefined; here it panics, as `v[index]` does.
+    #[track_caller]
+    pub unsafe fn get_unchecked(&self, index: usize) -> &T {
+        if index >= self.len { panic!("index out of bounds: the len is {} but the index is {}", self.len, index); }
+        __ref(self.ptr + index * __size_of::<T>())
+    }
+    /// The element at `index`, to change, which must be in the list (it
+    /// panics if it isn't).
+    #[track_caller]
+    pub unsafe fn get_unchecked_mut(&mut self, index: usize) -> &mut T {
+        if index >= self.len { panic!("index out of bounds: the len is {} but the index is {}", self.len, index); }
+        __mut(self.ptr + index * __size_of::<T>())
+    }
+    /// `get_unchecked` with a range, which must be in the list (it panics
+    /// if it isn't, as `&v[a..b]` does).
+    #[track_caller]
+    pub unsafe fn __get_unchecked_range<R: RangeBounds<usize>>(&self, range: R) -> &[T] {
+        let (a, b) = range.positions_in(self.len);
+        __slice_from(self.ptr + a * __size_of::<T>(), b - a)
+    }
+    /// `get_unchecked_mut` with a range.
+    #[track_caller]
+    pub unsafe fn __get_unchecked_range_mut<R: RangeBounds<usize>>(&mut self, range: R) -> &mut [T] {
+        let (a, b) = range.positions_in(self.len);
+        __slice_from_mut(self.ptr + a * __size_of::<T>(), b - a)
+    }
     /// The first element, if there is one.
     pub fn first(&self) -> Option<&T> { self.get(0) }
     /// The last element, if there is one.
