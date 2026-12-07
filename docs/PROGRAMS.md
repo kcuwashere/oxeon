@@ -61,7 +61,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 
 - **Language gaps** programs hit (STD.md step 10):
   - lifetimes in signatures (checked conservatively).
-- **Distribution:** an executable builds only for the platform it's built on (its code runs on any machine of that platform), and `oxeon-standalone` is installed with `cargo install`, not downloaded.
+- **Distribution:** an executable builds only for the platform it's built on (its code runs on any machine of that platform), and `oxeon-standalone` is installed with `cargo install`, not downloaded. `oxeon build --target` with downloaded, checked runners is planned (section 6).
 - **Packages:** dependencies by path or from git; none from a registry yet.
 - **Tooling:** no debugger support; a panic shows its backtrace with `RUST_BACKTRACE=1`, but a caught panic (a joined thread's) doesn't.
 
@@ -124,7 +124,14 @@ In the order the reference programs need them:
 
 - **A runner binary** (done: `oxeon-standalone`): the runtime, Wasmtime and the host interface, without the compiler or the language server. `oxeon build` appends the program to it.
 - **Compiled ahead of time** (done): the executable carries Wasmtime's compiled code (`Engine::precompile_module`), for its platform without the building machine's own CPU features. The runner has no compiler to fall back on, so code that doesn't fit is an error that says to build again; a copy of `oxeon` compiles the module instead.
-- **`oxeon build --target <triple>`:** each release publishes a runner per target, with checksums. `oxeon build` downloads the right one, checks it and caches it; `--runner <path>` works offline.
+- **`oxeon build --target <triple>`** builds a package's executables for another platform: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`, `aarch64-apple-darwin` or `x86_64-pc-windows-msvc` (the platforms the VS Code extension is built for), into `target/<triple>/<name>` (`.exe` for Windows). Without `--target`, the platform `oxeon` runs on, as now. The plan:
+  - **The code:** `oxeon` compiles the module ahead of time for the target's baseline CPU, as it does for its own platform, with Cranelift for every architecture (Wasmtime's `all-arch`; what it adds to `oxeon` is measured first).
+  - **The runner:** `--runner <path>` names one, offline. Otherwise, for `oxeon`'s own platform, the one installed next to it, as now. Otherwise the cache (`~/.oxeon/runners/<version>/<triple>/`), and otherwise `oxeon` downloads it from the GitHub release of its own version (`v<version>`, the asset `oxeon-standalone-<triple>[.exe]`) into the cache. Each runner records its target next to its version (the marker `oxeon inspect` reads), and `oxeon build` refuses a runner that isn't the target's or its version's.
+  - **Checked:** `oxeon` carries the SHA-256 of each of its version's runners (`crates/oxeon-cli/runners.toml`), and refuses a downloaded or cached runner whose digest differs. A release's files can be replaced, but a published crate can't, so a runner is as trusted as the `oxeon` that downloads it. A runner given with `--runner` is the user's own file and isn't checked against the digests.
+  - **Released:** a workflow (`release-runners.yml`) builds `oxeon-standalone` on each platform with the `runner` profile (4.2 MB on Linux), and writes the digests. The release's pull request commits `runners.toml` from that run, and after the merge the same files go into the GitHub release. `oxeon-standalone` doesn't depend on `oxeon-cli`, so committing the digests doesn't change the runners they describe.
+  - **Downloaded** over HTTPS with `ureq` on the rustls (aws-lc-rs) and Mozilla roots Oxeon already builds, so there's no second TLS stack. Tests serve a release from a local server (`OXEON_RUNNER_URL`), and CI runs a program cross-built on Linux on the other platforms' machines.
+  - **In this order:** `--target` with `--runner` (cross-compiled code, the runner's target, the output path); then the release workflow and the digests; then downloading and the cache.
+  - **Open:** whether macOS runs an executable whose appended program its ad-hoc signature doesn't cover: no CI machine builds and runs one on a Mac yet. CI answers it before the first release with runners.
 - **`oxeon inspect <executable>`,** and `OXEON_INSPECT=1 ./program`, print the program's name, version and sandbox without running it (done).
 - **Bundled files** (done): `include_str!`/`include_bytes!`, and `[package] include = ["assets"]` read through `std::fs` as a read-only directory. The executable carries the files (payload format 9) and unpacks them for each run into a folder of its own in the system's temporary folder, which it removes after; `oxeon run` and `oxeon test` unpack them the same way, so a program sees the same files built or not. `oxeon inspect` lists them.
 
@@ -165,7 +172,7 @@ A built program is a sandbox whose limits are fixed when it's built:
 - Every outside resource is a capability, listed in the program and shown by `oxeon inspect`. Nothing is reachable by default: no arguments, environment, files, network, processes, clock, terminal or threads.
 - Unlimited fuel is a program-only, opt-in grant; mods never have it.
 - Files are reached only through the directories the sandbox maps, and bundled files are read-only.
-- Runners downloaded for cross-builds are checked against the release's checksums; a mismatch is an error.
+- Runners downloaded for cross-builds are checked against the digests `oxeon` itself carries (not a checksum file next to them in the release, which could be replaced with them); a mismatch is an error.
 - Host extensions are trusted native code, reviewed as the runtime is, and a program can use only those its sandbox lists.
 - The payload isn't signed: anyone can append another program to a runner, as anyone can replace any executable. `oxeon inspect` shows what a given file contains.
 
