@@ -1224,7 +1224,17 @@ impl Builder<'_> {
                             let ty = self
                                 .types
                                 .normalize(&capture.stored_ty().subst(&self.subst));
-                            self.rvalue_temp(ty, Rvalue::Ref(m, place))
+                            if capture.unique {
+                                let t = self.temp(ty);
+                                self.assign_as(
+                                    Place::local(t),
+                                    Rvalue::Ref(true, place),
+                                    StatementKind::UniqueCapture,
+                                );
+                                Operand::Copy(Place::local(t))
+                            } else {
+                                self.rvalue_temp(ty, Rvalue::Ref(m, place))
+                            }
                         }
                     };
                     fields.push((i.to_string(), value));

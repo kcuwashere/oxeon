@@ -118,18 +118,36 @@ impl Visitor for Captures<'_, '_> {
             _ => {}
         }
         let changed = match &e.kind {
-            ExprKind::Assign { lhs, .. } | ExprKind::AssignOp { lhs, .. } => self.root(lhs),
+            ExprKind::Assign { lhs, .. } | ExprKind::AssignOp { lhs, .. } => Some(&**lhs),
             ExprKind::Ref {
                 mutability: Mutability::Mut,
                 expr,
-            } => self.root(expr),
-            ExprKind::MethodCall { receiver, .. } => {
-                self.root(receiver).filter(|d| self.t.res.def(*d).mutable)
-            }
+            } => Some(&**expr),
             _ => None,
         };
-        if let Some(def) = changed {
+        if let Some(place) = changed
+            && let Some(def) = self.root(place)
+        {
             self.changed.insert(def);
+            if Self::bare(place) {
+                self.direct.insert(def);
+            }
+        }
+        if let ExprKind::MethodCall {
+            receiver, method, ..
+        } = &e.kind
+            && let Some(def) = self.root(receiver)
+        {
+            if self.t.res.def(def).mutable {
+                self.changed.insert(def);
+                if Self::bare(receiver) {
+                    self.direct.insert(def);
+                }
+            } else {
+                // Changes what a `&mut` it holds points at, if the method
+                // takes `&mut self`: decided once the types are known.
+                self.ref_receivers.push((def, method.span));
+            }
         }
         if let ExprKind::Call { func, .. } = &e.kind
             && let ExprKind::Path(p) = &func.kind
@@ -147,6 +165,16 @@ impl Visitor for Captures<'_, '_> {
 }
 
 impl Captures<'_, '_> {
+    /// Whether `e` is a variable itself (`r`, `(r)`), not a place in it or
+    /// behind it (`r.v`, `*r`).
+    fn bare(e: &ast::Expr) -> bool {
+        match &e.kind {
+            ExprKind::Path(_) => true,
+            ExprKind::Paren(x) => Self::bare(x),
+            _ => false,
+        }
+    }
+
     /// A use of `def`: a capture if it's a variable declared outside.
     fn use_var(&mut self, def: DefId) {
         if !matches!(self.t.res.def(def).kind, DefKind::Local | DefKind::Param) {
@@ -227,6 +255,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             span,
             found: Vec::new(),
             changed: HashSet::default(),
+            direct: HashSet::default(),
+            ref_receivers: Vec::new(),
             called: HashSet::default(),
             moved: Vec::new(),
             receivers: Vec::new(),
@@ -261,6 +291,27 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 moves.insert(def);
             }
         }
+        // A method taking `&mut self`, called on a place behind a `&mut`
+        // that isn't declared `mut` (`r.v.pop()`, `self.chars.next()`),
+        // changes it through the reference.
+        let is_mut_ref = |cx: &Self, def: DefId| {
+            let ty = cx.locals.get(&def).cloned().unwrap_or(Ty::Unknown);
+            matches!(cx.deep(&ty), Ty::Ref(true, _))
+        };
+        for &(def, span) in &finder.ref_receivers {
+            let takes_mut = self
+                .member_refs
+                .iter()
+                .rev()
+                .find(|r| r.span == span)
+                .and_then(|r| self.t.signature(r.def))
+                .is_some_and(|(params, _, has_self, _)| {
+                    has_self && matches!(params.first(), Some(Ty::Ref(true, _)))
+                });
+            if takes_mut && is_mut_ref(self, def) {
+                finder.changed.insert(def);
+            }
+        }
         let captures = finder
             .found
             .iter()
@@ -271,16 +322,24 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     && matches!(self.shallow(&ty), Ty::Param(p) if self.t.fn_once_params.contains(&p));
                 (def, ty, consumed)
             })
-            .map(|(def, ty, consumed)| Capture {
-                def,
-                ty,
-                mode: if c.is_move || consumed || moves.contains(&def) {
+            .map(|(def, ty, consumed)| {
+                let mode = if c.is_move || consumed || moves.contains(&def) {
                     CaptureMode::Value
                 } else if finder.changed.contains(&def) {
                     CaptureMode::Mut
                 } else {
                     CaptureMode::Ref
-                },
+                };
+                let unique = mode == CaptureMode::Mut
+                    && !self.t.res.def(def).mutable
+                    && !finder.direct.contains(&def)
+                    && matches!(self.deep(&ty), Ty::Ref(true, _));
+                Capture {
+                    def,
+                    ty,
+                    mode,
+                    unique,
+                }
             })
             .collect();
         if let Some(info) = self.closures.get_mut(&id) {

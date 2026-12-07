@@ -156,6 +156,7 @@ coll	ok	use std::collections::HashMap;	let mut m: HashMap<&str, Vec<u8>> = HashM
 coll	ok	use std::collections::hash_map::{Entry, HashMap};	let mut m: HashMap<u8, u8> = HashMap::new(); match m.entry(1) { Entry::Occupied(mut e) => { *e.get_mut() += 1; } Entry::Vacant(e) => { e.insert(0); } }
 coll	ok	use std::collections::BTreeMap;	let mut m: BTreeMap<String, u32> = BTreeMap::new(); m.insert("a".to_string(), 1); let _ = m.get("a"); let _ = m["a"];
 coll	ok	use std::collections::BTreeMap;	let mut m = BTreeMap::new(); m.insert(1, 'a'); m.insert(5, 'b'); let _: Vec<_> = m.range(2..).collect(); let _ = m.range(..=5).next_back();
+coll	ok	use std::collections::BTreeMap;	let mut m = BTreeMap::from([(1, vec![2])]); for v in m.values_mut() { v.push(3); } for (_, v) in &mut m { v.clear(); }
 coll	ok	use std::collections::BTreeSet;	let s: BTreeSet<i32> = (1..10).collect(); let _: Vec<_> = s.range(3..7).collect();
 coll	ok	use std::collections::VecDeque;	let mut q: VecDeque<i32> = (1..5).collect(); q[0] += 1; let _ = q[1];
 mem	ok		let mut a = 1; let mut b = 2; std::mem::swap(&mut a, &mut b);
@@ -198,6 +199,7 @@ fmt	ok		let w = 5; let _ = format!("{:w$}", 1);
 fmt	ok		let _ = format!("{:?}", (1, "a", [1, 2], Some(3)));
 fmt	ok		let _ = format!("{:#?}", vec![1]);
 fmt	ok	use std::fmt::Display;	let v: Vec<Box<dyn Display>> = vec![Box::new(1), Box::new("a")]; let _ = v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
+fmt	missing		let _ = format!("{:x?} {:X?}", vec![10u8, 255], Some(255u8));
 ops	ok		let r = 1..5; let _ = r.contains(&3) && !r.is_empty();
 ops	ok		let r = 1..=5; let _ = (*r.start(), *r.end());
 ops	ok		let _ = (0..10).len();

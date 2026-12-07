@@ -1870,3 +1870,119 @@ fn main() {
         "[3.5, 12.25] [40.0, 99.0]\n[2, 4, 6, 8] [1, 3, 5, 7, 9]\n2 2\n123 abc\n[0, 1, 2] [0, 1] xyz!\n[0, 1] [\"a\"] ['h', 'i']\n"
     );
 }
+
+/// A derived `Clone` of an enum, in a loop: its result was left unset on
+/// the switch's way past every variant, so the second time round it read
+/// as the value the first one had moved.
+#[test]
+fn probe_round_derived_enum_clone_in_a_loop() {
+    let out = run(r#"#[derive(Clone, Debug)]
+enum Tok { Num(f64), Ident(String), Op(char) }
+
+#[derive(Clone, Debug)]
+enum One { Only(Vec<u8>) }
+
+fn main() {
+    let toks = vec![Tok::Num(1.5), Tok::Ident("x".into()), Tok::Op('+')];
+    let mut out = Vec::new();
+    for t in &toks {
+        match t {
+            Tok::Num(_) | Tok::Ident(_) => out.push(t.clone()),
+            Tok::Op(_) => {}
+        }
+    }
+    println!("{out:?}");
+    let ones = [One::Only(vec![1]), One::Only(vec![2, 3])];
+    let mut n = 0;
+    for _ in 0..2 {
+        for o in &ones {
+            let One::Only(v) = o.clone();
+            n += v.len();
+        }
+    }
+    println!("{n}");
+}
+"#);
+    assert_eq!(out, "[Num(1.5), Ident(\"x\")]\n6\n");
+}
+
+/// `BTreeMap`'s `iter_mut` and `values_mut`, and `for (k, v) in &mut map`:
+/// the values changed in place, in key order.
+#[test]
+fn probe_round_btreemap_values_mut() {
+    let out = run(r#"use std::collections::BTreeMap;
+
+fn main() {
+    let mut m: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    m.insert("b", vec![3, 1, 2]);
+    m.insert("a", vec![9, 8]);
+    for v in m.values_mut() {
+        v.sort();
+    }
+    println!("{m:?}");
+    for (k, v) in m.iter_mut() {
+        v.push(k.len() as u32);
+    }
+    for (_, v) in &mut m {
+        v.retain(|x| *x != 2);
+    }
+    let firsts: Vec<u32> = m.values_mut().map(|v| v.remove(0)).collect();
+    println!("{m:?} {firsts:?} {}", m.values_mut().count());
+}
+"#);
+    assert_eq!(
+        out,
+        "{\"a\": [8, 9], \"b\": [1, 2, 3]}\n{\"a\": [9, 1], \"b\": [3, 1]} [8, 1] 2\n"
+    );
+}
+
+/// A closure changing what a `&mut` not declared `mut` points at (`self`,
+/// `r`): through a field (`r.n += 10`) or a method taking `&mut self`
+/// (`self.chars.next_if(..)`, `r.v.pop()`), it takes the reference by a
+/// unique borrow, as Rust's does, which doesn't need `mut`. Changing the
+/// variable itself still does.
+#[test]
+fn probe_round_closures_change_through_a_mut_reference() {
+    let out = run(r#"struct Lexer<'a> {
+    chars: std::iter::Peekable<std::str::Chars<'a>>,
+    n: usize,
+}
+
+impl Lexer<'_> {
+    fn word(&mut self) -> String {
+        let w: String = std::iter::from_fn(|| self.chars.next_if(|c| c.is_alphanumeric())).collect();
+        let mut skip = || {
+            self.n += 1;
+            self.chars.next()
+        };
+        skip();
+        w
+    }
+}
+
+struct L { v: Vec<i32>, n: i32 }
+
+fn twice<F: FnMut()>(mut f: F) { f(); f(); }
+
+fn main() {
+    let mut lx = Lexer { chars: "ab1 cd".chars().peekable(), n: 0 };
+    let a = lx.word();
+    let b = lx.word();
+    println!("{a} {b} {}", lx.n);
+    let mut l = L { v: vec![1, 2, 3], n: 0 };
+    let r = &mut l;
+    twice(|| r.n += 10);
+    twice(|| { r.v.pop(); });
+    let popped: Vec<i32> = std::iter::from_fn(|| r.v.pop()).collect();
+    println!("{} {:?} {popped:?}", l.n, l.v);
+}
+"#);
+    assert_eq!(out, "ab1 cd 2\n20 [] [1]\n");
+    let errs = errors(
+        "fn main() {\n    let mut a = 1;\n    let mut b = 2;\n    let r = &mut a;\n    let mut f = || { r = &mut b; };\n    f();\n}\n",
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("`r` isn't declared `mut`")),
+        "{errs:?}"
+    );
+}

@@ -236,7 +236,12 @@ impl Checker<'_> {
                             two_phase: info.kind == StatementKind::TwoPhaseBorrow,
                         },
                         span,
-                        user: !matches!(info.kind, StatementKind::Binding | StatementKind::Fill),
+                        user: !matches!(
+                            info.kind,
+                            StatementKind::Binding
+                                | StatementKind::Fill
+                                | StatementKind::UniqueCapture
+                        ),
                     }),
                     Rvalue::QueryLen(_) => {}
                     Rvalue::QueryItem { index, .. } => Self::read_operand(index, span, &mut acc),
