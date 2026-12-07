@@ -169,7 +169,7 @@ fn read_bytes(caller: &mut Caller<'_, HostState>, at: i32, len: i32) -> Option<V
         .then_some(bytes)
 }
 
-fn write_bytes(caller: &mut Caller<'_, HostState>, at: i32, bytes: &[u8]) -> bool {
+pub(crate) fn write_bytes(caller: &mut Caller<'_, HostState>, at: i32, bytes: &[u8]) -> bool {
     GuestMemory::of(caller).is_some_and(|m| m.write(&mut *caller, at as u32 as usize, bytes))
 }
 

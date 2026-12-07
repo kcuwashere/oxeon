@@ -23,6 +23,10 @@ mod net;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
 mod process;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
+mod term;
+#[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
+pub use term::restore_terminal;
+#[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
 mod threads;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
 mod tls;
@@ -277,6 +281,10 @@ pub const NET_MODULE: &str = "oxeon_net";
 /// WASI's, as `oxeon_process/<function>`.
 pub const PROCESS_MODULE: &str = "oxeon_process";
 
+/// The module the terminal's raw mode and size (`crossterm::terminal`) are
+/// imported from: Oxeon's own, as WASI has neither.
+pub const TERM_MODULE: &str = "oxeon_term";
+
 /// The module a program's threads' functions (`std::thread`) are imported
 /// from: Oxeon's own. Checked with WASI's, as `oxeon_thread/<function>`.
 pub const THREAD_MODULE: &str = "oxeon_thread";
@@ -305,6 +313,9 @@ pub struct OsGrants {
     /// How many threads besides `main` it may run at once
     /// (`std::thread::spawn`); 0, none.
     pub threads: usize,
+    /// The terminal (`crossterm::terminal`): raw mode, with `stdin`, and
+    /// its size.
+    pub terminal: bool,
     /// The programs it may run (`std::process::Command`).
     pub process: Vec<ProcessGrant>,
 }
@@ -390,6 +401,13 @@ fn wasi_need(name: &str, grants: &OsGrants) -> Option<(&'static str, bool, &'sta
             "net",
             !grants.listen.is_empty(),
             "`std::net::UdpSocket::bind` (a `listen` grant)",
+        ),
+        // Standard input, empty without the `stdin` grant (as WASI's is).
+        "oxeon_term/read" => return None,
+        n if n.starts_with("oxeon_term/") => (
+            "terminal",
+            grants.terminal,
+            "`crossterm::terminal` (raw mode and the terminal's size)",
         ),
         n if n.starts_with("oxeon_process/") => (
             "process",

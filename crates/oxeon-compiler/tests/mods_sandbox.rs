@@ -106,6 +106,26 @@ fn mods_are_refused_tls() {
     assert_eq!(errors(src, Target::Program), Vec::<String>::new());
 }
 
+/// The terminal (`crossterm`, built in) is the operating system too.
+#[test]
+fn mods_are_refused_the_terminal() {
+    let src = "pub fn f() -> bool { crossterm::terminal::enable_raw_mode().is_ok() }";
+    assert_eq!(
+        errors(src, Target::Mod),
+        [
+            "`crossterm` isn't available to mods: they reach the game only through its systems [crossterm]"
+        ]
+    );
+    assert_eq!(errors(src, Target::Program), Vec::<String>::new());
+    let program = oxeon_compiler::compile(src).expect("compiles as a program");
+    let imports = oxeon_compiler::sandbox::os_imports(&program.wasm);
+    assert!(
+        imports.contains(&"oxeon_term::raw".to_owned()),
+        "{imports:?}"
+    );
+    assert!(oxeon_compiler::sandbox::refuse_os_imports(&program.wasm).is_some());
+}
+
 /// What isn't the operating system stays: `println!` (the game's log),
 /// `Duration`, `Path` as text, `std::io`'s traits, and a mod's own module
 /// named like one of `std`'s.

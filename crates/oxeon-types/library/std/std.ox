@@ -3114,6 +3114,7 @@ pub mod std {
                 51 => (ErrorKind::Other, 28, "No space left on device"),
                 54 => (ErrorKind::Other, 20, "Not a directory"),
                 55 => (ErrorKind::Other, 39, "Directory not empty"),
+                59 => (ErrorKind::Other, 25, "Inappropriate ioctl for device"),
                 63 => (ErrorKind::PermissionDenied, 1, "Operation not permitted"),
                 76 => (ErrorKind::PermissionDenied, 13, "Permission denied"),
                 _ => {
@@ -3143,7 +3144,14 @@ pub mod std {
 
         impl Read for Stdin {
             fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-                __fd_read(0, buf)
+                let read = crate::__alloc(4, 4);
+                let errno = crate::__term_read(buf.__addr(), buf.len(), read);
+                let n: u32 = crate::__read(read);
+                crate::__free(read, 4, 4);
+                if errno != 0 {
+                    return Err(wasi_error(errno));
+                }
+                Ok(n as usize)
             }
         }
 
@@ -3188,6 +3196,39 @@ pub mod std {
             }
             fn flush(&mut self) -> Result<()> {
                 Ok(())
+            }
+        }
+
+        /// Whether a stream is a terminal (a person typing and watching)
+        /// rather than a file or a pipe. Input without the `stdin`
+        /// capability isn't one.
+        pub trait IsTerminal {
+            fn is_terminal(&self) -> bool;
+        }
+
+        /// Whether descriptor `fd` is a terminal: WASI says it's a
+        /// character device.
+        fn __fd_is_terminal(fd: i32) -> bool {
+            let stat = crate::__alloc(24, 8);
+            let errno = crate::__wasi_fd_fdstat_get(fd, stat);
+            let filetype: u8 = crate::__read(stat);
+            crate::__free(stat, 24, 8);
+            errno == 0 && filetype == 2
+        }
+
+        impl IsTerminal for Stdin {
+            fn is_terminal(&self) -> bool {
+                __fd_is_terminal(0)
+            }
+        }
+        impl IsTerminal for Stdout {
+            fn is_terminal(&self) -> bool {
+                __fd_is_terminal(1)
+            }
+        }
+        impl IsTerminal for Stderr {
+            fn is_terminal(&self) -> bool {
+                __fd_is_terminal(2)
             }
         }
 
@@ -7285,6 +7326,46 @@ pub mod std {
             pub fn checked_add(&self, d: Duration) -> Option<Instant> {
                 Some(Instant { nanos: self.nanos + d.as_secs() * 1_000_000_000 + d.subsec_nanos() as u64 })
             }
+            /// The moment `d` before this one, if the clock goes back that far.
+            pub fn checked_sub(&self, d: Duration) -> Option<Instant> {
+                let back = d.as_secs() * 1_000_000_000 + d.subsec_nanos() as u64;
+                if back <= self.nanos { Some(Instant { nanos: self.nanos - back }) } else { None }
+            }
+            /// How long from `earlier` to this moment, if `earlier` isn't later.
+            pub fn checked_duration_since(&self, earlier: Instant) -> Option<Duration> {
+                if self.nanos >= earlier.nanos {
+                    Some(Duration::from_nanos(self.nanos - earlier.nanos))
+                } else {
+                    None
+                }
+            }
+            /// How long from `earlier` to this moment, or zero if `earlier` is
+            /// later (how long is left until a deadline: `deadline.saturating_duration_since(Instant::now())`).
+            pub fn saturating_duration_since(&self, earlier: Instant) -> Duration {
+                self.duration_since(earlier)
+            }
+        }
+
+        impl crate::AddAssign<Duration> for Instant {
+            fn add_assign(&mut self, d: Duration) {
+                self.nanos = self.nanos + d.as_secs() * 1_000_000_000 + d.subsec_nanos() as u64;
+            }
+        }
+
+        impl crate::Sub<Duration> for Instant {
+            type Output = Instant;
+            fn sub(self, d: Duration) -> Instant {
+                match self.checked_sub(d) {
+                    Some(t) => t,
+                    None => panic!("overflow when subtracting duration from instant"),
+                }
+            }
+        }
+
+        impl crate::SubAssign<Duration> for Instant {
+            fn sub_assign(&mut self, d: Duration) {
+                *self = *self - d;
+            }
         }
 
         impl crate::Add<Duration> for Instant {
@@ -8812,6 +8893,52 @@ pub mod native_tls {
     impl<S> crate::Drop for TlsStream<S> {
         fn drop(&mut self) {
             crate::__net_tcp_close(self.handle);
+        }
+    }
+}
+
+/// The terminal a program runs in, as Rust's `crossterm` crate names it:
+/// raw mode (keys arrive as they're pressed, without echo) and the size.
+/// Behind the `terminal` capability; the host leaves raw mode when the
+/// program ends, however it ends. Moving the cursor, clearing and colors
+/// are text a program prints (ANSI escape codes).
+pub mod crossterm {
+    pub mod terminal {
+        use crate::std::io;
+
+        /// Raw mode on: input isn't line-buffered or echoed, and Ctrl-C is
+        /// a key like any other. An error if the input isn't a terminal.
+        pub fn enable_raw_mode() -> io::Result<()> {
+            match crate::__term_raw(1) {
+                0 => Ok(()),
+                e => Err(io::wasi_error(e)),
+            }
+        }
+
+        /// Raw mode off: the terminal as it was.
+        pub fn disable_raw_mode() -> io::Result<()> {
+            match crate::__term_raw(0) {
+                0 => Ok(()),
+                e => Err(io::wasi_error(e)),
+            }
+        }
+
+        /// Whether raw mode is on.
+        pub fn is_raw_mode_enabled() -> io::Result<bool> {
+            Ok(crate::__term_is_raw() == 1)
+        }
+
+        /// The terminal's size: its columns and rows.
+        pub fn size() -> io::Result<(u16, u16)> {
+            let out = crate::__alloc(4, 2);
+            let e = crate::__term_size(out);
+            let columns: u16 = crate::__read(out);
+            let rows: u16 = crate::__read(out + 2);
+            crate::__free(out, 4, 2);
+            match e {
+                0 => Ok((columns, rows)),
+                e => Err(io::wasi_error(e)),
+            }
         }
     }
 }

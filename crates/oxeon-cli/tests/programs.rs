@@ -99,6 +99,53 @@ ran at least 250 ticks' time: true
         stdout: "",
         status: 2,
     },
+    // A recorded game (its input isn't a terminal): a byte a tick, `.` for
+    // none, letters and an arrow key (`ESC [ D`) to turn. It eats three
+    // times and hits the wall.
+    Case {
+        program: "snake",
+        args: &[],
+        stdin: "............w....aas........\x1b[D.................",
+        stdout: "score 3
++--------------------+
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
+|                    |
+|             *      |
+|                    |
+|@ooooo              |
++--------------------+
+44 ticks, length 6
+game over: score 3
+",
+        status: 0,
+    },
+    Case {
+        program: "snake",
+        args: &[],
+        stdin: "..xq...",
+        stdout: "score 0
++--------------------+
+|                 *  |
+|                    |
+|                    |
+|                    |
+|                    |
+|      oo@           |
+|                    |
+|                    |
+|                    |
+|                    |
++--------------------+
+3 ticks, length 3
+bye: score 0
+",
+        status: 0,
+    },
 ];
 
 fn programs() -> PathBuf {

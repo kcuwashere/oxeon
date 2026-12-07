@@ -72,12 +72,15 @@ A program (never a mod) can reach the operating system through WASI, as far as i
 | `env = ["HOME", ..]` | those environment variables, `std::env::var` (`--env HOME`) |
 | `stdin` | its input, `std::io::stdin()`; without it, the input is empty |
 | `clock` | `std::time::Instant` and `SystemTime`, and `std::thread::sleep` |
+| `terminal` | the terminal it runs in, through the `crossterm` crate Oxeon has built in: raw mode (`crossterm::terminal::enable_raw_mode`: keys arrive as they're pressed, unechoed), which needs `stdin` and an input that is a terminal, and its size (`size`). Oxeon leaves raw mode when the program ends, however it ends |
 | `fs = { read = ["data"], write = ["out"] }` | those directories (relative to the `Oxeon.toml`, and in its folder: an absolute path, `..`, or a link to outside it is an error), read-only or read-write, through `std::fs` (`--fs-read DIR`, `--fs-write DIR`, from the current folder, anywhere: whoever runs it grants those) |
 | `net = { connect = ["example.com:80", "localhost:*"], listen = ["127.0.0.1:8080"] }` | connections to those hosts and ports (`*` for any port), through `std::net::TcpStream` (`--net-connect HOST:PORT`), and listening at those addresses, through `std::net::TcpListener` and `UdpSocket::bind` (`--net-listen HOST:PORT`) |
 | `threads = 4` | up to that many threads besides `main` at once, through `std::thread::spawn` (`--threads N`) |
 | `process = ["git", "./tools/build.sh"]` | running those programs, through `std::process::Command` (`--process NAME`): a name is found on the `PATH`, a path from the `Oxeon.toml`'s folder (from the current folder for `--process`) |
 
 Output (`print!`, `std::io::stdout()`, `stderr()`) is always there.
+
+Whether a stream is a terminal (`std::io::IsTerminal`: `stdin().is_terminal()`, `stdout()`, `stderr()`) needs no grant, as in Rust: input without `stdin` isn't one. Moving the cursor, clearing the screen and colors are text a program prints (ANSI escape codes), so they need nothing either.
 
 ```text
 [sandbox]

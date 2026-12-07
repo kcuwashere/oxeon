@@ -144,6 +144,17 @@ impl Runtime {
             let wasi = wasi_functions(&state, &mut closures)?;
             Reflect::set(&imports, &crate::WASI_MODULE.into(), &wasi)
                 .expect("setting a property on a new object");
+            // Standard input (`std::io::stdin`), empty here as WASI's is.
+            let term = Object::new();
+            let s = state.clone();
+            let read = Closure::<dyn FnMut(u32, u32, u32) -> i32>::new(move |_, _, read| {
+                with_os(&s, |os, mem, _| os.fd_read(mem, 0, 0, 0, read))
+            })
+            .into_js_value();
+            Reflect::set(&term, &"read".into(), &read).expect("setting a property on a new object");
+            closures.push(read);
+            Reflect::set(&imports, &crate::TERM_MODULE.into(), &term)
+                .expect("setting a property on a new object");
         }
         let instance = WebAssembly::Instance::new(&module.module, &imports)
             .map_err(|e| RuntimeError::Instantiate(message(&e)))?;
@@ -233,7 +244,10 @@ impl ModuleInfo {
                         match import.module {
                             "oxeon" => info.imports.push(import.name.to_owned()),
                             crate::WASI_MODULE => info.os.push(import.name.to_owned()),
-                            crate::NET_MODULE | crate::THREAD_MODULE | crate::PROCESS_MODULE => {
+                            crate::NET_MODULE
+                            | crate::THREAD_MODULE
+                            | crate::PROCESS_MODULE
+                            | crate::TERM_MODULE => {
                                 info.os.push(format!("{}/{}", import.module, import.name));
                             }
                             _ => {}
@@ -1135,10 +1149,16 @@ fn panic_trap(message: &str) -> bool {
 fn browser_refusals(os: &[String]) -> Result<(), RuntimeError> {
     for name in os {
         let (what, import) = match name.split_once('/') {
+            // Standard input, which is empty in the browser.
+            Some((crate::TERM_MODULE, "read")) => continue,
             Some((crate::NET_MODULE, f)) => ("`std::net`", format!("{}.{f}", crate::NET_MODULE)),
             Some((crate::PROCESS_MODULE, f)) => (
                 "`std::process::Command`",
                 format!("{}.{f}", crate::PROCESS_MODULE),
+            ),
+            Some((crate::TERM_MODULE, f)) => (
+                "the terminal (`crossterm::terminal`)",
+                format!("{}.{f}", crate::TERM_MODULE),
             ),
             Some((module, f)) => ("`std::thread`", format!("{module}.{f}")),
             None if crate::browser_os::FUNCTIONS.contains(&name.as_str()) => continue,
@@ -1333,6 +1353,14 @@ fn wasi_functions(
         "fd_close",
         Closure::<dyn FnMut(u32) -> i32>::new(move |fd| with_os(&s, |os, _, _| os.fd_close(fd)))
             .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "fd_fdstat_get",
+        Closure::<dyn FnMut(u32, u32) -> i32>::new(move |fd, buf| {
+            with_os(&s, |os, mem, _| os.fd_fdstat_get(mem, fd, buf))
+        })
+        .into_js_value(),
     );
     let s = state.clone();
     add(

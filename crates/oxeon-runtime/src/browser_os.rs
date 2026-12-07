@@ -38,6 +38,7 @@ pub(crate) const FUNCTIONS: &[&str] = &[
     "fd_write",
     "fd_read",
     "fd_close",
+    "fd_fdstat_get",
     "clock_time_get",
     "sched_yield",
     "poll_oneoff",
@@ -309,6 +310,29 @@ impl BrowserOs {
         match self.fds.remove(&fd) {
             Some(_) => errno::SUCCESS,
             None => errno::BADF,
+        }
+    }
+
+    /// What descriptor `fd` is: the standard streams are never a
+    /// terminal in the browser (`IsTerminal` is false).
+    pub(crate) fn fd_fdstat_get(&self, mem: &mut dyn Memory, fd: u32, buf: u32) -> i32 {
+        let filetype = if fd < 3 {
+            0
+        } else if fd < 3 + self.roots.len() as u32 {
+            FILETYPE_DIRECTORY
+        } else {
+            match self.fds.get(&fd) {
+                Some(Fd::Dir(_)) => FILETYPE_DIRECTORY,
+                Some(_) => FILETYPE_REGULAR,
+                None => return errno::BADF,
+            }
+        };
+        let mut stat = [0u8; 24];
+        stat[0] = filetype;
+        if mem.write(buf, &stat) {
+            errno::SUCCESS
+        } else {
+            errno::FAULT
         }
     }
 

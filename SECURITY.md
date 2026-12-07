@@ -18,7 +18,9 @@ Programs (`oxeon run`, and executables `oxeon build` makes) reach the
 operating system only as far as they're granted: the arguments, standard
 input, clocks, the environment variables named, the directories granted for
 reading or writing, connections to and listeners at the hosts and ports
-listed, up to the number of threads granted, and the programs listed in
+listed, up to the number of threads granted, the terminal (raw mode and its
+size, with `terminal`; the host leaves raw mode when the program ends,
+however it ends), and the programs listed in
 `process` (which run outside the sandbox, as their user: what they do is
 theirs). TLS (`native_tls`) runs over a connection the program opened: a
 certificate accepted that the program didn't ask to accept (from no trusted

@@ -1514,6 +1514,8 @@ pub fn __wasi_fd_write(fd: i32, iovs: usize, iovs_len: usize, written: usize) ->
 #[wasi]
 pub fn __wasi_fd_read(fd: i32, iovs: usize, iovs_len: usize, read: usize) -> i32;
 #[wasi]
+pub fn __wasi_fd_fdstat_get(fd: i32, stat: usize) -> i32;
+#[wasi]
 pub fn __wasi_clock_time_get(id: u32, precision: u64, time: usize) -> i32;
 #[wasi]
 pub fn __wasi_sched_yield() -> i32;
@@ -1562,6 +1564,20 @@ pub fn __process_close(handle: u32) -> i32;
 pub fn __process_wait_output(child: u32, out: u32, err: u32, result: usize) -> i32;
 #[process]
 pub fn __process_take(handle: u32, buf: usize) -> i32;
+/// The terminal (`crossterm::terminal`): Oxeon's own functions, imported
+/// from `oxeon_term`. Each returns a WASI error number but `is_raw`.
+#[term]
+pub fn __term_raw(on: i32) -> i32;
+#[term]
+pub fn __term_is_raw() -> i32;
+#[term]
+pub fn __term_size(out: usize) -> i32;
+/// Reads standard input into `len` bytes at `buf` (empty without the
+/// `stdin` grant), writing how many at `read`. Not WASI's `fd_read`: a
+/// program's threads share WASI, and one waiting for input there would
+/// keep the others from printing or reading the clock.
+#[term]
+pub fn __term_read(buf: usize, len: usize, read: usize) -> i32;
 /// A program's connections (`std::net`): Oxeon's own functions, imported
 /// from `oxeon_net`, as WASI Preview 1 can't open a connection. Each
 /// returns a WASI error number.

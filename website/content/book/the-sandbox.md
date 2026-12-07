@@ -23,7 +23,7 @@ $ oxeon run --deny random
 error: the module isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
 ```
 
-A mod never reaches the operating system: the compiler refuses a mod that names `std::fs`, `std::env`, `std::net`, threads, processes, standard input and output or the clocks, and the runtime gives mods none of it. A program can be granted parts of it: its command-line arguments (`args`), its input (`stdin`), the clock (`clock`), environment variables by name, directories to read or write with `std::fs`, hosts to connect to with `std::net`, and programs to run with `std::process::Command`. Each is off unless granted, in `Oxeon.toml` or with `oxeon run`'s options:
+A mod never reaches the operating system: the compiler refuses a mod that names `std::fs`, `std::env`, `std::net`, threads, processes, standard input and output, the clocks or the terminal, and the runtime gives mods none of it. A program can be granted parts of it: its command-line arguments (`args`), its input (`stdin`), the clock (`clock`), environment variables by name, directories to read or write with `std::fs`, hosts to connect to with `std::net`, programs to run with `std::process::Command`, and the terminal (`terminal`: raw mode, for keys as they're pressed). Each is off unless granted, in `Oxeon.toml` or with `oxeon run`'s options:
 
 ```sh
 oxeon run tool.ox --allow log,stdin,args --fs-read data -- data/in.txt

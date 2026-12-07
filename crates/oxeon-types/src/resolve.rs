@@ -840,7 +840,10 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
                     // `collect_wasi`.)
                     let wasi = item.attrs.iter().any(|a| {
                         a.path.segments.last().is_some_and(|s| {
-                            matches!(s.ident.name.as_str(), "wasi" | "net" | "thread" | "process")
+                            matches!(
+                                s.ident.name.as_str(),
+                                "wasi" | "net" | "thread" | "process" | "term"
+                            )
                         })
                     });
                     if !wasi && (attr.is_some() || f.body.is_none()) {
@@ -900,8 +903,9 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
 /// Records the library's imports from the operating system: body-less
 /// functions marked `#[wasi]`, named `__wasi_<function>`, and `#[net]`,
 /// named `__net_<function>` (Oxeon's own, imported from `oxeon_net`, and
-/// recorded as `oxeon_net/<function>`), and `#[thread]` and `#[process]`,
-/// the same way from `oxeon_thread` and `oxeon_process`.
+/// recorded as `oxeon_net/<function>`), and `#[thread]`, `#[process]` and
+/// `#[term]`, the same way from `oxeon_thread`, `oxeon_process` and
+/// `oxeon_term`.
 fn collect_wasi(items: &[Item], out: &mut Resolution) {
     for item in items {
         let marked = |name: &str| {
@@ -915,7 +919,8 @@ fn collect_wasi(items: &[Item], out: &mut Resolution) {
                     && (marked("wasi")
                         || marked("net")
                         || marked("thread")
-                        || marked("process")) =>
+                        || marked("process")
+                        || marked("term")) =>
             {
                 let name = &f.sig.name;
                 if let Some(def) = out.def_named(&name.name, name.span) {
@@ -925,6 +930,8 @@ fn collect_wasi(items: &[Item], out: &mut Resolution) {
                         format!("oxeon_thread/{thread}")
                     } else if let Some(process) = name.name.strip_prefix("__process_") {
                         format!("oxeon_process/{process}")
+                    } else if let Some(term) = name.name.strip_prefix("__term_") {
+                        format!("oxeon_term/{term}")
                     } else {
                         name.name.trim_start_matches("__wasi_").to_owned()
                     };
@@ -1404,7 +1411,7 @@ fn has_attr(item: &Item, name: &str) -> bool {
 }
 
 /// Crates in the prelude, which every module sees by name.
-const BUILTIN_CRATES: &[&str] = &["rand", "native_tls"];
+const BUILTIN_CRATES: &[&str] = &["rand", "native_tls", "crossterm"];
 /// Names in Rust's prelude, which the type checker knows without a
 /// definition (`FnOnce`, `Copy`) or which the prelude defines.
 const RUST_PRELUDE: &[&str] = &[

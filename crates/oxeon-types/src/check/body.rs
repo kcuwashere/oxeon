@@ -210,6 +210,21 @@ impl Bodies<'_, '_> {
         let expected = self.tables.lower(ty, &self_ty, &HashSet::default());
         let actual = cx.expr(value);
         cx.coerce(&actual, &expected, value.span);
+        // A program's constant uses the library as its functions do
+        // (`const TICK: Duration = Duration::from_millis(150);`).
+        if self.own_len.is_some_and(|n| value.span.start < n) {
+            let used = cx.uses();
+            self.uses.defs.extend(used.defs);
+            self.uses.owners.extend(used.owners);
+            self.uses.defs.extend(
+                self.tables
+                    .res
+                    .references
+                    .iter()
+                    .filter(|r| value.span.start <= r.span.start && r.span.start < value.span.end)
+                    .map(|r| r.def),
+            );
+        }
         cx.finish(self.out);
     }
 }
