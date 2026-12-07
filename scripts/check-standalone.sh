@@ -18,15 +18,16 @@ if [ -n "$found" ]; then
 fi
 
 if [ "${1:-}" = "size" ]; then
-    # Built by itself, so other packages' features don't add the compiler.
-    cargo build --locked --release -p oxeon-standalone
-    exe=target/release/oxeon-standalone
+    # Built by itself, so other packages' features don't add the compiler,
+    # with the profile released runners are built with (`runner`).
+    cargo build --locked --profile runner -p oxeon-standalone
+    exe=${CARGO_TARGET_DIR:-target}/runner/oxeon-standalone
     size=$(wc -c <"$exe")
     echo "oxeon-standalone: $size bytes"
-    # About 10.6 MB on Linux, 4.3 MB of it TLS (rustls, aws-lc-rs): the
-    # budget leaves room, not a compiler.
-    if [ "$size" -gt 12000000 ]; then
-        echo "error: oxeon-standalone is over 12 MB" >&2
+    # About 4.2 MB on Linux (10.8 MB with `release`'s settings), TLS
+    # (rustls, aws-lc-rs) included: the budget leaves room, not a compiler.
+    if [ "$size" -gt 5500000 ]; then
+        echo "error: oxeon-standalone is over 5.5 MB" >&2
         exit 1
     fi
 fi

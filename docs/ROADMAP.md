@@ -243,7 +243,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Long-running programs: `fuel = "unlimited"` (and `--fuel unlimited`) for programs, never mods; `fuel = 0` refused
 - [x] `[run]` frame loops (`function`, `fps`, `frames`) in `Oxeon.toml`, for `oxeon run` and in executables (payload format 5), shown by `oxeon inspect`, with Ctrl-C between frames
 - [x] Panics unwind: the frames a panic leaves drop what they hold, up to `catch_unwind` or out of `main` (cleanups each function that may panic registers in its frame, without WebAssembly's exceptions), and a caught panic leaks nothing
-- [ ] `oxeon build --target <triple>`, with each release's runners downloaded and checked against its checksums
+- [x] A smaller runner: the `runner` profile (symbols stripped, fat LTO, `opt-level = "s"`) takes `oxeon-standalone` from 10.8 MB to 4.2 MB on Linux, with programs, host calls, TLS and start-up as fast; the installation docs give its settings for `cargo install`, and CI keeps it under 5.5 MB
+- [ ] `oxeon build --target <triple>`, with each release's runners (built with the `runner` profile) downloaded and checked against its checksums
 - [x] Files bundled into an executable (`[package] include`), read through `std::fs` as a read-only directory
 - [x] UI tests for diagnostics (whole rendered output, compared exactly, with a bless mode): `crates/oxeon-cli/tests/ui/`, `OXEON_BLESS=1`
 - [x] Error codes in the CLI (`error[E0308]`) and Rust's summary (`could not compile .. due to N previous errors`, `aborting due to ..`, the warnings emitted), with rustc's codes for the mistakes Oxeon had its own names for
