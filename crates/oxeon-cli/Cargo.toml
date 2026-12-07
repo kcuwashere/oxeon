@@ -21,6 +21,8 @@ clap_complete.workspace = true
 ctrlc.workspace = true
 serde = { workspace = true, features = ["derive"] }
 toml.workspace = true
+ureq.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 # The HTTPS server `fetch` is tested against.

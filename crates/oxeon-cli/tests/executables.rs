@@ -724,7 +724,8 @@ fn builds_for_another_platform() {
     assert!(!ok);
     assert!(
         err.contains(&format!(
-            "there's no runner for {platform} here: give one with `--runner <path>`"
+            "there's no runner for {platform} here, and oxeon {} wasn't released with one to download: give one with `--runner <path>`",
+            env!("CARGO_PKG_VERSION")
         )),
         "{err}"
     );

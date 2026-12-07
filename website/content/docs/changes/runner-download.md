@@ -1,0 +1,1 @@
+- `oxeon build --target <triple>` downloads the runner released with its version for that platform, once, into `~/.oxeon/runners/<version>/<triple>/`, and refuses one whose SHA-256 isn't the one `oxeon` carries for it (`--runner <path>` still gives one instead).

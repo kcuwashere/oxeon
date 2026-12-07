@@ -248,7 +248,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `oxeon build --target <triple>` with `--runner`: code compiled ahead of time for the target (Cranelift for every architecture), each runner recording its target, `target/<triple>/`; `oxeon` 3.1 MB larger for it
 - [x] Runners built on every platform's machine with the `runner` profile by CI (the Runners workflow), their SHA-256 digests written as `runners.toml` for `oxeon` to carry, and programs built on Linux for every platform run on each (macOS included)
 - [ ] Each release's runners published with it (the GitHub release `v<version>`), their digests in `runners.toml`, from the next release
-- [ ] `oxeon build --target` downloading the runner it needs into `~/.oxeon/runners/`, checked against those digests
+- [x] `oxeon build --target` downloading the runner it needs into `~/.oxeon/runners/`, checked against those digests (`ureq` on the rustls and roots Oxeon already builds)
 - [x] Files bundled into an executable (`[package] include`), read through `std::fs` as a read-only directory
 - [x] UI tests for diagnostics (whole rendered output, compared exactly, with a bless mode): `crates/oxeon-cli/tests/ui/`, `OXEON_BLESS=1`
 - [x] Error codes in the CLI (`error[E0308]`) and Rust's summary (`could not compile .. due to N previous errors`, `aborting due to ..`, the warnings emitted), with rustc's codes for the mistakes Oxeon had its own names for
