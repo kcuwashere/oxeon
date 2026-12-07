@@ -1142,6 +1142,9 @@ impl ProgramGrants {
             dirs,
             connect: self.net_connect.clone(),
             listen: self.net_listen.clone(),
+            // (A runner with extensions, and a payload granting them, are
+            // the next step: docs/PROGRAMS.md, section 7.)
+            extensions: Vec::new(),
             threads: self.threads as usize,
             process: self
                 .process

@@ -418,7 +418,17 @@ fn generate_once(
     // it (and, on the next round, its callers) and start over, until
     // nothing fails.
     let mut skipped: HashMap<Key, String> = HashMap::default();
-    let (bodies, compiled, imports, command_components, log_sites, table, indirect_types, strings) = loop {
+    let (
+        bodies,
+        compiled,
+        imports,
+        ext_signatures,
+        command_components,
+        log_sites,
+        table,
+        indirect_types,
+        strings,
+    ) = loop {
         let calls = RefCell::new(Instances {
             res,
             own_len,
@@ -434,6 +444,7 @@ fn generate_once(
                 .collect(),
             skipped: skipped.clone(),
             imports: Vec::new(),
+            ext_signatures: HashMap::default(),
             components: Vec::new(),
             log_sites: Vec::new(),
             host_layouts: layouts.keys().copied().collect(),
@@ -589,6 +600,7 @@ fn generate_once(
                 bodies,
                 compiled,
                 calls.imports,
+                calls.ext_signatures,
                 calls.components,
                 calls.log_sites,
                 calls.table,
@@ -626,6 +638,15 @@ fn generate_once(
     let mut import_section = ImportSection::new();
     for name in &imports {
         if let Some(wasi) = name.strip_prefix("wasi:") {
+            // An extension's function, by its declaration's signature.
+            if let Some((params, results)) = ext_signatures.get(name) {
+                let t = type_of(params.clone(), results.clone(), &mut type_section);
+                let (module, function) = wasi
+                    .split_once('/')
+                    .expect("an extension's is module/function");
+                import_section.import(module, function, EntityType::Function(t));
+                continue;
+            }
             let (params, results) = wasi_signature(wasi).expect("checked when called");
             let t = type_of(params, results, &mut type_section);
             // (`oxeon_net/tcp_connect`: Oxeon's own, from its module.)

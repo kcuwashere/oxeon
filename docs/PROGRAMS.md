@@ -150,9 +150,10 @@ Some programs need what WASI doesn't give: a GPU, audio, a database, a native li
 - **Mods** never name extensions: native code is the game's choice, so a game passes it to its mods with the same mechanism (M10's host table: a Bevy app exposes Rust functions to its mods, as it exposes types now).
 - **In this order:**
   1. `oxeon-host` (ARCHITECTURE.md, step 5; done): one table of the host's imports, their signatures and what allows each, read by code generation, the sandbox check and both runtimes; the library's `#[wasi]`, `#[net]` and other declarations name its entries.
-  2. The `Extension` trait and `#[ext]` declarations, with a test extension in the repository (`oxeon-ext-test`): numbers, text both ways, a handle, an error; `oxeon_standalone::main_with`.
-  3. `[extensions]` in `Oxeon.toml` and the `ext:<name>` grant; custom runners built and cached; the marker and the payload's list; `oxeon inspect`.
-  4. **Program 10:** a reference program on a real extension, a notes store on SQLite (`oxeon-ext-sqlite`, over `rusqlite`), compared with the same program built by `rustc` with `rusqlite`.
+  2. The `Extension` trait and `#[ext]` declarations (done, for numbers): `oxeon_host::Extension` gives an extension's name, version, Oxeon source and functions, each a plain Rust function on the extension's state for the program, its memory (checked ranges) and its arguments, so the trait doesn't depend on Wasmtime. `#[ext = "test"] fn add(a: i32, b: i32) -> i32;` is imported from `oxeon_ext_test`, with the declaration's signature (integers only). `Runtime::add_extension` gives a runtime one, which a program uses only when its sandbox grants `ext:<name>` (a program that isn't is refused before it runs, and a runtime without the extension says so); its threads share the extension's state; an extension's `Err` stops the program with its message; mods are refused it, as every OS import. `tests/extensions.rs` compiles a program with a test extension's source as the crate `ext` and runs it.
+  3. Text and bytes across: an extension's source needs the address of a `&str` or a buffer to give its functions, which user code can't take yet (`as_ptr` needs raw pointers, M3). Either raw pointers as far as `as_ptr() as usize`, or a small `std::os::oxeon` module for extensions; then a handle and text both ways in the test extension.
+  4. `[extensions]` in `Oxeon.toml` and the `ext:<name>` grant; custom runners built and cached (`oxeon_standalone::main_with`); the marker and the payload's list; `oxeon inspect`.
+  5. **Program 10:** a reference program on a real extension, a notes store on SQLite (`oxeon-ext-sqlite`, over `rusqlite`), compared with the same program built by `rustc` with `rusqlite`.
 
 ### 8. Games: the Bevy runner (M6)
 

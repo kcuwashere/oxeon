@@ -250,6 +250,9 @@ impl ModuleInfo {
                             | crate::TERM_MODULE => {
                                 info.os.push(format!("{}/{}", import.module, import.name));
                             }
+                            m if oxeon_host::extension_of(m).is_some() => {
+                                info.os.push(format!("{}/{}", import.module, import.name));
+                            }
                             _ => {}
                         }
                         if import.module == "env" && import.name == "memory" {
@@ -1165,6 +1168,9 @@ fn browser_refusals(os: &[String]) -> Result<(), RuntimeError> {
             continue;
         }
         let (what, import) = match name.split_once('/') {
+            Some((module, f)) if oxeon_host::extension_of(module).is_some() => {
+                ("a host extension", format!("{module}.{f}"))
+            }
             Some((crate::NET_MODULE, f)) => ("`std::net`", format!("{}.{f}", crate::NET_MODULE)),
             Some((crate::PROCESS_MODULE, f)) => (
                 "`std::process` (`Command`, `id`)",

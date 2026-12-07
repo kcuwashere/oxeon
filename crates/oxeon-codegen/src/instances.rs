@@ -43,6 +43,10 @@ pub(crate) struct Instances<'r> {
     pub(crate) skipped: HashMap<Key, String>,
     /// The host functions used, in import order.
     pub(crate) imports: Vec<&'static str>,
+    /// The signatures of the extensions' functions used (`wasi:oxeon_ext_test/add`),
+    /// from their declarations: the host's table doesn't have them.
+    pub(crate) ext_signatures:
+        HashMap<&'static str, (Vec<wasm_encoder::ValType>, Vec<wasm_encoder::ValType>)>,
     /// Component types used in commands, by the index `oxeon.insert` gets.
     pub(crate) components: Vec<String>,
     /// The logging calls, by the index `oxeon.log` gets.

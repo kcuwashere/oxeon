@@ -40,6 +40,10 @@ pub(crate) struct NetState {
     pub(crate) processes: crate::process::ProcessState,
     /// What it may do with the terminal (`crossterm::terminal`).
     pub(crate) terminal: crate::term::TermState,
+    /// The host extensions it was granted, each with its state for this
+    /// program, which its threads share: by the index their functions
+    /// were linked with (`extensions.rs`).
+    pub(crate) extensions: Arc<Vec<(String, Mutex<oxeon_host::State>)>>,
 }
 
 /// What a handle is: a connection, a socket listening for them, or a UDP
@@ -91,6 +95,7 @@ impl NetState {
             streams: Arc::default(),
             processes,
             terminal: Default::default(),
+            extensions: Arc::default(),
         }
     }
 

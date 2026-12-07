@@ -21,6 +21,8 @@ const TICK: std::time::Duration = std::time::Duration::from_millis(10);
 pub struct Runtime {
     engine: Engine,
     config: RuntimeConfig,
+    /// The host extensions it can give programs whose sandbox grants them.
+    extensions: Vec<std::sync::Arc<dyn oxeon_host::Extension>>,
     /// The thread that advances the engine's epoch, with a time limit; it
     /// stops when the last clone of the runtime is dropped.
     _ticker: Option<std::sync::Arc<Ticker>>,
@@ -102,8 +104,15 @@ impl Runtime {
         Ok(Self {
             engine,
             config,
+            extensions: Vec::new(),
             _ticker: ticker,
         })
+    }
+
+    /// Adds a host extension (docs/PROGRAMS.md, section 7), which programs
+    /// whose sandbox grants it (`ext:<name>`) can use.
+    pub fn add_extension(&mut self, extension: std::sync::Arc<dyn oxeon_host::Extension>) {
+        self.extensions.push(extension);
     }
 
     /// Compiles a WebAssembly binary (or WAT text) to native code.
@@ -196,6 +205,9 @@ impl Runtime {
                 | crate::THREAD_MODULE
                 | crate::PROCESS_MODULE
                 | crate::TERM_MODULE => Some(format!("{}/{}", i.module(), i.name())),
+                m if oxeon_host::extension_of(m).is_some() => {
+                    Some(format!("{}/{}", i.module(), i.name()))
+                }
                 _ => None,
             })
             .collect();
@@ -251,6 +263,28 @@ impl Runtime {
         let mut net =
             crate::net::NetState::new(grants.connect.clone(), grants.listen.clone(), processes);
         net.terminal = crate::term::TermState::new(grants);
+        // The host extensions it uses, which it must be granted (checked
+        // when it loaded) and this runtime must have.
+        let mut used: Vec<&str> = module
+            .module
+            .imports()
+            .filter_map(|i| oxeon_host::extension_of(i.module()))
+            .collect();
+        used.dedup();
+        for name in &used {
+            if !self.extensions.iter().any(|e| e.name() == *name) {
+                return Err(RuntimeError::Instantiate(format!(
+                    "the program uses the host extension `{name}`, which this runner doesn't have"
+                )));
+            }
+        }
+        net.extensions = std::sync::Arc::new(
+            self.extensions
+                .iter()
+                .filter(|e| grants.extensions.iter().any(|g| g == e.name()))
+                .map(|e| (e.name().to_owned(), std::sync::Mutex::new(e.state())))
+                .collect(),
+        );
         self.instantiate_inner(module, Some((wasi.build_p1(), net, grants.threads)))
     }
 
@@ -370,6 +404,14 @@ impl Runtime {
             crate::threads::add_to_linker(&mut linker).map_err(instantiate)?;
             crate::process::add_to_linker(&mut linker).map_err(instantiate)?;
             crate::term::add_to_linker(&mut linker).map_err(instantiate)?;
+            // The host extensions the program was granted, by their index
+            // in its state's list.
+            for (index, (name, _)) in net.extensions.iter().enumerate() {
+                if let Some(ext) = self.extensions.iter().find(|e| e.name() == name) {
+                    crate::extensions::add_to_linker(&mut linker, &self.engine, index, &**ext)
+                        .map_err(instantiate)?;
+                }
+            }
         }
         // Threads share one memory, which the host makes: as big as the
         // module may grow it, within the limit (a memory made by the host

@@ -760,6 +760,79 @@ pub fn find_os(key: &str) -> Option<&'static Import> {
     }
 }
 
+/// A program's memory, as an extension's function reaches it: every range
+/// is checked, and nothing of it is kept past the call.
+pub trait Memory {
+    /// The `len` bytes at `addr`, if they're all in the memory.
+    fn read(&mut self, addr: u32, len: u32) -> Option<Vec<u8>>;
+    /// Writes `bytes` at `addr`, if they fit: whether it did.
+    fn write(&mut self, addr: u32, bytes: &[u8]) -> bool;
+}
+
+/// What an extension keeps for one program while it runs (its open
+/// handles, say): made when the program starts, dropped when it ends.
+pub type State = Box<dyn std::any::Any + Send>;
+
+/// A function an extension gives programs, imported from
+/// [`extension_module`] under its name.
+#[derive(Clone, Copy)]
+pub struct ExtFunction {
+    pub name: &'static str,
+    pub params: &'static [Val],
+    /// None, or one value.
+    pub results: &'static [Val],
+    /// The function: the extension's state for this program, its memory,
+    /// and the arguments (an `i32` as its bits, zero-extended). Gives the
+    /// result (`0` when there's none); an `Err` stops the program with
+    /// its message, for what's a bug, not an error the program handles
+    /// (those are results, as `std`'s host functions' error numbers are).
+    pub call: fn(&mut State, &mut dyn Memory, &[u64]) -> Result<u64, String>,
+}
+
+/// A host extension (docs/PROGRAMS.md, section 7): native code a program
+/// reaches through functions of its own, when its sandbox grants it
+/// (`ext:<name>`), and the Oxeon source programs use them through
+/// (`ext::<name>`). It's trusted code: its functions are what keep the
+/// program inside its sandbox, as the runtime's own are.
+pub trait Extension: Send + Sync {
+    /// Its name: lowercase letters, digits and `_` (`sqlite`).
+    fn name(&self) -> &'static str;
+    /// Its version, which a runner records.
+    fn version(&self) -> &'static str;
+    /// The module programs use it through, as `ext::<name>`: body-less
+    /// functions marked `#[ext = "<name>"]` (its [`Extension::functions`],
+    /// by name), and the API over them.
+    fn source(&self) -> &'static str;
+    fn functions(&self) -> &'static [ExtFunction];
+    /// Its state for a program that starts.
+    fn state(&self) -> State;
+}
+
+/// The module extension `name`'s functions are imported from:
+/// `oxeon_ext_<name>`.
+pub fn extension_module(name: &str) -> String {
+    format!("{EXTENSION_PREFIX}{name}")
+}
+
+/// What [`extension_module`] starts with.
+pub const EXTENSION_PREFIX: &str = "oxeon_ext_";
+
+/// The extension a module name is an extension's module for
+/// (`oxeon_ext_sqlite` is `sqlite`'s).
+pub fn extension_of(module: &str) -> Option<&str> {
+    module
+        .strip_prefix(EXTENSION_PREFIX)
+        .filter(|n| is_extension_name(n))
+}
+
+/// Whether `name` is a name an extension can have.
+pub fn is_extension_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -804,5 +877,16 @@ mod tests {
         assert_eq!(find_os("oxeon/log"), None);
         assert_eq!(find_os("nope"), None);
         assert_eq!(Module::named("oxeon_term"), Some(Module::Term));
+    }
+
+    #[test]
+    fn extension_modules() {
+        assert_eq!(extension_module("sqlite"), "oxeon_ext_sqlite");
+        assert_eq!(extension_of("oxeon_ext_sqlite"), Some("sqlite"));
+        assert_eq!(extension_of("oxeon_ext_"), None);
+        assert_eq!(extension_of("oxeon_ext_Bad"), None);
+        assert_eq!(extension_of("oxeon_net"), None);
+        // No extension's module is one of the table's.
+        assert!(Module::named("oxeon_ext_net").is_none());
     }
 }

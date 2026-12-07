@@ -246,7 +246,10 @@ pub fn os_imports(wasm: &[u8]) -> Vec<String> {
         for import in imports.into_imports().flatten() {
             // WASI, and Oxeon's own for the network, threads, processes
             // and the terminal.
-            if oxeon_host::Module::named(import.module).is_some_and(|m| m.is_os()) {
+            // and host extensions'.
+            if oxeon_host::Module::named(import.module).is_some_and(|m| m.is_os())
+                || oxeon_host::extension_of(import.module).is_some()
+            {
                 out.push(format!("{}::{}", import.module, import.name));
             }
         }

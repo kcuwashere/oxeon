@@ -11,4 +11,5 @@ authors.workspace = true
 [dependencies]
 foldhash.workspace = true
 oxeon-diagnostics.workspace = true
+oxeon-host.workspace = true
 oxeon-syntax.workspace = true

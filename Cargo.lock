@@ -2983,6 +2983,7 @@ version = "0.0.14"
 dependencies = [
  "foldhash",
  "oxeon-diagnostics",
+ "oxeon-host",
  "oxeon-syntax",
 ]
 
