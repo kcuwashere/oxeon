@@ -408,6 +408,9 @@ impl ModInstance {
                 if let Some(code) = HostCall::exit_in(&self.state.borrow().calls) {
                     return Err(RuntimeError::Exit(code));
                 }
+                if HostCall::aborted_in(&self.state.borrow().calls) {
+                    return Err(RuntimeError::Aborted);
+                }
                 return Err(if self.fuel_left().is_some_and(|f| f < 0) {
                     RuntimeError::OutOfFuel
                 } else if let Some(bytes) = out_of_memory {
@@ -1043,6 +1046,14 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
     );
     let s = state.clone();
     add(
+        "abort",
+        Closure::<dyn FnMut()>::new(move || {
+            s.borrow_mut().calls.push(HostCall::Abort);
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
         "out_of_memory",
         Closure::<dyn FnMut(u32)>::new(move |bytes| {
             s.borrow_mut().calls.push(HostCall::OutOfMemory { bytes });
@@ -1153,7 +1164,7 @@ fn browser_refusals(os: &[String]) -> Result<(), RuntimeError> {
             Some((crate::TERM_MODULE, "read")) => continue,
             Some((crate::NET_MODULE, f)) => ("`std::net`", format!("{}.{f}", crate::NET_MODULE)),
             Some((crate::PROCESS_MODULE, f)) => (
-                "`std::process::Command`",
+                "`std::process` (`Command`, `id`)",
                 format!("{}.{f}", crate::PROCESS_MODULE),
             ),
             Some((crate::TERM_MODULE, f)) => (

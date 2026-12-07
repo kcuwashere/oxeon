@@ -64,6 +64,10 @@ fn default_failure() -> ThreadFailure {
         if let RuntimeError::Exit(code) = error {
             std::process::exit(code);
         }
+        if let RuntimeError::Aborted = error {
+            crate::restore_terminal();
+            std::process::abort();
+        }
         eprintln!("error: {error}");
         std::process::exit(101)
     })

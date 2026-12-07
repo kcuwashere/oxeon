@@ -457,7 +457,8 @@ pub(crate) fn apply_commands(
             | HostCall::PanicHooked
             | HostCall::Backtrace(_)
             | HostCall::OutOfMemory { .. }
-            | HostCall::Exit { .. } => {}
+            | HostCall::Exit { .. }
+            | HostCall::Abort => {}
             HostCall::Log { site, mut args } => {
                 // Entities spawned by this system, by their real ids.
                 let entity = oxeon_compiler::format::ArgKind::Entity.code();

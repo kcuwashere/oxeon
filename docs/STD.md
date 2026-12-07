@@ -107,7 +107,7 @@ oxeon run --allow clock,stdin --fs-read data --fs-write out --env HOME
   - which directories (preopens);
   - which variables (the environment given to WASI);
   - which hosts (a socket address check).
-- **`std::process::exit(code)`** ends the run with that code, without a capability.
+- **`std::process::exit(code)`** ends the run with that code, without a capability, as do `main` returning an `ExitCode` and `abort()`; `std::process::id()` needs none either.
 - **Standalone executables** (`oxeon build`) carry their sandbox, as today, so a program built with `fs` grants keeps exactly those.
 
 ## Keeping mods sandboxed

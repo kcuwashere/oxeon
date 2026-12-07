@@ -250,6 +250,10 @@ process	ok	use std::process::{Command, Stdio};	let status = Command::new("rustc"
 process	ok	use std::process::{Command, Stdio}; use std::io::{BufRead, BufReader};	let mut child = Command::new("rustc").arg("--version").stdout(Stdio::piped()).spawn().unwrap(); let line = BufReader::new(child.stdout.take().unwrap()).lines().next().unwrap().unwrap(); assert!(line.starts_with("rustc") && child.wait().unwrap().success());
 process	ok	use std::process::Command;	let out = Command::new("rustc").arg("--no-such-flag").output().unwrap(); assert!(!out.status.success() && !out.stderr.is_empty());
 process	ok	use std::process::Command;	let mut c = Command::new("git"); c.args(["log", "-1"]).env("GIT_PAGER", "cat").current_dir("repo"); assert_eq!(format!("{c:?}"), "cd \"repo\" && GIT_PAGER=\"cat\" \"git\" \"log\" \"-1\"");
+process	ok	use std::process::Command;	let mut c = Command::new("git"); c.args(["log", "-1"]).env("A", "1"); assert_eq!((c.get_args().len(), c.get_envs().count()), (2, 1));
+process	ok	use std::process::{Command, Stdio};	let mut a = Command::new("rustc").arg("--version").stdout(Stdio::piped()).spawn().unwrap(); let out = a.stdout.take().unwrap(); let _ = Command::new("rustc").arg("-").stdin(Stdio::from(out)).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap(); a.wait().unwrap();
+process	ok	use std::process::id;	assert!(id() > 0);
+process	ok	use std::process::ExitCode;	assert_eq!(format!("{:?}", ExitCode::from(2)), "ExitCode(unix_exit_status(2))"); assert!(ExitCode::SUCCESS != ExitCode::FAILURE);
 vec	ok		let mut v = vec![String::new(); 3]; v[1].push_str("b"); let _ = vec![vec![0u8; 2]; 3];
 vec	ok		let mut v = vec![3, 1, 2]; v.sort_by_cached_key(|x| *x); let _ = v.partition_point(|&x| x < 2); let _: Vec<&[i32]> = v.chunk_by(|a, b| a < b).collect(); v.dedup_by(|a, b| a == b);
 vec	ok		let mut v = vec![1, 2, 3, 4]; v.copy_within(1..3, 0);

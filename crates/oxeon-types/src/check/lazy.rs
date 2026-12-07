@@ -309,6 +309,8 @@ pub(super) fn check_used_prelude(
         // What the host puts things in a module's memory with, under the
         // free-list allocator.
         LangItem::HostAlloc,
+        // What a `main` returning an `ExitCode` ends with.
+        LangItem::ExitCodeReport,
     ] {
         if let Some(def) = res.lang(item) {
             queue.extend(by_def.get(&def).copied());

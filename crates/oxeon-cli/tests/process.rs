@@ -280,3 +280,105 @@ fn children_are_limited() {
         text(&out.stderr)
     );
 }
+
+/// One child's output as another's input (`Stdio::from(ChildStdout)`), and
+/// what a command was given (`get_args`, `get_envs`).
+#[test]
+fn a_pipe_between_children() {
+    let d = Fresh::new("pipe");
+    std::fs::write(
+        d.0.join("main.ox"),
+        r#"use std::process::{Command, Stdio};
+
+fn main() {
+    let mut version = Command::new("oxeon");
+    version.arg("--version").env("ZED", "1").env_remove("HOME").env("ALPHA", "x");
+    let args: Vec<_> = version.get_args().collect();
+    let envs: Vec<_> = version.get_envs().collect();
+    println!("{:?} {} {:?}", args, version.get_args().len(), envs);
+    let mut first = version.stdout(Stdio::piped()).spawn().unwrap();
+    let out = first.stdout.take().unwrap();
+    let upper = Command::new("oxeon")
+        .args(["run", "upper.ox", "--allow", "log,stdin"])
+        .current_dir("work")
+        .stdin(Stdio::from(out))
+        .output()
+        .unwrap();
+    println!("{}", first.wait().unwrap().success());
+    print!("{}", String::from_utf8_lossy(&upper.stdout));
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        d.0.join("Oxeon.toml"),
+        "[sandbox]\nprocess = [\"oxeon\"]\nfs = { read = [\"work\"] }\n",
+    )
+    .unwrap();
+    let out = run(&d.0, &["run", "main.ox"]);
+    let stdout = text(&out.stdout);
+    let mut lines = stdout.lines();
+    assert_eq!(
+        lines.next(),
+        Some(r#"["--version"] 1 [("ALPHA", Some("x")), ("HOME", None), ("ZED", Some("1"))]"#),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(lines.next(), Some("true"));
+    assert!(
+        lines.next().is_some_and(|l| l.starts_with("OXEON ")),
+        "{stdout}{}",
+        text(&out.stderr)
+    );
+}
+
+/// `std::process::id()` needs no grant; `main` returning an `ExitCode`
+/// ends with its status; `abort()` ends the program as Rust's does (by
+/// `SIGABRT` on Unix, with status 3 on Windows), even in a thread or
+/// `catch_unwind`, printing nothing.
+#[test]
+fn ids_exit_codes_and_aborts() {
+    let d = Fresh::new("ends");
+    let write = |name: &str, src: &str| std::fs::write(d.0.join(name), src).unwrap();
+    write(
+        "code.ox",
+        "use std::process::ExitCode;\nfn main() -> ExitCode {\n    println!(\"{} {:?}\", std::process::id() > 0, ExitCode::from(7));\n    for n in 0..5 {\n        if n == 2 {\n            return ExitCode::from(4);\n        }\n    }\n    ExitCode::SUCCESS\n}\n",
+    );
+    write(
+        "ok.ox",
+        "fn main() -> std::process::ExitCode {\n    std::process::ExitCode::SUCCESS\n}\n",
+    );
+    write(
+        "abort.ox",
+        "fn main() {\n    println!(\"before\");\n    std::process::abort();\n}\n",
+    );
+    write(
+        "thread.ox",
+        "fn main() {\n    let r = std::panic::catch_unwind(|| {\n        let h = std::thread::spawn(|| std::process::abort());\n        let _ = h.join();\n    });\n    println!(\"never {}\", r.is_err());\n}\n",
+    );
+    let out = run(&d.0, &["run", "code.ox"]);
+    assert_eq!(
+        (text(&out.stdout), out.status.code()),
+        ("true ExitCode(unix_exit_status(7))\n".to_owned(), Some(4)),
+        "{}",
+        text(&out.stderr)
+    );
+    let out = run(&d.0, &["run", "ok.ox"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    for (file, args, printed) in [
+        ("abort.ox", &[][..], "before\n"),
+        ("thread.ox", &["--threads", "1"][..], ""),
+    ] {
+        let out = run(&d.0, &[&["run", file][..], args].concat());
+        assert_eq!(text(&out.stdout), printed, "{file}");
+        assert_eq!(text(&out.stderr), "", "{file}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(out.status.signal(), Some(6), "{file}: {:?}", out.status);
+        }
+        // Rust's `abort` on Windows is a fast fail, whose status varies.
+        #[cfg(windows)]
+        assert!(!out.status.success(), "{file}");
+    }
+}

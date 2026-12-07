@@ -657,6 +657,7 @@ fn generate_once(
             "out_of_memory" => (vec![ValType::I32], vec![]),
             // the exit code
             "exit" => (vec![ValType::I32], vec![]),
+            "abort" => (vec![], vec![]),
             // table slot, environment; whether it returned (not panicked)
             "catch" => (vec![ValType::I32, ValType::I32], vec![ValType::I32]),
             // site index; the text's address and length
@@ -1489,6 +1490,7 @@ pub(crate) fn wasi_signature(name: &str) -> Option<(Vec<ValType>, Vec<ValType>)>
         // A program's connections (`oxeon-runtime`'s `net.rs`).
         "oxeon_net/tcp_connect" => (vec![I32, I32, I32], vec![I32]),
         "oxeon_process/spawn" => (vec![I32; 10], vec![I32]),
+        "oxeon_process/self_id" => (vec![], vec![I32]),
         "oxeon_process/wait" | "oxeon_process/try_wait" | "oxeon_process/id" => {
             (vec![I32, I32], vec![I32])
         }

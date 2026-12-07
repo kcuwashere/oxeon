@@ -727,6 +727,9 @@ impl ModInstance {
             if let Some(code) = HostCall::exit_in(&self.store.data().calls) {
                 return Err(RuntimeError::Exit(code));
             }
+            if HostCall::aborted_in(&self.store.data().calls) {
+                return Err(RuntimeError::Aborted);
+            }
             return Err(if out_of_fuel {
                 RuntimeError::OutOfFuel
             } else if let Some(bytes) = out_of_memory {
@@ -1425,6 +1428,9 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
             caller.data_mut().calls.push(HostCall::Exit { code });
         },
     )?;
+    linker.func_wrap("oxeon", "abort", |mut caller: Caller<'_, HostState>| {
+        caller.data_mut().calls.push(HostCall::Abort);
+    })?;
     linker.func_wrap(
         "oxeon",
         "out_of_memory",

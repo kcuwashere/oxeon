@@ -111,6 +111,10 @@ pub enum RuntimeError {
     /// The program called `std::process::exit` with this code.
     #[error("the program exited with status {0}")]
     Exit(i32),
+    /// The program called `std::process::abort`: a host that runs it as
+    /// a process aborts too, as a Rust program does.
+    #[error("the program aborted")]
+    Aborted,
     #[error("memory access failed: {0}")]
     Memory(String),
     #[error("{0}")]
@@ -409,6 +413,8 @@ fn wasi_need(name: &str, grants: &OsGrants) -> Option<(&'static str, bool, &'sta
             grants.terminal,
             "`crossterm::terminal` (raw mode and the terminal's size)",
         ),
+        // The program's own process id: nothing to grant.
+        "oxeon_process/self_id" => return None,
         n if n.starts_with("oxeon_process/") => (
             "process",
             !grants.process.is_empty(),
@@ -573,6 +579,10 @@ pub enum HostCall {
     Exit {
         code: i32,
     },
+    /// `std::process::abort()`: the call then traps, and ends with
+    /// [`RuntimeError::Aborted`]. It needs no capability (a game refuses
+    /// it from a mod).
+    Abort,
 }
 
 /// Receives each message a mod logs as it logs it (its site and args), in
@@ -612,6 +622,11 @@ impl HostCall {
         })
     }
 
+    /// Whether the program called `std::process::abort` among `calls`.
+    pub fn aborted_in(calls: &[HostCall]) -> bool {
+        calls.iter().any(|c| matches!(c, HostCall::Abort))
+    }
+
     /// The failed allocation among `calls`, if the call ran out of memory:
     /// its size.
     pub fn out_of_memory_in(calls: &[HostCall]) -> Option<u32> {
@@ -625,8 +640,8 @@ impl HostCall {
 /// Whether a call that trapped inside `oxeon.catch` (`catch_unwind`) is
 /// caught: a panic (or a trap Rust panics on: dividing by zero, an
 /// overflow) is; running out of fuel or memory, a stack overflow, `exit`,
-/// a panic in a drop while a panic unwinds (`unwinding`: Rust aborts then)
-/// ... aren't, as Rust doesn't unwind from them either.
+/// `abort`, a panic in a drop while a panic unwinds (`unwinding`: Rust
+/// aborts then) ... aren't, as Rust doesn't unwind from them either.
 pub(crate) fn catchable(
     panic_trap: bool,
     out_of_fuel: bool,
@@ -638,6 +653,7 @@ pub(crate) fn catchable(
         && !unwinding
         && HostCall::out_of_memory_in(calls).is_none()
         && HostCall::exit_in(calls).is_none()
+        && !HostCall::aborted_in(calls)
 }
 
 /// A caught panic's message (the `HostCall::Panic` at or after `start`)

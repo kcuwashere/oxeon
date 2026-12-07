@@ -724,6 +724,9 @@ pub enum Intrinsic {
     Random,
     /// `__exit(code)`: ends the program (`oxeon.exit`), then traps.
     Exit,
+    /// `__abort()`: ends the program abnormally (`oxeon.abort`), then
+    /// traps.
+    Abort,
     /// `__catch(f)`: calls the closure `f` (of this type) through the host
     /// (`oxeon.catch`), which catches a panic in it: `false` if it panicked.
     Catch(Ty),
