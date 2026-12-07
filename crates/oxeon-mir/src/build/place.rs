@@ -39,8 +39,13 @@ impl Builder<'_> {
                     place.projection.push(Projection::Deref);
                     base = *inner;
                 }
-                // `rc.0`: through `Deref` first.
-                if let Some(steps) = self.deref_steps(name.span) {
+                // `rc.0`: through `Deref` first. A generic `t.v` (`T:
+                // Deref<Target = N>`) whose `T` is a reference or a box here
+                // was dereferenced above already.
+                if let Some(mut steps) = self.deref_steps(name.span) {
+                    while steps.len() > 1 && matches!(steps[0], Ty::Ref(..) | Ty::Box(_)) {
+                        steps.remove(0);
+                    }
                     let mutable = self.writing;
                     place = self.deref_through(place, &steps, mutable)?;
                 }

@@ -78,6 +78,7 @@ impl<'a> Tables<'a> {
             assoc_types: HashMap::default(),
             assoc_values: Vec::new(),
             assoc_bounds: HashMap::default(),
+            assoc_bounds_super: HashMap::default(),
             trait_generics: HashMap::default(),
             discriminants: HashMap::default(),
             trait_impls: Vec::new(),

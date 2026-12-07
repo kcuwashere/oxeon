@@ -31,7 +31,7 @@ impl<'a> Tables<'a> {
                         {
                             for a in args {
                                 if let ast::GenericArg::Binding { name, ty } = a
-                                    && let Some(decl) = self.trait_assoc(tr, &name.name)
+                                    && let Some(decl) = self.assoc_in(tr, &name.name)
                                 {
                                     self.self_assoc
                                         .entry(def)
@@ -138,10 +138,17 @@ impl<'a> Tables<'a> {
                             self.bound_args.insert((def, tr), types);
                         }
                         for a in args {
-                            if let ast::GenericArg::Binding { name, ty } = a
-                                && let Some(decl) = self.trait_assoc(tr, &name.name)
-                            {
-                                self.assoc_bounds.insert((def, decl), ty.clone());
+                            if let ast::GenericArg::Binding { name, ty } = a {
+                                match self.assoc_in(tr, &name.name) {
+                                    Some(decl) => {
+                                        self.assoc_bounds.insert((def, decl), ty.clone());
+                                    }
+                                    None => self.assoc_bounds_super.entry(def).or_default().push((
+                                        tr,
+                                        name.name.clone(),
+                                        ty.clone(),
+                                    )),
+                                }
                             }
                         }
                     }
@@ -182,6 +189,16 @@ impl<'a> Tables<'a> {
                         .assoc_bounds
                         .get(&(p, *written))
                         .or_else(|| self.assoc_bounds.get(&(p, *decl)))
+                        .or_else(|| {
+                            self.assoc_bounds_super
+                                .get(&p)?
+                                .iter()
+                                .find(|(tr, name, _)| {
+                                    self.assoc_in(*tr, name)
+                                        .is_some_and(|d| d == *written || d == *decl)
+                                })
+                                .map(|(_, _, ty)| ty)
+                        })
                 {
                     let lowered = self.lower(bound, &Ty::Unknown, &self.all_generics);
                     return self.normalize(&lowered);
@@ -206,6 +223,16 @@ impl<'a> Tables<'a> {
             Ty::Range(t) => Ty::Range(Box::new(n(t))),
             t => t.clone(),
         }
+    }
+
+    /// The associated type `name` of trait `tr`: its own, or a
+    /// supertrait's (`DerefMut<Target = N>` fixes `Deref`'s `Target`).
+    pub(super) fn assoc_in(&self, tr: DefId, name: &str) -> Option<DefId> {
+        self.trait_assoc(tr, name).or_else(|| {
+            self.all_supertraits(tr)
+                .into_iter()
+                .find_map(|s| self.trait_assoc(s, name))
+        })
     }
 
     /// The associated type `name` that trait `tr` declares.

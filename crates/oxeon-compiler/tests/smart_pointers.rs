@@ -92,6 +92,32 @@ fn main() { let w = W { v: vec![1] }; println!("{:?}", w); }
 }
 
 /// `Cell`; `RefCell`'s borrows, their guards printing as the value, and a temporary guard lasting to the end of its statement; `Rc` (shared, counted, dropping the value with the last one) and `Arc`; a conflicting borrow panics with Rust's message, where it was called.
+/// Fields through a generic `Deref` bound (`t.v` for `t: &T`, `T:
+/// Deref<Target = Node>`), whatever `T` turns out to be: a type of the
+/// program's, a reference, a `Box` or an `Rc`; and `Deref` for references.
+#[test]
+fn fields_through_a_generic_deref_bound() {
+    let out = run(r#"use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
+struct Node { v: i32, name: String }
+struct Wrap(Node);
+impl Deref for Wrap { type Target = Node; fn deref(&self) -> &Node { &self.0 } }
+impl DerefMut for Wrap { fn deref_mut(&mut self) -> &mut Node { &mut self.0 } }
+fn show<T: Deref<Target = Node>>(t: &T) -> String { format!("{} {}", t.v, t.name.len()) }
+fn get<T>(t: T) -> i32 where T: Deref<Target = Node> { t.v + t.deref().v }
+fn bump<T: DerefMut<Target = Node>>(t: &mut T) { t.v += 1; t.name.push('!'); }
+fn main() {
+    let mut w = Wrap(Node { v: 3, name: "ab".into() });
+    bump(&mut w);
+    println!("{} {}", show(&w), w.name);
+    println!("{}", get(&w.0));
+    println!("{}", get(Box::new(Node { v: 5, name: String::new() })));
+    println!("{}", get(Rc::new(Node { v: 7, name: String::new() })));
+}
+"#);
+    assert_eq!(out, "4 3 ab!\n8\n10\n14\n");
+}
+
 #[test]
 fn rc_cell_refcell() {
     let out = run(r#"

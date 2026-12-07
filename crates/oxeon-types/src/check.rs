@@ -928,6 +928,7 @@ pub struct CheckedLibrary {
     assoc_types: HashMap<DefId, (ast::Ty, Ty, HashSet<DefId>)>,
     assoc_values: Vec<AssocValue>,
     assoc_bounds: HashMap<(DefId, DefId), ast::Ty>,
+    assoc_bounds_super: HashMap<DefId, Vec<(DefId, String, ast::Ty)>>,
     trait_generics: HashMap<DefId, usize>,
     discriminants: HashMap<DefId, i128>,
     trait_impls: Vec<TraitImpl>,
@@ -992,6 +993,7 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         assoc_types: tables.assoc_types.clone(),
         assoc_values: tables.assoc_values.clone(),
         assoc_bounds: tables.assoc_bounds.clone(),
+        assoc_bounds_super: tables.assoc_bounds_super.clone(),
         trait_generics: tables.trait_generics.clone(),
         discriminants: tables.discriminants.clone(),
         trait_impls: tables.trait_impls.clone(),
@@ -1053,6 +1055,12 @@ impl Tables<'_> {
         self.assoc_values.extend(lib.assoc_values.iter().cloned());
         self.assoc_bounds
             .extend(lib.assoc_bounds.iter().map(|(k, v)| (*k, v.clone())));
+        for (k, v) in &lib.assoc_bounds_super {
+            self.assoc_bounds_super
+                .entry(*k)
+                .or_default()
+                .extend(v.iter().cloned());
+        }
         self.trait_generics
             .extend(lib.trait_generics.iter().map(|(k, v)| (*k, *v)));
         self.discriminants
@@ -1281,6 +1289,11 @@ struct Tables<'a> {
     /// Associated types a bound fixes: `I: Iterator<Item = u32>` makes
     /// `I::Item` `u32`. By the parameter and the trait's declaration.
     assoc_bounds: HashMap<(DefId, DefId), ast::Ty>,
+    /// Bounds fixing a supertrait's associated type through a subtrait
+    /// (`T: DerefMut<Target = N>`), by parameter: the trait, the name, the
+    /// type. Matched when normalizing, once the library's supertraits are
+    /// known (the program's bounds are recorded before them).
+    assoc_bounds_super: HashMap<DefId, Vec<(DefId, String, ast::Ty)>>,
     /// Every generic parameter, for lowering those bounds.
     all_generics: HashSet<DefId>,
     /// See [`TypeckResults::trait_generics`].

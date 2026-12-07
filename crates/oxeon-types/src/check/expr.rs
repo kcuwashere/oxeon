@@ -1248,11 +1248,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let recv = self.expr(expr);
                 let mut base = self.deep(&recv).strip_refs().clone();
                 // `rc.0` on an `Rc<Pair>`: the field of what it dereferences
-                // to, through `Deref`.
+                // to, through `Deref`; on a `T: Deref<Target = Pair>`, its
+                // bound's target (a parameter has no fields of its own).
                 let mut steps = Vec::new();
-                while let Ty::Adt(d, _) = &base
-                    && self.t.field(*d, &name.name).is_none()
-                    && steps.len() < 4
+                while match &base {
+                    Ty::Adt(d, _) => self.t.field(*d, &name.name).is_none(),
+                    Ty::Param(_) => true,
+                    _ => false,
+                } && steps.len() < 4
                     && let Some(next) = self.deref_target(&base)
                 {
                     steps.push(base);
