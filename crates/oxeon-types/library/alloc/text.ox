@@ -1666,6 +1666,9 @@ pub mod text {
             Some(b)
         }
     }
+    impl<'a> ExactSizeIterator for Bytes<'a> {
+        fn len(&self) -> usize { self.end - self.i }
+    }
     impl<'a> DoubleEndedIterator for Bytes<'a> {
         type Item = u8;
         fn next_back(&mut self) -> Option<u8> {

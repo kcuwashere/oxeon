@@ -77,6 +77,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Items declared in a function's or method's body compiled (`fn main() { fn helper() {} }`, an impl's `&mut self` methods there), and seeing the names around the block (`impl fmt::Display for Tag` through the file's `use std::fmt`)
 - [ ] Hygiene for `macro_rules!` (a macro's own `let`s apart from the code it's given), and hover and navigation in what a macro expands to
 - [ ] A `map` closure that copies a reference out of the one it's given (`self.v.iter().map(|w| *w).collect()` for a `Vec<&'a str>` field) taken to borrow `self`: a false "the result borrows `self`" where the result names only `'a`
+- [ ] A `Vec` made from an array's or a slice's elements by a method (`arr.to_vec()`, `arr.iter().copied()`) taken to borrow the array: a false "`arr` does not live long enough" when the array goes first, or E0506 when a loop makes it again
+- [ ] An array calling a slice's trait method (`a.total()` with `impl Total for [i32]`), unsized as Rust's method lookup does (an error now)
 - [ ] A tuple's fields coerced to the type expected of them (`v.push((w, n))` with `w: &&str` into a `Vec<(&str, usize)>`)
 - [x] Lifetime bounds: `'a: 'b` (in the parameters or `where`) lets a `'b` result borrow an `'a` parameter, and a caller's borrow then lasts as long as the result; `T: 'a` and `for<'a>` are accepted, their borrows followed conservatively
 
@@ -375,6 +377,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] An array of characters as a pattern (`s.split(['.', '!'])`, `trim_matches(['x', 'y'])`), which the closure impl took for a function
 - [x] `try_fold` and `try_for_each` (on `Option` and `Result`), and `VecDeque::from`/`BinaryHeap::from` an array
 - [x] Found by probe programs: `BTreeMap`/`BTreeSet` lookups by a borrowed key (`m.get("a")` on a `BTreeMap<String, _>`), indexing a `BTreeMap` and a `VecDeque`, `String::drain`, `copy_within`, `std::hint::black_box`, the `UnwindSafe` bounds; Rust's messages and order for out-of-range slicing and text off a character boundary (`range start index 5 out of range for slice of length 1`, `start byte index 1 is not a char boundary; it is inside 'é' (bytes 0..2 of string)`), and a panic's place as Rust gives it (`[` for `Index`, a `#[track_caller]` method's name for `o.unwrap()`, the frames of a backtrace)
+- [x] Found by probe programs (round 2): a trait's methods for slices, arrays and numbers (`impl Stats for [i64]` called on a `Vec` or a slice, `impl Twice for i64` on an untyped `let x = 21`), `BTreeMap::range` and `BTreeSet::range`, `bytes().len()`, `IntoIterator` for `&Option` and `&Result` (`iter().flatten()`); an array's `into_iter()` and a slice pattern's elements (`[a, b] = parts[..]`) hold what the elements hold, not a borrow of the array or `Vec`; `a.cmp(&b)` and `a.max(b)` leave an integer's type to what comes later
 - [x] Borrows through a reference held in a field keep that reference's lifetime (an iterator's `next` returning `&'a str` from `self.bag`), and a method named as a field is what a path names (`map(Vec::len)`)
 - [x] `Option::as_deref`/`as_deref_mut`, `Deref` for `Box` in generic code (a trait's method on a boxed `Self` takes the box)
 - [ ] Fields through a generic `Deref` bound (`t.v` for `t: &T`, `T: Deref<Target = N>`)

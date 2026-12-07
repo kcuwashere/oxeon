@@ -206,6 +206,13 @@ impl<T> IntoIterator for Option<T> {
     fn into_iter(self) -> iter::OptionIter<T> { iter::OptionIter { item: self } }
 }
 
+/// `for x in &opt`, `options.iter().flatten()`: a reference to the value.
+impl<'a, T> IntoIterator for &'a Option<T> {
+    type Item = &'a T;
+    type IntoIter = iter::OptionIter<&'a T>;
+    fn into_iter(self) -> iter::OptionIter<&'a T> { iter::OptionIter { item: self.as_ref() } }
+}
+
 impl<T> Option<Option<T>> {
     /// The inner `Option`, or `None`.
     pub fn flatten(self) -> Option<T> { match self { Some(inner) => inner, None => None } }
@@ -290,6 +297,13 @@ impl<T, E> IntoIterator for Result<T, E> {
     type IntoIter = iter::OptionIter<T>;
     /// An iterator over the value: none or one.
     fn into_iter(self) -> iter::OptionIter<T> { iter::OptionIter { item: self.ok() } }
+}
+
+/// `for x in &res`, `results.iter().flatten()`: a reference to the `Ok` value.
+impl<'a, T, E> IntoIterator for &'a Result<T, E> {
+    type Item = &'a T;
+    type IntoIter = iter::OptionIter<&'a T>;
+    fn into_iter(self) -> iter::OptionIter<&'a T> { iter::OptionIter { item: self.as_ref().ok() } }
 }
 
 

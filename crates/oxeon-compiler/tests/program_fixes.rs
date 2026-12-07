@@ -1414,3 +1414,142 @@ fn main() {
         "Some(2) true 1\nSome(1) {\"and\": 11, \"hat\": 1, \"the\": 2}\nseven\ntrue false\n0 10 [0, 10, 2, 3, 4]\n\"éllo \" \"hwörld\"\n[2, 3, 4, 2, 3]\n42 5 [2, 3, 4, 2, 3]\n"
     );
 }
+
+/// Probe round 2: a trait's methods for slices, arrays and numbers (`impl
+/// Stats for [i64]`, called on a `Vec`, a slice or an untyped literal),
+/// `range` on a `BTreeMap` and a `BTreeSet`, and `bytes().len()`. Prints
+/// what rustc's build does.
+#[test]
+fn probe_round_slice_traits_and_ranges() {
+    let out = run(r#"use std::collections::{BTreeMap, BTreeSet};
+
+trait Stats {
+    fn mean(&self) -> f64;
+}
+impl Stats for [i64] {
+    fn mean(&self) -> f64 {
+        self.iter().sum::<i64>() as f64 / self.len() as f64
+    }
+}
+trait Top<T> {
+    fn top(&self, n: usize) -> Vec<T>;
+}
+impl<T: Ord + Copy> Top<T> for [T] {
+    fn top(&self, n: usize) -> Vec<T> {
+        let mut v = self.to_vec();
+        v.sort_by(|a, b| b.cmp(a));
+        v.truncate(n);
+        v
+    }
+}
+trait Bump {
+    fn bump(&mut self);
+}
+impl Bump for [u32] {
+    fn bump(&mut self) {
+        for x in self.iter_mut() {
+            *x += 1;
+        }
+    }
+}
+trait Describe {
+    fn describe(&self) -> String;
+}
+impl Describe for [char; 2] {
+    fn describe(&self) -> String {
+        format!("{}..{}", self[0], self[1])
+    }
+}
+impl Describe for i64 {
+    fn describe(&self) -> String {
+        format!("i64 {self}")
+    }
+}
+impl Describe for f32 {
+    fn describe(&self) -> String {
+        format!("f32 {self}")
+    }
+}
+
+fn main() {
+    let v: Vec<i64> = vec![4, 8, 15, 16, 23, 42];
+    println!("{:.2} {:.1} {:?}", v.mean(), v[1..3].mean(), v.top(2));
+    let mut c = vec![1u32, 2, 3];
+    c.bump();
+    c[..2].bump();
+    println!("{c:?} {} {} {}", ['a', 'z'].describe(), 21.describe(), 2.5.describe());
+    let mut m = BTreeMap::new();
+    for (k, v) in [(3, "c"), (1, "a"), (7, "g"), (5, "e")] {
+        m.insert(k, v);
+    }
+    println!("{:?}", m.range(2..6).collect::<Vec<_>>());
+    println!("{:?} {:?} {:?}", m.range(..=5).map(|(k, _)| k).collect::<Vec<_>>(), m.range(4..).next(), m.range(..7).next_back());
+    println!("{} {:?}", m.range(..).count(), m.range(8..).next());
+    let set: BTreeSet<i32> = [5, 1, 9, 3, 7].into_iter().collect();
+    println!("{:?} {:?}", set.range(3..8).collect::<Vec<_>>(), set.range(..=3).rev().collect::<Vec<_>>());
+    println!("{} {}", "ß→x".bytes().len(), "hello".bytes().skip(1).len());
+}
+"#);
+    assert_eq!(
+        out,
+        "18.00 11.5 [42, 23]\n[3, 4, 4] a..z i64 21 f32 2.5\n[(3, \"c\"), (5, \"e\")]\n[1, 3, 5] Some((5, \"e\")) Some((5, \"e\"))\n4 None\n[3, 5, 7] [3, 1]\n6 4\n"
+    );
+}
+
+/// An array calling a slice's trait method (`arr.bump()` with `impl Bump
+/// for [u32]`) isn't unsized yet: an error, not a call on the wrong value.
+#[test]
+fn an_array_doesnt_take_a_slice_impl_yet() {
+    let errors = errors(
+        "trait Bump { fn bump(&mut self); }\nimpl Bump for [u32] { fn bump(&mut self) { self[0] += 1; } }\nfn main() { let mut a = [1u32, 2]; a.bump(); }\n",
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("no method named `bump`")),
+        "{errors:?}"
+    );
+}
+
+/// Probe round 2, from a shortest-paths program: `[a, b].into_iter()` and
+/// a slice pattern's `&str`s (`[a, b, _] = parts[..]`) hold what the text
+/// holds, not a borrow of the array or the `Vec` (they were taken to: "cannot
+/// assign to `parts` because it is borrowed" in the next loop); `a.cmp(&b)`
+/// and `a.max(b)` leave an integer's type to what comes later (`Vec<u8>`,
+/// `u64`); and `iter().flatten()` over `&Option`s and `&Result`s.
+#[test]
+fn probe_round_borrows_and_inference() {
+    let out = run(r#"use std::collections::HashMap;
+
+fn main() {
+    let text = "home shop 4\nhome park 1\npark shop 2";
+    let mut ids: HashMap<&str, usize> = HashMap::new();
+    let mut names: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if let [a, b, _] = parts[..] {
+            for (_k, n) in [a, b].into_iter().enumerate() {
+                let len = ids.len();
+                ids.entry(n).or_insert_with(|| {
+                    names.push(n);
+                    len
+                });
+            }
+        }
+    }
+    println!("{names:?} {}", ids["park"]);
+    let mut hand = vec![(2, 'c'), (12, 'a'), (3, 'b')];
+    hand.sort_by(|x, y| y.0.cmp(&x.0));
+    let ranks: Vec<u8> = hand.iter().map(|h| h.0).collect();
+    let top = 7;
+    let best: u64 = top.max(1) + 3_000_000_000;
+    println!("{ranks:?} {best}");
+    let d: Vec<Option<u32>> = vec![Some(1), None, Some(4)];
+    let total: u32 = d.iter().flatten().sum();
+    let r: Vec<Result<i32, String>> = vec![Ok(2), Err("x".into()), Ok(5)];
+    println!("{total} {:?}", r.iter().flatten().collect::<Vec<_>>());
+}
+"#);
+    assert_eq!(
+        out,
+        "[\"home\", \"shop\", \"park\"] 2\n[12, 3, 2] 3000000007\n5 [2, 5]\n"
+    );
+}

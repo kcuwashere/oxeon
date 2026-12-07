@@ -1266,6 +1266,17 @@ impl Checker<'_> {
                         reborrows.push((dest.local, place.local));
                     }
                 }
+                // A slice (or a `Vec` view) made of a reference's address
+                // and a length (`&arr` as `&[T]`) points where it does.
+                if let Rvalue::Aggregate(_, fields) = rvalue
+                    && dest.projection.is_empty()
+                    && let Some((_, Operand::Copy(ptr))) =
+                        fields.iter().find(|(name, _)| name == "ptr")
+                    && ptr.projection.is_empty()
+                    && matches!(self.body.local_ty(ptr.local), Ty::Ref(..))
+                {
+                    reborrows.push((dest.local, ptr.local));
+                }
                 // A copy of a reference (`let r = &t;` copies the borrow's
                 // temporary) points where it does.
                 if let Rvalue::Use(Operand::Copy(place)) = rvalue
@@ -1317,7 +1328,9 @@ impl Checker<'_> {
                 && dest.projection.is_empty()
                 && let Some(Operand::Copy(base)) = args.first()
                 && (base.projection.is_empty()
-                    || base.projection.first() == Some(&Projection::Deref))
+                    || base.projection.first() == Some(&Projection::Deref)
+                    // `s.ptr`, a slice's elements (`[a, b] = v[..]`).
+                    || matches!(base.projection.as_slice(), [Projection::Field { name, .. }] if name == "ptr"))
                 && matches!(self.body.local_ty(base.local), Ty::Ref(..))
             {
                 // (`(*r).ptr`, a `Vec`'s buffer through a reference to it:

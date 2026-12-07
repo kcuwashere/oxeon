@@ -478,6 +478,60 @@ impl<'t, 'a> FnCx<'t, 'a> {
         })
     }
 
+    /// `xs.total()` with `impl Total for [i32]`, `a.first2()` with `impl
+    /// First for [u8; 3]`, `x.twice()` with `impl Twice for i64`: a
+    /// trait's method for a slice, an array or a number, from the impl for
+    /// its type (an impl's parameters match any, as in `impl<T: Ord> Top
+    /// for [T]`). One whose literals' types aren't known yet (`[1, 2, 3]`,
+    /// `let x = 21`) takes the only impl of its shape with the method, as
+    /// Rust does; its literals then have that impl's types.
+    pub(super) fn shaped_method(&self, ty: &Ty, name: &str) -> Option<DefId> {
+        let ty = self.deep(ty);
+        let number = |t: &Ty| match t {
+            Ty::Infer(v) => Some(self.vars[*v as usize].0),
+            _ => None,
+        };
+        let same_shape = |of: &Ty| match (&ty, of) {
+            (Ty::Array(_, a), Ty::Array(_, b)) => lengths_match(*a, *b),
+            (Ty::Slice(_), Ty::Slice(_)) => true,
+            (t, Ty::Int(_)) => number(t) == Some(VarKind::Int),
+            (t, Ty::Float(_)) => number(t) == Some(VarKind::Float),
+            _ => false,
+        };
+        // Whether the type has a literal whose type isn't known yet.
+        let unknown = match &ty {
+            Ty::Array(e, _) | Ty::Slice(e) => number(e).is_some(),
+            t => number(t).is_some(),
+        };
+        let mut exact = Vec::new();
+        let mut shaped = Vec::new();
+        for imp in &self.t.trait_impls {
+            if imp.negative || !same_shape(&imp.self_ty) {
+                continue;
+            }
+            let Some(m) = imp
+                .methods
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, m)| *m)
+                .or_else(|| self.t.method(imp.trait_, name))
+            else {
+                continue;
+            };
+            let mut map = HashMap::default();
+            if match_ty(&imp.self_ty, &ty, &mut map) {
+                exact.push(m);
+            } else {
+                shaped.push(m);
+            }
+        }
+        match (exact.as_slice(), shaped.as_slice()) {
+            ([m, ..], _) => Some(*m),
+            ([], [only]) if unknown => Some(*only),
+            _ => None,
+        }
+    }
+
     /// Whether `ty` meets the bounds on the impl parameter `g`.
     pub(super) fn meets_bounds(&self, ty: &Ty, g: DefId, depth: u32) -> bool {
         // `F: Fn(char) -> bool`: something that can be called.
