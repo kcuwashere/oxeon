@@ -567,7 +567,23 @@ fn checked_methods(ty: &str, bits: u32, signed: bool, unsigned: &str) -> String 
              /// The absolute value, as the unsigned type (so `MIN` fits).\n\
              pub fn unsigned_abs(self) -> {unsigned} {{ self.wrapping_abs() as {unsigned} }}\n\
              /// The absolute value, wrapping (`MIN` stays `MIN`).\n\
-             pub fn wrapping_abs(self) -> {ty} {{ if self < 0 {{ self.wrapping_neg() }} else {{ self }} }}\n"
+             pub fn wrapping_abs(self) -> {ty} {{ if self < 0 {{ self.wrapping_neg() }} else {{ self }} }}\n\
+             /// The wrapped sum with an unsigned number, and whether it overflowed.\n\
+             pub fn overflowing_add_unsigned(self, rhs: {unsigned}) -> ({ty}, bool) {{ let r = rhs as {ty}; let (v, o) = self.overflowing_add(r); (v, o != (r < 0)) }}\n\
+             /// The sum with an unsigned number, or `None` if it overflows.\n\
+             pub fn checked_add_unsigned(self, rhs: {unsigned}) -> Option<{ty}> {{ let (v, o) = self.overflowing_add_unsigned(rhs); if o {{ None }} else {{ Some(v) }} }}\n\
+             /// The sum with an unsigned number, stopping at `MAX`.\n\
+             pub fn saturating_add_unsigned(self, rhs: {unsigned}) -> {ty} {{ match self.checked_add_unsigned(rhs) {{ Some(v) => v, None => {ty}::MAX }} }}\n\
+             /// The sum with an unsigned number, wrapping around.\n\
+             pub fn wrapping_add_unsigned(self, rhs: {unsigned}) -> {ty} {{ self.wrapping_add(rhs as {ty}) }}\n\
+             /// The wrapped difference with an unsigned number, and whether it overflowed.\n\
+             pub fn overflowing_sub_unsigned(self, rhs: {unsigned}) -> ({ty}, bool) {{ let r = rhs as {ty}; let (v, o) = self.overflowing_sub(r); (v, o != (r < 0)) }}\n\
+             /// The difference with an unsigned number, or `None` if it overflows.\n\
+             pub fn checked_sub_unsigned(self, rhs: {unsigned}) -> Option<{ty}> {{ let (v, o) = self.overflowing_sub_unsigned(rhs); if o {{ None }} else {{ Some(v) }} }}\n\
+             /// The difference with an unsigned number, stopping at `MIN`.\n\
+             pub fn saturating_sub_unsigned(self, rhs: {unsigned}) -> {ty} {{ match self.checked_sub_unsigned(rhs) {{ Some(v) => v, None => {ty}::MIN }} }}\n\
+             /// The difference with an unsigned number, wrapping around.\n\
+             pub fn wrapping_sub_unsigned(self, rhs: {unsigned}) -> {ty} {{ self.wrapping_sub(rhs as {ty}) }}\n"
         );
     } else {
         out += &format!(
@@ -580,7 +596,16 @@ fn checked_methods(ty: &str, bits: u32, signed: bool, unsigned: &str) -> String 
              /// The quotient, rounded up.\n\
              pub fn div_ceil(self, rhs: {ty}) -> {ty} {{ let q = self / rhs; if self % rhs != 0 {{ q + 1 }} else {{ q }} }}\n\
              /// The average of the two, rounded down, without overflowing.\n\
-             pub fn midpoint(self, rhs: {ty}) -> {ty} {{ (self & rhs) + ((self ^ rhs) >> 1) }}\n"
+             pub fn midpoint(self, rhs: {ty}) -> {ty} {{ (self & rhs) + ((self ^ rhs) >> 1) }}\n\
+             /// The sum with a signed number, or `None` if it leaves the type's range.\n\
+             pub fn checked_add_signed(self, rhs: {signed_ty}) -> Option<{ty}> {{ if rhs >= 0 {{ self.checked_add(rhs as {ty}) }} else {{ self.checked_sub(rhs.unsigned_abs()) }} }}\n\
+             /// The sum with a signed number, stopping at 0 and `MAX`.\n\
+             pub fn saturating_add_signed(self, rhs: {signed_ty}) -> {ty} {{ if rhs >= 0 {{ self.saturating_add(rhs as {ty}) }} else {{ self.saturating_sub(rhs.unsigned_abs()) }} }}\n\
+             /// The sum with a signed number, wrapping around.\n\
+             pub fn wrapping_add_signed(self, rhs: {signed_ty}) -> {ty} {{ self.wrapping_add(rhs as {ty}) }}\n\
+             /// The wrapped sum with a signed number, and whether it left the type's range.\n\
+             pub fn overflowing_add_signed(self, rhs: {signed_ty}) -> ({ty}, bool) {{ (self.wrapping_add(rhs as {ty}), self.checked_add_signed(rhs).is_none()) }}\n",
+            signed_ty = format!("i{}", &ty[1..])
         );
     }
     let neg_note = if signed { " and negative numbers" } else { "" };

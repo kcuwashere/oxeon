@@ -366,17 +366,17 @@ pub trait Iterator {
     }
     /// The values `f` holds for, and the others, each gathered into a
     /// collection: `let (even, odd): (Vec<_>, Vec<_>) = it.partition(|x| x % 2 == 0);`.
-    fn partition<B: FromIterator<Self::Item>, F: FnMut(&Self::Item) -> bool>(mut self, mut f: F) -> (B, B) {
-        let mut yes = Vec::new();
-        let mut no = Vec::new();
+    fn partition<B: Default + Extend<Self::Item>, F: FnMut(&Self::Item) -> bool>(mut self, mut f: F) -> (B, B) {
+        let mut yes = B::default();
+        let mut no = B::default();
         while let Some(x) = self.next() {
             if f(&x) {
-                yes.push(x);
+                yes.extend(Some(x));
             } else {
-                no.push(x);
+                no.extend(Some(x));
             }
         }
-        (B::from_iter(yes.into_iter()), B::from_iter(no.into_iter()))
+        (yes, no)
     }
     /// The values, over and over: `(1..4).cycle()` is 1, 2, 3, 1, 2, ...
     /// (Nothing, if there are none.)

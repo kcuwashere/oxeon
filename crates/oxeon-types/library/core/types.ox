@@ -88,6 +88,13 @@ impl<T> Default for Option<T> {
     fn default() -> Option<T> { None }
 }
 
+impl bool {
+    /// `Some(t)` if this is `true`, else `None`: `(n > 0).then_some(n)`.
+    pub fn then_some<T>(self, t: T) -> Option<T> { if self { Some(t) } else { None } }
+    /// `Some(f())` if this is `true`, else `None` (without calling `f`).
+    pub fn then<T, F: FnOnce() -> T>(self, f: F) -> Option<T> { if self { Some(f()) } else { None } }
+}
+
 impl<T> Option<T> {
     /// The value, leaving `None` in its place.
     pub fn take(&mut self) -> Option<T> {
@@ -405,6 +412,19 @@ pub fn __array_mut_into_iter<'a, A, T>(array: &'a mut A) -> iter::IterMut<'a, T>
 pub trait ExtendItem<T> { fn __item(self) -> T; }
 impl<T> ExtendItem<T> for T { fn __item(self) -> T { self } }
 impl<'a, T: Copy> ExtendItem<T> for &'a T { fn __item(self) -> T { *self } }
+
+/// A collection that takes more values from an iterator, as Rust's
+/// `Extend`: generic code (`C: Extend<u8>`) and `partition` fill one
+/// through it. Collections also have `extend` as a method of their own.
+pub trait Extend<A> {
+    /// Adds the values `iter` gives.
+    fn extend<I: IntoIterator<Item = A>>(&mut self, iter: I);
+}
+impl<T, A: ExtendItem<T>> Extend<A> for Vec<T> {
+    fn extend<I: IntoIterator<Item = A>>(&mut self, iter: I) {
+        for x in iter.into_iter() { self.push(x.__item()); }
+    }
+}
 
 /// `&v` as an iterator of references (`for x in &v`, `.flatten()` over
 /// `&Vec`s, `zip(&v)`).

@@ -814,27 +814,46 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             return;
         }
+        // The impls `ty` could be, of those `keep` lets through.
+        let could = |cx: &mut Self, keep: &dyn Fn(&TraitImpl) -> bool| -> Vec<TraitImpl> {
+            let candidates: Vec<TraitImpl> =
+                cx.t.trait_impls
+                    .iter()
+                    .filter(|i| i.trait_ == tr && !i.negative && keep(i))
+                    .cloned()
+                    .collect();
+            candidates
+                .into_iter()
+                .filter(|i| cx.could_be(&ty, i))
+                .collect()
+        };
         let fits: Vec<TraitImpl> = match &ty {
-            Ty::Adt(head, _) => self
-                .t
-                .trait_impls
-                .iter()
-                .filter(|i| i.trait_ == tr && matches!(&i.self_ty, Ty::Adt(d, _) if d == head))
-                .cloned()
-                .collect(),
-            Ty::Tuple(_) | Ty::Ref(..) | Ty::Array(..) | Ty::Slice(_) => {
-                let candidates: Vec<TraitImpl> = self
+            Ty::Adt(head, _) => {
+                let own: Vec<TraitImpl> = self
                     .t
                     .trait_impls
                     .iter()
-                    .filter(|i| i.trait_ == tr && !i.negative)
+                    .filter(|i| i.trait_ == tr && matches!(&i.self_ty, Ty::Adt(d, _) if d == head))
                     .cloned()
                     .collect();
-                candidates
-                    .into_iter()
-                    .filter(|i| self.could_be(&ty, i))
-                    .collect()
+                if own.is_empty() {
+                    // Only a blanket impl (`impl<T> ExtendItem<T> for T`:
+                    // `v.extend([String::new()])` on a `Vec<_>`).
+                    could(self, &|i| matches!(i.self_ty, Ty::Param(_)))
+                } else {
+                    own
+                }
             }
+            // A known number, `bool` or `char` (`v.extend([1u8])` on a
+            // `Vec<_>`): the one impl it could be, as rustc picks it.
+            Ty::Tuple(_)
+            | Ty::Ref(..)
+            | Ty::Array(..)
+            | Ty::Slice(_)
+            | Ty::Int(_)
+            | Ty::Float(_)
+            | Ty::Bool
+            | Ty::Char => could(self, &|_| true),
             _ => return,
         };
         let [imp] = fits.as_slice() else {

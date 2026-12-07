@@ -381,6 +381,26 @@ impl FromIterator<char> for String {
 }
 
 /// `chars.iter().collect::<String>()`: references to characters.
+/// What a `String` can be extended with: characters (or references to
+/// them) and text, as Rust's `Extend` impls for `String` take.
+pub trait __StrPiece { fn __push_onto(self, s: &mut String); }
+impl __StrPiece for char { fn __push_onto(self, s: &mut String) { s.push(self); } }
+impl<'a> __StrPiece for &'a char { fn __push_onto(self, s: &mut String) { s.push(*self); } }
+impl<'a> __StrPiece for &'a str { fn __push_onto(self, s: &mut String) { s.push_str(self); } }
+impl __StrPiece for String { fn __push_onto(self, s: &mut String) { s.push_str(&self); } }
+
+impl String {
+    /// Adds the characters or the text `iter` gives at the end.
+    pub fn extend<A: __StrPiece, I: IntoIterator<Item = A>>(&mut self, iter: I) {
+        for x in iter.into_iter() { x.__push_onto(self); }
+    }
+}
+impl<A: __StrPiece> Extend<A> for String {
+    fn extend<I: IntoIterator<Item = A>>(&mut self, iter: I) {
+        for x in iter.into_iter() { x.__push_onto(self); }
+    }
+}
+
 impl<'a> FromIterator<&'a char> for String {
     fn from_iter<I: IntoIterator<Item = &'a char>>(iter: I) -> String {
         let mut iter = iter.into_iter();

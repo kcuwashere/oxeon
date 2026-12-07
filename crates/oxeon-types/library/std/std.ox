@@ -2018,6 +2018,51 @@ pub mod std {
             hash_mix(h, s.len() as u64)
         }
 
+        // `Extend` for each collection (generic code, `partition`), as
+        // their own `extend` methods do.
+        impl<K, V> crate::Extend<(K, V)> for HashMap<K, V> {
+            fn extend<I: crate::IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
+                for (k, v) in iter.into_iter() {
+                    self.insert(k, v);
+                }
+            }
+        }
+        impl<K: Ord, V> crate::Extend<(K, V)> for BTreeMap<K, V> {
+            fn extend<I: crate::IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
+                for (k, v) in iter.into_iter() {
+                    self.insert(k, v);
+                }
+            }
+        }
+        impl<T, A: crate::ExtendItem<T>> crate::Extend<A> for HashSet<T> {
+            fn extend<I: crate::IntoIterator<Item = A>>(&mut self, iter: I) {
+                for x in iter.into_iter() {
+                    self.insert(x.__item());
+                }
+            }
+        }
+        impl<T: Ord, A: crate::ExtendItem<T>> crate::Extend<A> for BTreeSet<T> {
+            fn extend<I: crate::IntoIterator<Item = A>>(&mut self, iter: I) {
+                for x in iter.into_iter() {
+                    self.insert(x.__item());
+                }
+            }
+        }
+        impl<T, A: crate::ExtendItem<T>> crate::Extend<A> for VecDeque<T> {
+            fn extend<I: crate::IntoIterator<Item = A>>(&mut self, iter: I) {
+                for x in iter.into_iter() {
+                    self.push_back(x.__item());
+                }
+            }
+        }
+        impl<T: Ord, A: crate::ExtendItem<T>> crate::Extend<A> for BinaryHeap<T> {
+            fn extend<I: crate::IntoIterator<Item = A>>(&mut self, iter: I) {
+                for x in iter.into_iter() {
+                    self.push(x.__item());
+                }
+            }
+        }
+
         /// `HashMap`, with its entries and iterators, at Rust's path.
         pub mod hash_map {
             pub use super::{Entry, HashMap, IntoIter, Iter, IterMut, Keys, OccupiedEntry, Values, ValuesMut, VacantEntry};
@@ -2307,7 +2352,7 @@ pub mod std {
     }
     /// The iterator traits, and the adapters their methods return.
     pub mod iter {
-        pub use crate::{DoubleEndedIterator, ExactSizeIterator, FromIterator, IntoIterator, Iterator, Product, Sum};
+        pub use crate::{DoubleEndedIterator, ExactSizeIterator, Extend, FromIterator, IntoIterator, Iterator, Product, Sum};
         pub use crate::iter::*;
     }
     /// The operator traits, and ranges.
@@ -2427,6 +2472,51 @@ pub mod std {
             /// Its `Debug` text, for printing a `dyn Error`.
             fn __debug(&self) -> crate::String {
                 format!("{:?}", self)
+            }
+
+            /// Its type's `TypeId`, for `downcast_ref` on a `dyn Error`.
+            /// (Rust's `type_id` is unstable; this one is hidden.)
+            fn __type_id(&self) -> super::any::TypeId {
+                super::any::TypeId::of::<Self>()
+            }
+        }
+
+        impl dyn Error {
+            /// Whether the error is a `T`.
+            pub fn is<T: Error + 'static>(&self) -> bool {
+                self.__type_id() == super::any::TypeId::of::<T>()
+            }
+
+            /// The error as a `T`, if it is one.
+            pub fn downcast_ref<T: Error + 'static>(&self) -> Option<&T> {
+                if self.is::<T>() {
+                    Some(crate::__ref(crate::__dyn_data::<dyn Error>(self)))
+                } else {
+                    None
+                }
+            }
+
+            /// The error as a `T`, if it is one, to change.
+            pub fn downcast_mut<T: Error + 'static>(&mut self) -> Option<&mut T> {
+                if self.is::<T>() {
+                    Some(crate::__mut(crate::__dyn_data::<dyn Error>(self)))
+                } else {
+                    None
+                }
+            }
+        }
+
+        impl crate::Box<dyn Error> {
+            /// The boxed error as a `Box<T>`, if it is a `T`; else the box
+            /// as it was.
+            pub fn downcast<T: Error + 'static>(self) -> crate::Result<crate::Box<T>, crate::Box<dyn Error>> {
+                if self.is::<T>() {
+                    let at = crate::__dyn_data::<dyn Error>(&*self);
+                    crate::__forget(self);
+                    crate::Ok(crate::__box(at))
+                } else {
+                    crate::Err(self)
+                }
             }
         }
 

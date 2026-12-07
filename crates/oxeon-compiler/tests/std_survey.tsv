@@ -287,3 +287,8 @@ sync	ok	use std::sync::OnceLock;	let o: OnceLock<i32> = OnceLock::new(); let _ =
 sync	ok	use std::sync::atomic::{AtomicUsize, Ordering}; static NEXT: AtomicUsize = AtomicUsize::new(0);	let _ = NEXT.fetch_add(1, Ordering::SeqCst);
 sync	ok	use std::sync::Mutex; static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());	LOG.lock().unwrap().push(String::from("a"));
 sync	ok	static mut COUNT: u32 = 0; static mut LOG: Vec<String> = Vec::new();	unsafe { COUNT += 1; LOG.push(String::from("a")); let _ = COUNT + LOG.len() as u32; }
+iter	ok		let (small, big): (Vec<f64>, Vec<f64>) = [1.5, 40.0].iter().partition(|a| **a < 30.0); let _ = (small, big);
+traits	ok		fn fill<C: Extend<u8>>(c: &mut C) { c.extend(0..3); } let mut v = Vec::new(); fill(&mut v); let mut s = String::new(); s.extend(["a", "b"]);
+result	ok	use std::error::Error;	let e: Box<dyn Error> = "x".parse::<i32>().unwrap_err().into(); let _ = e.downcast_ref::<std::num::ParseIntError>(); let _ = e.is::<std::num::ParseIntError>(); let _ = e.downcast::<std::num::ParseIntError>();
+option	ok		let n = 3; let _ = (n > 2).then_some(n); let _ = (n > 5).then(|| n * 2);
+num	ok		let _ = 5usize.checked_add_signed(-2); let _ = 5u8.saturating_add_signed(-9); let _ = (-5i32).wrapping_add_unsigned(3); let _ = 120i8.checked_add_unsigned(10);
