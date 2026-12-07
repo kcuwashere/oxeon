@@ -351,9 +351,21 @@ pub fn check(package: Option<&str>) -> ExitCode {
 }
 
 /// `oxeon build` in a project: each program becomes an executable,
-/// `target/<name>` (or with `wasm`, its module, `target/<name>.wasm`);
-/// libraries are checked.
-pub fn build(package: Option<&str>, wasm: bool, runner: Option<&Path>) -> ExitCode {
+/// `target/<name>` (for another platform, `target/<triple>/<name>`; or
+/// with `wasm`, its module, `target/<name>.wasm`); libraries are checked.
+pub fn build(
+    package: Option<&str>,
+    wasm: bool,
+    runner: Option<&Path>,
+    target: Option<&str>,
+) -> ExitCode {
+    let target = match target.map(crate::standalone::Target::parse).transpose() {
+        Ok(t) => t,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
     let project = match find() {
         Ok(p) => p,
         Err(code) => return code,
@@ -361,7 +373,7 @@ pub fn build(package: Option<&str>, wasm: bool, runner: Option<&Path>) -> ExitCo
     let runner = if wasm {
         None
     } else {
-        match crate::standalone::find_runner(runner) {
+        match crate::standalone::find_runner(runner, target) {
             Ok(r) => Some(r),
             Err(message) => {
                 eprintln!("error: {message}");
@@ -393,10 +405,20 @@ pub fn build(package: Option<&str>, wasm: bool, runner: Option<&Path>) -> ExitCo
                     return false;
                 }
             };
-            let out = target_dir.join(format!("{}{}", p.name, std::env::consts::EXE_SUFFIX));
+            let (dir, out) = match target {
+                Some(t) => {
+                    let dir = target_dir.join(t.triple);
+                    let out = dir.join(format!("{}{}", p.name, t.exe_suffix()));
+                    (dir, out)
+                }
+                None => (
+                    target_dir.clone(),
+                    target_dir.join(format!("{}{}", p.name, std::env::consts::EXE_SUFFIX)),
+                ),
+            };
             let payload = oxeon_standalone::Payload {
                 built_by: env!("CARGO_PKG_VERSION").to_owned(),
-                platform: oxeon_standalone::platform(),
+                platform: target.map_or_else(oxeon_standalone::platform, |t| t.platform.to_owned()),
                 name: p.name.clone(),
                 wasm: compiled.wasm.clone(),
                 code: Vec::new(),
@@ -423,9 +445,9 @@ pub fn build(package: Option<&str>, wasm: bool, runner: Option<&Path>) -> ExitCo
                 eprintln!("{}", crate::standalone::NO_RUNNER);
                 noted = true;
             }
-            std::fs::create_dir_all(&target_dir)
-                .map_err(|e| format!("could not write `{}`: {e}", target_dir.display()))
-                .and_then(|()| crate::standalone::write(&out, runner, payload))
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("could not write `{}`: {e}", dir.display()))
+                .and_then(|()| crate::standalone::write(&out, runner, payload, target))
                 .map(|()| out)
         };
         match written {

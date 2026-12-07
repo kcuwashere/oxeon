@@ -681,6 +681,106 @@ fn the_runner_given_is_checked() {
     );
 }
 
+/// `--target` builds for another platform, on a runner given for it: the
+/// code is compiled for that platform's processor, into
+/// `target/<triple>/`, and a runner for another platform is refused.
+#[test]
+fn builds_for_another_platform() {
+    let d = Fresh::new("target");
+    let pkg = package(&d.0, "app", "", "fn main() {}\n", &[]);
+    let build = |args: &[&str]| {
+        let out = output(
+            Command::new(env!("CARGO_BIN_EXE_oxeon"))
+                .current_dir(&pkg)
+                .arg("build")
+                .args(args),
+        );
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    // A runner for each platform, as far as `oxeon build` reads one: its
+    // marker (none of these could run here anyway).
+    let runner = |platform: &str| {
+        let path = d.0.join(format!("runner-{platform}"));
+        write(
+            &path,
+            &format!(
+                "OXEON-STANDALONE-RUNNER v{} format {} for {platform}\n",
+                env!("CARGO_PKG_VERSION"),
+                oxeon_standalone::VERSION
+            ),
+        );
+        path.to_str().unwrap().to_owned()
+    };
+    let here = oxeon_standalone::platform();
+    let (triple, platform) = oxeon_standalone::TARGETS
+        .iter()
+        .copied()
+        .find(|(_, p)| *p != here && *p != "x86_64-windows")
+        .unwrap();
+    let (ok, err) = build(&["--target", triple]);
+    assert!(!ok);
+    assert!(
+        err.contains(&format!(
+            "there's no runner for {platform} here: give one with `--runner <path>`"
+        )),
+        "{err}"
+    );
+    let (ok, err) = build(&["--target", "riscv64gc-unknown-linux-gnu"]);
+    assert!(!ok);
+    assert!(
+        err.contains("doesn't build for `riscv64gc-unknown-linux-gnu`"),
+        "{err}"
+    );
+    let (ok, err) = build(&[
+        "--target",
+        "x86_64-pc-windows-msvc",
+        "--runner",
+        &runner(platform),
+    ]);
+    assert!(!ok);
+    assert!(
+        err.contains(&format!("is for {platform}, not x86_64-windows")),
+        "{err}"
+    );
+    // ELF's numbers for the processors (Wasmtime's code is ELF everywhere).
+    let machine = |platform: &str| {
+        if platform.starts_with("aarch64") {
+            183
+        } else {
+            62
+        }
+    };
+    for (triple, platform, file) in [
+        (triple, platform, "app"),
+        ("x86_64-pc-windows-msvc", "x86_64-windows", "app.exe"),
+    ] {
+        let (ok, err) = build(&["--target", triple, "--runner", &runner(platform)]);
+        assert!(ok, "{err}");
+        let exe = pkg.join("target").join(triple).join(file);
+        let bytes = std::fs::read(&exe).unwrap();
+        let elf = bytes.windows(4).position(|w| w == b"\x7fELF").unwrap();
+        assert_eq!(
+            u16::from_le_bytes([bytes[elf + 18], bytes[elf + 19]]),
+            machine(platform),
+            "{triple}"
+        );
+        let inspected = output(
+            Command::new(env!("CARGO_BIN_EXE_oxeon"))
+                .arg("inspect")
+                .arg(&exe),
+        );
+        let text = String::from_utf8_lossy(&inspected.stdout);
+        let version = env!("CARGO_PKG_VERSION");
+        assert!(
+            text.contains(&format!("built by: oxeon {version}, for {platform}\nrunner:   oxeon-standalone {version}, for {platform}\n")),
+            "{text}"
+        );
+    }
+}
+
 /// `oxeon inspect` and `OXEON_INSPECT=1` say what an executable carries
 /// without running it: the program, who built it, the runner and the
 /// sandbox.
@@ -706,7 +806,10 @@ fn inspect_shows_the_program_and_its_sandbox() {
     let platform = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
     let mut builders = vec![(&alone, "a copy of oxeon, with the compiler".to_owned())];
     if runner.is_file() {
-        builders.push((&oxeon, format!("oxeon-standalone {version}")));
+        builders.push((
+            &oxeon,
+            format!("oxeon-standalone {version}, for {platform}"),
+        ));
     }
     for (builder, on) in builders {
         let built = output(Command::new(builder).current_dir(&pkg).arg("build"));
@@ -784,7 +887,7 @@ fn inspect_shows_the_program_and_its_sandbox() {
             .unwrap();
         assert_eq!(
             String::from_utf8(bare.stdout).unwrap(),
-            format!("oxeon-standalone {version}, without a program\n")
+            format!("oxeon-standalone {version}, for {platform}, without a program\n")
         );
     }
 }

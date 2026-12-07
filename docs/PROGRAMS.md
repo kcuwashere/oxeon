@@ -61,7 +61,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 
 - **Language gaps** programs hit (STD.md step 10):
   - lifetimes in signatures (checked conservatively).
-- **Distribution:** an executable builds only for the platform it's built on (its code runs on any machine of that platform), and `oxeon-standalone` is installed with `cargo install`, not downloaded. `oxeon build --target` with downloaded, checked runners is planned (section 6).
+- **Distribution:** `oxeon build --target <triple>` builds for any of five platforms (Linux and macOS on x86_64 and aarch64, Windows on x86_64), compiling the code for that platform's processor (Cranelift for every architecture adds 3.1 MB to `oxeon`, 43.4 to 46.6 MB), on a runner given with `--runner`. Each runner says which platform it's for in its marker, and `oxeon build` refuses one for another. `oxeon-standalone` is installed with `cargo install`; released, downloaded and checked runners are next (section 6).
 - **Packages:** dependencies by path or from git; none from a registry yet.
 - **Tooling:** no debugger support; a panic shows its backtrace with `RUST_BACKTRACE=1`, but a caught panic (a joined thread's) doesn't.
 
@@ -130,7 +130,7 @@ In the order the reference programs need them:
   - **Checked:** `oxeon` carries the SHA-256 of each of its version's runners (`crates/oxeon-cli/runners.toml`), and refuses a downloaded or cached runner whose digest differs. A release's files can be replaced, but a published crate can't, so a runner is as trusted as the `oxeon` that downloads it. A runner given with `--runner` is the user's own file and isn't checked against the digests.
   - **Released:** a workflow (`release-runners.yml`) builds `oxeon-standalone` on each platform with the `runner` profile (4.2 MB on Linux), and writes the digests. The release's pull request commits `runners.toml` from that run, and after the merge the same files go into the GitHub release. `oxeon-standalone` doesn't depend on `oxeon-cli`, so committing the digests doesn't change the runners they describe.
   - **Downloaded** over HTTPS with `ureq` on the rustls (aws-lc-rs) and Mozilla roots Oxeon already builds, so there's no second TLS stack. Tests serve a release from a local server (`OXEON_RUNNER_URL`), and CI runs a program cross-built on Linux on the other platforms' machines.
-  - **In this order:** `--target` with `--runner` (cross-compiled code, the runner's target, the output path); then the release workflow and the digests; then downloading and the cache.
+  - **In this order:** `--target` with `--runner` (cross-compiled code, the runner's target, the output path: done); then the release workflow and the digests; then downloading and the cache.
   - **Open:** whether macOS runs an executable whose appended program its ad-hoc signature doesn't cover: no CI machine builds and runs one on a Mac yet. CI answers it before the first release with runners.
 - **`oxeon inspect <executable>`,** and `OXEON_INSPECT=1 ./program`, print the program's name, version and sandbox without running it (done).
 - **Bundled files** (done): `include_str!`/`include_bytes!`, and `[package] include = ["assets"]` read through `std::fs` as a read-only directory. The executable carries the files (payload format 9) and unpacks them for each run into a folder of its own in the system's temporary folder, which it removes after; `oxeon run` and `oxeon test` unpack them the same way, so a program sees the same files built or not. `oxeon inspect` lists them.

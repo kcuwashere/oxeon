@@ -27,6 +27,9 @@ default = ["compiler"]
 # `precompile`. Without it, a runtime only loads code compiled ahead of time
 # (`load_program_precompiled`), as `oxeon-standalone` does.
 compiler = ["wasmtime/default", "dep:target-lexicon"]
+# Cranelift for every architecture, so `precompile_for` compiles for other
+# platforms (`oxeon build --target`). Only the `oxeon` command needs it.
+cross = ["compiler", "wasmtime/all-arch"]
 # Programs' operating-system access through WASI (`std::env`, `std::io::stdin`,
 # `std::fs`, ...), granted per run. Games running mods leave it off: their
 # runtime can't link the operating system at all. Programs' threads share

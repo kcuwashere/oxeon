@@ -31,27 +31,59 @@ pub const VERSION: u32 = 9;
 const TRAILER: u64 = 8 + 4 + 8;
 
 /// What a runner says it is, in its file: `oxeon build` reads it without
-/// running it. Its format number is [`VERSION`] (a test checks).
+/// running it (it may be for another platform). Its format number is
+/// [`VERSION`] (a test checks), and its platform is [`platform`]'s.
 pub const MARKER: &str = concat!(
     "OXEON-STANDALONE-RUNNER v",
     env!("CARGO_PKG_VERSION"),
-    " format 9\n"
+    " format 9 for ",
+    env!("OXEON_RUNNER_PLATFORM"),
+    "\n"
 );
 
-/// The version and payload format of the runner whose file is `bytes`, if
-/// it is one.
-pub fn runner_marker(bytes: &[u8]) -> Option<(String, u32)> {
+/// What a runner's [`MARKER`] says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunnerMarker {
+    /// The version of `oxeon-standalone`.
+    pub version: String,
+    /// The payload format it reads ([`VERSION`]).
+    pub format: u32,
+    /// The platform it runs on (`x86_64-linux`); `None` for a runner
+    /// older than 0.0.15, which didn't say.
+    pub platform: Option<String>,
+}
+
+/// What the runner whose file is `bytes` says it is, if it is one.
+pub fn runner_marker(bytes: &[u8]) -> Option<RunnerMarker> {
     // Made here, so that only a runner's file has the whole marker.
     let needle = ["OXEON-STANDALONE", "-RUNNER v"].concat();
     let at = bytes
         .windows(needle.len())
         .position(|w| w == needle.as_bytes())?
         + needle.len();
-    let rest = &bytes[at..bytes.len().min(at + 64)];
+    let rest = &bytes[at..bytes.len().min(at + 96)];
     let line = std::str::from_utf8(&rest[..rest.iter().position(|b| *b == b'\n')?]).ok()?;
-    let (version, format) = line.split_once(" format ")?;
-    Some((version.to_owned(), format.parse().ok()?))
+    let (version, rest) = line.split_once(" format ")?;
+    let (format, platform) = match rest.split_once(" for ") {
+        Some((format, platform)) => (format, Some(platform.to_owned())),
+        None => (rest, None),
+    };
+    Some(RunnerMarker {
+        version: version.to_owned(),
+        format: format.parse().ok()?,
+        platform,
+    })
 }
+
+/// The platforms `oxeon build --target` builds for, by target triple, with
+/// each one's [`platform`] name.
+pub const TARGETS: &[(&str, &str)] = &[
+    ("x86_64-unknown-linux-gnu", "x86_64-linux"),
+    ("aarch64-unknown-linux-gnu", "aarch64-linux"),
+    ("x86_64-apple-darwin", "x86_64-macos"),
+    ("aarch64-apple-darwin", "aarch64-macos"),
+    ("x86_64-pc-windows-msvc", "x86_64-windows"),
+];
 
 /// A program to embed or run.
 #[derive(Debug, Clone, PartialEq)]
@@ -531,9 +563,8 @@ pub fn start(load: Loader) -> Option<ExitCode> {
 /// `Display` is what `oxeon inspect` prints.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Inspection {
-    /// The version of `oxeon-standalone` it runs on, or `None` for a copy
-    /// of `oxeon`.
-    pub runner: Option<String>,
+    /// The `oxeon-standalone` it runs on, or `None` for a copy of `oxeon`.
+    pub runner: Option<RunnerMarker>,
     /// Its program, without its module and code (`wasm` and `code` are
     /// empty), or the payload format it was built with if this version
     /// can't read that one. `None`: a runner by itself.
@@ -571,7 +602,7 @@ pub fn inspect(path: &Path) -> Result<Inspection, String> {
     if program.is_some() {
         bytes.truncate(bytes.len() - payload_bytes - TRAILER as usize);
     }
-    let runner = runner_marker(&bytes).map(|(version, _)| version);
+    let runner = runner_marker(&bytes);
     if program.is_none() && runner.is_none() {
         return Err(format!("`{shown}` isn't a program built by `oxeon build`"));
     }
@@ -587,7 +618,12 @@ pub fn inspect(path: &Path) -> Result<Inspection, String> {
 impl std::fmt::Display for Inspection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let runner = match &self.runner {
-            Some(version) => format!("oxeon-standalone {}", text(version)),
+            Some(RunnerMarker {
+                version,
+                platform: Some(platform),
+                ..
+            }) => format!("oxeon-standalone {}, for {}", text(version), text(platform)),
+            Some(m) => format!("oxeon-standalone {}", text(&m.version)),
             None => "a copy of oxeon, with the compiler".to_owned(),
         };
         let p = match &self.program {
@@ -1705,8 +1741,9 @@ mod tests {
         assert_eq!(
             old.to_string(),
             format!(
-                "a program built by another version of oxeon (payload format 3; this one reads format {VERSION})\nrunner:   oxeon-standalone {}\n",
-                env!("CARGO_PKG_VERSION")
+                "a program built by another version of oxeon (payload format 3; this one reads format {VERSION})\nrunner:   oxeon-standalone {}, for {}\n",
+                env!("CARGO_PKG_VERSION"),
+                platform()
             )
         );
         let payload = Payload {
@@ -1767,8 +1804,27 @@ mod tests {
         file.extend_from_slice(b"more");
         assert_eq!(
             runner_marker(&file),
-            Some((env!("CARGO_PKG_VERSION").to_owned(), VERSION))
+            Some(RunnerMarker {
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                format: VERSION,
+                platform: Some(platform()),
+            })
+        );
+        // A runner from before runners said their platform.
+        assert_eq!(
+            runner_marker(b"OXEON-STANDALONE-RUNNER v0.0.14 format 9\n"),
+            Some(RunnerMarker {
+                version: "0.0.14".to_owned(),
+                format: 9,
+                platform: None,
+            })
         );
         assert_eq!(runner_marker(b"an oxeon binary"), None);
+        // Each target's platform is the one its runner says.
+        for (triple, platform) in TARGETS {
+            let arch = triple.split('-').next().unwrap();
+            assert!(platform.starts_with(&format!("{arch}-")), "{triple}");
+        }
+        assert!(TARGETS.iter().any(|(_, p)| *p == platform()));
     }
 }

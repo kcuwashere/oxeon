@@ -12,7 +12,7 @@ authors.workspace = true
 wasmprinter.workspace = true
 oxeon-compiler.workspace = true
 oxeon-diagnostics.workspace = true
-oxeon-runtime = { workspace = true, features = ["wasi", "tls"] }
+oxeon-runtime = { workspace = true, features = ["wasi", "tls", "cross"] }
 oxeon-package.workspace = true
 oxeon-standalone.workspace = true
 oxeon-syntax.workspace = true

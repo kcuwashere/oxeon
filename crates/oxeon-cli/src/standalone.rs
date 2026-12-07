@@ -29,13 +29,65 @@ impl Runner {
     }
 }
 
+/// The platform `oxeon build` builds for: `--target`'s (a triple of
+/// [`oxeon_standalone::TARGETS`]), or `None` for this one.
+#[derive(Clone, Copy)]
+pub struct Target {
+    pub triple: &'static str,
+    pub platform: &'static str,
+}
+
+impl Target {
+    /// `--target`'s triple, if `oxeon build` builds for it.
+    pub fn parse(triple: &str) -> Result<Target, String> {
+        oxeon_standalone::TARGETS
+            .iter()
+            .find(|(t, _)| *t == triple)
+            .map(|&(triple, platform)| Target { triple, platform })
+            .ok_or_else(|| {
+                let all: Vec<String> = oxeon_standalone::TARGETS
+                    .iter()
+                    .map(|(t, _)| format!("`{t}`"))
+                    .collect();
+                format!(
+                    "`oxeon build` doesn't build for `{triple}`: it builds for {}",
+                    all.join(", ")
+                )
+            })
+    }
+
+    /// Whether it's another platform than the one `oxeon` runs on.
+    fn foreign(&self) -> bool {
+        self.platform != oxeon_standalone::platform()
+    }
+
+    /// Its executables' extension: `.exe` for Windows.
+    pub fn exe_suffix(&self) -> &'static str {
+        if self.platform.ends_with("-windows") {
+            ".exe"
+        } else {
+            ""
+        }
+    }
+}
+
 /// The runner to put programs on: `given` (`--runner`), or the one next to
 /// this `oxeon`, which must be of this version; else this `oxeon` itself.
-pub fn find_runner(given: Option<&Path>) -> Result<Runner, String> {
+/// For another platform (`target`), only a runner given for it.
+pub fn find_runner(given: Option<&Path>, target: Option<Target>) -> Result<Runner, String> {
     let exe = std::env::current_exe().map_err(|e| format!("could not find oxeon itself: {e}"))?;
-    let path = match given {
-        Some(p) => p.to_owned(),
-        None => {
+    let wanted = target.map_or_else(oxeon_standalone::platform, |t| t.platform.to_owned());
+    let path = match (given, target) {
+        (Some(p), _) => p.to_owned(),
+        (None, Some(t)) if t.foreign() => {
+            return Err(format!(
+                "there's no runner for {} here: give one with `--runner <path>`, an `oxeon-standalone` {} built for `{}` (downloading them is planned)",
+                t.platform,
+                env!("CARGO_PKG_VERSION"),
+                t.triple
+            ));
+        }
+        (None, _) => {
             let next = exe.with_file_name(runner_name());
             if !next.is_file() {
                 return Ok(Runner::Oxeon(exe));
@@ -46,19 +98,32 @@ pub fn find_runner(given: Option<&Path>) -> Result<Runner, String> {
     let bytes = std::fs::read(&path)
         .map_err(|e| format!("could not read the runner `{}`: {e}", path.display()))?;
     let ours = (env!("CARGO_PKG_VERSION"), oxeon_standalone::VERSION);
-    match oxeon_standalone::runner_marker(&bytes) {
-        Some((version, format)) if (version.as_str(), format) == ours => {
-            Ok(Runner::Standalone(path))
-        }
-        Some((version, format)) => Err(format!(
-            "the runner `{}` is oxeon-standalone {version} (format {format}), but this is oxeon {} (format {}): install the same version of both (`cargo install oxeon-cli oxeon-standalone`)",
-            path.display(),
-            ours.0,
-            ours.1
-        )),
-        None => Err(format!(
+    let Some(marker) = oxeon_standalone::runner_marker(&bytes) else {
+        return Err(format!(
             "`{}` isn't an oxeon-standalone runner",
             path.display()
+        ));
+    };
+    if (marker.version.as_str(), marker.format) != ours {
+        return Err(format!(
+            "the runner `{}` is oxeon-standalone {} (format {}), but this is oxeon {} (format {}): install the same version of both (`cargo install oxeon-cli oxeon-standalone`)",
+            path.display(),
+            marker.version,
+            marker.format,
+            ours.0,
+            ours.1
+        ));
+    }
+    match marker.platform {
+        Some(p) if p == wanted => Ok(Runner::Standalone(path)),
+        p => Err(format!(
+            "the runner `{}` is for {}, not {wanted}{}",
+            path.display(),
+            p.as_deref().unwrap_or("a platform it doesn't say"),
+            match target {
+                Some(t) => format!(" (`{}`)", t.triple),
+                None => " (give `--target` to build for another platform)".to_owned(),
+            }
         )),
     }
 }
@@ -67,10 +132,19 @@ pub fn find_runner(given: Option<&Path>) -> Result<Runner, String> {
 pub const NO_RUNNER: &str = "note: oxeon-standalone isn't installed next to oxeon, so the executable carries the whole compiler and is much larger (install it with `cargo install oxeon-standalone`)";
 
 /// Writes `payload` onto `runner` at `out`, with its module compiled ahead
-/// of time with its sandbox's settings.
-pub fn write(out: &Path, runner: &Runner, mut payload: Payload) -> Result<(), String> {
+/// of time with its sandbox's settings, for `target` (or this platform).
+pub fn write(
+    out: &Path,
+    runner: &Runner,
+    mut payload: Payload,
+    target: Option<Target>,
+) -> Result<(), String> {
     let rt = Runtime::new(payload.config.clone()).map_err(|e| e.to_string())?;
-    payload.code = rt.precompile(&payload.wasm).map_err(|e| e.to_string())?;
+    payload.code = match target {
+        Some(t) => rt.precompile_for(&payload.wasm, t.triple),
+        None => rt.precompile(&payload.wasm),
+    }
+    .map_err(|e| e.to_string())?;
     oxeon_standalone::write(out, runner.path(), &payload)
         .map_err(|e| format!("could not write `{}`: {e}", out.display()))
 }
