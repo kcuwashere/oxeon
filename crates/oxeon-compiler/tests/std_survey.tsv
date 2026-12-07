@@ -59,6 +59,7 @@ str	ok		let s = " a "; let _ = s.trim_matches(' ');
 str	ok		let s = "abc"; let _ = s.is_char_boundary(1);
 str	ok		let s = "a\nb"; let _ = s.lines().count();
 str	ok		let s = "abc"; let _ = s.as_bytes().len();
+str	ok		let _ = "abc".bytes().len();
 str	ok		let s = "abc"; let _ = s.get(0..1);
 str	ok		let s = "abc"; let _ = s.split_terminator('b').count();
 str	ok		let s = "abc"; let _ = s.matches('a').count();
@@ -137,6 +138,7 @@ iter	ok	struct Lexer<'a> { chars: std::iter::Peekable<std::str::Chars<'a>> }	let
 iter	ok	fn evens(v: &[i32]) -> std::iter::StepBy<std::slice::Iter<'_, i32>> { v.iter().step_by(2) }	let _ = evens(&[1, 2, 3]).count();
 iter	ok	struct P<I: Iterator> { iter: I, last: Option<I::Item> }	let p = P { iter: 0..3, last: None }; let _ = p.last.is_none();
 iter	ok	struct S<'a> { v: std::iter::Copied<std::slice::Iter<'a, u32>> }	let v = vec![1u32]; let s = S { v: v.iter().copied() }; let _: u32 = s.v.sum();
+iter	ok		let d: Vec<Option<u32>> = vec![Some(1), None]; let _: u32 = d.iter().flatten().sum();
 coll	ok	use std::collections::HashMap;	let mut m: HashMap<&str, i32> = HashMap::new(); *m.entry("a").or_insert(0) += 1;
 coll	ok	use std::collections::HashMap;	let m: HashMap<i32, i32> = HashMap::new(); let _ = m.values().sum::<i32>();
 coll	ok	use std::collections::HashMap;	let mut m: HashMap<i32, i32> = HashMap::new(); m.extend(vec![(1, 2)]);
@@ -153,6 +155,8 @@ coll	ok	use std::collections::VecDeque;	let mut q: VecDeque<i32> = (1..5).collec
 coll	ok	use std::collections::HashMap;	let mut m: HashMap<&str, Vec<u8>> = HashMap::new(); m.entry("a").or_default().push(1); *m.entry("b").or_default() = vec![2];
 coll	ok	use std::collections::hash_map::{Entry, HashMap};	let mut m: HashMap<u8, u8> = HashMap::new(); match m.entry(1) { Entry::Occupied(mut e) => { *e.get_mut() += 1; } Entry::Vacant(e) => { e.insert(0); } }
 coll	ok	use std::collections::BTreeMap;	let mut m: BTreeMap<String, u32> = BTreeMap::new(); m.insert("a".to_string(), 1); let _ = m.get("a"); let _ = m["a"];
+coll	ok	use std::collections::BTreeMap;	let mut m = BTreeMap::new(); m.insert(1, 'a'); m.insert(5, 'b'); let _: Vec<_> = m.range(2..).collect(); let _ = m.range(..=5).next_back();
+coll	ok	use std::collections::BTreeSet;	let s: BTreeSet<i32> = (1..10).collect(); let _: Vec<_> = s.range(3..7).collect();
 coll	ok	use std::collections::VecDeque;	let mut q: VecDeque<i32> = (1..5).collect(); q[0] += 1; let _ = q[1];
 mem	ok		let mut a = 1; let mut b = 2; std::mem::swap(&mut a, &mut b);
 mem	ok		let mut a = vec![1]; let _ = std::mem::take(&mut a);
@@ -164,6 +168,7 @@ cmp	ok	use std::cmp::Reverse;	let mut v = vec![1, 2]; v.sort_by_key(|x| Reverse(
 cmp	ok	use std::cmp::Ordering;	let _ = 1.cmp(&2) == Ordering::Less;
 cmp	ok		let _ = 1.0f64.partial_cmp(&2.0).unwrap().is_lt();
 cmp	ok		let _ = (1, "a") < (2, "b");
+cmp	ok		let mut v = vec![3, 1]; v.sort_by(|a, b| b.cmp(a)); let _: Vec<u8> = v;
 smart	ok	use std::rc::Rc;	let a = Rc::new(1); let _ = Rc::clone(&a);
 smart	ok	use std::cell::RefCell;	let c = RefCell::new(1); *c.borrow_mut() += 1;
 smart	ok	use std::rc::{Rc, Weak};	let a = Rc::new(1); let w: Weak<i32> = Rc::downgrade(&a); let _ = w.upgrade().is_some();
@@ -231,6 +236,9 @@ traits	ok		let n = Into::<u64>::into(7u32); let _ = n + AsRef::<str>::as_ref(&St
 traits	ok	#[derive(PartialEq, Eq, PartialOrd, Ord)] struct P(u8);	let _ = P(1).max(P(2));
 traits	ok	#[derive(PartialEq, Eq, PartialOrd, Ord)] struct P(u8);	let _ = (P::min(P(1), P(2)), P(5).clamp(P(1), P(3)), (1, "a").max((1, "b")));
 traits	ok		std::panic::set_hook(Box::new(|info| { let _ = (info.payload_as_str(), info.location().map(|l| l.line())); })); let _ = std::panic::take_hook();
+traits	ok	trait Total { fn total(&self) -> i32; } impl Total for [i32] { fn total(&self) -> i32 { self.iter().sum() } }	let v = vec![1, 2]; let _ = v.total() + v[..1].total();
+traits	ok	trait Twice { fn twice(&self) -> i64; } impl Twice for i64 { fn twice(&self) -> i64 { self * 2 } }	let x = 21; let _ = x.twice();
+traits	missing	trait Total { fn total(&self) -> i32; } impl Total for [i32] { fn total(&self) -> i32 { self.iter().sum() } }	let a = [1, 2]; let _ = a.total();
 net	ok		let a: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap(); let _ = (a.ip(), a.port(), a.to_string());
 net	ok	use std::net::IpAddr;	let ip: IpAddr = "::1".parse().unwrap(); let _ = (ip.is_loopback(), ip.to_string());
 net	ok		let _ = std::net::Ipv4Addr::new(10, 0, 0, 1).to_string();

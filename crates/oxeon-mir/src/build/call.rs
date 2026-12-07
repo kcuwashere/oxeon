@@ -244,12 +244,12 @@ impl Builder<'_> {
                 | "sort_by_cached_key"
                 | "select_nth_unstable"
         );
-        // `arr.into_iter()` on elements to drop: the array moved into a
-        // `Vec` of its own, which hands them out, so the array doesn't drop
-        // them too.
+        // `arr.into_iter()`: the array moved into a `Vec` of its own, which
+        // hands its elements out, as Rust's takes the array by value. (So
+        // the array doesn't drop them too, and what they borrow is all they
+        // borrow: a view of the array would borrow it.)
         if method.name == "into_iter"
-            && let Ty::Array(elem, _) = self.ty(receiver)?
-            && self.drop_cx().needs_drop(&elem, true)
+            && let Ty::Array(..) = self.ty(receiver)?
         {
             let arr_ty = self.ty(receiver)?;
             let arr = self.expr(receiver)?;

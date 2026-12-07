@@ -1530,6 +1530,17 @@ pub mod std {
             pub fn values(&self) -> BTreeValues<'_, K, V> {
                 BTreeValues { entries: &self.entries, i: 0 }
             }
+            /// The entries whose keys are in `range` (`map.range(2..6)`,
+            /// `map.range(..=k)`), smallest first. Panics if it starts after
+            /// it ends, as Rust's does.
+            #[track_caller]
+            pub fn range<R: KeyRange<K>>(&self, range: R) -> BTreeRange<'_, K, V> {
+                if range.__backwards() {
+                    panic!("range start is greater than range end in BTreeMap");
+                }
+                let (i, end) = __key_range_in(&self.entries, &range, |e: &(K, V)| &e.0);
+                BTreeRange { entries: &self.entries, i: i, end: end }
+            }
             pub fn extend<I: crate::IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
                 for (k, v) in iter.into_iter() {
                     self.insert(k, v);
@@ -1669,6 +1680,101 @@ pub mod std {
                 }
                 let e: &'a (K, V) = &entries[self.i];
                 self.i += 1;
+                Some((&e.0, &e.1))
+            }
+        }
+
+        /// The keys in a range, as `BTreeMap::range` and `BTreeSet::range`
+        /// take it: `a..b`, `a..=b`, `a..`, `..b`, `..=b` or `..`.
+        pub trait KeyRange<K> {
+            /// Whether `k` is at or after the range's start.
+            fn __from(&self, k: &K) -> bool;
+            /// Whether `k` is before the range's end (or at it, inclusive).
+            fn __upto(&self, k: &K) -> bool;
+            /// Whether it starts after it ends.
+            fn __backwards(&self) -> bool;
+        }
+        impl<K: Ord> KeyRange<K> for crate::Range<K> {
+            fn __from(&self, k: &K) -> bool { *k >= self.start }
+            fn __upto(&self, k: &K) -> bool { *k < self.end }
+            fn __backwards(&self) -> bool { self.start > self.end }
+        }
+        impl<K: Ord> KeyRange<K> for crate::RangeInclusive<K> {
+            fn __from(&self, k: &K) -> bool { *k >= self.start }
+            fn __upto(&self, k: &K) -> bool { *k <= self.end }
+            fn __backwards(&self) -> bool { self.start > self.end }
+        }
+        impl<K: Ord> KeyRange<K> for crate::RangeFrom<K> {
+            fn __from(&self, k: &K) -> bool { *k >= self.start }
+            fn __upto(&self, _k: &K) -> bool { true }
+            fn __backwards(&self) -> bool { false }
+        }
+        impl<K: Ord> KeyRange<K> for crate::RangeTo<K> {
+            fn __from(&self, _k: &K) -> bool { true }
+            fn __upto(&self, k: &K) -> bool { *k < self.end }
+            fn __backwards(&self) -> bool { false }
+        }
+        impl<K: Ord> KeyRange<K> for crate::RangeToInclusive<K> {
+            fn __from(&self, _k: &K) -> bool { true }
+            fn __upto(&self, k: &K) -> bool { *k <= self.end }
+            fn __backwards(&self) -> bool { false }
+        }
+        impl<K> KeyRange<K> for crate::RangeFull {
+            fn __from(&self, _k: &K) -> bool { true }
+            fn __upto(&self, _k: &K) -> bool { true }
+            fn __backwards(&self) -> bool { false }
+        }
+
+        /// Where the sorted `items` whose keys are in `range` are: the
+        /// first, and the one after the last.
+        fn __key_range_in<T, K, R: KeyRange<K>, F: Fn(&T) -> &K>(
+            items: &crate::Vec<T>,
+            range: &R,
+            key: F,
+        ) -> (usize, usize) {
+            let (mut lo, mut hi) = (0, items.len());
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if range.__from(key(&items[mid])) { hi = mid; } else { lo = mid + 1; }
+            }
+            let start = lo;
+            hi = items.len();
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if range.__upto(key(&items[mid])) { lo = mid + 1; } else { hi = mid; }
+            }
+            (start, lo)
+        }
+
+        /// `map.range(a..b)`: the entries with keys in it.
+        pub struct BTreeRange<'a, K, V> {
+            entries: &'a crate::Vec<(K, V)>,
+            i: usize,
+            end: usize,
+        }
+
+        impl<'a, K, V> crate::Iterator for BTreeRange<'a, K, V> {
+            type Item = (&'a K, &'a V);
+            fn next(&mut self) -> Option<(&'a K, &'a V)> {
+                if self.i >= self.end {
+                    return None;
+                }
+                let entries: &'a crate::Vec<(K, V)> = self.entries;
+                let e: &'a (K, V) = &entries[self.i];
+                self.i += 1;
+                Some((&e.0, &e.1))
+            }
+        }
+
+        impl<'a, K, V> crate::DoubleEndedIterator for BTreeRange<'a, K, V> {
+            type Item = (&'a K, &'a V);
+            fn next_back(&mut self) -> Option<(&'a K, &'a V)> {
+                if self.i >= self.end {
+                    return None;
+                }
+                self.end -= 1;
+                let entries: &'a crate::Vec<(K, V)> = self.entries;
+                let e: &'a (K, V) = &entries[self.end];
                 Some((&e.0, &e.1))
             }
         }
@@ -1834,6 +1940,16 @@ pub mod std {
             pub fn iter(&self) -> crate::iter::Iter<T> {
                 self.items.iter()
             }
+            /// The values in `range` (`set.range(3..8)`), smallest first.
+            /// Panics if it starts after it ends, as Rust's does.
+            #[track_caller]
+            pub fn range<R: KeyRange<T>>(&self, range: R) -> crate::iter::Iter<T> {
+                if range.__backwards() {
+                    panic!("range start is greater than range end in BTreeSet");
+                }
+                let (i, end) = __key_range_in(&self.items, &range, |x: &T| x);
+                self.items[i..end].iter()
+            }
             pub fn extend<A: crate::ExtendItem<T>, I: crate::IntoIterator<Item = A>>(&mut self, iter: I) {
                 for x in iter.into_iter() {
                     self.insert(x.__item());
@@ -1922,6 +2038,7 @@ pub mod std {
             pub use super::BTreeIter as Iter;
             pub use super::BTreeKeys as Keys;
             pub use super::BTreeValues as Values;
+            pub use super::BTreeRange as Range;
             /// `map.into_iter()`.
             pub type IntoIter<K, V> = crate::iter::IntoIter<(K, V)>;
         }
@@ -1929,6 +2046,8 @@ pub mod std {
         pub mod btree_set {
             pub use super::BTreeSet;
             pub use crate::iter::{IntoIter, Iter};
+            /// `set.range(a..b)`.
+            pub type Range<'a, T> = crate::iter::Iter<'a, T>;
         }
         /// `VecDeque` and its iterators.
         pub mod vec_deque {

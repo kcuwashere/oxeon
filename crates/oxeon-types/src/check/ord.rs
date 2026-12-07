@@ -23,8 +23,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// that has no such method of its own, is `Ord`'s.
     pub(super) fn is_ord_method(&self, name: &str, n: usize, ty: &Ty) -> bool {
         let base = self.deep(ty).strip_refs().clone();
+        // `a.max(b)` on an integer whose type comes later (`Ord`'s, as
+        // in Rust).
+        if let Ty::Infer(v) = base {
+            return self.ord_fn(name, n).is_some() && self.vars[v as usize].0 == VarKind::Int;
+        }
         self.ord_fn(name, n).is_some()
-            && !matches!(base, Ty::Infer(_) | Ty::Unknown)
+            && !matches!(base, Ty::Unknown)
             && self.comparable(&base, true)
     }
 

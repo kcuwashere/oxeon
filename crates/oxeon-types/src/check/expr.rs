@@ -520,23 +520,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let blanket = literal
                     .as_ref()
                     .is_some_and(|(_, d)| self.blanket_method(d, &method.name).is_some());
-                if (blanket
-                    || matches!(
-                        method.name.as_str(),
-                        "to_string"
-                            | "clone"
-                            | "cmp"
-                            | "partial_cmp"
-                            | "max"
-                            | "min"
-                            | "clamp"
-                            | "eq"
-                            | "ne"
-                            | "lt"
-                            | "le"
-                            | "gt"
-                            | "ge"
-                    ))
+                // (A comparison, `a.cmp(&b)` or an integer's `a.max(b)`,
+                // leaves the number's type to what comes later, as `a < b`
+                // does. A float's `max` is its own, as in Rust, which
+                // wants its type first; it gets `f64`.)
+                let float_ord = literal
+                    .as_ref()
+                    .is_some_and(|(_, d)| matches!(d, Ty::Float(_)))
+                    && matches!(method.name.as_str(), "max" | "min" | "clamp");
+                if (blanket || float_ord || matches!(method.name.as_str(), "to_string" | "clone"))
                     && let Ty::Infer(v) = self.deep(&recv).strip_refs().clone()
                 {
                     match self.vars[v as usize].0 {
@@ -614,9 +606,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 {
                     return self.ord_method(e.span, &method.name, Some(recv.clone()), args);
                 }
+                // `xs.total()` with the program's own `impl Total for
+                // [i32]`: the trait's method (below), not `Vec`'s.
+                let own_impl = matches!(base, Ty::Array(..) | Ty::Slice(_))
+                    && self
+                        .shaped_method(&base, &method.name)
+                        .is_some_and(|m| self.t.res.def(m).name_span.start < self.t.own_len);
                 // Methods on arrays and slices: `Vec`'s, on a `Vec` that
                 // points at their elements.
-                if let Ty::Array(elem, _) | Ty::Slice(elem) = &base {
+                if let Ty::Array(elem, _) | Ty::Slice(elem) = &base
+                    && !own_impl
+                {
                     let elem = (**elem).clone();
                     let vec = self.t.vec_def.map(|v| Ty::Adt(v, vec![elem.clone()]));
                     // `s.to_owned()` on a slice is `ToOwned`'s: a `Vec` too.
@@ -897,6 +897,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     }
                     _ => None,
                 }
+                // `xs.total()` with `impl Total for [i32]`.
+                .or_else(|| self.shaped_method(&base, &method.name))
                 // `5.shout()` with `impl<T: Display> Shout for T`.
                 .or_else(|| self.blanket_method(&base, &method.name))
                 // `e.to_string()` on a `dyn Error`: its `Display` text.
