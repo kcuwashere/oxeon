@@ -137,12 +137,22 @@ In the order the reference programs need them:
 
 ### 7. Host extensions (M6)
 
-Some programs need what WASI doesn't give: a GPU, audio, a native library. In Rust they'd use a crate with native code; in Oxeon, the native code lives in the host, behind the sandbox.
+Some programs need what WASI doesn't give: a GPU, audio, a database, a native library. In Rust they'd use a crate with native code; in Oxeon, the native code lives in the host, behind the sandbox, as `std`'s does: `std` is Oxeon source over body-less functions the host provides (`#[wasi] fn __wasi_fd_write(..);`, `#[net]`, `#[thread]`, `#[process]`, `#[term]`, each imported from a module of its own, `oxeon_net`, ...). An extension is the same thing written outside Oxeon: host functions in Rust, and the Oxeon source that wraps them.
 
-- **What an extension is.** A Rust crate implements an interface: functions with their types, and a capability name. It's declared in WIT (the WebAssembly component model's interface language) or with a small Rust macro. Oxeon code sees it as a module of ordinary functions (`use ext::audio::play;`).
-- **Custom runners.** `oxeon build --runner-with audio,gpu` builds (or downloads) a runner with those extensions linked in. The program's sandbox lists the extensions it may use, and `oxeon inspect` shows them.
-- **Extensions are trusted code;** the program isn't. An extension's interface is what keeps a program inside its sandbox, so each one is reviewed like the runtime's host functions.
-- This is also how mods reach a game's own systems, so it's one mechanism for both (the plugin's bindings are already a hand-written extension).
+- **What an extension is:** a Rust crate (`oxeon-ext-sqlite`) with two parts.
+  - **Host functions**, on what crosses the boundary as it does for `std` today (`__net_tcp_read(handle: u32, buf: usize, len: usize, out: usize) -> i32`): numbers, byte ranges in the program's memory that the host checks before it reads or writes them (text and bytes in, results into a buffer the program gives, lengths through an out-pointer), handles (`u32`s naming what the extension keeps for the program, closed by it or when it ends), and an `i32` status. No pointer of the program's is kept past a call. The crate implements `oxeon_host::Extension`: its name, its version, its functions (added to the `Linker` under the import module `oxeon_ext_<name>`), and its source.
+  - **Its Oxeon source:** a module of declarations (`#[ext] fn __sqlite_open(path: usize, len: usize) -> i64;`) and the safe API over them (`pub struct Connection`, `impl Drop`, `Result<_, Error>`), checked and compiled like the library. Programs `use ext::sqlite::Connection;`.
+  - Declared in Rust, not WIT: Oxeon compiles to core WebAssembly modules on WASI preview 1, not components, and the boundary rules above are the ones `std`'s host functions already follow. WIT and the component model stay M5's item; an extension's functions could be generated from WIT later.
+- **In a package:** `Oxeon.toml` names the extensions a program uses, by crate and version (`[extensions] sqlite = "0.1"`, or `{ git = .. }`, `{ path = .. }` as dependencies are), and its sandbox grants each one (`allow = ["ext:sqlite"]`). The compiler adds each extension's source as the module `ext::<name>`, and a program can only import from the extensions its sandbox grants.
+- **Custom runners:** a runner with extensions is a Rust program: `oxeon-standalone` as a library (`oxeon_standalone::main_with(&[&sqlite::Extension])`) and the extension crates. `oxeon build` writes that crate into `target/runners/<hash>/` (the hash of the extensions and their versions), builds it with `cargo build --profile runner` (so it needs Rust installed, as any native code does), and caches it; `oxeon run` and `oxeon test` build and use the same runner. For another platform, `--runner` gives one built there (CI's own job, as the release runners are built). The runner's marker lists its extensions and their versions, and the payload the ones it needs: a runner without them refuses the program, and `oxeon inspect` shows both.
+- **Extensions are trusted code;** the program isn't. An extension's functions are what keep a program inside its sandbox, so each is reviewed like the runtime's host functions: lengths and handles checked, nothing kept from the program's memory, errors returned rather than panics, and no file, socket or process the program's other grants wouldn't give it (an extension that opens files takes the sandbox's directories, as `std::fs` does). Fuel counts the program's instructions, not an extension's: a slow call is the extension's to bound.
+- **Not in the browser** at first: a program that uses an extension doesn't run in the playground, which says so. An extension could add a JavaScript half later.
+- **Mods** never name extensions: native code is the game's choice, so a game passes it to its mods with the same mechanism (M10's host table: a Bevy app exposes Rust functions to its mods, as it exposes types now).
+- **In this order:**
+  1. `oxeon-host` (ARCHITECTURE.md, step 5): one table of the host's imports, their signatures, capabilities and targets, read by code generation, both runtimes and `oxeon inspect`; `#[wasi]`, `#[net]` and the rest become entries in it.
+  2. The `Extension` trait and `#[ext]` declarations, with a test extension in the repository (`oxeon-ext-test`): numbers, text both ways, a handle, an error; `oxeon_standalone::main_with`.
+  3. `[extensions]` in `Oxeon.toml` and the `ext:<name>` grant; custom runners built and cached; the marker and the payload's list; `oxeon inspect`.
+  4. **Program 10:** a reference program on a real extension, a notes store on SQLite (`oxeon-ext-sqlite`, over `rusqlite`), compared with the same program built by `rustc` with `rusqlite`.
 
 ### 8. Games: the Bevy runner (M6)
 
@@ -186,6 +196,6 @@ The reference programs, in the order they can work:
 4. **Programs 4–5: the network and threads.** `std::net::TcpStream` going out and program 4 over `http://`, `TcpListener`, THREADS.md's `std::thread` and `std::sync`, and program 5; TLS through the host for `https://` (done).
 5. **Program 7: the terminal.** Raw terminal input as a capability (done: `snake`).
 6. **Cross-platform builds,** with downloaded, checked runners; bundled files.
-7. **Host extensions,** then **program 8: the Bevy runner.**
+7. **Host extensions:** the `oxeon-host` table, extensions and custom runners, and **program 10** on SQLite; then **program 8: the Bevy runner.**
 
 Each step adds its reference programs to `examples/programs/`, built and compared with `rustc`'s in CI. ARCHITECTURE.md's first three steps (lang items, split modules, the library as source) come before step 1, because `std` is where most of this work happens.

@@ -260,7 +260,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The formatter overflows an `if .. else if` chain or a `match` as a call's only argument as rustfmt does (`out.push(if x == 0 {` on one line)
 - [ ] The formatter breaks a method called on an `if .. else` argument as rustfmt does (`}` then `.to_string()` below it, the argument on lines of its own); Oxeon's keeps `out.push(if a {` and `}.to_string());`
 - [ ] Backtraces for caught panics (a joined thread's), as Rust's panic hook prints them, and DWARF for debugging
-- [ ] Host extensions: native capabilities from Rust crates, declared in WIT, linked into custom runners
+- [ ] Host extensions: Rust crates (`oxeon_host::Extension`) with an Oxeon module over their functions (`use ext::sqlite::Connection;`), granted by the sandbox (`ext:<name>`), linked into custom runners `oxeon build` builds and caches ([PROGRAMS.md](PROGRAMS.md) section 7)
+- [ ] Program 10: a notes store on SQLite through an extension (`oxeon-ext-sqlite`), compared with the same program built by `rustc` with `rusqlite`
 - [ ] The Bevy runner: whole Bevy games in Oxeon (`oxeon-game`, Bevy's types exposed)
 
 
