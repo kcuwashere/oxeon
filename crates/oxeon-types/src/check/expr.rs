@@ -580,6 +580,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         span: method.span,
                         def: m,
                     });
+                    // `b.downcast::<T>()`: explicit type arguments.
+                    if let Some(ast::GenericArgs::AngleBracketed { args: targs, .. }) = turbofish {
+                        self.explicit_type_args = targs
+                            .iter()
+                            .filter_map(|a| match a {
+                                ast::GenericArg::Type(t) => Some(self.lower(t)),
+                                _ => None,
+                            })
+                            .collect();
+                    }
                     return self.call(m, args, Some(&recv), e.span);
                 }
                 let mut base = self.deep(&recv).strip_refs().clone();

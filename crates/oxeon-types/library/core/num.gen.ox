@@ -105,6 +105,14 @@ pub fn checked_next_power_of_two(self) -> Option<u8> { let p = self.next_power_o
 pub fn div_ceil(self, rhs: u8) -> u8 { let q = self / rhs; if self % rhs != 0 { q + 1 } else { q } }
 /// The average of the two, rounded down, without overflowing.
 pub fn midpoint(self, rhs: u8) -> u8 { (self & rhs) + ((self ^ rhs) >> 1) }
+/// The sum with a signed number, or `None` if it leaves the type's range.
+pub fn checked_add_signed(self, rhs: i8) -> Option<u8> { if rhs >= 0 { self.checked_add(rhs as u8) } else { self.checked_sub(rhs.unsigned_abs()) } }
+/// The sum with a signed number, stopping at 0 and `MAX`.
+pub fn saturating_add_signed(self, rhs: i8) -> u8 { if rhs >= 0 { self.saturating_add(rhs as u8) } else { self.saturating_sub(rhs.unsigned_abs()) } }
+/// The sum with a signed number, wrapping around.
+pub fn wrapping_add_signed(self, rhs: i8) -> u8 { self.wrapping_add(rhs as u8) }
+/// The wrapped sum with a signed number, and whether it left the type's range.
+pub fn overflowing_add_signed(self, rhs: i8) -> (u8, bool) { (self.wrapping_add(rhs as u8), self.checked_add_signed(rhs).is_none()) }
     /// The bits in the opposite order.
 pub fn reverse_bits(self) -> u8 { let mut v = self as u8; let mut r: u8 = 0; let mut i = 0; while i < 8 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as u8 }
 /// The bytes in the opposite order.
@@ -240,6 +248,14 @@ pub fn checked_next_power_of_two(self) -> Option<u16> { let p = self.next_power_
 pub fn div_ceil(self, rhs: u16) -> u16 { let q = self / rhs; if self % rhs != 0 { q + 1 } else { q } }
 /// The average of the two, rounded down, without overflowing.
 pub fn midpoint(self, rhs: u16) -> u16 { (self & rhs) + ((self ^ rhs) >> 1) }
+/// The sum with a signed number, or `None` if it leaves the type's range.
+pub fn checked_add_signed(self, rhs: i16) -> Option<u16> { if rhs >= 0 { self.checked_add(rhs as u16) } else { self.checked_sub(rhs.unsigned_abs()) } }
+/// The sum with a signed number, stopping at 0 and `MAX`.
+pub fn saturating_add_signed(self, rhs: i16) -> u16 { if rhs >= 0 { self.saturating_add(rhs as u16) } else { self.saturating_sub(rhs.unsigned_abs()) } }
+/// The sum with a signed number, wrapping around.
+pub fn wrapping_add_signed(self, rhs: i16) -> u16 { self.wrapping_add(rhs as u16) }
+/// The wrapped sum with a signed number, and whether it left the type's range.
+pub fn overflowing_add_signed(self, rhs: i16) -> (u16, bool) { (self.wrapping_add(rhs as u16), self.checked_add_signed(rhs).is_none()) }
     /// The bits in the opposite order.
 pub fn reverse_bits(self) -> u16 { let mut v = self as u16; let mut r: u16 = 0; let mut i = 0; while i < 16 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as u16 }
 /// The bytes in the opposite order.
@@ -375,6 +391,14 @@ pub fn checked_next_power_of_two(self) -> Option<u32> { let p = self.next_power_
 pub fn div_ceil(self, rhs: u32) -> u32 { let q = self / rhs; if self % rhs != 0 { q + 1 } else { q } }
 /// The average of the two, rounded down, without overflowing.
 pub fn midpoint(self, rhs: u32) -> u32 { (self & rhs) + ((self ^ rhs) >> 1) }
+/// The sum with a signed number, or `None` if it leaves the type's range.
+pub fn checked_add_signed(self, rhs: i32) -> Option<u32> { if rhs >= 0 { self.checked_add(rhs as u32) } else { self.checked_sub(rhs.unsigned_abs()) } }
+/// The sum with a signed number, stopping at 0 and `MAX`.
+pub fn saturating_add_signed(self, rhs: i32) -> u32 { if rhs >= 0 { self.saturating_add(rhs as u32) } else { self.saturating_sub(rhs.unsigned_abs()) } }
+/// The sum with a signed number, wrapping around.
+pub fn wrapping_add_signed(self, rhs: i32) -> u32 { self.wrapping_add(rhs as u32) }
+/// The wrapped sum with a signed number, and whether it left the type's range.
+pub fn overflowing_add_signed(self, rhs: i32) -> (u32, bool) { (self.wrapping_add(rhs as u32), self.checked_add_signed(rhs).is_none()) }
     /// The bits in the opposite order.
 pub fn reverse_bits(self) -> u32 { let mut v = self as u32; let mut r: u32 = 0; let mut i = 0; while i < 32 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as u32 }
 /// The bytes in the opposite order.
@@ -510,6 +534,14 @@ pub fn checked_next_power_of_two(self) -> Option<u64> { let p = self.next_power_
 pub fn div_ceil(self, rhs: u64) -> u64 { let q = self / rhs; if self % rhs != 0 { q + 1 } else { q } }
 /// The average of the two, rounded down, without overflowing.
 pub fn midpoint(self, rhs: u64) -> u64 { (self & rhs) + ((self ^ rhs) >> 1) }
+/// The sum with a signed number, or `None` if it leaves the type's range.
+pub fn checked_add_signed(self, rhs: i64) -> Option<u64> { if rhs >= 0 { self.checked_add(rhs as u64) } else { self.checked_sub(rhs.unsigned_abs()) } }
+/// The sum with a signed number, stopping at 0 and `MAX`.
+pub fn saturating_add_signed(self, rhs: i64) -> u64 { if rhs >= 0 { self.saturating_add(rhs as u64) } else { self.saturating_sub(rhs.unsigned_abs()) } }
+/// The sum with a signed number, wrapping around.
+pub fn wrapping_add_signed(self, rhs: i64) -> u64 { self.wrapping_add(rhs as u64) }
+/// The wrapped sum with a signed number, and whether it left the type's range.
+pub fn overflowing_add_signed(self, rhs: i64) -> (u64, bool) { (self.wrapping_add(rhs as u64), self.checked_add_signed(rhs).is_none()) }
     /// The bits in the opposite order.
 pub fn reverse_bits(self) -> u64 { let mut v = self as u64; let mut r: u64 = 0; let mut i = 0; while i < 64 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as u64 }
 /// The bytes in the opposite order.
@@ -645,6 +677,14 @@ pub fn checked_next_power_of_two(self) -> Option<usize> { let p = self.next_powe
 pub fn div_ceil(self, rhs: usize) -> usize { let q = self / rhs; if self % rhs != 0 { q + 1 } else { q } }
 /// The average of the two, rounded down, without overflowing.
 pub fn midpoint(self, rhs: usize) -> usize { (self & rhs) + ((self ^ rhs) >> 1) }
+/// The sum with a signed number, or `None` if it leaves the type's range.
+pub fn checked_add_signed(self, rhs: isize) -> Option<usize> { if rhs >= 0 { self.checked_add(rhs as usize) } else { self.checked_sub(rhs.unsigned_abs()) } }
+/// The sum with a signed number, stopping at 0 and `MAX`.
+pub fn saturating_add_signed(self, rhs: isize) -> usize { if rhs >= 0 { self.saturating_add(rhs as usize) } else { self.saturating_sub(rhs.unsigned_abs()) } }
+/// The sum with a signed number, wrapping around.
+pub fn wrapping_add_signed(self, rhs: isize) -> usize { self.wrapping_add(rhs as usize) }
+/// The wrapped sum with a signed number, and whether it left the type's range.
+pub fn overflowing_add_signed(self, rhs: isize) -> (usize, bool) { (self.wrapping_add(rhs as usize), self.checked_add_signed(rhs).is_none()) }
     /// The bits in the opposite order.
 pub fn reverse_bits(self) -> usize { let mut v = self as usize; let mut r: usize = 0; let mut i = 0; while i < 32 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as usize }
 /// The bytes in the opposite order.
@@ -786,6 +826,22 @@ pub fn checked_abs(self) -> Option<i8> { if self == i8::MIN { None } else { Some
 pub fn unsigned_abs(self) -> u8 { self.wrapping_abs() as u8 }
 /// The absolute value, wrapping (`MIN` stays `MIN`).
 pub fn wrapping_abs(self) -> i8 { if self < 0 { self.wrapping_neg() } else { self } }
+/// The wrapped sum with an unsigned number, and whether it overflowed.
+pub fn overflowing_add_unsigned(self, rhs: u8) -> (i8, bool) { let r = rhs as i8; let (v, o) = self.overflowing_add(r); (v, o != (r < 0)) }
+/// The sum with an unsigned number, or `None` if it overflows.
+pub fn checked_add_unsigned(self, rhs: u8) -> Option<i8> { let (v, o) = self.overflowing_add_unsigned(rhs); if o { None } else { Some(v) } }
+/// The sum with an unsigned number, stopping at `MAX`.
+pub fn saturating_add_unsigned(self, rhs: u8) -> i8 { match self.checked_add_unsigned(rhs) { Some(v) => v, None => i8::MAX } }
+/// The sum with an unsigned number, wrapping around.
+pub fn wrapping_add_unsigned(self, rhs: u8) -> i8 { self.wrapping_add(rhs as i8) }
+/// The wrapped difference with an unsigned number, and whether it overflowed.
+pub fn overflowing_sub_unsigned(self, rhs: u8) -> (i8, bool) { let r = rhs as i8; let (v, o) = self.overflowing_sub(r); (v, o != (r < 0)) }
+/// The difference with an unsigned number, or `None` if it overflows.
+pub fn checked_sub_unsigned(self, rhs: u8) -> Option<i8> { let (v, o) = self.overflowing_sub_unsigned(rhs); if o { None } else { Some(v) } }
+/// The difference with an unsigned number, stopping at `MIN`.
+pub fn saturating_sub_unsigned(self, rhs: u8) -> i8 { match self.checked_sub_unsigned(rhs) { Some(v) => v, None => i8::MIN } }
+/// The difference with an unsigned number, wrapping around.
+pub fn wrapping_sub_unsigned(self, rhs: u8) -> i8 { self.wrapping_sub(rhs as i8) }
     /// The bits in the opposite order.
 pub fn reverse_bits(self) -> i8 { let mut v = self as u8; let mut r: u8 = 0; let mut i = 0; while i < 8 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as i8 }
 /// The bytes in the opposite order.
@@ -927,6 +983,22 @@ pub fn checked_abs(self) -> Option<i16> { if self == i16::MIN { None } else { So
 pub fn unsigned_abs(self) -> u16 { self.wrapping_abs() as u16 }
 /// The absolute value, wrapping (`MIN` stays `MIN`).
 pub fn wrapping_abs(self) -> i16 { if self < 0 { self.wrapping_neg() } else { self } }
+/// The wrapped sum with an unsigned number, and whether it overflowed.
+pub fn overflowing_add_unsigned(self, rhs: u16) -> (i16, bool) { let r = rhs as i16; let (v, o) = self.overflowing_add(r); (v, o != (r < 0)) }
+/// The sum with an unsigned number, or `None` if it overflows.
+pub fn checked_add_unsigned(self, rhs: u16) -> Option<i16> { let (v, o) = self.overflowing_add_unsigned(rhs); if o { None } else { Some(v) } }
+/// The sum with an unsigned number, stopping at `MAX`.
+pub fn saturating_add_unsigned(self, rhs: u16) -> i16 { match self.checked_add_unsigned(rhs) { Some(v) => v, None => i16::MAX } }
+/// The sum with an unsigned number, wrapping around.
+pub fn wrapping_add_unsigned(self, rhs: u16) -> i16 { self.wrapping_add(rhs as i16) }
+/// The wrapped difference with an unsigned number, and whether it overflowed.
+pub fn overflowing_sub_unsigned(self, rhs: u16) -> (i16, bool) { let r = rhs as i16; let (v, o) = self.overflowing_sub(r); (v, o != (r < 0)) }
+/// The difference with an unsigned number, or `None` if it overflows.
+pub fn checked_sub_unsigned(self, rhs: u16) -> Option<i16> { let (v, o) = self.overflowing_sub_unsigned(rhs); if o { None } else { Some(v) } }
+/// The difference with an unsigned number, stopping at `MIN`.
+pub fn saturating_sub_unsigned(self, rhs: u16) -> i16 { match self.checked_sub_unsigned(rhs) { Some(v) => v, None => i16::MIN } }
+/// The difference with an unsigned number, wrapping around.
+pub fn wrapping_sub_unsigned(self, rhs: u16) -> i16 { self.wrapping_sub(rhs as i16) }
     /// The bits in the opposite order.
 pub fn reverse_bits(self) -> i16 { let mut v = self as u16; let mut r: u16 = 0; let mut i = 0; while i < 16 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as i16 }
 /// The bytes in the opposite order.
@@ -1068,6 +1140,22 @@ pub fn checked_abs(self) -> Option<i32> { if self == i32::MIN { None } else { So
 pub fn unsigned_abs(self) -> u32 { self.wrapping_abs() as u32 }
 /// The absolute value, wrapping (`MIN` stays `MIN`).
 pub fn wrapping_abs(self) -> i32 { if self < 0 { self.wrapping_neg() } else { self } }
+/// The wrapped sum with an unsigned number, and whether it overflowed.
+pub fn overflowing_add_unsigned(self, rhs: u32) -> (i32, bool) { let r = rhs as i32; let (v, o) = self.overflowing_add(r); (v, o != (r < 0)) }
+/// The sum with an unsigned number, or `None` if it overflows.
+pub fn checked_add_unsigned(self, rhs: u32) -> Option<i32> { let (v, o) = self.overflowing_add_unsigned(rhs); if o { None } else { Some(v) } }
+/// The sum with an unsigned number, stopping at `MAX`.
+pub fn saturating_add_unsigned(self, rhs: u32) -> i32 { match self.checked_add_unsigned(rhs) { Some(v) => v, None => i32::MAX } }
+/// The sum with an unsigned number, wrapping around.
+pub fn wrapping_add_unsigned(self, rhs: u32) -> i32 { self.wrapping_add(rhs as i32) }
+/// The wrapped difference with an unsigned number, and whether it overflowed.
+pub fn overflowing_sub_unsigned(self, rhs: u32) -> (i32, bool) { let r = rhs as i32; let (v, o) = self.overflowing_sub(r); (v, o != (r < 0)) }
+/// The difference with an unsigned number, or `None` if it overflows.
+pub fn checked_sub_unsigned(self, rhs: u32) -> Option<i32> { let (v, o) = self.overflowing_sub_unsigned(rhs); if o { None } else { Some(v) } }
+/// The difference with an unsigned number, stopping at `MIN`.
+pub fn saturating_sub_unsigned(self, rhs: u32) -> i32 { match self.checked_sub_unsigned(rhs) { Some(v) => v, None => i32::MIN } }
+/// The difference with an unsigned number, wrapping around.
+pub fn wrapping_sub_unsigned(self, rhs: u32) -> i32 { self.wrapping_sub(rhs as i32) }
     /// The bits in the opposite order.
 pub fn reverse_bits(self) -> i32 { let mut v = self as u32; let mut r: u32 = 0; let mut i = 0; while i < 32 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as i32 }
 /// The bytes in the opposite order.
@@ -1209,6 +1297,22 @@ pub fn checked_abs(self) -> Option<i64> { if self == i64::MIN { None } else { So
 pub fn unsigned_abs(self) -> u64 { self.wrapping_abs() as u64 }
 /// The absolute value, wrapping (`MIN` stays `MIN`).
 pub fn wrapping_abs(self) -> i64 { if self < 0 { self.wrapping_neg() } else { self } }
+/// The wrapped sum with an unsigned number, and whether it overflowed.
+pub fn overflowing_add_unsigned(self, rhs: u64) -> (i64, bool) { let r = rhs as i64; let (v, o) = self.overflowing_add(r); (v, o != (r < 0)) }
+/// The sum with an unsigned number, or `None` if it overflows.
+pub fn checked_add_unsigned(self, rhs: u64) -> Option<i64> { let (v, o) = self.overflowing_add_unsigned(rhs); if o { None } else { Some(v) } }
+/// The sum with an unsigned number, stopping at `MAX`.
+pub fn saturating_add_unsigned(self, rhs: u64) -> i64 { match self.checked_add_unsigned(rhs) { Some(v) => v, None => i64::MAX } }
+/// The sum with an unsigned number, wrapping around.
+pub fn wrapping_add_unsigned(self, rhs: u64) -> i64 { self.wrapping_add(rhs as i64) }
+/// The wrapped difference with an unsigned number, and whether it overflowed.
+pub fn overflowing_sub_unsigned(self, rhs: u64) -> (i64, bool) { let r = rhs as i64; let (v, o) = self.overflowing_sub(r); (v, o != (r < 0)) }
+/// The difference with an unsigned number, or `None` if it overflows.
+pub fn checked_sub_unsigned(self, rhs: u64) -> Option<i64> { let (v, o) = self.overflowing_sub_unsigned(rhs); if o { None } else { Some(v) } }
+/// The difference with an unsigned number, stopping at `MIN`.
+pub fn saturating_sub_unsigned(self, rhs: u64) -> i64 { match self.checked_sub_unsigned(rhs) { Some(v) => v, None => i64::MIN } }
+/// The difference with an unsigned number, wrapping around.
+pub fn wrapping_sub_unsigned(self, rhs: u64) -> i64 { self.wrapping_sub(rhs as i64) }
     /// The bits in the opposite order.
 pub fn reverse_bits(self) -> i64 { let mut v = self as u64; let mut r: u64 = 0; let mut i = 0; while i < 64 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as i64 }
 /// The bytes in the opposite order.
@@ -1350,6 +1454,22 @@ pub fn checked_abs(self) -> Option<isize> { if self == isize::MIN { None } else 
 pub fn unsigned_abs(self) -> usize { self.wrapping_abs() as usize }
 /// The absolute value, wrapping (`MIN` stays `MIN`).
 pub fn wrapping_abs(self) -> isize { if self < 0 { self.wrapping_neg() } else { self } }
+/// The wrapped sum with an unsigned number, and whether it overflowed.
+pub fn overflowing_add_unsigned(self, rhs: usize) -> (isize, bool) { let r = rhs as isize; let (v, o) = self.overflowing_add(r); (v, o != (r < 0)) }
+/// The sum with an unsigned number, or `None` if it overflows.
+pub fn checked_add_unsigned(self, rhs: usize) -> Option<isize> { let (v, o) = self.overflowing_add_unsigned(rhs); if o { None } else { Some(v) } }
+/// The sum with an unsigned number, stopping at `MAX`.
+pub fn saturating_add_unsigned(self, rhs: usize) -> isize { match self.checked_add_unsigned(rhs) { Some(v) => v, None => isize::MAX } }
+/// The sum with an unsigned number, wrapping around.
+pub fn wrapping_add_unsigned(self, rhs: usize) -> isize { self.wrapping_add(rhs as isize) }
+/// The wrapped difference with an unsigned number, and whether it overflowed.
+pub fn overflowing_sub_unsigned(self, rhs: usize) -> (isize, bool) { let r = rhs as isize; let (v, o) = self.overflowing_sub(r); (v, o != (r < 0)) }
+/// The difference with an unsigned number, or `None` if it overflows.
+pub fn checked_sub_unsigned(self, rhs: usize) -> Option<isize> { let (v, o) = self.overflowing_sub_unsigned(rhs); if o { None } else { Some(v) } }
+/// The difference with an unsigned number, stopping at `MIN`.
+pub fn saturating_sub_unsigned(self, rhs: usize) -> isize { match self.checked_sub_unsigned(rhs) { Some(v) => v, None => isize::MIN } }
+/// The difference with an unsigned number, wrapping around.
+pub fn wrapping_sub_unsigned(self, rhs: usize) -> isize { self.wrapping_sub(rhs as isize) }
     /// The bits in the opposite order.
 pub fn reverse_bits(self) -> isize { let mut v = self as usize; let mut r: usize = 0; let mut i = 0; while i < 32 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as isize }
 /// The bytes in the opposite order.

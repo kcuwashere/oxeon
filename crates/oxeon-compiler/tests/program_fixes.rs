@@ -1743,3 +1743,130 @@ fn main() {
         "Some([2, 3]) Some([1, 2, 3, 4, 5]) None\n[0, 7, 0, 0]\nSome([\"a\"]) 2\n3 [2]\n[5, 6] el\nSome([2, 3])\n[\"y\", \"z\"]\n"
     );
 }
+
+#[test]
+fn probe_round_string_line_continuations() {
+    let out = run(r#"fn main() {
+    let map = "\
+ab
+  cd\
+    ef";
+    let bytes = b"one \
+        two";
+    println!("{:?} {:?} {}", map, bytes, "x\
+              y".len());
+}
+"#);
+    assert_eq!(
+        out,
+        "\"ab\\n  cdef\" [111, 110, 101, 32, 116, 119, 111] 2\n"
+    );
+}
+
+#[test]
+fn probe_round_bool_then_and_signed_adds() {
+    let out = run(r#"fn step(p: usize, d: isize, n: usize) -> Option<usize> {
+    let q = p.checked_add_signed(d)?;
+    (q < n).then_some(q)
+}
+fn main() {
+    println!("{:?} {:?} {:?}", step(2, -1, 5), step(0, -1, 5), step(4, 1, 5));
+    let mut calls = 0;
+    let v = (3 > 2).then(|| { calls += 1; "yes" });
+    let w = (1 > 2).then(|| { calls += 1; "no" });
+    println!("{:?} {:?} {}", v, w, calls);
+    println!("{} {} {:?}", 5u8.saturating_add_signed(-9), 250u8.wrapping_add_signed(10), 7u32.checked_add_signed(-8));
+    println!("{} {:?} {} {:?}", (-5i32).wrapping_add_unsigned(3), 120i8.checked_add_unsigned(10), (-100i8).saturating_sub_unsigned(200), 5i64.checked_sub_unsigned(3));
+    println!("{:?} {:?}", 3u16.overflowing_add_signed(-4), usize::MAX.checked_add_signed(1));
+}
+"#);
+    assert_eq!(
+        out,
+        "Some(1) None None\nSome(\"yes\") None 1\n0 4 None\n-2 None -128 Some(2)\n(65535, true) None\n"
+    );
+}
+
+#[test]
+fn probe_round_error_downcasts() {
+    let out = run(r#"use std::error::Error;
+use std::fmt;
+
+#[derive(Debug)]
+struct Missing(&'static str);
+impl fmt::Display for Missing {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "missing {}", self.0) }
+}
+impl Error for Missing {}
+
+fn find(k: u8) -> Result<u32, Box<dyn Error>> {
+    match k {
+        0 => Err(Box::new(Missing("zero"))),
+        1 => Ok("x1".parse::<u32>()?),
+        _ => Err("other".into()),
+    }
+}
+
+fn main() {
+    for k in 0..3 {
+        let e = find(k).unwrap_err();
+        println!("{} {} {:?}", e, e.is::<Missing>(), e.downcast_ref::<Missing>().map(|m| m.0));
+        if let Some(p) = e.downcast_ref::<std::num::ParseIntError>() {
+            println!("  parse: {:?}", p.kind());
+        }
+    }
+    let mut e: Box<dyn Error + Send + Sync> = Box::new(Missing("a"));
+    if let Some(m) = e.downcast_mut::<Missing>() { m.0 = "b"; }
+    println!("{e}");
+    match find(0).unwrap_err().downcast::<Missing>() {
+        Ok(m) => println!("owned {}", m.0),
+        Err(_) => println!("not missing"),
+    }
+    println!("{}", find(2).unwrap_err().downcast::<Missing>().is_err());
+}
+"#);
+    assert_eq!(
+        out,
+        "missing zero true Some(\"zero\")\ninvalid digit found in string false None\n  parse: InvalidDigit\nother false None\nmissing b\nowned zero\ntrue\n"
+    );
+}
+
+#[test]
+fn probe_round_partition_and_extend() {
+    let out = run(r#"use std::collections::{HashSet, VecDeque};
+
+fn fill<C: Extend<u8>>(c: &mut C, n: u8) {
+    c.extend(0..n);
+}
+
+fn main() {
+    let areas = vec![3.5, 40.0, 12.25, 99.0];
+    let (small, big): (Vec<f64>, Vec<f64>) = areas.iter().partition(|a| **a < 30.0);
+    println!("{small:?} {big:?}");
+    let (even, odd): (Vec<i32>, Vec<i32>) = (1..10).partition(|n| n % 2 == 0);
+    println!("{even:?} {odd:?}");
+    let (a, b): (HashSet<char>, HashSet<char>) = "hello".chars().partition(|c| "aeiou".contains(*c));
+    println!("{} {}", a.len(), b.len());
+    let (s, t): (String, String) = "a1b2c3".chars().partition(char::is_ascii_digit);
+    println!("{s} {t}");
+    let mut v: Vec<u8> = Vec::new();
+    fill(&mut v, 3);
+    let mut q: VecDeque<u8> = VecDeque::new();
+    fill(&mut q, 2);
+    let mut s = String::from("x");
+    s.extend(['y', 'z'].iter());
+    s.extend(vec!["!".to_string()]);
+    println!("{v:?} {q:?} {s}");
+    let mut u = Vec::new();
+    fill(&mut u, 2);
+    let mut w = Vec::new();
+    w.extend(vec![String::from("a")]);
+    let mut c = Vec::new();
+    c.extend("hi".chars());
+    println!("{u:?} {w:?} {c:?}");
+}
+"#);
+    assert_eq!(
+        out,
+        "[3.5, 12.25] [40.0, 99.0]\n[2, 4, 6, 8] [1, 3, 5, 7, 9]\n2 2\n123 abc\n[0, 1, 2] [0, 1] xyz!\n[0, 1] [\"a\"] ['h', 'i']\n"
+    );
+}

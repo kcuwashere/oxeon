@@ -130,10 +130,11 @@ pub enum TokenKind {
     #[regex(r"[0-9][0-9_]*[eE][+-]?[0-9_]+(f32|f64)?")]
     #[regex(r"[0-9][0-9_]*(f32|f64)")]
     Float,
-    #[regex(r#""([^"\\]|\\.)*""#)]
+    // A backslash escapes any character, a newline too (a line continuation).
+    #[regex(r#""([^"\\]|\\(.|\n))*""#)]
     #[regex(r##"r#*""##, raw_string)]
     Str,
-    #[regex(r#"b"([^"\\]|\\.)*""#)]
+    #[regex(r#"b"([^"\\]|\\(.|\n))*""#)]
     #[regex(r##"br#*""##, raw_string)]
     ByteStr,
     #[regex(r"'([^'\\\n]|\\.|\\u\{[0-9A-Fa-f]{1,6}\})'")]

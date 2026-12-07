@@ -70,7 +70,7 @@ pub fn unescape_bytes(text: &str) -> Option<Vec<u8>> {
                 let hex: String = chars.by_ref().take(2).collect();
                 out.push(u8::from_str_radix(&hex, 16).ok()?);
             }
-            '\n' => {
+            '\n' | '\r' => {
                 while chars.peek().is_some_and(|c| c.is_whitespace()) {
                     chars.next();
                 }
@@ -117,7 +117,7 @@ pub fn unescape_str(text: &str) -> Option<String> {
             }
             // A line continuation: the newline and the next line's
             // indentation are left out.
-            '\n' => {
+            '\n' | '\r' => {
                 while chars.peek().is_some_and(|c| c.is_whitespace()) {
                     chars.next();
                 }

@@ -1,0 +1,4 @@
+- Rust's `Extend` trait: the collections and `String` implement it (a `String` takes `char`s, `&char`s, `&str`s and `String`s), `partition` fills any `Default + Extend` (`&f64`s into a `Vec<f64>`), and an untyped `Vec::new()` learns its element type from what it's extended with.
+- `dyn Error` has `is`, `downcast_ref` and `downcast_mut`, and `Box<dyn Error>` has `downcast`.
+- `bool::then_some` and `then`; `checked_add_signed`, `saturating_add_signed`, `wrapping_add_signed` and `overflowing_add_signed` on unsigned integers, and the `_add_unsigned` and `_sub_unsigned` forms on signed ones.
+- A `\` at the end of a line in a string or byte string continues it on the next line, leaving out the line break and the indentation, as in Rust.

@@ -38,7 +38,7 @@ A method on a number whose type isn't known yet is an error, as in Rust: `let x 
 
 ## bool and char
 
-`bool` is `true` or `false`, with `&&`, `||` and `!`. `char` is a Unicode scalar value: `'a'`, `'\n'`, `'\u{1F600}'`.
+`bool` is `true` or `false`, with `&&`, `||` and `!`; `cond.then_some(x)` is `Some(x)` when it's `true` (and `then(|| ..)` calls a function only then). `char` is a Unicode scalar value: `'a'`, `'\n'`, `'\u{1F600}'`.
 
 ## Tuples, arrays and references
 
@@ -78,7 +78,7 @@ A range outside the list panics, with Rust's messages; `s.get(1..3)` gives `None
 
 ## Strings
 
-Text is UTF-8, as in Rust. A string literal is a `&str`: borrowed text. `String` owns text and grows (`String::new()`, `String::from("..")`, `push_str`, `push`, `+` and `+=`). A `&String` passes where a `&str` is expected, and a `String` has `str`'s methods. `format!` builds a `String` like `println!` prints; `to_string()` and `parse()` convert numbers, `bool` and `char` to and from text. Strings compare with `==` and `<`, `match` compares a `&str` with string literals, and `{}` and `{:?}` print them. See [Standard library](/docs/latest/standard-library/) for the methods.
+Text is UTF-8, as in Rust. A string literal is a `&str`: borrowed text. A `\` at the end of a line inside one leaves out the line break and the next line's indentation, as in Rust. `String` owns text and grows (`String::new()`, `String::from("..")`, `push_str`, `push`, `+` and `+=`). A `&String` passes where a `&str` is expected, and a `String` has `str`'s methods. `format!` builds a `String` like `println!` prints; `to_string()` and `parse()` convert numbers, `bool` and `char` to and from text. Strings compare with `==` and `<`, `match` compares a `&str` with string literals, and `{}` and `{:?}` print them. See [Standard library](/docs/latest/standard-library/) for the methods.
 
 Like a `Vec`, a `String` lives in the call's memory, so components and resources can't hold one. Not yet: slicing text by position (`&s[1..3]`), `&mut str`, and Unicode-aware `char` classification (`is_alphabetic` and the like know ASCII).
 
