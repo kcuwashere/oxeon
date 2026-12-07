@@ -66,7 +66,7 @@ pub fn count_to(limit: u32) -> u32 {
 
 ## Closures
 
-Closures have their own types and capture variables as Rust's do: by reference (`&`, or `&mut` for variables they change), by value when they move the variable (`|| drop(name)`, `|| name + "!"`), and everything by value with `move`. A closure that moves out of what it captured can be called only once (Rust's `FnOnce`). Their parameter types are inferred from how they're used.
+Closures have their own types and capture variables as Rust's do: by reference (`&`, or `&mut` for variables they change; a `&mut` reference changed only through it, such as `self` in `|| self.count += 1`, needn't be declared `mut`), by value when they move the variable (`|| drop(name)`, `|| name + "!"`), and everything by value with `move`. A closure that moves out of what it captured can be called only once (Rust's `FnOnce`). Their parameter types are inferred from how they're used.
 
 ```oxeon
 fn apply_twice<F: Fn(i32) -> i32>(f: F, x: i32) -> i32 {

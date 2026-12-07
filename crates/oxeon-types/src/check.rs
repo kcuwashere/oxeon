@@ -389,6 +389,13 @@ struct Captures<'t, 'a> {
     /// Captured variables the closure changes: assigned, borrowed `&mut`,
     /// or (if declared `mut`) used as a method receiver.
     changed: HashSet<DefId>,
+    /// Of those, the ones changed themselves (`r = ..`, `&mut r`), not only
+    /// what they hold or point at.
+    direct: HashSet<DefId>,
+    /// Methods called on a place in a variable not declared `mut`, by the
+    /// method name's span: a change through it if it's a `&mut` and the
+    /// method takes `&mut self`.
+    ref_receivers: Vec<(DefId, Span)>,
     /// Captured variables the closure calls (`f()`).
     called: HashSet<DefId>,
     /// Uses of variables as values (`let n = name;`, `f(name)`, `name` as
@@ -424,6 +431,10 @@ pub struct Capture {
     pub def: DefId,
     pub ty: Ty,
     pub mode: CaptureMode,
+    /// A `Mut` capture of a `&mut` reference not declared `mut`, changed
+    /// only through it (`r.v.push(1)`, `r.n += 1`): Rust's unique borrow,
+    /// which doesn't need the variable to be `mut`.
+    pub unique: bool,
 }
 
 /// How a closure captures a variable, as in Rust: by reference, by mutable

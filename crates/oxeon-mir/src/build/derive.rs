@@ -503,6 +503,10 @@ impl Builder<'_> {
                 let d0 = self.rvalue_temp(Ty::Int(IntTy::U32), Rvalue::Discriminant(place.clone()));
                 let join = self.new_block();
                 let blocks: Vec<BasicBlock> = variants.iter().map(|_| self.new_block()).collect();
+                // No discriminant is past the variants: the way there isn't
+                // one to `join`, where `r` would be unset (or, in a loop,
+                // the value the last time round moved).
+                let none = self.new_block();
                 self.terminate(Terminator::SwitchInt {
                     discr: d0,
                     targets: blocks
@@ -510,8 +514,10 @@ impl Builder<'_> {
                         .enumerate()
                         .map(|(i, bb)| (i as u128, *bb))
                         .collect(),
-                    otherwise: join,
+                    otherwise: none,
                 });
+                self.current = none;
+                self.terminate(Terminator::Unreachable);
                 for (index, ((v, fields), bb)) in variants.into_iter().zip(blocks).enumerate() {
                     self.current = bb;
                     let mut ops = Vec::new();

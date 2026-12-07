@@ -557,6 +557,9 @@ pub enum StatementKind {
     /// element (`each_ref`'s array): as an assignment's, its old value ends
     /// there, which the borrow checker's liveness needs to know.
     Fill,
+    /// A closure's capture of a `&mut` reference it changes only through
+    /// (Rust's unique borrow): the variable needn't be declared `mut`.
+    UniqueCapture,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -365,6 +365,13 @@ pub mod std {
                 self.iter()
             }
         }
+        impl<'a, K: Ord, V> crate::IntoIterator for &'a mut BTreeMap<K, V> {
+            type Item = (&'a K, &'a mut V);
+            type IntoIter = BTreeIterMut<'a, K, V>;
+            fn into_iter(self) -> BTreeIterMut<'a, K, V> {
+                self.iter_mut()
+            }
+        }
         impl<'a, T: Ord> crate::IntoIterator for &'a BTreeSet<T> {
             type Item = &'a T;
             type IntoIter = crate::iter::Iter<'a, T>;
@@ -1530,6 +1537,14 @@ pub mod std {
             pub fn values(&self) -> BTreeValues<'_, K, V> {
                 BTreeValues { entries: &self.entries, i: 0 }
             }
+            /// The entries, from the smallest key, with each value to change.
+            pub fn iter_mut(&mut self) -> BTreeIterMut<'_, K, V> {
+                BTreeIterMut { entries: self.entries.iter_mut() }
+            }
+            /// The values to change, by their keys' order.
+            pub fn values_mut(&mut self) -> BTreeValuesMut<'_, K, V> {
+                BTreeValuesMut { entries: self.entries.iter_mut() }
+            }
             /// The entries whose keys are in `range` (`map.range(2..6)`,
             /// `map.range(..=k)`), smallest first. Panics if it starts after
             /// it ends, as Rust's does.
@@ -1812,6 +1827,30 @@ pub mod std {
                 let e: &'a (K, V) = &entries[self.i];
                 self.i += 1;
                 Some(&e.1)
+            }
+        }
+
+        pub struct BTreeIterMut<'a, K, V> {
+            entries: crate::iter::IterMut<'a, (K, V)>,
+        }
+
+        impl<'a, K, V> crate::Iterator for BTreeIterMut<'a, K, V> {
+            type Item = (&'a K, &'a mut V);
+            fn next(&mut self) -> Option<(&'a K, &'a mut V)> {
+                let e: &'a mut (K, V) = self.entries.next()?;
+                Some((&e.0, &mut e.1))
+            }
+        }
+
+        pub struct BTreeValuesMut<'a, K, V> {
+            entries: crate::iter::IterMut<'a, (K, V)>,
+        }
+
+        impl<'a, K, V> crate::Iterator for BTreeValuesMut<'a, K, V> {
+            type Item = &'a mut V;
+            fn next(&mut self) -> Option<&'a mut V> {
+                let e: &'a mut (K, V) = self.entries.next()?;
+                Some(&mut e.1)
             }
         }
 
