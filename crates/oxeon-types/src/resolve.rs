@@ -850,7 +850,7 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
                         a.path.segments.last().is_some_and(|s| {
                             matches!(
                                 s.ident.name.as_str(),
-                                "wasi" | "net" | "thread" | "process" | "term"
+                                "wasi" | "net" | "thread" | "process" | "term" | "ext"
                             )
                         })
                     });
@@ -916,6 +916,42 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
 /// `oxeon_term`.
 fn collect_wasi(items: &[Item], out: &mut Resolution) {
     for item in items {
+        // `#[ext = "test"] fn add(a: i32, b: i32) -> i32;`: a host
+        // extension's function, imported from its module as
+        // `oxeon_ext_test/add`.
+        if let ItemKind::Fn(f) = &item.kind
+            && f.body.is_none()
+            && let Some(attr) = item.attrs.iter().find(|a| {
+                a.path
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.ident.name == "ext")
+            })
+        {
+            let ext = match &attr.args {
+                AttrArgs::Eq(e) => match &e.kind {
+                    ExprKind::Lit(l) => Some(l.text.trim_matches('"').to_owned()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match ext.filter(|n| oxeon_host::is_extension_name(n)) {
+                Some(ext) => {
+                    let name = &f.sig.name;
+                    if let Some(def) = out.def_named(&name.name, name.span) {
+                        out.wasi_fns.insert(
+                            def,
+                            format!("{}/{}", oxeon_host::extension_module(&ext), name.name),
+                        );
+                    }
+                }
+                None => out.diagnostics.push(Diagnostic::error(
+                    "an extension's function says whose it is: `#[ext = \"name\"]`, a name of lowercase letters, digits and `_`",
+                    attr.span,
+                )),
+            }
+            continue;
+        }
         let marked = |name: &str| {
             item.attrs
                 .iter()

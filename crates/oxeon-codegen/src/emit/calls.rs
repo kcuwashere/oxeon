@@ -431,9 +431,53 @@ impl Emitter<'_, '_> {
             // A WASI function: its arguments, then the call; its result (an
             // error number), if it has one.
             Intrinsic::Wasi(name) => {
-                let (_, results) = crate::wasi_signature(name).ok_or_else(|| {
-                    format!("uses the WASI function `{name}`, which Oxeon doesn't know")
-                })?;
+                let results = match crate::wasi_signature(name) {
+                    Some((_, results)) => results,
+                    // An extension's function (`oxeon_ext_test/add`): its
+                    // declaration's signature, of integers.
+                    None if name
+                        .split_once('/')
+                        .is_some_and(|(m, _)| oxeon_host::extension_of(m).is_some()) =>
+                    {
+                        let int = |s: Option<Scalar>| match s {
+                            Some(s @ (Scalar::I32 { .. } | Scalar::I64 { .. })) => Ok(s.val_type()),
+                            _ => Err(format!(
+                                "calls the extension function `{name}` with a value that isn't an integer: an extension's functions take and give `i32`s and `i64`s"
+                            )),
+                        };
+                        let params = args
+                            .iter()
+                            .map(|a| int(self.operand_scalar(a)?))
+                            .collect::<Result<Vec<_>>>()?;
+                        let result_ty = self.body.place_ty(dest);
+                        let results = if matches!(result_ty, oxeon_types::Ty::Tuple(ref t) if t.is_empty())
+                        {
+                            Vec::new()
+                        } else {
+                            vec![int(self.scalar_of(&result_ty)?)?]
+                        };
+                        let key = crate::wasi_import_name(name);
+                        let mut calls = self.calls.borrow_mut();
+                        match calls.ext_signatures.get(key) {
+                            // Two declarations of one function must agree:
+                            // the module imports it once.
+                            Some((p, r)) if (p, r) != (&params, &results) => {
+                                return Err(format!(
+                                    "declares the extension function `{name}` with another signature than elsewhere"
+                                ));
+                            }
+                            _ => {
+                                calls.ext_signatures.insert(key, (params, results.clone()));
+                            }
+                        }
+                        results
+                    }
+                    None => {
+                        return Err(format!(
+                            "uses the WASI function `{name}`, which Oxeon doesn't know"
+                        ));
+                    }
+                };
                 let import = self
                     .calls
                     .borrow_mut()

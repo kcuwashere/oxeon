@@ -16,6 +16,8 @@
 //! WebAssembly engine on `wasm32`, where only metered modules with a
 //! bounded memory are accepted.
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
+mod extensions;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
@@ -318,6 +320,10 @@ pub struct OsGrants {
     pub terminal: bool,
     /// The programs it may run (`std::process::Command`).
     pub process: Vec<ProcessGrant>,
+    /// The host extensions it may use (`ext:<name>`), by name: the
+    /// runtime has them ([`Runtime::add_extension`]), and the program
+    /// reaches each through its functions (`ext::<name>`).
+    pub extensions: Vec<String>,
 }
 
 /// A program a program may run: the name it runs it by
@@ -413,6 +419,20 @@ pub(crate) fn check_wasi<'a>(
                  they reach the game only through its systems"
             )));
         };
+        // A host extension's function (`oxeon_ext_test/add`): granted by
+        // its name (`ext:test`).
+        if let Some(ext) = name
+            .split_once('/')
+            .and_then(|(m, _)| oxeon_host::extension_of(m))
+        {
+            if !grants.extensions.iter().any(|e| e == ext) {
+                let line = format!("`ext:{ext}`, which it needs for the host extension `{ext}`");
+                if !denied.contains(&line) {
+                    denied.push(line);
+                }
+            }
+            continue;
+        }
         if let Some((cap, false, what)) = wasi_need(name, grants) {
             let line = format!("`{cap}`, which it needs for {what}");
             if !denied.contains(&line) {
