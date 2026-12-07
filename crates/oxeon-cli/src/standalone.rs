@@ -73,19 +73,26 @@ impl Target {
 
 /// The runner to put programs on: `given` (`--runner`), or the one next to
 /// this `oxeon`, which must be of this version; else this `oxeon` itself.
-/// For another platform (`target`), only a runner given for it.
+/// For another platform (`target`), the one released with this version,
+/// downloaded and checked (see `runners`), or one given for it.
 pub fn find_runner(given: Option<&Path>, target: Option<Target>) -> Result<Runner, String> {
     let exe = std::env::current_exe().map_err(|e| format!("could not find oxeon itself: {e}"))?;
     let wanted = target.map_or_else(oxeon_standalone::platform, |t| t.platform.to_owned());
     let path = match (given, target) {
         (Some(p), _) => p.to_owned(),
         (None, Some(t)) if t.foreign() => {
-            return Err(format!(
-                "there's no runner for {} here: give one with `--runner <path>`, an `oxeon-standalone` {} built for `{}` (downloading them is planned)",
-                t.platform,
-                env!("CARGO_PKG_VERSION"),
-                t.triple
-            ));
+            let name = format!("oxeon-standalone-{}{}", t.triple, t.exe_suffix());
+            match crate::runners::released(t.triple, &name) {
+                Some(found) => found?,
+                None => {
+                    return Err(format!(
+                        "there's no runner for {} here, and oxeon {} wasn't released with one to download: give one with `--runner <path>`, an `oxeon-standalone` {1} built for `{}`",
+                        t.platform,
+                        env!("CARGO_PKG_VERSION"),
+                        t.triple
+                    ));
+                }
+            }
         }
         (None, _) => {
             let next = exe.with_file_name(runner_name());

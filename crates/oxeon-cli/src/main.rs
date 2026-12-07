@@ -12,6 +12,7 @@ use oxeon_compiler::{Diagnostic, Severity};
 use oxeon_diagnostics::RenderOptions;
 
 mod project;
+mod runners;
 mod standalone;
 mod test;
 use oxeon_standalone::{ProgramGrants, Stop, outcome, print_log};
@@ -145,13 +146,15 @@ enum Command {
         #[arg(long, conflicts_with = "file")]
         wasm: bool,
         /// The runner to put the program on [default: `oxeon-standalone` next to `oxeon`, or else
-        /// `oxeon` itself].
+        /// `oxeon` itself; for another platform, the one released with this version].
         #[arg(long, value_name = "PATH", value_hint = clap::ValueHint::FilePath, conflicts_with_all = ["file", "wasm"])]
         runner: Option<PathBuf>,
         /// Build the executables for another platform, into `target/<TRIPLE>/`:
         /// `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`,
         /// `aarch64-apple-darwin` or `x86_64-pc-windows-msvc` [default: this one]. For another
-        /// platform than this one, give its runner with `--runner`.
+        /// platform than this one, the runner released with this version is downloaded into
+        /// `~/.oxeon/runners/` and checked against the SHA-256 oxeon carries, or give one with
+        /// `--runner`.
         #[arg(long, value_name = "TRIPLE", conflicts_with_all = ["file", "wasm"])]
         target: Option<String>,
     },

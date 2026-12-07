@@ -70,6 +70,10 @@ ctrlc = "3.5"
 # TLS for programs' connections (`native_tls`): the host does the handshake.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 webpki-roots = "1"
+# Downloading the runners `oxeon build --target` needs, over the same rustls
+# (aws-lc-rs) and Mozilla roots, and checking their SHA-256.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+sha2 = "0.10"
 
 # Language server
 lsp-server = "0.10"
