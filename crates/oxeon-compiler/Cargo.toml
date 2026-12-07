@@ -24,6 +24,8 @@ oxeon-runtime.workspace = true
 # Programs (the survey's uses of `std::thread`), natively.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 oxeon-runtime = { workspace = true, features = ["wasi"] }
+# The host extension `tests/extensions.rs` uses.
+oxeon-ext-test.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test.workspace = true

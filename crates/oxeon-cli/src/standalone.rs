@@ -57,7 +57,7 @@ impl Target {
     }
 
     /// Whether it's another platform than the one `oxeon` runs on.
-    fn foreign(&self) -> bool {
+    pub fn foreign(&self) -> bool {
         self.platform != oxeon_standalone::platform()
     }
 

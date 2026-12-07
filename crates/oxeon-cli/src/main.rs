@@ -11,6 +11,7 @@ use clap_complete::engine::{
 use oxeon_compiler::{Diagnostic, Severity};
 use oxeon_diagnostics::RenderOptions;
 
+mod ext_runner;
 mod project;
 mod runners;
 mod standalone;
@@ -1344,7 +1345,10 @@ fn program_grants(file: &std::path::Path, args: &SandboxArgs) -> Result<ProgramG
         }
         None => oxeon_package::Sandbox::default(),
     };
-    Ok(grants_from(&table, args))
+    let grants = grants_from(&table, args);
+    // A file by itself has no host extensions.
+    check_extension_grants(&grants, &[])?;
+    Ok(grants)
 }
 
 /// The sandbox from a `[sandbox]` table (in the file at `path`), then the
@@ -1392,8 +1396,9 @@ fn sandbox_from(
     config.random_seed = args.seed.or(from_file.seed);
     let mut caps = Capabilities::ALL;
     let set = |caps: &mut Capabilities, names: &[String], value: bool| -> Result<(), String> {
-        // (A program's operating system is granted apart: `program_grants`.)
-        for name in names.iter().filter(|n| !OS_NAMES.contains(&n.as_str())) {
+        // (A program's operating system and its host extensions are
+        // granted apart: `program_grants`.)
+        for name in names.iter().filter(|n| !is_program_grant(n)) {
             *caps.get_mut(name).ok_or_else(|| {
                 format!(
                     "unknown capability `{name}` (known: {})",
@@ -1422,11 +1427,21 @@ fn sandbox_from(
 /// `allow = ["stdin", "clock", "args", "terminal"]` (or `--allow`).
 const OS_NAMES: [&str; 4] = ["stdin", "clock", "args", "terminal"];
 
+/// What `allow = ["ext:sqlite"]` grants: the host extension `sqlite`.
+const EXTENSION_GRANT: &str = "ext:";
+
+/// Whether `allow` and `deny`'s `name` is a program's grant rather than a
+/// capability: its operating system's, or a host extension's.
+fn is_program_grant(name: &str) -> bool {
+    OS_NAMES.contains(&name) || name.starts_with(EXTENSION_GRANT)
+}
+
 /// The capability names `allow` and `deny` take: mods' and programs'.
 fn all_capability_names() -> Vec<&'static str> {
     oxeon_runtime::Capabilities::NAMES
         .into_iter()
         .chain(OS_NAMES)
+        .chain(["ext:<name>"])
         .collect()
 }
 
@@ -1434,7 +1449,7 @@ fn all_capability_names() -> Vec<&'static str> {
 pub(crate) fn grants_from(table: &oxeon_package::Sandbox, args: &SandboxArgs) -> ProgramGrants {
     let mut os: Vec<String> = Vec::new();
     let grant = |names: &[String], allowed: bool, os: &mut Vec<String>| {
-        for n in names.iter().filter(|n| OS_NAMES.contains(&n.as_str())) {
+        for n in names.iter().filter(|n| is_program_grant(n)) {
             if allowed {
                 if !os.contains(n) {
                     os.push(n.clone());
@@ -1451,6 +1466,13 @@ pub(crate) fn grants_from(table: &oxeon_package::Sandbox, args: &SandboxArgs) ->
         grant(allow, true, &mut os);
     }
     grant(&args.deny, false, &mut os);
+    // `ext:<name>`s are kept apart.
+    let extensions: Vec<String> = os
+        .iter()
+        .filter_map(|n| n.strip_prefix(EXTENSION_GRANT))
+        .map(str::to_owned)
+        .collect();
+    os.retain(|n| !n.starts_with(EXTENSION_GRANT));
     let mut env = table.env.clone().unwrap_or_default();
     env.extend(args.env.iter().cloned());
     env.dedup();
@@ -1474,7 +1496,30 @@ pub(crate) fn grants_from(table: &oxeon_package::Sandbox, args: &SandboxArgs) ->
         threads: args.threads.or(table.threads).unwrap_or(0),
         process: table.process.clone().unwrap_or_default(),
         process_here: args.process.clone(),
+        extensions,
     }
+}
+
+/// Checks that each host extension `grants` gives is one of `listed` (a
+/// package's `[extensions]`).
+pub(crate) fn check_extension_grants(
+    grants: &ProgramGrants,
+    listed: &[oxeon_package::ExtensionInfo],
+) -> Result<(), String> {
+    for name in &grants.extensions {
+        if !listed.iter().any(|e| e.name == *name) {
+            return Err(if listed.is_empty() {
+                format!(
+                    "`{EXTENSION_GRANT}{name}` grants the host extension `{name}`, but the program has none: name it in `[extensions]` in `Oxeon.toml`"
+                )
+            } else {
+                format!(
+                    "`{EXTENSION_GRANT}{name}` grants the host extension `{name}`, which `[extensions]` doesn't name"
+                )
+            });
+        }
+    }
+    Ok(())
 }
 
 /// `--net-connect`'s and `--net-listen`'s value, checked as `net`'s are.

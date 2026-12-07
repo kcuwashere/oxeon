@@ -18,6 +18,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::ExitCode;
 
+use std::sync::Arc;
+
+pub use oxeon_host;
+use oxeon_host::Extension;
 use oxeon_runtime::{Capabilities, LoadedModule, OsGrants, Runtime, RuntimeConfig, RuntimeError};
 use oxeon_syntax::format::{Level, Piece, Site};
 
@@ -26,8 +30,9 @@ const MAGIC: &[u8; 8] = b"OXEONRUN";
 /// module. 4: first, the version of oxeon that built it and the platform.
 /// 5: last, its `[run]` frames. 6: where it can connect, after its
 /// directories. 7: where it can listen, after that. 8: how many threads it
-/// may start, after that. 9: last, the files bundled with it.
-pub const VERSION: u32 = 9;
+/// may start, after that. 9: last, the files bundled with it. 10: last,
+/// the host extensions it's granted, then those it was compiled with.
+pub const VERSION: u32 = 10;
 const TRAILER: u64 = 8 + 4 + 8;
 
 /// What a runner says it is, in its file: `oxeon build` reads it without
@@ -36,7 +41,7 @@ const TRAILER: u64 = 8 + 4 + 8;
 pub const MARKER: &str = concat!(
     "OXEON-STANDALONE-RUNNER v",
     env!("CARGO_PKG_VERSION"),
-    " format 9 for ",
+    " format 10 for ",
     env!("OXEON_RUNNER_PLATFORM"),
     "\n"
 );
@@ -75,6 +80,44 @@ pub fn runner_marker(bytes: &[u8]) -> Option<RunnerMarker> {
     })
 }
 
+/// What starts the line in a runner's file that lists its host extensions
+/// (docs/PROGRAMS.md, section 7): `OXEON-RUNNER-EXTENSIONS sqlite 0.1.0,
+/// test 0.2.0`. A runner built with extensions has it, and `oxeon inspect`
+/// reads it as it reads the [`MARKER`].
+const EXTENSIONS_TAG: [&str; 2] = ["OXEON-RUNNER", "-EXTENSIONS "];
+
+/// The line that lists `extensions` (by name and version) in a runner's
+/// file, given to [`main_with`].
+pub fn extensions_line(extensions: &[(String, String)]) -> String {
+    let list: Vec<String> = extensions
+        .iter()
+        .map(|(name, version)| format!("{name} {version}"))
+        .collect();
+    format!("{}{}\n", EXTENSIONS_TAG.concat(), list.join(", "))
+}
+
+/// The host extensions, by name and version, that the line in the runner
+/// whose file is `bytes` lists ([`extensions_line`]); `None` without one.
+pub fn runner_extensions(bytes: &[u8]) -> Option<Vec<(String, String)>> {
+    // Made here, so that only a runner's file has the whole tag.
+    let needle = EXTENSIONS_TAG.concat();
+    let at = bytes
+        .windows(needle.len())
+        .position(|w| w == needle.as_bytes())?
+        + needle.len();
+    let rest = &bytes[at..bytes.len().min(at + 4096)];
+    let line = std::str::from_utf8(&rest[..rest.iter().position(|b| *b == b'\n')?]).ok()?;
+    if line.is_empty() {
+        return Some(Vec::new());
+    }
+    line.split(", ")
+        .map(|e| {
+            let (name, version) = e.split_once(' ')?;
+            Some((name.to_owned(), version.to_owned()))
+        })
+        .collect()
+}
+
 /// The platforms `oxeon build --target` builds for, by target triple, with
 /// each one's [`platform`] name.
 pub const TARGETS: &[(&str, &str)] = &[
@@ -105,6 +148,9 @@ pub struct Payload {
     pub frames: Option<Frames>,
     /// The files bundled with it (`[package] include`).
     pub bundle: Bundle,
+    /// The host extensions it was compiled with, by name and version: its
+    /// runner must have each, at that version.
+    pub extensions: Vec<(String, String)>,
 }
 
 /// Files bundled into a program (`[package] include`): each one's path from
@@ -536,10 +582,67 @@ fn inspect_requested() -> bool {
     std::env::var_os("OXEON_INSPECT").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
+/// The stack programs run on: as `oxeon run` gives them, more than some
+/// platforms' main threads have (Windows gives 1 MiB).
+const STACK: usize = 64 << 20;
+
+/// A runner's `main`: runs the program at the end of its file with the host
+/// `extensions`, which `line` (from [`extensions_line`], kept in the file
+/// for `oxeon inspect`) lists. `oxeon-standalone` is this with none, and a
+/// runner `oxeon build` makes for a program's extensions (docs/PROGRAMS.md,
+/// section 7) is this with them.
+pub fn main_with(extensions: Vec<Arc<dyn Extension>>, line: &'static str) -> ExitCode {
+    std::thread::Builder::new()
+        .name("oxeon-standalone".to_owned())
+        .stack_size(STACK)
+        .spawn(move || runner_main(&extensions, line))
+        .expect("a thread for the program")
+        .join()
+        .unwrap_or(ExitCode::FAILURE)
+}
+
+fn runner_main(extensions: &[Arc<dyn Extension>], line: &'static str) -> ExitCode {
+    // The line says what the runner has: it must be true.
+    let listed = if line.is_empty() {
+        Some(Vec::new())
+    } else {
+        runner_extensions(line.as_bytes())
+    };
+    let has: Vec<(String, String)> = extensions
+        .iter()
+        .map(|e| (e.name().to_owned(), e.version().to_owned()))
+        .collect();
+    if listed.as_ref() != Some(&has) {
+        eprintln!(
+            "error: this runner's list of host extensions ({}) isn't the extensions it has ({})",
+            line.trim_end(),
+            extensions_line(&has).trim_end()
+        );
+        return ExitCode::from(2);
+    }
+    match start_with(load_precompiled, extensions) {
+        Some(code) => code,
+        None => {
+            // What it is, for `oxeon build` (which reads this text from the
+            // file) and for anyone who runs it by itself.
+            eprint!("{MARKER}{line}");
+            eprintln!(
+                "This runs programs built by `oxeon build`, and has none: build one with `oxeon build`."
+            );
+            ExitCode::from(2)
+        }
+    }
+}
+
 /// Runs the program embedded in this executable, loading it with `load`,
 /// or with `OXEON_INSPECT=1`, says what it is ([`inspect`]). `None` if this
 /// executable carries no program.
 pub fn start(load: Loader) -> Option<ExitCode> {
+    start_with(load, &[])
+}
+
+/// [`start`], with host extensions.
+pub fn start_with(load: Loader, extensions: &[Arc<dyn Extension>]) -> Option<ExitCode> {
     let exe = std::env::current_exe().ok()?;
     if inspect_requested() {
         // Only a built program: `oxeon` itself goes on.
@@ -555,7 +658,7 @@ pub fn start(load: Loader) -> Option<ExitCode> {
             }
         });
     }
-    Some(run(embedded_in(&exe)?, load))
+    Some(run_with(embedded_in(&exe)?, load, extensions))
 }
 
 /// What an executable `oxeon build` made carries, read from its file
@@ -565,6 +668,8 @@ pub fn start(load: Loader) -> Option<ExitCode> {
 pub struct Inspection {
     /// The `oxeon-standalone` it runs on, or `None` for a copy of `oxeon`.
     pub runner: Option<RunnerMarker>,
+    /// The host extensions its runner has, by name and version.
+    pub runner_extensions: Vec<(String, String)>,
     /// Its program, without its module and code (`wasm` and `code` are
     /// empty), or the payload format it was built with if this version
     /// can't read that one. `None`: a runner by itself.
@@ -607,6 +712,7 @@ pub fn inspect(path: &Path) -> Result<Inspection, String> {
         return Err(format!("`{shown}` isn't a program built by `oxeon build`"));
     }
     Ok(Inspection {
+        runner_extensions: runner_extensions(&bytes).unwrap_or_default(),
         runner,
         program,
         module_bytes: sizes.0,
@@ -625,6 +731,20 @@ impl std::fmt::Display for Inspection {
             }) => format!("oxeon-standalone {}, for {}", text(version), text(platform)),
             Some(m) => format!("oxeon-standalone {}", text(&m.version)),
             None => "a copy of oxeon, with the compiler".to_owned(),
+        };
+        let with = |list: &[(String, String)]| {
+            list.iter()
+                .map(|(n, v)| format!("{} {}", text(n), text(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let runner = if self.runner_extensions.is_empty() {
+            runner
+        } else {
+            format!(
+                "{runner}, with the host extensions {}",
+                with(&self.runner_extensions)
+            )
         };
         let p = match &self.program {
             None => return writeln!(f, "{runner}, without a program"),
@@ -645,6 +765,9 @@ impl std::fmt::Display for Inspection {
             text(&p.platform)
         )?;
         writeln!(f, "runner:   {runner}")?;
+        if !p.extensions.is_empty() {
+            writeln!(f, "uses:     the host extensions {}", with(&p.extensions))?;
+        }
         if let Some(frames) = &p.frames {
             writeln!(f, "runs:     {frames}")?;
         }
@@ -679,6 +802,13 @@ impl std::fmt::Display for Inspection {
             .filter(|n| caps.get_mut(n).is_some_and(|v| *v))
             .collect();
         allowed.extend(p.grants.os.iter().map(String::as_str));
+        let extension_grants: Vec<String> = p
+            .grants
+            .extensions
+            .iter()
+            .map(|n| format!("ext:{n}"))
+            .collect();
+        allowed.extend(extension_grants.iter().map(String::as_str));
         let list = |items: Vec<String>| {
             if items.is_empty() {
                 "none".to_owned()
@@ -814,6 +944,44 @@ pub fn load_precompiled(
 /// Runs an embedded program: calls its `main` in its sandbox, loading it
 /// with `load`.
 pub fn run(payload: Result<Payload, String>, load: Loader) -> ExitCode {
+    run_with(payload, load, &[])
+}
+
+/// Why a runner with `extensions` can't run a program compiled with
+/// `needed` (by name and version), if it can't.
+pub fn missing_extension(
+    needed: &[(String, String)],
+    extensions: &[Arc<dyn Extension>],
+) -> Option<String> {
+    for (name, version) in needed {
+        match extensions.iter().find(|e| e.name() == name) {
+            None => {
+                return Some(format!(
+                    "the program uses the host extension `{}` {}, which this runner doesn't have: build it with `oxeon build`, which builds a runner with its extensions",
+                    text(name),
+                    text(version)
+                ));
+            }
+            Some(e) if e.version() != version => {
+                return Some(format!(
+                    "the program was built with the host extension `{}` {}, and this runner has {}: build it again with `oxeon build`",
+                    text(name),
+                    text(version),
+                    e.version()
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    None
+}
+
+/// [`run`], on a runtime with host `extensions`.
+pub fn run_with(
+    payload: Result<Payload, String>,
+    load: Loader,
+    extensions: &[Arc<dyn Extension>],
+) -> ExitCode {
     let payload = match payload {
         Ok(p) => p,
         Err(message) => {
@@ -822,6 +990,9 @@ pub fn run(payload: Result<Payload, String>, load: Loader) -> ExitCode {
         }
     };
     let name = payload.name.clone();
+    if let Some(message) = missing_extension(&payload.extensions, extensions) {
+        return Stop::Failed(message).report(&format!("{name}: "), 101);
+    }
     // Its arguments are this command line's.
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Its directories are found from where it runs; its own files are
@@ -840,10 +1011,13 @@ pub fn run(payload: Result<Payload, String>, load: Loader) -> ExitCode {
         backtraces: backtraces_wanted(),
         ..payload.config.clone()
     };
-    let rt = match Runtime::new(config) {
+    let mut rt = match Runtime::new(config) {
         Ok(rt) => rt,
         Err(e) => return Stop::Failed(e.to_string()).report(&format!("{name}: "), 101),
     };
+    for e in extensions {
+        rt.add_extension(e.clone());
+    }
     let module = match load(&rt, &payload, &os) {
         Ok(module) => module,
         Err(message) => return Stop::Failed(message).report(&format!("{name}: "), 101),
@@ -1079,6 +1253,8 @@ pub struct ProgramGrants {
     /// Those given on the command line (`oxeon run --process`), a path
     /// found from the current folder, as `fs_read_here`'s are.
     pub process_here: Vec<String>,
+    /// The host extensions it may use (`ext:<name>`), by name.
+    pub extensions: Vec<String>,
 }
 
 impl ProgramGrants {
@@ -1142,9 +1318,7 @@ impl ProgramGrants {
             dirs,
             connect: self.net_connect.clone(),
             listen: self.net_listen.clone(),
-            // (A runner with extensions, and a payload granting them, are
-            // the next step: docs/PROGRAMS.md, section 7.)
-            extensions: Vec::new(),
+            extensions: self.extensions.clone(),
             threads: self.threads as usize,
             process: self
                 .process
@@ -1254,6 +1428,15 @@ fn encode(p: &Payload) -> Vec<u8> {
         w.str(path);
         w.bytes(bytes);
     }
+    w.u32(p.grants.extensions.len() as u32);
+    for name in &p.grants.extensions {
+        w.str(name);
+    }
+    w.u32(p.extensions.len() as u32);
+    for (name, version) in &p.extensions {
+        w.str(name);
+        w.str(version);
+    }
     w.0
 }
 
@@ -1344,6 +1527,14 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
         let bytes = r.bytes()?;
         bundle.push((path, bytes.to_vec()));
     }
+    let mut granted = Vec::new();
+    for _ in 0..r.u32()? {
+        granted.push(r.str()?);
+    }
+    let mut extensions = Vec::new();
+    for _ in 0..r.u32()? {
+        extensions.push((r.str()?, r.str()?));
+    }
     r.0.is_empty().then_some((
         Payload {
             built_by,
@@ -1365,9 +1556,11 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
                 threads,
                 process,
                 process_here: Vec::new(),
+                extensions: granted,
             },
             frames,
             bundle,
+            extensions,
         },
         sizes,
     ))
@@ -1457,6 +1650,60 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A runner's list of host extensions reads back as it was written,
+    /// and a program runs only on a runner with its extensions, at their
+    /// versions.
+    #[test]
+    fn extension_lists() {
+        let list = vec![
+            ("sqlite".to_owned(), "0.1.0".to_owned()),
+            ("test".to_owned(), "0.2.0-rc.1".to_owned()),
+        ];
+        let line = extensions_line(&list);
+        assert_eq!(
+            line,
+            "OXEON-RUNNER-EXTENSIONS sqlite 0.1.0, test 0.2.0-rc.1\n"
+        );
+        let file = [b"\0runner\0".as_slice(), line.as_bytes(), b"\0more"].concat();
+        assert_eq!(runner_extensions(&file), Some(list));
+        assert_eq!(
+            runner_extensions(extensions_line(&[]).as_bytes()),
+            Some(Vec::new())
+        );
+        assert_eq!(runner_extensions(b"OXEON-STANDALONE-RUNNER v0.0.14"), None);
+
+        struct Ext(&'static str);
+        impl Extension for Ext {
+            fn name(&self) -> &'static str {
+                "test"
+            }
+            fn version(&self) -> &'static str {
+                self.0
+            }
+            fn source(&self) -> &'static str {
+                ""
+            }
+            fn functions(&self) -> &'static [oxeon_host::ExtFunction] {
+                &[]
+            }
+            fn state(&self) -> oxeon_host::State {
+                Box::new(())
+            }
+        }
+        let needed = [("test".to_owned(), "0.1.0".to_owned())];
+        let has: Vec<Arc<dyn Extension>> = vec![Arc::new(Ext("0.1.0"))];
+        assert_eq!(missing_extension(&needed, &has), None);
+        assert_eq!(missing_extension(&[], &[]), None);
+        let other: Vec<Arc<dyn Extension>> = vec![Arc::new(Ext("0.2.0"))];
+        let why = missing_extension(&needed, &other).unwrap();
+        assert!(
+            why.contains("built with the host extension `test` 0.1.0, and this runner has 0.2.0"),
+            "{why}"
+        );
+        let why = missing_extension(&needed, &[]).unwrap();
+        assert!(why.contains("which this runner doesn't have"), "{why}");
+    }
     use oxeon_syntax::format::{Align, Kind, Spec};
 
     /// `include` names folders and files inside the package; each file is
@@ -1562,6 +1809,7 @@ mod tests {
             frames: None,
             log_sites: Vec::new(),
             bundle: Vec::new(),
+            extensions: Vec::new(),
         };
         let (decoded, _) = decode(&encode(&payload), true).unwrap();
         assert_eq!(decoded.grants.fs_read, ["data", "here"]);
@@ -1593,6 +1841,7 @@ mod tests {
                 ("assets/a.txt".to_owned(), b"alpha".to_vec()),
                 ("assets/sub/b.bin".to_owned(), vec![0, 255, 7]),
             ],
+            extensions: vec![("test".to_owned(), "0.1.0".to_owned())],
             built_by: "0.0.14".to_owned(),
             platform: platform(),
             name: "asteroids".to_owned(),
@@ -1608,6 +1857,7 @@ mod tests {
                 net_listen: vec!["127.0.0.1:8080".to_owned()],
                 threads: 3,
                 process: vec!["git".to_owned()],
+                extensions: vec!["test".to_owned()],
                 ..ProgramGrants::default()
             },
             frames: Some(Frames {
@@ -1751,6 +2001,7 @@ mod tests {
         );
         let payload = Payload {
             bundle: Vec::new(),
+            extensions: Vec::new(),
             built_by: "0.0.14".to_owned(),
             platform: "x86_64-linux".to_owned(),
             name: "evil\u{1b}[2J".to_owned(),

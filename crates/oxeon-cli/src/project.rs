@@ -246,6 +246,8 @@ fn load(project: &Project, index: usize, target: Target) -> Result<Program, Exit
             root: s.root,
             dir: s.dir,
             deps: s.deps,
+            text: s.text,
+            modules: s.modules,
         })
         .collect();
     Ok(sources::load(&crates, &Disk))
@@ -370,6 +372,7 @@ pub fn build(
         Ok(p) => p,
         Err(code) => return code,
     };
+    let given_runner = runner;
     let runner = if wasm {
         None
     } else {
@@ -396,13 +399,23 @@ pub fn build(
                 .map(|()| out)
                 .map_err(|e| format!("could not write `{}`: {e}", target_dir.display()))
         } else {
-            let (table, manifest_path) = sandbox_table(&project, index);
-            let config = match crate::sandbox_from(table, Some(&manifest_path), &Default::default())
-            {
-                Ok((config, _)) => config,
+            let payload = match payload_of(&project, index, compiled, &Default::default(), target) {
+                Ok(payload) => payload,
                 Err(message) => {
                     eprintln!("error: {message}");
                     return false;
+                }
+            };
+            // A program with host extensions goes on a runner with them.
+            let with_extensions = if p.extensions.is_empty() {
+                None
+            } else {
+                match extension_runner(&project, p, given_runner, target) {
+                    Ok(r) => Some(r),
+                    Err(message) => {
+                        eprintln!("error: {message}");
+                        return false;
+                    }
                 }
             };
             let (dir, out) = match target {
@@ -416,31 +429,10 @@ pub fn build(
                     target_dir.join(format!("{}{}", p.name, std::env::consts::EXE_SUFFIX)),
                 ),
             };
-            let payload = oxeon_standalone::Payload {
-                built_by: env!("CARGO_PKG_VERSION").to_owned(),
-                platform: target.map_or_else(oxeon_standalone::platform, |t| t.platform.to_owned()),
-                name: p.name.clone(),
-                wasm: compiled.wasm.clone(),
-                code: Vec::new(),
-                config,
-                log_sites: compiled.log_sites.clone(),
-                grants: crate::grants_from(table, &Default::default()),
-                frames: match frames_of(p, compiled) {
-                    Ok(frames) => frames,
-                    Err(message) => {
-                        eprintln!("error: {message}");
-                        return false;
-                    }
-                },
-                bundle: match bundle_of(&project, index) {
-                    Ok(bundle) => bundle,
-                    Err(message) => {
-                        eprintln!("error: {message}");
-                        return false;
-                    }
-                },
-            };
-            let runner = runner.as_ref().expect("a runner for executables");
+            let runner = with_extensions
+                .as_ref()
+                .or(runner.as_ref())
+                .expect("a runner for executables");
             if matches!(runner, crate::standalone::Runner::Oxeon(_)) && !noted {
                 eprintln!("{}", crate::standalone::NO_RUNNER);
                 noted = true;
@@ -466,6 +458,116 @@ pub fn build(
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// The executable's payload for package `index`'s program `compiled`, with
+/// its sandbox and the options `sandbox`, for `target` (or this platform);
+/// its code is compiled when it's written.
+fn payload_of(
+    project: &Project,
+    index: usize,
+    compiled: &oxeon_compiler::Compiled,
+    sandbox: &crate::SandboxArgs,
+    target: Option<crate::standalone::Target>,
+) -> Result<oxeon_standalone::Payload, String> {
+    let p = &project.packages[index];
+    let (table, manifest_path) = sandbox_table(project, index);
+    let (config, _) = crate::sandbox_from(table, Some(&manifest_path), sandbox)?;
+    let grants = crate::grants_from(table, sandbox);
+    crate::check_extension_grants(&grants, &p.extensions)
+        .map_err(|e| format!("`{}`: {e}", shown(&manifest_path)))?;
+    Ok(oxeon_standalone::Payload {
+        built_by: env!("CARGO_PKG_VERSION").to_owned(),
+        platform: target.map_or_else(oxeon_standalone::platform, |t| t.platform.to_owned()),
+        name: p.name.clone(),
+        wasm: compiled.wasm.clone(),
+        code: Vec::new(),
+        config,
+        log_sites: compiled.log_sites.clone(),
+        grants,
+        frames: frames_of(p, compiled)?,
+        bundle: bundle_of(project, index)?,
+        extensions: crate::ext_runner::listed(&p.extensions),
+    })
+}
+
+/// The runner for package `p`'s host extensions: `given` (`--runner`), or
+/// the one `oxeon` builds for them, which is for this platform only. It
+/// must have each extension, at the version the program was compiled with.
+fn extension_runner(
+    project: &Project,
+    p: &oxeon_package::PackageInfo,
+    given: Option<&Path>,
+    target: Option<crate::standalone::Target>,
+) -> Result<crate::standalone::Runner, String> {
+    let runner = match given {
+        Some(path) => crate::standalone::find_runner(Some(path), target)?,
+        None => {
+            if let Some(t) = target.filter(|t| t.foreign()) {
+                return Err(format!(
+                    "`{}` uses host extensions, and `oxeon` builds a runner with them only for this platform: give one for `{}` with `--runner` (`oxeon build` on {} builds it, into `target/runners/cargo/runner/`)",
+                    p.name, t.triple, t.platform
+                ));
+            }
+            let path = crate::ext_runner::build(&project.target_dir(), &p.extensions)?;
+            crate::standalone::find_runner(Some(&path), None)?
+        }
+    };
+    let bytes = std::fs::read(runner.path())
+        .map_err(|e| format!("could not read `{}`: {e}", runner.path().display()))?;
+    let has = oxeon_standalone::runner_extensions(&bytes).unwrap_or_default();
+    for (name, version) in crate::ext_runner::listed(&p.extensions) {
+        if !has.contains(&(name.clone(), version.clone())) {
+            let list: Vec<String> = has.iter().map(|(n, v)| format!("{n} {v}")).collect();
+            return Err(format!(
+                "the runner `{}` doesn't have the host extension `{name}` {version}, which `{}` uses (it has {})",
+                runner.path().display(),
+                p.name,
+                if list.is_empty() {
+                    "none".to_owned()
+                } else {
+                    list.join(", ")
+                }
+            ));
+        }
+    }
+    Ok(runner)
+}
+
+/// `oxeon run` for a program with host extensions, which `oxeon` can't run
+/// itself (their code isn't in it): built onto its runner, as `oxeon build`
+/// does, into `target/run/`, and run there with `args`, as `cargo run`
+/// does. Its `[sandbox]` folders are found from the current folder, as the
+/// executable finds them.
+fn run_built(
+    project: &Project,
+    index: usize,
+    compiled: &oxeon_compiler::Compiled,
+    sandbox: &crate::SandboxArgs,
+    frames: &crate::FrameArgs,
+    args: &[String],
+) -> Result<ExitCode, String> {
+    let p = &project.packages[index];
+    let mut payload = payload_of(project, index, compiled, sandbox, None)?;
+    if let Some(f) = &mut payload.frames {
+        f.fps = frames.fps.or(f.fps);
+        f.count = frames.frames.or(f.count);
+    }
+    let runner = extension_runner(project, p, None, None)?;
+    let dir = project.target_dir().join("run");
+    let out = dir.join(format!("{}{}", p.name, std::env::consts::EXE_SUFFIX));
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("could not write `{}`: {e}", dir.display()))?;
+    crate::standalone::write(&out, &runner, payload, None)?;
+    eprintln!("{:>12} `{}`", "Running", shown(&out));
+    let status = std::process::Command::new(&out)
+        .args(args)
+        .status()
+        .map_err(|e| format!("could not run `{}`: {e}", out.display()))?;
+    Ok(match status.code() {
+        Some(code) => ExitCode::from(code as u8),
+        None => ExitCode::FAILURE,
+    })
 }
 
 /// The files package `index` bundles (`[package] include`), from its folder.
@@ -539,6 +641,15 @@ pub fn run(
     let Ok((_, compiled)) = compile(&project, index, Target::Bin, sandbox) else {
         return ExitCode::FAILURE;
     };
+    if !project.packages[index].extensions.is_empty() {
+        return match run_built(&project, index, &compiled, sandbox, frames, program_args) {
+            Ok(code) => code,
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let (table, manifest_path) = sandbox_table(&project, index);
     let (config, _) = match crate::sandbox_from(table, Some(&manifest_path), sandbox) {
         Ok(c) => c,
@@ -551,6 +662,10 @@ pub fn run(
         crate::print_settings(&config, Some(&manifest_path));
     }
     let grants = crate::grants_from(table, sandbox);
+    if let Err(message) = crate::check_extension_grants(&grants, &[]) {
+        eprintln!("error: `{}`: {message}", shown(&manifest_path));
+        return ExitCode::FAILURE;
+    }
     let base = manifest_path
         .parent()
         .map_or_else(|| std::path::PathBuf::from("."), |p| p.to_path_buf());
@@ -705,6 +820,13 @@ pub fn test(
     let mut failed = false;
     for index in selected {
         let p = &project.packages[index];
+        if !p.extensions.is_empty() {
+            eprintln!(
+                "error: `{}` uses host extensions, and `oxeon test` can't run its tests yet: that needs test executables on its runner (docs/PROGRAMS.md, section 7)",
+                p.name
+            );
+            return ExitCode::FAILURE;
+        }
         for target in targets(p) {
             let root = match target {
                 Target::Lib => p.lib.clone(),
@@ -726,7 +848,12 @@ pub fn test(
             let base = manifest_path
                 .parent()
                 .map_or_else(|| std::path::PathBuf::from("."), |p| p.to_path_buf());
-            let mut os = match crate::grants_from(table, sandbox).os_grants(&p.name, &[], &base) {
+            let grants = crate::grants_from(table, sandbox);
+            if let Err(message) = crate::check_extension_grants(&grants, &[]) {
+                eprintln!("error: `{}`: {message}", shown(&manifest_path));
+                return ExitCode::FAILURE;
+            }
+            let mut os = match grants.os_grants(&p.name, &[], &base) {
                 Ok(os) => os,
                 Err(message) => {
                     eprintln!("error: {message}");

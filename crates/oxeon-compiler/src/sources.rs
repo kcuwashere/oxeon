@@ -85,6 +85,12 @@ pub struct Crate {
     /// Its dependencies: the name it uses for each, and its index in the
     /// list given to [`load`].
     pub deps: Vec<(String, usize)>,
+    /// Its root's text, when it isn't a file (`root` then only names it):
+    /// a crate made by the tools, as `ext` is for a package's extensions.
+    pub text: Option<String>,
+    /// Files for its root's `mod name;`s, instead of `name.ox` next to it:
+    /// `ext`'s module for each extension is that extension's file.
+    pub modules: Vec<(String, PathBuf)>,
 }
 
 impl Crate {
@@ -98,6 +104,8 @@ impl Crate {
             root,
             dir,
             deps: Vec::new(),
+            text: None,
+            modules: Vec::new(),
         }
     }
 }
@@ -332,6 +340,8 @@ struct Builder<'f> {
     files: &'f dyn Files,
     /// The package folder of the crate being read ([`Crate::dir`]).
     crate_dir: PathBuf,
+    /// Its root's modules' files ([`Crate::modules`]).
+    crate_modules: Vec<(String, PathBuf)>,
 }
 
 impl<'f> Builder<'f> {
@@ -343,6 +353,7 @@ impl<'f> Builder<'f> {
             errors: Vec::new(),
             files,
             crate_dir: PathBuf::new(),
+            crate_modules: Vec::new(),
         }
     }
 
@@ -356,7 +367,8 @@ impl<'f> Builder<'f> {
 
     fn crate_root(&mut self, c: &Crate) {
         self.crate_dir = c.dir.clone();
-        match self.files.read(&c.root) {
+        self.crate_modules = c.modules.clone();
+        match c.text.clone().or_else(|| self.files.read(&c.root)) {
             Some(text) => {
                 let dir = c.root.parent().unwrap_or(Path::new("")).to_owned();
                 self.file(&c.root, &text, &dir, &mut Vec::new());
@@ -397,21 +409,16 @@ impl<'f> Builder<'f> {
         let here = path.parent().unwrap_or(Path::new("")).to_owned();
         let includes = (includes, here);
         let mut copied = 0usize;
+        let root = stack.len() == 1;
         for o in outlines {
             self.copy_with(file, text, copied, o.semi, &includes);
             copied = o.semi + 1;
-            let candidates = [
-                o.dir.join(format!("{}.ox", o.name)),
-                o.dir.join(&o.name).join("mod.ox"),
-            ];
-            let found = candidates
-                .iter()
-                .find_map(|p| self.files.read(p).map(|t| (p.clone(), t)));
+            let (candidates, found) = self.module_file(&o, root && o.dir == dir);
             let at = self.text.len() as u32;
             // `mod name;`, in the program's text.
             let item = Span::new(at - (o.semi - o.start) as u32, at + 1);
             match found {
-                Some((child, _)) if stack.contains(&child) => {
+                Some((child, ..)) if stack.contains(&child) => {
                     self.copy(file, text, o.semi, o.semi + 1);
                     self.errors.push(Diagnostic::error(
                         format!(
@@ -422,14 +429,7 @@ impl<'f> Builder<'f> {
                         item,
                     ));
                 }
-                Some((child, child_text)) => {
-                    // `mod.ox` (like `main.ox` and `lib.ox`) keeps its
-                    // children next to it; `name.ox` keeps them in `name/`.
-                    let child_dir = if child.file_name().is_some_and(|n| n == "mod.ox") {
-                        child.parent().unwrap_or(dir).to_owned()
-                    } else {
-                        o.dir.join(&o.name)
-                    };
+                Some((child, child_text, child_dir)) => {
                     self.text.push_str(" {\n");
                     self.file(&child, &child_text, &child_dir, stack);
                     self.text.push_str("\n}");
@@ -439,11 +439,10 @@ impl<'f> Builder<'f> {
                     let shown = |p: &Path| format!("`{}`", p.display());
                     let mut d =
                         Diagnostic::error(format!("file not found for module `{}`", o.name), item);
-                    d.help.push(format!(
-                        "create {} or {}",
-                        shown(&candidates[0]),
-                        shown(&candidates[1])
-                    ));
+                    d.help.push(match candidates.as_slice() {
+                        [a, b] => format!("create {} or {}", shown(a), shown(b)),
+                        _ => format!("create {}", shown(&candidates[0])),
+                    });
                     self.errors.push(d);
                 }
             }
@@ -553,17 +552,12 @@ impl<'f> Builder<'f> {
         // The children, and the text with their `mod name;` blanked.
         let mut blanked = text.to_owned();
         let mut children = Vec::new();
+        let root = stack.len() == 1;
         for o in outlines {
-            let candidates = [
-                o.dir.join(format!("{}.ox", o.name)),
-                o.dir.join(&o.name).join("mod.ox"),
-            ];
-            let found = candidates
-                .iter()
-                .find_map(|p| self.files.read(p).map(|t| (p.clone(), t)));
+            let (candidates, found) = self.module_file(&o, root);
             let item = Span::new(base + o.start as u32, base + o.semi as u32 + 1);
             match found {
-                Some((child, _)) if stack.contains(&child) => {
+                Some((child, ..)) if stack.contains(&child) => {
                     self.errors.push(Diagnostic::error(
                         format!(
                             "`{}` includes itself through `mod {};`",
@@ -573,17 +567,12 @@ impl<'f> Builder<'f> {
                         item,
                     ));
                 }
-                Some((child, child_text)) => {
+                Some((child, child_text, child_dir)) => {
                     let blank: String = text[o.start..=o.semi]
                         .chars()
                         .map(|c| if c == '\n' { '\n' } else { ' ' })
                         .collect();
                     blanked.replace_range(o.start..=o.semi, &blank);
-                    let child_dir = if child.file_name().is_some_and(|n| n == "mod.ox") {
-                        child.parent().unwrap_or(dir).to_owned()
-                    } else {
-                        o.dir.join(&o.name)
-                    };
                     // `pub mod name`, with its attributes and docs.
                     let header = text[o.start..o.semi].to_owned();
                     children.push((header, child, child_text, child_dir));
@@ -592,11 +581,10 @@ impl<'f> Builder<'f> {
                     let shown = |p: &Path| format!("`{}`", p.display());
                     let mut d =
                         Diagnostic::error(format!("file not found for module `{}`", o.name), item);
-                    d.help.push(format!(
-                        "create {} or {}",
-                        shown(&candidates[0]),
-                        shown(&candidates[1])
-                    ));
+                    d.help.push(match candidates.as_slice() {
+                        [a, b] => format!("create {} or {}", shown(a), shown(b)),
+                        _ => format!("create {}", shown(&candidates[0])),
+                    });
                     self.errors.push(d);
                 }
             }
@@ -610,6 +598,41 @@ impl<'f> Builder<'f> {
             self.text.push_str("\n}");
         }
         stack.pop();
+    }
+
+    /// The file of `mod name;` (`o`): the crate's own for one of its root's
+    /// (`root`, [`Crate::modules`]), or else `name.ox` or `name/mod.ox`.
+    /// Gives the files looked for, and the one found with its text and the
+    /// folder its children are in (`mod.ox`, like `main.ox` and `lib.ox`,
+    /// keeps them next to it; `name.ox` keeps them in `name/`).
+    #[allow(clippy::type_complexity)]
+    fn module_file(
+        &self,
+        o: &OutOfLine,
+        root: bool,
+    ) -> (Vec<PathBuf>, Option<(PathBuf, String, PathBuf)>) {
+        let given = self
+            .crate_modules
+            .iter()
+            .find(|(name, _)| root && *name == o.name);
+        let candidates = match given {
+            Some((_, file)) => vec![file.clone()],
+            None => vec![
+                o.dir.join(format!("{}.ox", o.name)),
+                o.dir.join(&o.name).join("mod.ox"),
+            ],
+        };
+        let found = candidates.iter().find_map(|p| {
+            let text = self.files.read(p)?;
+            let parent = p.parent().unwrap_or(&o.dir).to_owned();
+            let child_dir = if p.file_name().is_some_and(|n| n == "mod.ox") {
+                parent
+            } else {
+                parent.join(&o.name)
+            };
+            Some((p.clone(), text, child_dir))
+        });
+        (candidates, found)
     }
 
     /// Copies `text[from..to]` of `file` into the program, mapped.
@@ -910,6 +933,46 @@ mod tests {
         let at = p.text.find("pub fn f").unwrap() as u32;
         let (file, _) = p.map.position(at).unwrap();
         assert_eq!(p.map.files[file].path, Path::new("util/src/lib.ox"));
+    }
+
+    /// A crate made by the tools (`ext`): its root is text, and its root's
+    /// modules are files of their own, wherever they are, in both layouts.
+    #[test]
+    fn a_made_crate_names_its_modules_files() {
+        let fs = mem(&[
+            ("app/src/main.ox", "fn main() {}\n"),
+            ("crates/a/oxeon/a.ox", "mod inner;\npub fn a() {}\n"),
+            ("crates/a/oxeon/a/inner.ox", "pub fn i() {}\n"),
+            ("crates/b/oxeon/b.ox", "pub fn b() {}\n"),
+        ]);
+        let mut app = Crate::new("app", "app/src/main.ox");
+        app.deps.push(("ext".to_owned(), 1));
+        let ext = Crate {
+            text: Some("pub mod a;\npub mod b;\nmod c {\nmod a;\n}\n".to_owned()),
+            modules: vec![
+                ("a".to_owned(), PathBuf::from("crates/a/oxeon/a.ox")),
+                ("b".to_owned(), PathBuf::from("crates/b/oxeon/b.ox")),
+            ],
+            ..Crate::new("ext", "target/ext/lib.ox")
+        };
+        for layout in [Layout::Spliced, Layout::Contiguous] {
+            let p = load_with(&[app.clone(), ext.clone()], &fs, layout);
+            // `c::a` is the ordinary `c/a.ox`, which isn't there (the
+            // language server's layout reads only a file's own modules).
+            if layout == Layout::Spliced {
+                assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
+                assert!(p.errors[0].help[0].contains("target/ext/c/a.ox"));
+            }
+            for (item, path) in [
+                ("pub fn a", "crates/a/oxeon/a.ox"),
+                ("pub fn i", "crates/a/oxeon/a/inner.ox"),
+                ("pub fn b", "crates/b/oxeon/b.ox"),
+            ] {
+                let at = p.text.find(item).unwrap() as u32;
+                let (file, _) = p.map.position(at).unwrap();
+                assert_eq!(p.map.files[file].path, Path::new(path), "{layout:?}");
+            }
+        }
     }
 
     #[test]

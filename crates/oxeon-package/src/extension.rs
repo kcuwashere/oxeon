@@ -1,0 +1,268 @@
+//! Host extensions a package uses (`[extensions]`, docs/PROGRAMS.md section
+//! 7): Rust crates that say they're extensions in their `Cargo.toml`, with
+//! their Oxeon source in `oxeon/<name>.ox`. Only that file and the
+//! `Cargo.toml` are read: nothing of the crate is compiled or run here.
+
+use std::path::{Path, PathBuf};
+
+use crate::GitOrigin;
+
+/// An extension crate, as its `Cargo.toml` describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionInfo {
+    /// Its name, as programs use it (`ext::sqlite`) and its sandbox grants
+    /// it (`ext:sqlite`).
+    pub name: String,
+    /// Its crate's name (`oxeon-ext-sqlite`).
+    pub crate_name: String,
+    /// Its crate's version.
+    pub version: String,
+    /// The crate's folder, with its `Cargo.toml`.
+    pub dir: PathBuf,
+    /// Where it came from, for one from git.
+    pub git: Option<GitOrigin>,
+}
+
+impl ExtensionInfo {
+    /// Its Oxeon source: `oxeon/<name>.ox` in its crate.
+    pub fn source(&self) -> PathBuf {
+        self.dir.join("oxeon").join(format!("{}.ox", self.name))
+    }
+}
+
+/// Whether `name` can be an extension's name: lowercase letters, digits
+/// and `_`, starting with a letter (it's a module's name, and part of the
+/// module its functions are imported from).
+pub fn check_extension_name(name: &str) -> Result<(), String> {
+    let ok = name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{name}` can't be an extension's name: use lowercase letters, digits and `_`, starting with a letter"
+        ))
+    }
+}
+
+/// The extension crate in `dir`, which must be the extension `name`.
+pub fn read_extension(dir: &Path, name: &str) -> Result<ExtensionInfo, String> {
+    let path = dir.join("Cargo.toml");
+    let shown = path.display();
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| format!("could not read `{shown}`: {e}"))?;
+    let toml: toml::Table = text
+        .parse()
+        .map_err(|e: toml::de::Error| format!("`{shown}`: {}", e.message()))?;
+    let package = toml
+        .get("package")
+        .and_then(|p| p.as_table())
+        .ok_or_else(|| format!("`{shown}` has no `[package]`: it isn't a crate"))?;
+    let crate_name = package
+        .get("name")
+        .and_then(|n| n.as_str())
+        .ok_or_else(|| format!("`{shown}` has no package `name`"))?
+        .to_owned();
+    // It goes into the runner's `Cargo.toml` and `main.rs`: Cargo's rule.
+    let crate_ok = crate_name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && crate_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !crate_ok {
+        return Err(format!("`{shown}`: `{crate_name}` isn't a crate's name"));
+    }
+    let says = package
+        .get("metadata")
+        .and_then(|m| m.get("oxeon"))
+        .and_then(|o| o.get("extension"))
+        .and_then(|e| e.as_str());
+    match says {
+        Some(n) if n == name => {}
+        Some(n) => {
+            return Err(format!(
+                "`{crate_name}` is the extension `{n}`, not `{name}`: name it `{n}` in `[extensions]`"
+            ));
+        }
+        None => {
+            return Err(format!(
+                "`{crate_name}` isn't a host extension: its `Cargo.toml` has no `[package.metadata.oxeon] extension = \"{name}\"`"
+            ));
+        }
+    }
+    let version = match package.get("version") {
+        Some(toml::Value::String(v)) => v.clone(),
+        Some(v) if v.get("workspace").and_then(|w| w.as_bool()) == Some(true) => {
+            workspace_version(dir).ok_or_else(|| {
+                format!("`{crate_name}` takes its version from its workspace, which has none")
+            })?
+        }
+        // Cargo's default.
+        None => "0.0.0".to_owned(),
+        Some(_) => return Err(format!("`{shown}`: `version` isn't a version")),
+    };
+    // It goes into the line that lists a runner's extensions: a version's
+    // characters only.
+    let version_ok = !version.is_empty()
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b));
+    if !version_ok {
+        return Err(format!("`{shown}`: `{version}` isn't a version"));
+    }
+    let info = ExtensionInfo {
+        name: name.to_owned(),
+        crate_name,
+        version,
+        dir: dir.to_owned(),
+        git: None,
+    };
+    if !info.source().is_file() {
+        return Err(format!(
+            "`{}` has no Oxeon source: `{}` isn't there",
+            info.crate_name,
+            info.source().display()
+        ));
+    }
+    Ok(info)
+}
+
+/// `[workspace.package] version` of the workspace the crate in `dir` is
+/// in: the nearest `Cargo.toml` above it with a `[workspace]`.
+fn workspace_version(dir: &Path) -> Option<String> {
+    for above in dir.ancestors().skip(1) {
+        let Ok(text) = std::fs::read_to_string(above.join("Cargo.toml")) else {
+            continue;
+        };
+        let toml: toml::Table = text.parse().ok()?;
+        if let Some(ws) = toml.get("workspace") {
+            return ws
+                .get("package")
+                .and_then(|p| p.get("version"))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+        }
+    }
+    None
+}
+
+/// The folder of the extension crate `name` in the repository checked out
+/// in `root`: the one `Cargo.toml` (outside `.git` and `target`) that says
+/// it's that extension.
+pub(crate) fn extension_in(root: &Path, name: &str) -> Result<PathBuf, String> {
+    let mut found = Vec::new();
+    let mut dirs = vec![root.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        if dir.join("Cargo.toml").is_file() && read_extension(&dir, name).is_ok() {
+            found.push(dir.clone());
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            if entry.file_type().is_ok_and(|t| t.is_dir())
+                && file_name != ".git"
+                && file_name != "target"
+            {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    match found.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(format!(
+            "the repository has no crate that is the extension `{name}`"
+        )),
+        more => Err(format!(
+            "the repository has {} crates that are the extension `{name}`",
+            more.len()
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crate_in(dir: &Path, cargo: &str, source: Option<&str>) {
+        std::fs::create_dir_all(dir.join("oxeon")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), cargo).unwrap();
+        if let Some(name) = source {
+            std::fs::write(dir.join("oxeon").join(format!("{name}.ox")), "").unwrap();
+        }
+    }
+
+    #[test]
+    fn extension_crates() {
+        let tmp = std::env::temp_dir().join(format!("oxeon-ext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let one = tmp.join("one");
+        crate_in(
+            &one,
+            "[package]\nname = \"oxeon-ext-one\"\nversion = \"0.2.0\"\n\n[package.metadata.oxeon]\nextension = \"one\"\n",
+            Some("one"),
+        );
+        let info = read_extension(&one, "one").unwrap();
+        assert_eq!(info.crate_name, "oxeon-ext-one");
+        assert_eq!(info.version, "0.2.0");
+        assert_eq!(info.source(), one.join("oxeon/one.ox"));
+        let err = read_extension(&one, "two").unwrap_err();
+        assert!(err.contains("is the extension `one`, not `two`"), "{err}");
+
+        // A version from its workspace, in a repository's subfolder.
+        std::fs::write(
+            tmp.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"*\"]\n\n[workspace.package]\nversion = \"1.4.0\"\n",
+        )
+        .unwrap();
+        let two = tmp.join("crates/two");
+        crate_in(
+            &two,
+            "[package]\nname = \"two\"\nversion.workspace = true\n\n[package.metadata.oxeon]\nextension = \"two\"\n",
+            Some("two"),
+        );
+        assert_eq!(read_extension(&two, "two").unwrap().version, "1.4.0");
+        assert_eq!(extension_in(&tmp, "two").unwrap(), two);
+        assert!(extension_in(&tmp, "three").is_err());
+
+        // Not one, and one without its source.
+        // Names and versions as Cargo has them.
+        let odd = tmp.join("odd");
+        crate_in(
+            &odd,
+            "[package]\nname = \"x = 1\"\n[package.metadata.oxeon]\nextension = \"odd\"\n",
+            Some("odd"),
+        );
+        let err = read_extension(&odd, "odd").unwrap_err();
+        assert!(err.contains("isn't a crate's name"), "{err}");
+        crate_in(
+            &odd,
+            "[package]\nname = \"odd\"\nversion = \"1.0, evil 2\"\n[package.metadata.oxeon]\nextension = \"odd\"\n",
+            Some("odd"),
+        );
+        let err = read_extension(&odd, "odd").unwrap_err();
+        assert!(err.contains("isn't a version"), "{err}");
+
+        let plain = tmp.join("plain");
+        crate_in(&plain, "[package]\nname = \"plain\"\n", None);
+        let err = read_extension(&plain, "plain").unwrap_err();
+        assert!(err.contains("isn't a host extension"), "{err}");
+        let bare = tmp.join("bare");
+        crate_in(
+            &bare,
+            "[package]\nname = \"bare\"\n[package.metadata.oxeon]\nextension = \"bare\"\n",
+            None,
+        );
+        let err = read_extension(&bare, "bare").unwrap_err();
+        assert!(err.contains("has no Oxeon source"), "{err}");
+
+        assert!(check_extension_name("sqlite3").is_ok());
+        assert!(check_extension_name("Sqlite").is_err());
+        assert!(check_extension_name("3d").is_err());
+        assert!(check_extension_name("").is_err());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+}

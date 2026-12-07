@@ -291,7 +291,7 @@ pub fn completions(text: &str, position: Position) -> Vec<CompletionItem> {
     if let Some((key, _)) = before.split_once('=') {
         let key = key.trim();
         // Inside a dependency's `{ .. }`.
-        if line.table == Some("dependencies") && before.contains('{') {
+        if matches!(line.table, Some("dependencies" | "extensions")) && before.contains('{') {
             return keys(DEPENDENCY_KEYS, &[]);
         }
         let (values, kind): (Vec<(&str, &str)>, _) = match (line.table, key) {
@@ -412,7 +412,7 @@ pub fn hover(text: &str, position: Position) -> Option<Hover> {
         }
     } else {
         let table = line.table?;
-        let key = if table == "dependencies" && line.sub.is_some() {
+        let key = if matches!(table, "dependencies" | "extensions") && line.sub.is_some() {
             DEPENDENCY_KEYS.iter().find(|k| k.name == word)
         } else {
             schema::table(table)?.keys.iter().find(|k| k.name == word)
@@ -423,6 +423,11 @@ pub fn hover(text: &str, position: Position) -> Option<Hover> {
                 format!(
                     "**{word}**\n\nA dependency: code uses it as `{}::`.",
                     word.replace('-', "_")
+                )
+            }
+            None if table == "extensions" => {
+                format!(
+                    "**{word}**\n\nA host extension: code uses it as `ext::{word}`, and the sandbox grants it with `allow = [\"ext:{word}\"]`."
                 )
             }
             None => return None,
@@ -547,6 +552,7 @@ mod tests {
             [
                 "package",
                 "dependencies",
+                "extensions",
                 "workspace",
                 "sandbox",
                 "run",

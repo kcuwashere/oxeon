@@ -23,6 +23,7 @@ oxeon-runtime = { path = "crates/oxeon-runtime", version = "0.0.14" }
 oxeon-package = { path = "crates/oxeon-package", version = "0.0.14" }
 oxeon-standalone = { path = "crates/oxeon-standalone", version = "0.0.14" }
 oxeon-host = { path = "crates/oxeon-host", version = "0.0.14" }
+oxeon-ext-test = { path = "crates/oxeon-ext-test" }
 
 # Compiler
 logos = "0.16"
@@ -37,8 +38,12 @@ libm = "0.2"
 # Runtime
 # Without Cranelift by default: `oxeon-standalone` only loads code compiled
 # ahead of time. `oxeon-runtime`'s `compiler` feature turns the rest on.
-wasmtime = { version = "51", default-features = false, features = ["runtime", "std"] }
-wasmtime-wasi = { version = "51", default-features = false, features = ["p1"] }
+# Exactly this version: `oxeon` compiles programs ahead of time for runners
+# built apart from it (`cargo install oxeon-standalone`, the runners `oxeon`
+# builds for host extensions), and Wasmtime's compiled code loads only in
+# the version that made it. Wasmtime pins Cranelift and its own crates.
+wasmtime = { version = "=51.0.0", default-features = false, features = ["runtime", "std"] }
+wasmtime-wasi = { version = "=51.0.0", default-features = false, features = ["p1"] }
 # Raw mode and the size of the terminal a program runs in (`crossterm::terminal`).
 crossterm = { version = "0.29", default-features = false, features = ["windows"] }
 # The host's triple, for compiling programs ahead of time without its CPU's
