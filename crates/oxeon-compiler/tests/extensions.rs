@@ -32,6 +32,24 @@ fn fail(_: &mut State, _: &mut dyn Memory, _: &[u64]) -> Result<u64, String> {
     Err("asked to".to_owned())
 }
 
+/// `greet(name, len, out, cap)`: writes `hello, <name>` at `out`, if it
+/// fits in `cap` bytes, and gives its length; `-1` for a range outside the
+/// program's memory, `-2` when it doesn't fit.
+fn greet(_: &mut State, memory: &mut dyn Memory, args: &[u64]) -> Result<u64, String> {
+    let status = |n: i32| Ok(n as u32 as u64);
+    let Some(name) = memory.read(args[0] as u32, args[1] as u32) else {
+        return status(-1);
+    };
+    let text = [b"hello, ".as_slice(), &name].concat();
+    if text.len() > args[3] as usize {
+        return status(-2);
+    }
+    if !memory.write(args[2] as u32, &text) {
+        return status(-1);
+    }
+    Ok(text.len() as u64)
+}
+
 const SOURCE: &str = r#"
 #[ext = "test"]
 fn add(a: i32, b: i32) -> i32;
@@ -39,6 +57,8 @@ fn add(a: i32, b: i32) -> i32;
 fn count() -> i64;
 #[ext = "test"]
 fn fail() -> i32;
+#[ext = "test"]
+fn greet(name: usize, len: usize, out: usize, cap: usize) -> i32;
 
 /// `a + b`, by the host.
 pub fn sum(a: i32, b: i32) -> i32 {
@@ -52,6 +72,20 @@ pub fn next() -> i64 {
 
 pub fn crash() -> i32 {
     fail()
+}
+
+/// `hello, <name>`, by the host, through the text's address and a buffer's.
+pub fn hello(name: &str) -> String {
+    let mut buf = vec![0u8; 32];
+    let n = greet(name.as_ptr() as usize, name.len(), buf.as_mut_ptr() as usize, buf.len());
+    buf.truncate(n.max(0) as usize);
+    String::from_utf8(buf).unwrap()
+}
+
+/// What the host says to a name at `addr`.
+pub fn hello_at(addr: usize) -> i32 {
+    let mut buf = vec![0u8; 32];
+    greet(addr, 4, buf.as_mut_ptr() as usize, buf.len())
 }
 "#;
 
@@ -84,6 +118,12 @@ impl Extension for Test {
                 params: &[],
                 results: &[Val::I32],
                 call: fail,
+            },
+            ExtFunction {
+                name: "greet",
+                params: &[Val::I32, Val::I32, Val::I32, Val::I32],
+                results: &[Val::I32],
+                call: greet,
             },
         ];
         FUNCTIONS
@@ -185,11 +225,34 @@ fn main() {
         [
             "oxeon_ext_test.add",
             "oxeon_ext_test.count",
-            "oxeon_ext_test.fail"
+            "oxeon_ext_test.fail",
+            "oxeon_ext_test.greet"
         ]
     );
     run(&runtime(), &wasm, &granted()).unwrap();
     // Each program run starts with a state of its own.
+    run(&runtime(), &wasm, &granted()).unwrap();
+}
+
+/// Text both ways: the program gives the address of its text and of a
+/// buffer (`as_ptr() as usize`), and the host reads the one and writes the
+/// other, within the program's memory only.
+#[test]
+fn text_crosses_by_its_address() {
+    let wasm = compile(
+        r#"use ext::test;
+
+fn main() {
+    assert_eq!(test::hello("Ada"), "hello, Ada");
+    assert_eq!(test::hello("Grace Hopper"), "hello, Grace Hopper");
+    // Too long for the buffer: nothing written.
+    assert_eq!(test::hello("a name longer than the buffer it goes into"), "");
+    // Outside the program's memory: refused, not read.
+    assert_eq!(test::hello_at(usize::MAX - 2), -1);
+}
+"#,
+        &Test,
+    );
     run(&runtime(), &wasm, &granted()).unwrap();
 }
 
