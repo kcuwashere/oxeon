@@ -9,6 +9,14 @@ Every release updates **three things together**: the version, the changelog, and
 2. Update the website (see below).
 3. Merge, then publish from a clean checkout of `main`: `cargo publish --workspace`. New crate names are rate-limited by crates.io, about one per ten minutes. `oxeon-standalone` (the runner `oxeon build` uses) is published with the rest; `oxeon build` needs the runner of its own version.
 
+## Runners for other platforms
+
+`oxeon build --target` puts programs on the runner (`oxeon-standalone`) of the target's platform, and `oxeon` carries the SHA-256 of each of its version's runners in `crates/oxeon-cli/runners.toml`. In the release's pull request, after the version bump:
+
+1. Run **Actions → Runners → Run workflow** on the pull request's branch. It builds the five runners with the `runner` profile, each on its platform's machine, and runs programs built on Linux for every platform.
+2. `scripts/runner-digests.sh <run-id>` downloads that run's runners and writes `runners.toml` (all five, of the new version, each for its platform). Commit it. `oxeon-standalone` doesn't depend on `oxeon-cli`, so the commit doesn't change the runners.
+3. After the merge, make the GitHub release `v<version>` (its tag on the merge commit) with that run's five runner files, as `oxeon-standalone-<triple>` (`.exe` for Windows): `oxeon build --target` downloads them from there. Releases before 0.0.15 have none.
+
 ## VS Code extension
 
 1. Bump `version` in `editors/vscode/package.json`, and turn the `Unreleased` section of `editors/vscode/CHANGELOG.md` into that version.

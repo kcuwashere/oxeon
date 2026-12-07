@@ -1,0 +1,175 @@
+name: Runners
+
+# The runners `oxeon build --target` puts programs on (`oxeon-standalone`),
+# built on each platform's machine with the `runner` profile, with their
+# SHA-256 digests; and programs cross-built on Linux, run on every platform.
+#
+# Nothing is published here. A release's pull request runs this on its
+# branch and commits the digests (`scripts/runner-digests.sh <run>`); the
+# same files go into the GitHub release after the merge. See
+# docs/RELEASING.md.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "crates/oxeon-standalone/**"
+      - "crates/oxeon-runtime/**"
+      - "crates/oxeon-cli/src/standalone.rs"
+      - "crates/oxeon-cli/runners.toml"
+      - "Cargo.lock"
+      - "scripts/runner-digests.sh"
+      - "scripts/cross-built.sh"
+      - ".github/workflows/release-runners.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: runners-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # The runners, each built on its platform's machine (the machines the
+  # VS Code extension is built on). One Apple Silicon machine builds both
+  # macOS runners, and Rosetta runs the Intel one: this repository gets one
+  # macOS machine at a time, and a job left waiting for a second is
+  # cancelled.
+  runner:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: x86_64-linux, targets: "x86_64-unknown-linux-gnu:x86_64-linux" }
+          - { os: ubuntu-24.04-arm, name: aarch64-linux, targets: "aarch64-unknown-linux-gnu:aarch64-linux" }
+          - { os: windows-latest, name: x86_64-windows, targets: "x86_64-pc-windows-msvc:x86_64-windows" }
+          - { os: macos-latest, name: macos, targets: "aarch64-apple-darwin:aarch64-macos x86_64-apple-darwin:x86_64-macos" }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: The targets
+        id: targets
+        run: |
+          list=
+          for t in ${{ matrix.targets }}; do list="$list,${t%%:*}"; done
+          echo "list=${list#,}" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ steps.targets.outputs.list }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: runner-${{ matrix.name }}
+      - name: Rosetta, for the Intel runner
+        if: runner.os == 'macOS'
+        run: arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
+      # By itself, a runner prints what it is and exits with 2.
+      - name: Build each, check it runs here and says its platform
+        run: |
+          mkdir out
+          for t in ${{ matrix.targets }}; do
+            triple=${t%%:*} platform=${t##*:} exe=
+            case $triple in *windows*) exe=.exe;; esac
+            cargo build --locked --profile runner -p oxeon-standalone --target "$triple"
+            file="out/oxeon-standalone-$triple$exe"
+            cp "target/$triple/runner/oxeon-standalone$exe" "$file"
+            status=0
+            "$file" 2>err.txt || status=$?
+            cat err.txt
+            test "$status" = 2
+            grep -q "^OXEON-STANDALONE-RUNNER v.* for $platform$" err.txt
+          done
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runner-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+
+  # The digests, as `crates/oxeon-cli/runners.toml` (a release's pull
+  # request commits it: `scripts/runner-digests.sh <this run's id>`).
+  digests:
+    needs: runner
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: runner-*
+          path: runners
+      - run: scripts/runner-digests.sh runners
+      - name: Summary
+        run: |
+          {
+            echo '### `crates/oxeon-cli/runners.toml` from this run'
+            echo '```toml'
+            cat crates/oxeon-cli/runners.toml
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runners.toml
+          path: crates/oxeon-cli/runners.toml
+
+  # Programs built on Linux for every target, on the runners above.
+  cross-build:
+    needs: runner
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked -p oxeon-cli
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: runner-*
+          path: runners
+          merge-multiple: true
+      - name: Build examples/programs' wc and grep for each target
+        run: scripts/cross-built.sh build target/debug/oxeon runners built x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cross-built
+          path: built
+
+  # Each platform runs what Linux built for it (one macOS machine runs
+  # both macOS targets').
+  cross-run:
+    needs: cross-build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, targets: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-gnu }
+          - { os: windows-latest, targets: x86_64-pc-windows-msvc, exe: .exe }
+          - { os: macos-latest, targets: "aarch64-apple-darwin x86_64-apple-darwin" }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross-built
+          path: built
+      - name: Rosetta, for the Intel programs
+        if: runner.os == 'macOS'
+        run: arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
+      - name: Run them
+        run: |
+          failed=0
+          for triple in ${{ matrix.targets }}; do
+            echo "--- $triple"
+            scripts/cross-built.sh run "built/$triple" "${{ matrix.exe }}" || failed=1
+          done
+          exit $failed

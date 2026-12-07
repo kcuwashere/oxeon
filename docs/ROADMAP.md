@@ -246,7 +246,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Panics unwind: the frames a panic leaves drop what they hold, up to `catch_unwind` or out of `main` (cleanups each function that may panic registers in its frame, without WebAssembly's exceptions), and a caught panic leaks nothing
 - [x] A smaller runner: the `runner` profile (symbols stripped, fat LTO, `opt-level = "s"`) takes `oxeon-standalone` from 10.8 MB to 4.2 MB on Linux, with programs, host calls, TLS and start-up as fast; the installation docs give its settings for `cargo install`, and CI keeps it under 5.5 MB
 - [x] `oxeon build --target <triple>` with `--runner`: code compiled ahead of time for the target (Cranelift for every architecture), each runner recording its target, `target/<triple>/`; `oxeon` 3.1 MB larger for it
-- [ ] Each release's runners built on every platform with the `runner` profile, published with the release, their SHA-256 digests in `oxeon` itself (`runners.toml`)
+- [x] Runners built on every platform's machine with the `runner` profile by CI (the Runners workflow), their SHA-256 digests written as `runners.toml` for `oxeon` to carry, and programs built on Linux for every platform run on each (macOS included)
+- [ ] Each release's runners published with it (the GitHub release `v<version>`), their digests in `runners.toml`, from the next release
 - [ ] `oxeon build --target` downloading the runner it needs into `~/.oxeon/runners/`, checked against those digests
 - [x] Files bundled into an executable (`[package] include`), read through `std::fs` as a read-only directory
 - [x] UI tests for diagnostics (whole rendered output, compared exactly, with a bless mode): `crates/oxeon-cli/tests/ui/`, `OXEON_BLESS=1`

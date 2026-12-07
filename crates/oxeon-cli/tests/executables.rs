@@ -781,6 +781,40 @@ fn builds_for_another_platform() {
     }
 }
 
+/// `runners.toml`, the digests of the runners released with this version
+/// (written by `scripts/runner-digests.sh`): a SHA-256 for targets
+/// `oxeon build --target` builds for, and of this version when there are
+/// any, so that a version bump without its runners' digests fails here.
+#[test]
+fn released_runner_digests_are_well_formed() {
+    let file: toml::Table = include_str!("../runners.toml").parse().unwrap();
+    let mut keys: Vec<&String> = file.keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["sha256", "version"]);
+    let digests = file["sha256"].as_table().unwrap();
+    if !digests.is_empty() {
+        assert_eq!(
+            file["version"].as_str(),
+            Some(env!("CARGO_PKG_VERSION")),
+            "runners.toml has another version's digests: write this one's with scripts/runner-digests.sh"
+        );
+    }
+    for (triple, digest) in digests {
+        assert!(
+            oxeon_standalone::TARGETS.iter().any(|(t, _)| t == triple),
+            "{triple}"
+        );
+        let digest = digest.as_str().unwrap();
+        assert!(
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "{triple}: {digest}"
+        );
+    }
+}
+
 /// `oxeon inspect` and `OXEON_INSPECT=1` say what an executable carries
 /// without running it: the program, who built it, the runner and the
 /// sandbox.
