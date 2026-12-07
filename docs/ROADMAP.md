@@ -264,7 +264,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] The formatter breaks a method called on an `if .. else` argument as rustfmt does (`}` then `.to_string()` below it, the argument on lines of its own); Oxeon's keeps `out.push(if a {` and `}.to_string());`
 - [ ] Backtraces for caught panics (a joined thread's), as Rust's panic hook prints them, and DWARF for debugging
 - [x] Host extensions in the runtime: `oxeon_host::Extension` (functions on numbers, state per program shared by its threads, failures that stop it), `#[ext = "name"]` declarations in an extension's Oxeon module, `Runtime::add_extension`, the `ext:<name>` grant, mods refused
-- [ ] Host extensions' text and bytes: addresses of `&str`s and buffers for an extension's functions
+- [x] Host extensions' text and bytes: an extension's source passes `s.as_ptr() as usize` and `buf.as_mut_ptr() as usize`, and the extension reads and writes them through checked ranges
 - [ ] Host extensions in packages: `[extensions]` in `Oxeon.toml`, `use ext::sqlite::Connection;`, custom runners `oxeon build` builds and caches ([PROGRAMS.md](PROGRAMS.md) section 7)
 - [ ] Program 10: a notes store on SQLite through an extension (`oxeon-ext-sqlite`), compared with the same program built by `rustc` with `rusqlite`
 - [ ] The Bevy runner: whole Bevy games in Oxeon (`oxeon-game`, Bevy's types exposed)
