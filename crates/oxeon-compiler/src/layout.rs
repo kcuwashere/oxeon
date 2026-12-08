@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::{FieldLayout, Layout};
+use crate::{FieldLayout, Layout, VariantLayout};
 
 /// How deep layouts may nest (a struct field laid out by its own layout,
 /// and so on). The host walks them recursively.
@@ -24,6 +24,9 @@ pub const MAX_SIZE: u32 = 1 << 20;
 
 /// The largest alignment a layout may ask for.
 pub const MAX_ALIGN: u32 = 16;
+
+/// An enum's tag: a `u32` at offset 0, the variant's index.
+const TAG: u32 = 4;
 
 /// A field type that isn't a struct, as layouts name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,13 +98,25 @@ enum Kind {
     Scalar(Scalar),
     /// A struct, by its index in the set.
     Struct(usize),
+    /// An enum, by its index in the set.
+    Enum(usize),
+}
+
+impl Kind {
+    fn layout(self) -> Option<usize> {
+        match self {
+            Kind::Scalar(_) => None,
+            Kind::Struct(i) | Kind::Enum(i) => Some(i),
+        }
+    }
 }
 
 /// A set of layouts, each checked: names are unique, every field's type is
 /// a [`Scalar`] or another layout in the set, every field lies within its
-/// struct, alignments are powers of two up to [`MAX_ALIGN`], sizes are at
-/// most [`MAX_SIZE`], and no layout contains itself or nests more than
-/// [`MAX_NESTING`] deep.
+/// struct (an enum's fields after its tag, a `u32` at offset 0), an enum's
+/// variants have different names, alignments are powers of two up to
+/// [`MAX_ALIGN`], sizes are at most [`MAX_SIZE`], and no layout contains
+/// itself or nests more than [`MAX_NESTING`] deep.
 ///
 /// Only [`Layouts::new`] makes one, so a function that takes one can rely on
 /// all of that. Cloning one shares it.
@@ -111,7 +126,10 @@ pub struct Layouts(Arc<Checked>);
 #[derive(Debug, Default)]
 struct Checked {
     list: Vec<Layout>,
+    /// Each struct's fields' kinds.
     kinds: Vec<Vec<Kind>>,
+    /// Each enum's variants' fields' kinds.
+    variant_kinds: Vec<Vec<Vec<Kind>>>,
     by_name: HashMap<String, usize>,
 }
 
@@ -139,14 +157,18 @@ impl Layouts {
                 return Err(format!("`{}` has an invalid alignment {}", l.name, l.align));
             }
         }
-        let mut kinds = Vec::with_capacity(list.len());
-        for l in &list {
-            let mut fields = Vec::with_capacity(l.fields.len());
-            for f in &l.fields {
+        // Each field's kind, checked to lie within its layout, past the
+        // tag in an enum (`start`).
+        let fields_of = |l: &Layout, fields: &[FieldLayout], start: u32| {
+            let mut kinds = Vec::with_capacity(fields.len());
+            for f in fields {
                 let (kind, size) = match Scalar::from_name(&f.ty) {
                     Some(s) => (Kind::Scalar(s), s.size() as u64),
                     None => match by_name.get(&f.ty) {
-                        Some(&i) => (Kind::Struct(i), u64::from(list[i].size)),
+                        Some(&i) if list[i].variants.is_empty() => {
+                            (Kind::Struct(i), u64::from(list[i].size))
+                        }
+                        Some(&i) => (Kind::Enum(i), u64::from(list[i].size)),
                         None => {
                             return Err(format!(
                                 "`{}`'s field `{}` has an unknown type `{}`",
@@ -155,12 +177,36 @@ impl Layouts {
                         }
                     },
                 };
-                if u64::from(f.offset) + size > u64::from(l.size) {
+                if f.offset < start || u64::from(f.offset) + size > u64::from(l.size) {
                     return Err(format!("`{}`'s field `{}` is past its end", l.name, f.name));
                 }
-                fields.push(kind);
+                kinds.push(kind);
             }
-            kinds.push(fields);
+            Ok(kinds)
+        };
+        let mut kinds = Vec::with_capacity(list.len());
+        let mut variant_kinds = Vec::with_capacity(list.len());
+        for l in &list {
+            kinds.push(fields_of(l, &l.fields, 0)?);
+            let mut variants = Vec::with_capacity(l.variants.len());
+            if !l.variants.is_empty() {
+                if !l.fields.is_empty() {
+                    return Err(format!("`{}` has both fields and variants", l.name));
+                }
+                if l.size < TAG || l.align < TAG {
+                    return Err(format!("`{}` has no room for its tag", l.name));
+                }
+            }
+            for (i, v) in l.variants.iter().enumerate() {
+                if l.variants[..i]
+                    .iter()
+                    .any(|w: &VariantLayout| w.name == v.name)
+                {
+                    return Err(format!("`{}` has two variants named `{}`", l.name, v.name));
+                }
+                variants.push(fields_of(l, &v.fields, TAG)?);
+            }
+            variant_kinds.push(variants);
         }
         // Each layout's depth (how many structs nest inside it), found
         // once: a layout used by many fields is still walked once, so
@@ -177,6 +223,7 @@ impl Layouts {
             i: usize,
             level: usize,
             kinds: &[Vec<Kind>],
+            variant_kinds: &[Vec<Vec<Kind>>],
             state: &mut [State],
         ) -> Option<usize> {
             let d = match state[i] {
@@ -186,10 +233,10 @@ impl Layouts {
                 State::New => {
                     state[i] = State::Visiting;
                     let mut deepest = 0;
-                    for k in &kinds[i] {
-                        if let Kind::Struct(j) = *k {
-                            deepest = deepest.max(depth(j, level + 1, kinds, state)? + 1);
-                        }
+                    let inner = kinds[i].iter().chain(variant_kinds[i].iter().flatten());
+                    for j in inner.filter_map(|k| k.layout()) {
+                        deepest =
+                            deepest.max(depth(j, level + 1, kinds, variant_kinds, state)? + 1);
                     }
                     state[i] = State::Done(deepest);
                     deepest
@@ -199,7 +246,7 @@ impl Layouts {
         }
         let mut state = vec![State::New; list.len()];
         for (i, l) in list.iter().enumerate() {
-            if depth(i, 0, &kinds, &mut state).is_none() {
+            if depth(i, 0, &kinds, &variant_kinds, &mut state).is_none() {
                 return Err(format!(
                     "`{}` contains itself, or nests more than {MAX_NESTING} deep",
                     l.name
@@ -209,6 +256,7 @@ impl Layouts {
         Ok(Layouts(Arc::new(Checked {
             list,
             kinds,
+            variant_kinds,
             by_name,
         })))
     }
@@ -294,6 +342,32 @@ impl<'a> LayoutRef<'a> {
         self.fields().find(|f| f.name() == name)
     }
 
+    /// Whether it's an enum's: a tag and variants, no fields of its own.
+    pub fn is_enum(self) -> bool {
+        !self.layout().variants.is_empty()
+    }
+
+    /// An enum's variants, by tag (none for a struct).
+    pub fn variants(self) -> impl ExactSizeIterator<Item = Variant<'a>> + 'a {
+        let set = self.set;
+        let parent = self.index;
+        self.layout()
+            .variants
+            .iter()
+            .enumerate()
+            .map(move |(index, raw)| Variant {
+                set,
+                parent,
+                index,
+                raw,
+            })
+    }
+
+    /// The variant named `name`.
+    pub fn variant(self, name: &str) -> Option<Variant<'a>> {
+        self.variants().find(|v| v.name() == name)
+    }
+
     /// Reads `bytes` as this layout: the first [`size`](Self::size) of
     /// them. `None` if there are fewer.
     pub fn view<'b>(self, bytes: &'b [u8]) -> Option<View<'a, 'b>> {
@@ -312,6 +386,48 @@ impl<'a> LayoutRef<'a> {
             layout: self,
             bytes,
         })
+    }
+}
+
+/// A variant of an enum's layout in a [`Layouts`] set.
+#[derive(Debug, Clone, Copy)]
+pub struct Variant<'a> {
+    set: &'a Layouts,
+    /// The enum's layout, by index.
+    parent: usize,
+    index: usize,
+    raw: &'a VariantLayout,
+}
+
+impl<'a> Variant<'a> {
+    pub fn name(self) -> &'a str {
+        &self.raw.name
+    }
+
+    /// Its tag.
+    pub fn index(self) -> usize {
+        self.index
+    }
+
+    /// Its fields, after the tag: read with the enum's view.
+    pub fn fields(self) -> impl ExactSizeIterator<Item = Field<'a>> + 'a {
+        let (set, parent) = (self.set, self.parent);
+        self.raw
+            .fields
+            .iter()
+            .zip(&set.0.variant_kinds[parent][self.index])
+            .map(move |(raw, &kind)| Field {
+                set,
+                parent,
+                raw,
+                kind,
+            })
+    }
+
+    /// Whether its fields are named `0`, `1`, ...: a tuple variant (or a
+    /// unit one).
+    pub fn is_tuple(self) -> bool {
+        self.raw.fields.first().is_none_or(|f| f.name == "0")
     }
 }
 
@@ -346,6 +462,7 @@ pub struct Field<'a> {
 pub enum FieldType<'a> {
     Scalar(Scalar),
     Struct(LayoutRef<'a>),
+    Enum(LayoutRef<'a>),
 }
 
 impl<'a> Field<'a> {
@@ -365,12 +482,11 @@ impl<'a> Field<'a> {
     }
 
     pub fn ty(self) -> FieldType<'a> {
+        let set = self.set;
         match self.kind {
             Kind::Scalar(s) => FieldType::Scalar(s),
-            Kind::Struct(index) => FieldType::Struct(LayoutRef {
-                set: self.set,
-                index,
-            }),
+            Kind::Struct(index) => FieldType::Struct(LayoutRef { set, index }),
+            Kind::Enum(index) => FieldType::Enum(LayoutRef { set, index }),
         }
     }
 
@@ -381,7 +497,7 @@ impl<'a> Field<'a> {
     pub fn size(self) -> usize {
         match self.ty() {
             FieldType::Scalar(s) => s.size(),
-            FieldType::Struct(l) => l.size(),
+            FieldType::Struct(l) | FieldType::Enum(l) => l.size(),
         }
     }
 
@@ -404,6 +520,7 @@ pub enum FieldView<'a, 'b> {
     /// A scalar's bytes, exactly its [`Scalar::size`].
     Scalar(Scalar, &'b [u8]),
     Struct(View<'a, 'b>),
+    Enum(View<'a, 'b>),
 }
 
 impl<'a, 'b> View<'a, 'b> {
@@ -426,12 +543,35 @@ impl<'a, 'b> View<'a, 'b> {
         match field.ty() {
             FieldType::Scalar(s) => FieldView::Scalar(s, bytes),
             FieldType::Struct(layout) => FieldView::Struct(View { layout, bytes }),
+            FieldType::Enum(layout) => FieldView::Enum(View { layout, bytes }),
         }
     }
 
-    /// Each field with its bytes.
+    /// Each field with its bytes (a struct's; an enum has none of its own).
     pub fn fields(self) -> impl Iterator<Item = (Field<'a>, FieldView<'a, 'b>)> {
         self.layout.fields().map(move |f| (f, self.field(f)))
+    }
+
+    /// An enum's variant, by its tag. `None` for a struct, or a tag no
+    /// variant has.
+    pub fn variant(self) -> Option<Variant<'a>> {
+        if !self.layout.is_enum() {
+            return None;
+        }
+        let tag = u32::from_le_bytes(self.bytes[..4].try_into().expect("room for the tag"));
+        self.layout.variants().nth(tag as usize)
+    }
+
+    /// An enum's variant and its fields with their bytes; `None` as
+    /// [`View::variant`].
+    pub fn variant_fields(
+        self,
+    ) -> Option<(
+        Variant<'a>,
+        impl Iterator<Item = (Field<'a>, FieldView<'a, 'b>)>,
+    )> {
+        let variant = self.variant()?;
+        Some((variant, variant.fields().map(move |f| (f, self.field(f)))))
     }
 }
 
@@ -448,6 +588,7 @@ pub enum FieldViewMut<'a, 'c> {
     /// A scalar's bytes, exactly its [`Scalar::size`].
     Scalar(Scalar, &'c mut [u8]),
     Struct(ViewMut<'a, 'c>),
+    Enum(ViewMut<'a, 'c>),
 }
 
 impl<'a, 'b> ViewMut<'a, 'b> {
@@ -477,7 +618,23 @@ impl<'a, 'b> ViewMut<'a, 'b> {
         match field.ty() {
             FieldType::Scalar(s) => FieldViewMut::Scalar(s, bytes),
             FieldType::Struct(layout) => FieldViewMut::Struct(ViewMut { layout, bytes }),
+            FieldType::Enum(layout) => FieldViewMut::Enum(ViewMut { layout, bytes }),
         }
+    }
+
+    /// Makes an enum `variant`, with its fields zero: its tag set, and the
+    /// rest of its bytes cleared.
+    ///
+    /// # Panics
+    ///
+    /// If `variant` isn't one of this layout's.
+    pub fn set_variant(&mut self, variant: Variant<'a>) {
+        assert!(
+            Arc::ptr_eq(&variant.set.0, &self.layout.set.0) && variant.parent == self.layout.index,
+            "a variant of another layout"
+        );
+        self.bytes.fill(0);
+        self.bytes[..4].copy_from_slice(&(variant.index as u32).to_le_bytes());
     }
 }
 
@@ -498,7 +655,120 @@ mod tests {
                     offset,
                 })
                 .collect(),
+            ..Layout::default()
         }
+    }
+
+    type Fields<'a> = &'a [(&'a str, &'a str, u32)];
+
+    fn enum_layout(name: &str, size: u32, variants: &[(&str, Fields<'_>)]) -> Layout {
+        Layout {
+            name: name.to_owned(),
+            size,
+            align: 4,
+            variants: variants
+                .iter()
+                .map(|&(variant, fields)| VariantLayout {
+                    name: variant.to_owned(),
+                    fields: layout("", 0, fields).fields,
+                })
+                .collect(),
+            ..Layout::default()
+        }
+    }
+
+    #[test]
+    fn enums_are_walked_by_their_tag() {
+        let set = Layouts::new([
+            enum_layout(
+                "Shape",
+                12,
+                &[
+                    ("Dot", &[]),
+                    ("Circle", &[("0", "f32", 4)]),
+                    ("Box", &[("w", "f32", 4), ("h", "f32", 8)]),
+                ],
+            ),
+            layout("Body", 16, &[("id", "u32", 0), ("shape", "Shape", 4)]),
+        ])
+        .unwrap();
+        let body = set.get("Body").unwrap();
+        let mut bytes = vec![0u8; 16];
+        let mut view = body.view_mut(&mut bytes).unwrap();
+        let shape = body.field("shape").unwrap();
+        let FieldViewMut::Enum(mut inner) = view.field(shape) else {
+            panic!("`shape` is an enum");
+        };
+        assert!(inner.layout().is_enum());
+        let boxed = inner.layout().variant("Box").unwrap();
+        assert_eq!((boxed.index(), boxed.is_tuple()), (2, false));
+        inner.bytes()[4..].fill(0xff);
+        inner.set_variant(boxed);
+        assert_eq!(
+            inner.bytes()[..8],
+            [2, 0, 0, 0, 0, 0, 0, 0],
+            "the tag, and the fields cleared"
+        );
+        let h = boxed.fields().nth(1).unwrap();
+        let FieldViewMut::Scalar(Scalar::F32, b) = inner.field(h) else {
+            panic!("`h` is an f32");
+        };
+        b.copy_from_slice(&3.5f32.to_le_bytes());
+        let FieldView::Enum(shape) = body.view(&bytes).unwrap().field(shape) else {
+            panic!("`shape` is an enum");
+        };
+        let (variant, mut fields) = shape.variant_fields().unwrap();
+        assert_eq!(variant.name(), "Box");
+        let (_, FieldView::Scalar(_, w)) = fields.next().unwrap() else {
+            panic!("`w` is a scalar");
+        };
+        assert_eq!(w, [0; 4]);
+        let (h, FieldView::Scalar(_, b)) = fields.next().unwrap() else {
+            panic!("`h` is a scalar");
+        };
+        assert_eq!(
+            (h.name(), f32::from_le_bytes(b.try_into().unwrap())),
+            ("h", 3.5)
+        );
+        drop(fields);
+        // A tag no variant has.
+        bytes[4] = 3;
+        let FieldView::Enum(shape) = body
+            .view(&bytes)
+            .unwrap()
+            .field(body.field("shape").unwrap())
+        else {
+            panic!("`shape` is an enum");
+        };
+        assert!(shape.variant().is_none());
+        assert!(body.view(&bytes).unwrap().variant().is_none(), "a struct");
+    }
+
+    #[test]
+    fn enums_the_host_couldnt_walk_are_refused() {
+        let refused = |layouts: Vec<Layout>, why: &str| {
+            let err = Layouts::new(layouts).unwrap_err();
+            assert!(err.contains(why), "{err}");
+        };
+        refused(
+            vec![enum_layout("E", 8, &[("A", &[("0", "u32", 0)])])],
+            "past its end",
+        );
+        refused(
+            vec![enum_layout("E", 8, &[("A", &[("0", "u64", 4)])])],
+            "past its end",
+        );
+        refused(
+            vec![enum_layout("E", 2, &[("A", &[])])],
+            "no room for its tag",
+        );
+        refused(
+            vec![enum_layout("E", 4, &[("A", &[]), ("A", &[])])],
+            "two variants named `A`",
+        );
+        let mut both = enum_layout("E", 8, &[("A", &[])]);
+        both.fields = layout("", 0, &[("x", "u32", 4)]).fields;
+        refused(vec![both], "both fields and variants");
     }
 
     #[test]

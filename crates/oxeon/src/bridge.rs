@@ -6,11 +6,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use bevy_ecs::prelude::*;
+use bevy_reflect::enums::{DynamicEnum, DynamicVariant, VariantInfo};
 use bevy_reflect::structs::DynamicStruct;
+use bevy_reflect::tuple::DynamicTuple;
 use bevy_reflect::tuple_struct::DynamicTupleStruct;
 use bevy_reflect::{PartialReflect, ReflectMut, ReflectRef, TypeInfo, TypeRegistry};
 use oxeon_compiler::SystemInfo;
-use oxeon_compiler::layout::{FieldView, FieldViewMut, LayoutRef, Layouts, View, ViewMut};
+use oxeon_compiler::layout::{Field, FieldView, FieldViewMut, LayoutRef, Layouts, View, ViewMut};
 use oxeon_runtime::{
     HostCall, LoadedModule, ModInstance, PROVISIONAL, Runtime, RuntimeError, Value,
 };
@@ -441,7 +443,7 @@ pub(crate) fn apply_commands(
                     }
                     None => world
                         .get_resource_or_init::<ModMessages>()
-                        .write(ModMessages::key(name, layout.layout()), bytes),
+                        .write(ModMessages::key(name, layout), bytes),
                 }
             }
             HostCall::Despawn(bits) => {
@@ -537,53 +539,105 @@ pub(crate) fn log_line(m: &LoadedMod, site: u32, args: &[(u32, u64)]) -> Option<
     })
 }
 
-/// Builds a component from the bytes a mod wrote.
+/// Builds a component (or any of the game's values) from the bytes a mod
+/// wrote: a dynamic struct, tuple struct or enum of the type `info`
+/// describes, its fields that are structs or enums built the same way.
 pub(crate) fn component_value(
     info: &'static TypeInfo,
     value: View<'_, '_>,
 ) -> Result<Box<dyn PartialReflect>, String> {
     let layout = value.layout();
-    let field = |f, bytes| -> Result<Box<dyn PartialReflect>, String> {
-        match bytes {
-            // A struct field (`Vec3` in `Transform`): built the same way.
-            FieldView::Struct(inner) => {
-                let f: oxeon_compiler::layout::Field<'_> = f;
-                let nested = match info {
-                    TypeInfo::Struct(s) => s.field(f.name()).and_then(|f| f.type_info()),
-                    TypeInfo::TupleStruct(s) => f
-                        .name()
-                        .parse()
-                        .ok()
-                        .and_then(|i| s.field_at(i))
-                        .and_then(|f| f.type_info()),
-                    _ => None,
-                }
-                .ok_or_else(|| {
-                    format!("`{}.{}` has no type information", layout.name(), f.name())
-                })?;
-                component_value(nested, inner)
-            }
-            FieldView::Scalar(s, b) => crate::values::read(s, b),
-        }
-    };
+    if layout.is_enum() {
+        return enum_value(info, value);
+    }
     match info {
-        TypeInfo::Struct(_) => {
+        TypeInfo::Struct(s) => {
             let mut built = DynamicStruct::default();
             for (f, bytes) in value.fields() {
-                built.insert_boxed(f.name().to_owned(), field(f, bytes)?);
+                let nested = s.field(f.name()).and_then(|f| f.type_info());
+                built.insert_boxed(f.name().to_owned(), field_value(nested, layout, f, bytes)?);
             }
             built.set_represented_type(Some(info));
             Ok(Box::new(built))
         }
-        TypeInfo::TupleStruct(_) => {
+        TypeInfo::TupleStruct(s) => {
             let mut built = DynamicTupleStruct::default();
             for (f, bytes) in value.fields() {
-                built.insert_boxed(field(f, bytes)?);
+                let nested = f
+                    .name()
+                    .parse()
+                    .ok()
+                    .and_then(|i| s.field_at(i))
+                    .and_then(|f| f.type_info());
+                built.insert_boxed(field_value(nested, layout, f, bytes)?);
             }
             built.set_represented_type(Some(info));
             Ok(Box::new(built))
         }
         _ => Err(format!("`{}` isn't a struct", layout.name())),
+    }
+}
+
+/// An enum's value, as [`component_value`]: the variant its tag names,
+/// with its fields.
+fn enum_value(
+    info: &'static TypeInfo,
+    value: View<'_, '_>,
+) -> Result<Box<dyn PartialReflect>, String> {
+    let layout = value.layout();
+    let TypeInfo::Enum(e) = info else {
+        return Err(format!("`{}` isn't an enum in the game", layout.name()));
+    };
+    let (variant, fields) = value
+        .variant_fields()
+        .ok_or_else(|| format!("`{}` holds a tag no variant has", layout.name()))?;
+    let game_variant = e.variant(variant.name()).ok_or_else(|| {
+        format!(
+            "the game's `{}` has no variant `{}`",
+            layout.name(),
+            variant.name()
+        )
+    })?;
+    let built = match game_variant {
+        VariantInfo::Unit(_) => DynamicVariant::Unit,
+        VariantInfo::Tuple(t) => {
+            let mut tuple = DynamicTuple::default();
+            for (i, (f, bytes)) in fields.enumerate() {
+                let nested = t.field_at(i).and_then(|f| f.type_info());
+                tuple.insert_boxed(field_value(nested, layout, f, bytes)?);
+            }
+            DynamicVariant::Tuple(tuple)
+        }
+        VariantInfo::Struct(s) => {
+            let mut built = DynamicStruct::default();
+            for (f, bytes) in fields {
+                let nested = s.field(f.name()).and_then(|f| f.type_info());
+                built.insert_boxed(f.name().to_owned(), field_value(nested, layout, f, bytes)?);
+            }
+            DynamicVariant::Struct(built)
+        }
+    };
+    let mut built = DynamicEnum::new(variant.name(), built);
+    built.set_represented_type(Some(info));
+    Ok(Box::new(built))
+}
+
+/// A field's value, as [`component_value`]; `info` is its type's, if the
+/// game's type has the field.
+fn field_value(
+    info: Option<&'static TypeInfo>,
+    owner: LayoutRef<'_>,
+    f: Field<'_>,
+    bytes: FieldView<'_, '_>,
+) -> Result<Box<dyn PartialReflect>, String> {
+    match bytes {
+        FieldView::Scalar(s, b) => crate::values::read(s, b),
+        FieldView::Struct(inner) | FieldView::Enum(inner) => {
+            let info = info.ok_or_else(|| {
+                format!("`{}.{}` has no type information", owner.name(), f.name())
+            })?;
+            component_value(info, inner)
+        }
     }
 }
 
@@ -606,72 +660,208 @@ fn field_mut<'a>(
     }
 }
 
-/// Serializes a component's fields into `out`, at the layout's offsets
-/// (struct fields through their own layouts).
+/// A variant's field (the `i`th, named `name`) of an enum's value.
+fn variant_field<'a>(
+    e: &'a dyn bevy_reflect::enums::Enum,
+    tuple: bool,
+    i: usize,
+    name: &str,
+) -> Option<&'a dyn PartialReflect> {
+    if tuple { e.field_at(i) } else { e.field(name) }
+}
+
+/// Serializes a value's fields into `out`, at the layout's offsets
+/// (struct and enum fields through their own layouts; an enum as its
+/// variant's tag and fields).
 pub(crate) fn write_fields(
     value: &dyn PartialReflect,
     out: &mut ViewMut<'_, '_>,
 ) -> Result<(), String> {
     let layout = out.layout();
+    if layout.is_enum() {
+        let ReflectRef::Enum(e) = value.reflect_ref() else {
+            return Err(format!("the game's `{}` isn't an enum", layout.name()));
+        };
+        let variant = layout.variant(e.variant_name()).ok_or_else(|| {
+            format!(
+                "`{}` has no variant `{}` in mods",
+                layout.name(),
+                e.variant_name()
+            )
+        })?;
+        out.set_variant(variant);
+        for (i, f) in variant.fields().enumerate() {
+            let v = variant_field(e, variant.is_tuple(), i, f.name()).ok_or_else(|| {
+                format!(
+                    "`{}::{}` has no field `{}`",
+                    layout.name(),
+                    variant.name(),
+                    f.name()
+                )
+            })?;
+            write_field(v, out, f)?;
+        }
+        return Ok(());
+    }
     for f in layout.fields() {
         let v = field(value, f.name())
             .ok_or_else(|| format!("`{}` has no field `{}`", layout.name(), f.name()))?;
-        match out.field(f) {
-            FieldViewMut::Struct(mut inner) => write_fields(v, &mut inner)?,
-            FieldViewMut::Scalar(s, bytes) => {
-                crate::values::write(s, v, bytes).ok_or_else(|| {
-                    format!(
-                        "`{}.{}` isn't a `{}`",
-                        layout.name(),
-                        f.name(),
-                        f.type_name()
-                    )
-                })?
-            }
-        }
+        write_field(v, out, f)?;
     }
     Ok(())
+}
+
+fn write_field<'a>(
+    v: &dyn PartialReflect,
+    out: &mut ViewMut<'a, '_>,
+    f: Field<'a>,
+) -> Result<(), String> {
+    let layout = out.layout();
+    match out.field(f) {
+        FieldViewMut::Struct(mut inner) | FieldViewMut::Enum(mut inner) => {
+            write_fields(v, &mut inner)
+        }
+        FieldViewMut::Scalar(s, bytes) => crate::values::write(s, v, bytes).ok_or_else(|| {
+            format!(
+                "`{}.{}` isn't a `{}`",
+                layout.name(),
+                f.name(),
+                f.type_name()
+            )
+        }),
+    }
 }
 
 /// Checks the values in bytes that a type's own rules limit (a `char` must
-/// be a Unicode scalar value), so [`read_fields`] with them can't fail on a
-/// value.
-pub(crate) fn check_values(value: View<'_, '_>) -> Result<(), String> {
-    for (_, bytes) in value.fields() {
-        match bytes {
-            FieldView::Struct(inner) => check_values(inner)?,
-            FieldView::Scalar(oxeon_compiler::layout::Scalar::Char, b) => {
-                let x = u32::from_le_bytes(b.try_into().expect("4 bytes"));
-                char::from_u32(x).ok_or("invalid char")?;
-            }
-            FieldView::Scalar(..) => {}
+/// be a Unicode scalar value, an enum's tag one of its variants, which the
+/// game's type `info` has too), so [`read_fields`] with them can't fail on
+/// a value.
+pub(crate) fn check_values(info: &'static TypeInfo, value: View<'_, '_>) -> Result<(), String> {
+    let layout = value.layout();
+    let check = |nested: Option<&'static TypeInfo>, f: Field<'_>, bytes| match bytes {
+        FieldView::Struct(inner) | FieldView::Enum(inner) => {
+            let nested = nested.ok_or_else(|| {
+                format!("`{}.{}` has no type information", layout.name(), f.name())
+            })?;
+            check_values(nested, inner)
         }
+        FieldView::Scalar(oxeon_compiler::layout::Scalar::Char, b) => {
+            let x = u32::from_le_bytes(b.try_into().expect("4 bytes"));
+            char::from_u32(x)
+                .map(|_| ())
+                .ok_or_else(|| "invalid char".to_owned())
+        }
+        FieldView::Scalar(..) => Ok(()),
+    };
+    if !layout.is_enum() {
+        for (f, bytes) in value.fields() {
+            let nested = match info {
+                TypeInfo::Struct(s) => s.field(f.name()).and_then(|f| f.type_info()),
+                TypeInfo::TupleStruct(s) => f
+                    .name()
+                    .parse()
+                    .ok()
+                    .and_then(|i| s.field_at(i))
+                    .and_then(|f| f.type_info()),
+                _ => None,
+            };
+            check(nested, f, bytes)?;
+        }
+        return Ok(());
+    }
+    let (variant, fields) = value
+        .variant_fields()
+        .ok_or_else(|| format!("`{}` holds a tag no variant has", layout.name()))?;
+    let game_variant = match info {
+        TypeInfo::Enum(e) => e.variant(variant.name()),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        format!(
+            "the game's `{}` has no variant `{}`",
+            layout.name(),
+            variant.name()
+        )
+    })?;
+    for (i, (f, bytes)) in fields.enumerate() {
+        let nested = match game_variant {
+            VariantInfo::Unit(_) => None,
+            VariantInfo::Tuple(t) => t.field_at(i).and_then(|f| f.type_info()),
+            VariantInfo::Struct(s) => s.field(f.name()).and_then(|f| f.type_info()),
+        };
+        check(nested, f, bytes)?;
     }
     Ok(())
 }
 
-/// Updates a component's fields from the mod's memory.
+/// Updates a value's fields from the mod's memory. An enum the mod left
+/// in the same variant is updated field by field; one it changed to
+/// another variant is replaced, built as [`component_value`] builds one.
 pub(crate) fn read_fields(
     value: &mut dyn PartialReflect,
     from: View<'_, '_>,
 ) -> Result<(), String> {
     let layout = from.layout();
+    if layout.is_enum() {
+        let (variant, fields) = from
+            .variant_fields()
+            .ok_or_else(|| format!("`{}` holds a tag no variant has", layout.name()))?;
+        let same = matches!(value.reflect_ref(), ReflectRef::Enum(e) if e.variant_name() == variant.name());
+        if !same {
+            let info = value
+                .get_represented_type_info()
+                .ok_or_else(|| format!("`{}` has no type information", layout.name()))?;
+            let new = component_value(info, from)?;
+            return value
+                .try_apply(new.as_ref())
+                .map_err(|e| format!("`{}`: {e}", layout.name()));
+        }
+        let ReflectMut::Enum(e) = value.reflect_mut() else {
+            unreachable!("checked above");
+        };
+        for (i, (f, bytes)) in fields.enumerate() {
+            let v = if variant.is_tuple() {
+                e.field_at_mut(i)
+            } else {
+                e.field_mut(f.name())
+            }
+            .ok_or_else(|| {
+                format!(
+                    "`{}::{}` has no field `{}`",
+                    layout.name(),
+                    variant.name(),
+                    f.name()
+                )
+            })?;
+            read_field(v, layout, f, bytes)?;
+        }
+        return Ok(());
+    }
     for (f, bytes) in from.fields() {
         let v = field_mut(value, f.name())
             .ok_or_else(|| format!("`{}` has no field `{}`", layout.name(), f.name()))?;
-        match bytes {
-            FieldView::Struct(inner) => read_fields(v, inner)?,
-            FieldView::Scalar(s, b) => crate::values::read_into(s, b, v).map_err(|e| {
-                format!(
-                    "`{}.{}` isn't a `{}`: {e}",
-                    layout.name(),
-                    f.name(),
-                    f.type_name()
-                )
-            })?,
-        }
+        read_field(v, layout, f, bytes)?;
     }
     Ok(())
+}
+
+fn read_field(
+    v: &mut dyn PartialReflect,
+    layout: LayoutRef<'_>,
+    f: Field<'_>,
+    bytes: FieldView<'_, '_>,
+) -> Result<(), String> {
+    match bytes {
+        FieldView::Struct(inner) | FieldView::Enum(inner) => read_fields(v, inner),
+        FieldView::Scalar(s, b) => crate::values::read_into(s, b, v).map_err(|e| {
+            format!(
+                "`{}.{}` isn't a `{}`: {e}",
+                layout.name(),
+                f.name(),
+                f.type_name()
+            )
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -827,9 +1017,27 @@ fn spawn(mut commands: Commands) {
     }
 
     /// A changed component is written in place only once its values are
-    /// known to be valid: a `char` that isn't one is refused first.
+    /// known to be valid: a `char` that isn't one, or an enum's tag that
+    /// names no variant (or one the game's type doesn't have), is refused
+    /// first.
     #[test]
     fn values_are_checked_before_writing() {
+        use bevy_reflect::{Reflect, Typed};
+        #[derive(Reflect)]
+        struct Inner {
+            c: char,
+        }
+        #[derive(Reflect)]
+        enum Mode {
+            Off,
+            On(char),
+        }
+        #[derive(Reflect)]
+        struct Outer {
+            n: u32,
+            inner: Inner,
+            mode: Mode,
+        }
         let field = |name: &str, ty: &str, offset| oxeon_compiler::FieldLayout {
             name: name.to_owned(),
             ty: ty.to_owned(),
@@ -840,20 +1048,54 @@ fn spawn(mut commands: Commands) {
             size: 4,
             align: 4,
             fields: vec![field("c", "char", 0)],
+            ..Layout::default()
+        };
+        let variant = |name: &str, fields| oxeon_compiler::VariantLayout {
+            name: name.to_owned(),
+            fields,
+        };
+        let mode = Layout {
+            name: "Mode".to_owned(),
+            size: 8,
+            align: 4,
+            variants: vec![
+                variant("Off", vec![]),
+                variant("On", vec![field("0", "char", 4)]),
+                // A variant the game's `Mode` doesn't have.
+                variant("Lost", vec![]),
+            ],
+            ..Layout::default()
         };
         let outer = Layout {
             name: "Outer".to_owned(),
-            size: 8,
+            size: 16,
             align: 4,
-            fields: vec![field("n", "u32", 0), field("inner", "Inner", 4)],
+            fields: vec![
+                field("n", "u32", 0),
+                field("inner", "Inner", 4),
+                field("mode", "Mode", 8),
+            ],
+            ..Layout::default()
         };
-        let layouts = Layouts::new([inner, outer]).unwrap();
+        let layouts = Layouts::new([inner, mode, outer]).unwrap();
         let outer = layouts.get("Outer").unwrap();
-        let check = |b: &[u8]| check_values(outer.view(b).unwrap());
-        let bytes = |c: u32| [7u32.to_le_bytes(), c.to_le_bytes()].concat();
-        assert_eq!(check(&bytes('x' as u32)), Ok(()));
-        assert_eq!(check(&bytes(0xD800)), Err("invalid char".to_owned()));
-        assert_eq!(check(&bytes(0x11_0000)), Err("invalid char".to_owned()));
+        let check = |b: &[u8]| check_values(Outer::type_info(), outer.view(b).unwrap());
+        let bytes = |c: u32, tag: u32, d: u32| {
+            [7u32, c, tag, d]
+                .iter()
+                .flat_map(|x| x.to_le_bytes())
+                .collect::<Vec<u8>>()
+        };
+        assert_eq!(check(&bytes('x' as u32, 0, 0)), Ok(()));
+        assert_eq!(check(&bytes('x' as u32, 1, 'y' as u32)), Ok(()));
+        let invalid = Err("invalid char".to_owned());
+        assert_eq!(check(&bytes(0xD800, 0, 0)), invalid);
+        assert_eq!(check(&bytes(0x11_0000, 0, 0)), invalid);
+        assert_eq!(check(&bytes('x' as u32, 1, 0xD800)), invalid);
+        let err = check(&bytes('x' as u32, 3, 0)).unwrap_err();
+        assert!(err.contains("a tag no variant has"), "{err}");
+        let err = check(&bytes('x' as u32, 2, 0)).unwrap_err();
+        assert!(err.contains("has no variant `Lost`"), "{err}");
         assert!(outer.view(&[0; 6]).is_none(), "cut short");
     }
 

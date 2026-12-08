@@ -24,7 +24,7 @@ pub use sandbox::Target;
 pub const SOURCE_EXTENSION: &str = "ox";
 
 pub use oxeon_codegen::{
-    FieldLayout, FunctionInfo, Layout, QueryComponent, SystemInfo, SystemParam,
+    FieldLayout, FunctionInfo, Layout, QueryComponent, SystemInfo, SystemParam, VariantLayout,
 };
 
 pub struct Compiled {

@@ -352,6 +352,7 @@ mod tests {
                 })
                 .into_iter()
                 .collect(),
+            ..Layout::default()
         };
         let layouts = Layouts::new([layout]).expect("valid");
         let layout = layouts.get("T").expect("there");

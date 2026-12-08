@@ -305,7 +305,7 @@ fn plan(
                             }
                         }
                         _ => Param::ModMessages {
-                            key: ModMessages::key(ty, layout.get().layout()),
+                            key: ModMessages::key(ty, layout.get()),
                             layout,
                             row_size: *row_size as usize,
                         },
@@ -716,10 +716,16 @@ impl Call<'_, '_, '_, '_, '_> {
                 }
                 let bytes = bytes.to_vec();
                 match wb.component {
-                    ComponentRef::Host { reflect, .. } => {
+                    ComponentRef::Host {
+                        reflect, type_id, ..
+                    } => {
                         // Its fields were read through this layout when the
                         // call started, so only their values can be wrong.
-                        bridge::check_values(wb.layout.view(&bytes).expect("its size"))?;
+                        let info = registry
+                            .get(*type_id)
+                            .ok_or_else(|| format!("`{}` isn't registered", wb.layout.name()))?
+                            .type_info();
+                        bridge::check_values(info, wb.layout.view(&bytes).expect("its size"))?;
                         writes.push(Write::Host {
                             query: wb.query,
                             entity: wb.entity,

@@ -21,11 +21,13 @@ use std::collections::HashMap;
 
 use bevy_ecs::component::ComponentId;
 use bevy_ecs::prelude::*;
+use bevy_reflect::enums::{DynamicEnum, DynamicVariant};
 use bevy_reflect::structs::DynamicStruct;
+use bevy_reflect::tuple::DynamicTuple;
 use bevy_reflect::tuple_struct::DynamicTupleStruct;
 use bevy_reflect::{PartialReflect, ReflectRef};
 use oxeon_compiler::TypeInfo;
-use oxeon_compiler::layout::{FieldView, FieldViewMut, LayoutRef, Layouts, View, ViewMut};
+use oxeon_compiler::layout::{Field, FieldView, FieldViewMut, LayoutRef, Layouts, View, ViewMut};
 
 use crate::components::{mod_component, mod_resource, read_bytes, write_bytes};
 
@@ -107,10 +109,15 @@ pub enum FieldType {
     F64,
     /// A struct, by name: the mod's own, or one it uses (`Vec3`).
     Struct(String),
+    /// An enum, by name: the mod's own, one it uses, or an `Option`
+    /// (`Option<Vec2>`).
+    Enum(String),
 }
 
 impl FieldType {
-    fn parse(ty: &str) -> FieldType {
+    /// The field type `ty` names, with `layouts` (its mod's) telling
+    /// structs from enums.
+    fn parse(ty: &str, layouts: &Layouts) -> FieldType {
         match ty {
             "bool" => FieldType::Bool,
             "char" => FieldType::Char,
@@ -126,6 +133,9 @@ impl FieldType {
             "usize" => FieldType::Usize,
             "f32" => FieldType::F32,
             "f64" => FieldType::F64,
+            other if layouts.get(other).is_some_and(|l| l.is_enum()) => {
+                FieldType::Enum(other.to_owned())
+            }
             other => FieldType::Struct(other.to_owned()),
         }
     }
@@ -147,7 +157,7 @@ impl FieldType {
             FieldType::Usize => "usize",
             FieldType::F32 => "f32",
             FieldType::F64 => "f64",
-            FieldType::Struct(name) => name,
+            FieldType::Struct(name) | FieldType::Enum(name) => name,
         }
     }
 }
@@ -345,7 +355,7 @@ pub(crate) fn register(world: &mut World, mod_path: &str, types: &[TypeInfo], la
                 .enumerate()
                 .map(|(i, f)| ModField {
                     name: f.name.clone(),
-                    ty: FieldType::parse(&f.ty),
+                    ty: FieldType::parse(&f.ty, layouts),
                     offset: f.offset as usize,
                     doc: t.field_docs.get(i).cloned().flatten(),
                     aliases: t.field_aliases.get(i).cloned().unwrap_or_default(),
@@ -486,16 +496,39 @@ pub(crate) fn unregister(world: &mut World, mod_path: &str) {
 }
 
 /// A struct's value from its bytes: a dynamic struct (or tuple struct),
-/// with dynamic structs for struct fields.
+/// with dynamic structs for struct fields and dynamic enums for enum
+/// fields.
 fn read_value(value: View<'_, '_>) -> Box<dyn PartialReflect> {
     let field = |bytes| -> Box<dyn PartialReflect> {
         match bytes {
-            FieldView::Struct(inner) => read_value(inner),
+            FieldView::Struct(inner) | FieldView::Enum(inner) => read_value(inner),
             // A value its type can't have (a `char` that isn't one).
             FieldView::Scalar(s, b) => crate::values::read(s, b).unwrap_or_else(|_| Box::new(())),
         }
     };
     let layout = value.layout();
+    if layout.is_enum() {
+        // (A tag no variant has: a value its type can't have.)
+        let Some((variant, fields)) = value.variant_fields() else {
+            return Box::new(());
+        };
+        let built = if variant.fields().len() == 0 {
+            DynamicVariant::Unit
+        } else if variant.is_tuple() {
+            let mut t = DynamicTuple::default();
+            for (_, bytes) in fields {
+                t.insert_boxed(field(bytes));
+            }
+            DynamicVariant::Tuple(t)
+        } else {
+            let mut s = DynamicStruct::default();
+            for (f, bytes) in fields {
+                s.insert_boxed(f.name().to_owned(), field(bytes));
+            }
+            DynamicVariant::Struct(s)
+        };
+        return Box::new(DynamicEnum::new(variant.name(), built));
+    }
     if layout.fields().next().is_some_and(|f| f.name() == "0") {
         let mut s = DynamicTupleStruct::default();
         for (_, bytes) in value.fields() {
@@ -511,9 +544,33 @@ fn read_value(value: View<'_, '_>) -> Box<dyn PartialReflect> {
     }
 }
 
-/// Writes the fields `value` has into `out`.
+/// Writes the fields `value` has into `out`. An enum takes `value`'s
+/// variant: the fields `value` doesn't give are left as they are if it's
+/// the variant `out` holds, and zero if it's another.
 fn write_value(out: &mut ViewMut<'_, '_>, value: &dyn PartialReflect) -> Result<(), String> {
     let layout = out.layout();
+    if layout.is_enum() {
+        let ReflectRef::Enum(e) = value.reflect_ref() else {
+            return Err(format!("`{}` takes an enum", layout.name()));
+        };
+        let variant = layout
+            .variant(e.variant_name())
+            .ok_or_else(|| format!("`{}` has no variant `{}`", layout.name(), e.variant_name()))?;
+        if out.as_view().variant().map(|v| v.index()) != Some(variant.index()) {
+            out.set_variant(variant);
+        }
+        for (i, f) in variant.fields().enumerate() {
+            let given = if variant.is_tuple() {
+                e.field_at(i)
+            } else {
+                e.field(f.name())
+            };
+            if let Some(given) = given {
+                write_field(out, f, given)?;
+            }
+        }
+        return Ok(());
+    }
     for (i, f) in layout.fields().enumerate() {
         let given = match value.reflect_ref() {
             ReflectRef::Struct(s) => s.field(f.name()),
@@ -522,20 +579,29 @@ fn write_value(out: &mut ViewMut<'_, '_>, value: &dyn PartialReflect) -> Result<
             _ => return Err(format!("`{}` takes a struct", layout.name())),
         };
         let Some(given) = given else { continue };
-        match out.field(f) {
-            FieldViewMut::Struct(mut inner) => write_value(&mut inner, given)?,
-            FieldViewMut::Scalar(s, bytes) => {
-                crate::values::write(s, given, bytes).ok_or_else(|| {
-                    format!(
-                        "`{}.{}` is a `{}`, not a `{}`",
-                        layout.name(),
-                        f.name(),
-                        f.type_name(),
-                        given.reflect_type_path()
-                    )
-                })?
-            }
-        }
+        write_field(out, f, given)?;
     }
     Ok(())
+}
+
+fn write_field<'a>(
+    out: &mut ViewMut<'a, '_>,
+    f: Field<'a>,
+    given: &dyn PartialReflect,
+) -> Result<(), String> {
+    let layout = out.layout();
+    match out.field(f) {
+        FieldViewMut::Struct(mut inner) | FieldViewMut::Enum(mut inner) => {
+            write_value(&mut inner, given)
+        }
+        FieldViewMut::Scalar(s, bytes) => crate::values::write(s, given, bytes).ok_or_else(|| {
+            format!(
+                "`{}.{}` is a `{}`, not a `{}`",
+                layout.name(),
+                f.name(),
+                f.type_name(),
+                given.reflect_type_path()
+            )
+        }),
+    }
 }
