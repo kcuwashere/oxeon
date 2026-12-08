@@ -14,7 +14,7 @@ fn heal(mut q: Query<&mut Health>) {
 }
 ```
 
-Exposed components need `#[derive(Reflect)]` and `#[reflect(Component)]`. Their fields must be numbers, `bool`, `char`, structs and enums of those, or `Option`s of any of them, like `Transform` (with `Vec3` and `Quat`). Enums the fields use are declared for mods too, with the game's variants, so a mod matches on them and sets them; a game's enum isn't a component of its own.
+Exposed components need `#[derive(Reflect)]` and `#[reflect(Component)]`. Their fields must be numbers, `bool`, `char`, `String`s, structs and enums of those, or `Option`s and `Vec`s of any of them, like `Transform` (with `Vec3` and `Quat`) or an inventory's `items: Vec<Item>`. Enums the fields use are declared for mods too, with the game's variants, so a mod matches on them and sets them; a game's enum isn't a component of its own.
 
 The game's types are under `bevy` too, as a Bevy plugin's code names them: `use bevy::prelude::*;`, `use bevy::prelude::Health;` and `bevy::math::Vec3::ZERO` reach the same definitions as the bare names. A path to what the game doesn't expose is an error in the mod (`use bevy::prelude::Nope;` is E0432, unresolved import), as `rustc` would give in the game.
 

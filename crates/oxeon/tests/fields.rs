@@ -1,5 +1,6 @@
 //! Fields that aren't numbers or structs of numbers, across the bridge:
-//! enums and `Option`s, in the game's types and in the mods' own.
+//! enums and `Option`s, in the game's types and in the mods' own; `String`s
+//! and `Vec`s, in the game's types.
 
 use std::time::Duration;
 
@@ -40,6 +41,37 @@ struct Moved {
     to: Option<Vec2>,
 }
 
+/// A thing in an [`Inventory`].
+#[derive(Reflect, Debug, Clone, PartialEq)]
+struct Item {
+    name: String,
+    count: u32,
+}
+
+#[derive(Component, Reflect, Debug, Clone, PartialEq)]
+#[reflect(Component)]
+struct Inventory {
+    owner: String,
+    items: Vec<Item>,
+    path: Vec<Vec2>,
+    notes: Vec<String>,
+    grid: Vec<Vec<u8>>,
+    label: Option<String>,
+}
+
+/// Sent by the game, answered by mods with [`Said`].
+#[derive(Message, Reflect, Clone, Debug, PartialEq)]
+struct Ask {
+    who: String,
+    words: Vec<String>,
+}
+
+#[derive(Message, Reflect, Clone, Debug, PartialEq)]
+struct Said {
+    who: String,
+    words: Vec<String>,
+}
+
 fn game() -> App {
     let mut app = App::new();
     app.add_plugins((
@@ -53,6 +85,11 @@ fn game() -> App {
     .add_message::<Moved>()
     .expose_message_to_mods::<Order>()
     .expose_message_to_mods::<Moved>()
+    .expose_to_mods::<Inventory>()
+    .add_message::<Ask>()
+    .add_message::<Said>()
+    .expose_message_to_mods::<Ask>()
+    .expose_message_to_mods::<Said>()
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
         100,
     )));
@@ -477,4 +514,223 @@ fn mods_own_types_hold_enums() {
             .any(|l| l.starts_with("Wait(") && l.ends_with(" None")),
         "{printed:?}"
     );
+}
+
+/// What the mod's `tidy` does, in Rust.
+fn tidy(inv: &Inventory) -> Inventory {
+    let mut inv = inv.clone();
+    inv.owner.push('!');
+    let n = inv.items.len();
+    inv.items.push(Item {
+        name: format!("item{n}"),
+        count: 0,
+    });
+    for item in inv.items.iter_mut() {
+        item.count += 1;
+    }
+    inv.path.push(Vec2::new(n as f32, 0.5));
+    if inv.path.len() > 3 {
+        inv.path.remove(0);
+    }
+    inv.notes.push(inv.owner.clone());
+    inv.grid.push(vec![n as u8; n % 3]);
+    inv.label = match &inv.label {
+        None => Some("a".to_owned()),
+        Some(l) if l.len() > 2 => None,
+        Some(l) => Some(format!("{l}b")),
+    };
+    inv
+}
+
+const TIDY: &str = r#"
+fn spawn(mut commands: Commands) {
+    commands.spawn(Inventory {
+        owner: String::from("mod"),
+        items: vec![Item { name: String::from("seed"), count: 7 }],
+        path: Vec::new(),
+        notes: vec![String::from("made by a mod")],
+        grid: vec![vec![1, 2], Vec::new()],
+        label: Some(String::from("ab")),
+    });
+}
+
+fn tidy(mut q: Query<&mut Inventory>) {
+    for mut inv in &mut q {
+        inv.owner.push('!');
+        let n = inv.items.len();
+        inv.items.push(Item { name: format!("item{n}"), count: 0 });
+        for item in inv.items.iter_mut() {
+            item.count += 1;
+        }
+        inv.path.push(Vec2::new(n as f32, 0.5));
+        if inv.path.len() > 3 {
+            inv.path.remove(0);
+        }
+        let owner = inv.owner.clone();
+        inv.notes.push(owner);
+        inv.grid.push(vec![n as u8; n % 3]);
+        inv.label = match &inv.label {
+            None => Some(String::from("a")),
+            Some(l) => if l.len() > 2 { None } else { Some(format!("{l}b")) },
+        };
+    }
+}
+
+fn answer(mut asks: MessageReader<Ask>, mut said: MessageWriter<Said>) {
+    for ask in asks.read() {
+        let mut words = Vec::new();
+        for w in ask.words.iter().rev() {
+            words.push(w.to_uppercase());
+        }
+        said.write(Said { who: format!("{} said", ask.who), words });
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, spawn);
+    app.add_systems(Update, (tidy, answer));
+}
+"#;
+
+fn inventories(app: &mut App) -> Vec<(Entity, Inventory)> {
+    let mut q = app.world_mut().query::<(Entity, &Inventory)>();
+    let mut all: Vec<(Entity, Inventory)> =
+        q.iter(app.world()).map(|(e, i)| (e, i.clone())).collect();
+    all.sort_by_key(|(e, _)| *e);
+    all
+}
+
+/// A mod grows, changes and shrinks the `String`s and `Vec`s of the game's
+/// component (`Vec`s of structs, of `String`s, of `Vec`s, an
+/// `Option<String>`), spawns one holding them, and answers the game's
+/// messages holding them with its own. Each comes back as the game's
+/// types, the same as the Rust model's.
+#[test]
+fn strings_and_vecs_cross_both_ways() {
+    let mut app = game();
+    let first = Inventory {
+        owner: "game".to_owned(),
+        items: vec![Item {
+            name: "sword".to_owned(),
+            count: 1,
+        }],
+        path: vec![Vec2::ONE],
+        notes: Vec::new(),
+        grid: Vec::new(),
+        label: None,
+    };
+    let game_side = app.world_mut().spawn(first.clone()).id();
+    load(&mut app, TIDY);
+    for _ in 0..6 {
+        app.update();
+    }
+    let all = inventories(&mut app);
+    assert_eq!(all.len(), 2, "the game's inventory and the mod's: {all:?}");
+    for (e, inv) in &all {
+        let (mut expected, start) = if *e == game_side {
+            (first.clone(), 1)
+        } else {
+            (
+                Inventory {
+                    owner: "mod".to_owned(),
+                    items: vec![Item {
+                        name: "seed".to_owned(),
+                        count: 7,
+                    }],
+                    path: Vec::new(),
+                    notes: vec!["made by a mod".to_owned()],
+                    grid: vec![vec![1, 2], Vec::new()],
+                    label: Some("ab".to_owned()),
+                },
+                1,
+            )
+        };
+        let steps = inv.items.len() - start;
+        assert!(steps >= 4, "{inv:?}");
+        for _ in 0..steps {
+            expected = tidy(&expected);
+        }
+        assert_eq!(inv, &expected);
+    }
+    // The game asks; the mod answers.
+    app.world_mut().write_message(Ask {
+        who: "ünïcode".to_owned(),
+        words: vec!["one".to_owned(), String::new(), "three".to_owned()],
+    });
+    app.world_mut().write_message(Ask {
+        who: "nobody".to_owned(),
+        words: Vec::new(),
+    });
+    app.update();
+    let said: Vec<Said> = app
+        .world_mut()
+        .resource_mut::<bevy_ecs::message::Messages<Said>>()
+        .drain()
+        .collect();
+    assert_eq!(
+        said,
+        vec![
+            Said {
+                who: "ünïcode said".to_owned(),
+                words: vec!["THREE".to_owned(), String::new(), "ONE".to_owned()],
+            },
+            Said {
+                who: "nobody said".to_owned(),
+                words: Vec::new(),
+            },
+        ]
+    );
+}
+
+/// A mod's own components, resources and messages can't hold a `String`
+/// or a `Vec`: Bevy keeps them as their bytes, which would point into the
+/// mod's memory of one call. Each is refused when it's used, saying why.
+#[test]
+fn mods_own_types_holding_strings_are_refused() {
+    for (decl, use_it) in [
+        (
+            "#[derive(Component)] struct Tag { name: String }",
+            "fn go(mut commands: Commands) { commands.spawn(Tag { name: String::from(\"x\") }); }",
+        ),
+        (
+            "#[derive(Message, Clone)] struct Note { lines: Vec<u32> }",
+            "fn go(mut w: MessageWriter<Note>) { w.write(Note { lines: vec![1] }); }",
+        ),
+        (
+            "#[derive(Message, Clone)] struct Note { lines: Vec<u32> }",
+            "fn go(mut r: MessageReader<Note>) { for _ in r.read() {} }",
+        ),
+        (
+            "#[derive(Resource, Default)] struct Book { pages: Vec<u32> }",
+            "fn go(b: Res<Book>) {}\nfn plugin_extra(app: &mut App) { app.init_resource::<Book>(); }",
+        ),
+    ] {
+        let mut app = game();
+        app.world_mut().write_message(LoadModSource {
+            name: "fields.ox".to_owned(),
+            source: format!(
+                "{decl}\n{use_it}\npub fn plugin(app: &mut App) {{ {} app.add_systems(Update, go); }}",
+                if use_it.contains("plugin_extra") {
+                    "plugin_extra(app);"
+                } else {
+                    ""
+                }
+            ),
+        });
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            app.update();
+            seen.extend(
+                app.world_mut()
+                    .resource_mut::<bevy_ecs::message::Messages<ModReport>>()
+                    .drain(),
+            );
+        }
+        assert!(
+            seen.iter().any(|r| matches!(r, ModReport::Failed(f)
+                if f.error.contains("holds a `String` or a `Vec`, which only the game's types can")
+                    && f.error.starts_with('`') && !f.error.contains("fields.ox::"))),
+            "{decl}: {seen:?}"
+        );
+    }
 }

@@ -23,7 +23,7 @@ pub fn plugin(app: &mut App) {
 }
 ```
 
-Only the mod that declares a component sees it. Its fields can be numbers, `bool`, `char`, `Entity`, structs and enums of those, and `Option`s of them.
+Only the mod that declares a component sees it. Its fields can be numbers, `bool`, `char`, `Entity`, structs and enums of those, and `Option`s of them; not `String`s or `Vec`s yet (the game's components can hold those, the mod's own can't).
 
 ## Commands
 

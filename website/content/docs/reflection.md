@@ -11,13 +11,13 @@ When the app finishes building, `OxeonPlugin` reads the `TypeRegistry` and gener
 A type can be exposed when:
 
 - it derives `Reflect`, with `#[reflect(Component)]` or `#[reflect(Resource)]` (messages need only `Reflect`);
-- its fields are numbers, `bool`, `char`, structs and enums of those, or `Option`s of any of them (an enum crosses as a field's type, not as a component of its own).
+- its fields are numbers, `bool`, `char`, `String`s, structs and enums of those, or `Option`s and `Vec`s of any of them (an enum crosses as a field's type, not as a component of its own; other collections, `Box`es and references can't cross).
 
 A type that can't be exposed is left out, with a warning that says why. An error in the bindings is reported as a problem with the game, not with the mod.
 
 ## Values through reflection
 
-When a system runs, components and resources are copied into the mod's memory and back through reflection: each field is read with `bevy_reflect` and laid out as the mod expects, and only changed values are written back. An enum crosses as its variant (by name) and that variant's fields: one the mod left in the same variant is updated field by field, and one it changed to another variant is replaced by the variant the mod set. A mod's own components (declared in the mod) aren't Rust types: they're dynamic Bevy components holding the mod's bytes.
+When a system runs, components and resources are copied into the mod's memory and back through reflection: each field is read with `bevy_reflect` and laid out as the mod expects, and only changed values are written back. An enum crosses as its variant (by name) and that variant's fields: one the mod left in the same variant is updated field by field, and one it changed to another variant is replaced by the variant the mod set. A `String`'s or `Vec`'s contents are copied into the mod's memory with the call's data, where the mod can grow, change or drop them as its own; coming back, what they hold is read from the mod's memory, checked (within it, no more in all than it holds, and UTF-8 for a `String`), and the field is replaced only if it changed. A mod's own components (declared in the mod) aren't Rust types: they're dynamic Bevy components holding the mod's bytes.
 
 ## Editors see the bindings
 

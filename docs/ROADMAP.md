@@ -159,7 +159,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 > Mods as Bevy systems: queries, `Commands`, resources, messages, capabilities.
 
-- [x] Generate Oxeon bindings from a `TypeRegistry`, for components the game exposes with `expose_to_mods` (fields that are numbers, `bool`, `char`, structs and enums of those, or `Option`s of them, like `Transform`'s `Vec3` and `Quat`, which are declared too)
+- [x] Generate Oxeon bindings from a `TypeRegistry`, for components the game exposes with `expose_to_mods` (fields that are numbers, `bool`, `char`, `String`s, structs and enums of those, or `Option`s and `Vec`s of them, like `Transform`'s `Vec3` and `Quat`, which are declared too)
 - [x] Batched copy of query data in and out of guest memory, converted through reflection
 - [x] Values cross only through checked layouts (`oxeon_compiler::layout::Layouts`, made only by a constructor that refuses what the host couldn't walk safely) and views of bytes of the right size
 - [x] `Res<T>`, `ResMut<T>` and `Query<..>` as built-in system parameter types; `Res<Time>`
@@ -184,7 +184,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Mod resources: `#[derive(Resource)]` structs added in `plugin` with `init_resource::<T>()` (zeroed; needs `Default`) or `insert_resource(value)`, stored as dynamic components on their own entities; `plugin` is compiled and run once before `Startup` (its `add_systems` calls are still read from the source)
 - [x] Messages: `MessageReader<M>` and `MessageWriter<M>` for the game's message types (`expose_message_to_mods`) and for message types mods declare (shared between mods that declare them the same way)
 - [x] Enum and `Option` fields, in the game's types and mods' own: the game's enums declared for mods, values crossing by variant name, reflected as `DynamicEnum`s, saved by variant name, kept across hot reloads
-- [ ] `String` and `Vec` fields: their contents copied into and out of the mod's memory
+- [x] `String` and `Vec` fields in the game's types: contents copied into the call's data, read back checked (bounds, a budget, UTF-8), patched through `FromReflect`; command data snapshotted while the call holds the instance
+- [ ] `String` and `Vec` fields in mods' own components, resources and messages (kept by the host, not as guest addresses)
 - [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `Oxeon.toml`
 - [x] `oxeon run` streams what a program prints (`ModInstance::set_log_sink`); `--frames` and `--fps` call a function frame after frame, each with fresh fuel and heap
 - [ ] Per-mod capabilities (a fuel budget per mod per frame is done, M7)

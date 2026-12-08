@@ -3,8 +3,7 @@
 
 /// An enum crosses as its tag and its variant's fields, at code
 /// generation's offsets; an `Option` of what crosses is laid out by its
-/// name. Generic types that hold an address in the mod's memory (`Vec`,
-/// `String`) don't cross as plain bytes, so a struct with one has no layout.
+/// name; `String` and `Vec` fields are the host's own kinds.
 /// A field's name, type and offset.
 type Field = (String, String, u32);
 
@@ -15,7 +14,9 @@ fn host_layouts_of_enums_and_options() {
                struct T { tint: Tint, size: Option<V>, n: Option<u64> }\n\
                struct Text { s: String }\n\
                struct Many { v: Vec<u32> }\n\
-               struct Wrapped { t: Text }";
+               struct Wrapped { t: Text }\n\
+               struct Boxed { b: Box<u32> }\n\
+               struct Nested { names: Vec<String>, grid: Vec<Vec<V>> }";
     let out = oxeon_compiler::compile(&format!("{src}\nfn main() {{}}\n")).expect("compiles");
     let get = |name: &str| out.layouts.iter().find(|l| l.name == name);
     let fields = |fields: &[oxeon_compiler::FieldLayout]| -> Vec<Field> {
@@ -70,7 +71,29 @@ fn host_layouts_of_enums_and_options() {
         ]
     );
     assert_eq!((t.size, t.align), (48, 8));
-    for name in ["Text", "Many", "Wrapped", "String"] {
-        assert!(get(name).is_none(), "{name} has no host layout");
-    }
+    // `String` and `Vec` cross as themselves: their address, length and
+    // capacity, whose contents the host copies.
+    assert_eq!(
+        fields(&get("Text").expect("Text").fields),
+        [field("s", "String", 0)]
+    );
+    assert_eq!(
+        fields(&get("Many").expect("Many").fields),
+        [field("v", "Vec<u32>", 0)]
+    );
+    assert_eq!(get("Many").unwrap().size, 12);
+    assert_eq!(
+        fields(&get("Wrapped").expect("Wrapped").fields),
+        [field("t", "Text", 0)]
+    );
+    assert_eq!(
+        fields(&get("Nested").expect("Nested").fields),
+        [
+            field("names", "Vec<String>", 0),
+            field("grid", "Vec<Vec<V>>", 12)
+        ]
+    );
+    assert!(get("String").is_none(), "`String` is no struct to the host");
+    // A box is an address the host doesn't follow.
+    assert!(get("Boxed").is_none());
 }

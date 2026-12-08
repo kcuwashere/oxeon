@@ -1352,6 +1352,8 @@ fn collect_layouts(
         res,
         lcx,
         option: res.lang(oxeon_types::LangItem::Option),
+        string: res.lang(oxeon_types::LangItem::String),
+        vec: res.lang(oxeon_types::LangItem::Vec),
         done: HashMap::default(),
         refused: HashSet::default(),
     };
@@ -1390,6 +1392,8 @@ struct HostLayouts<'a, 'b> {
     res: &'a Resolution,
     lcx: &'a LayoutCx<'b>,
     option: Option<DefId>,
+    string: Option<DefId>,
+    vec: Option<DefId>,
     /// Each type laid out so far, by name, with every layout its fields
     /// use.
     done: HashMap<String, Layout>,
@@ -1400,13 +1404,23 @@ struct HostLayouts<'a, 'b> {
 
 impl HostLayouts<'_, '_> {
     /// The name the host knows a field's type by, laying it out (and what
-    /// it uses) if it's a struct or an enum. `None` for a type that can't
+    /// it uses) if it's a struct or an enum. `String` and `Vec<T>` (of a
+    /// type that crosses) are the host's own kinds: their contents are
+    /// copied in and out of the mod's memory. `None` for a type that can't
     /// cross: a reference, a pointer, a generic type other than `Option`
-    /// (`Vec<u8>` holds an address in the mod's memory), a 128-bit integer.
+    /// and `Vec` (a `Box` or an `Rc` holds an address in the mod's memory
+    /// the host doesn't follow), a 128-bit integer.
     fn field_type(&mut self, ty: &Ty) -> Option<String> {
         match ty {
             Ty::Int(IntTy::I128 | IntTy::U128) => None,
             Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(_) => Some(ty.display(self.res)),
+            Ty::Adt(d, args) if Some(*d) == self.string && args.is_empty() => {
+                Some("String".to_owned())
+            }
+            Ty::Adt(d, args) if Some(*d) == self.vec => match args.as_slice() {
+                [elem] => Some(format!("Vec<{}>", self.field_type(elem)?)),
+                _ => None,
+            },
             Ty::Adt(d, args) if args.is_empty() || Some(*d) == self.option => self.adt(ty),
             _ => None,
         }
@@ -1414,6 +1428,12 @@ impl HostLayouts<'_, '_> {
 
     /// A struct's or enum's layout, by name.
     fn adt(&mut self, ty: &Ty) -> Option<String> {
+        // (`String` and `Vec` cross as themselves, not as their fields.)
+        if let Ty::Adt(d, _) = ty
+            && [self.string, self.vec].contains(&Some(*d))
+        {
+            return None;
+        }
         let name = ty.display(self.res);
         if self.done.contains_key(&name) {
             return Some(name);

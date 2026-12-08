@@ -76,6 +76,7 @@ impl ComponentRef {
         let layout = layouts.get(name).ok_or_else(|| {
             format!("`{name}` isn't one of the game's components or a struct the mod declares")
         })?;
+        own_type(name, layout)?;
         let qualified = format!("{mod_path}::{name}");
         let id = mod_component(world, &qualified, layout)?;
         Ok(ComponentRef::Mod {
@@ -85,12 +86,26 @@ impl ComponentRef {
     }
 }
 
+/// Refuses a mod's own type holding a `String` or a `Vec` (in a field, or
+/// a field's field): Bevy keeps a mod's own components, resources and
+/// messages as their bytes, and those would point into the mod's memory
+/// of one call, gone after it.
+pub(crate) fn own_type(name: &str, layout: LayoutRef<'_>) -> Result<(), String> {
+    if layout.has_heap() {
+        return Err(format!(
+            "`{name}` holds a `String` or a `Vec`, which only the game's types can: a mod's own components, resources and messages hold numbers, `bool`, `char`, and structs, enums and `Option`s of those"
+        ));
+    }
+    Ok(())
+}
+
 /// The dynamic component for a mod's struct, registering it the first time.
 pub(crate) fn mod_component(
     world: &mut World,
     name: &str,
     layout: LayoutRef<'_>,
 ) -> Result<ComponentId, String> {
+    own_type(name, layout)?;
     let layout = layout.layout();
     world.init_resource::<ModComponents>();
     if let Some((_, _, id)) = world
@@ -274,6 +289,7 @@ pub(crate) fn set_mod_resource(
     layout: LayoutRef<'_>,
     bytes: Option<&[u8]>,
 ) -> Result<(), String> {
+    own_type(name, layout)?;
     let qualified = resource_name(mod_path, name);
     // Named apart from a component of the same struct, which queries see.
     let id = mod_component(world, &format!("{qualified} (resource)"), layout)?;

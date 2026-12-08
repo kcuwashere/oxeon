@@ -504,6 +504,8 @@ fn read_value(value: View<'_, '_>) -> Box<dyn PartialReflect> {
             FieldView::Struct(inner) | FieldView::Enum(inner) => read_value(inner),
             // A value its type can't have (a `char` that isn't one).
             FieldView::Scalar(s, b) => crate::values::read(s, b).unwrap_or_else(|_| Box::new(())),
+            // (Refused in a mod's own types: `mod_types_refuse_heap`.)
+            FieldView::String(_) | FieldView::Vec(..) => Box::new(()),
         }
     };
     let layout = value.layout();
@@ -603,5 +605,11 @@ fn write_field<'a>(
                 given.reflect_type_path()
             )
         }),
+        FieldViewMut::String(_) | FieldViewMut::Vec(..) => Err(format!(
+            "`{}.{}` is a `{}`, which a mod's own type can't hold",
+            layout.name(),
+            f.name(),
+            f.type_name()
+        )),
     }
 }
