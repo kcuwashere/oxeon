@@ -76,6 +76,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] An `if`'s or `while`'s condition drops its temporaries before the branch runs (`if c.borrow().len() < 5 { c.borrow_mut().push(3); }` panicked with `BorrowMutError`)
 - [x] Items declared in a function's or method's body compiled (`fn main() { fn helper() {} }`, an impl's `&mut self` methods there), and seeing the names around the block (`impl fmt::Display for Tag` through the file's `use std::fmt`)
 - [ ] Hygiene for `macro_rules!` (a macro's own `let`s apart from the code it's given), and hover and navigation in what a macro expands to
+- [ ] Macros another crate exports (`#[macro_export]`): a library's, or an extension's (`rusqlite::params!` in `ext::sqlite`)
 - [ ] References an array's iterator hands out (`a.iter().next()`, `a.iter().collect::<Vec<&i32>>()`) keep the array borrowed, and `str::from_utf8(&bytes)`'s result the bytes: assigning to the array, or pushing to the bytes, while they're used is accepted now (rustc: E0506, E0502)
 - [ ] A closure's returned reference taken as borrowing what the closure captured: `self.map.get_mut(k).map(|e| { e.1 = now; &e.0 })` in a method generic over the value's type is refused (E0515, a reference to `now`); with a concrete type it's accepted
 - [ ] Const generics: `struct Matrix<const R: usize, const C: usize>`, `[0; N]` and `[T; N]` in generic code, `impl<const N: usize>`
@@ -84,7 +85,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A tuple's fields coerced to the type expected of them (`v.push((w, n))` with `w: &&str` into a `Vec<(&str, usize)>`)
 - [x] Lifetime bounds: `'a: 'b` (in the parameters or `where`) lets a `'b` result borrow an `'a` parameter, and a caller's borrow then lasts as long as the result; `T: 'a` and `for<'a>` are accepted, their borrows followed conservatively
 - [x] Found by probing rusqlite's API (program 10): `Self` in an impl for a primitive, a tuple or `()`; an impl for a type alias (`impl<T> OptionalExtension<T> for Result<T>` with `type Result<T, E = Error>`) and `_` in an alias's arguments (`collect::<Result<Vec<_>>>()`); trait impls for `()`; a closure of a type parameter called with a reference to a temporary, whose result (`Result<T, _>`) can't borrow it (a false E0515); a shorthand field coerced (`Row { values }`, `&Vec<T>` as `&[T]`); `std::marker::PhantomData`; a `for` loop over an iterator whose impl orders its parameters unlike its type (`impl<T, F> Iterator for Mapped<F, T>`)
+- [x] An integer literal for a bound whose trait only one integer type implements takes that type, as Rust infers it (`row.get(0)` with `I: RowIndex`, for `usize` and `&str`)
 - [ ] A qualified path on a tuple without its trait (`<(i64, bool)>::make(2)`), and a method called on a `()` value itself (`().values()`)
+- [ ] `std::any::type_name`
 
 ## M3: Codegen
 
@@ -260,9 +263,11 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `&v[a..b]` of a `Vec` or a `String` seen as a borrow of it: changing it while the slice is used is an error (E0502), and so is returning a slice of a local one (E0515)
 - [x] `oxeon explain <code>` and an error index on oxeon.dev, from one source per code (`crates/oxeon-diagnostics/errors/`, each example checked)
 - [x] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
-- [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep`, a to-do list, a service that ticks in 4 MiB, an HTTP client over `http://` and `https://` (`fetch`, TLS through the host), libraries with tests (`semver`, and `pick`, which depends on it from git), whose `oxeon test` output is compared with `cargo test`'s, a chat server with a thread per client (`chat`), and a terminal game (`snake`, live in a terminal and compared with a recorded game), done; a Bevy game to come
+- [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep`, a to-do list, a service that ticks in 4 MiB, an HTTP client over `http://` and `https://` (`fetch`, TLS through the host), libraries with tests (`semver`, and `pick`, which depends on it from git), whose `oxeon test` output is compared with `cargo test`'s, a chat server with a thread per client (`chat`), a terminal game (`snake`, live in a terminal and compared with a recorded game), and a notes store on SQLite through a host extension (`notes`, compared with its build on `rusqlite`), done; a Bevy game to come
 - [x] Backtraces on panic with `RUST_BACKTRACE=1`: function names (the `name` section) and lines (`oxeon.lines`), in `oxeon run` and executables
 - [x] The formatter overflows an `if .. else if` chain or a `match` as a call's only argument as rustfmt does (`out.push(if x == 0 {` on one line)
+- [x] The formatter keeps `?Sized`'s `?` (`T: Show + ?Sized`), and holds a call with `?` after it to the line's width, not a chain's (`let s = conn.prepare("..")?;`)
+- [ ] The formatter as rustfmt: a long impl header broken before `for`, a match arm too long for its line put in a block, and rustfmt's one column fewer for a chain that ends in `?` (a 99-column `let n = conn.execute(..)?;` is broken after `=`)
 - [ ] The formatter breaks a method called on an `if .. else` argument as rustfmt does (`}` then `.to_string()` below it, the argument on lines of its own); Oxeon's keeps `out.push(if a {` and `}.to_string());`
 - [ ] Backtraces for caught panics (a joined thread's), as Rust's panic hook prints them, and DWARF for debugging
 - [x] Host extensions in the runtime: `oxeon_host::Extension` (functions on numbers, state per program shared by its threads, failures that stop it), `#[ext = "name"]` declarations in an extension's Oxeon module, `Runtime::add_extension`, the `ext:<name>` grant, mods refused
@@ -271,7 +276,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `oxeon test` for packages with host extensions: test executables on their custom runner, as `cargo test` builds them
 - [ ] Host extensions a dependency names (a library over an extension), and extensions from crates.io with packages from a registry
 - [x] Host extensions reach files only inside the program's sandbox: `Extension::state` takes an `oxeon_host::Sandbox` (granted directories, `resolve`, memory limit, fuel) ([PROGRAMS.md](PROGRAMS.md) section 7, step 5)
-- [ ] Program 10: a notes store on SQLite through an extension (`oxeon-ext-sqlite` in `extensions/sqlite`, over `rusqlite` with its files kept in the sandbox), compared with the same program built by `rustc` with `rusqlite`
+- [x] Program 10: a notes store on SQLite through an extension (`oxeon-ext-sqlite` in `extensions/sqlite`, over `rusqlite` with its files kept in the sandbox), compared with the same program built by `rustc` with `rusqlite`
 - [ ] Bevy's built-ins for games and mods ([PROGRAMS.md](PROGRAMS.md) section 8): fields of every kind across the bridge (enums, `Option`, `String`, `Vec`), handles (`Handle<Image>` from the `AssetServer`), the methods of the host's resources (`keys.pressed(KeyCode::ArrowLeft)`, `time.delta_secs()`: M10's host table), and their declarations (`Sprite`, `Color`, `Camera2d`, `Text2d`, `KeyCode`) generated from the types the runner registers
 - [ ] Games as packages: `[game]` in `Oxeon.toml`, its root module's `plugin(app)` with the program's grants, and the `oxeon-game` runner (Bevy 2D and `OxeonPlugin`): `oxeon run` with hot reload, `oxeon build` with the assets bundled and the code compiled ahead of time, released for each platform beside `oxeon-standalone`
 - [ ] Program 8: `dodge`, a 2D game in Oxeon, run headless in CI with scripted keys and compared with its Rust build (`oxeon-shim`)

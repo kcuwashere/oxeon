@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Everything CI checks, before a pull request: formatting, clippy (native and
 # wasm32), the tests (native and, with wasm-bindgen-test-runner installed, in
-# a JavaScript engine), and the website being up to date. Prints one line per
+# a JavaScript engine), the host extensions in `extensions/` (each a crate
+# of its own), and the website being up to date. Prints one line per
 # step, and the output of a step that fails.
 #
 #     scripts/check.sh            # all of it
@@ -46,6 +47,15 @@ step "clippy" "${pin[@]}" cargo clippy --workspace --all-targets "${jobs[@]}" --
 step "tests" "${pin[@]}" cargo test --workspace "${jobs[@]}" "${threads[@]}"
 # The tests write the bindings an editor reads; they're checked in.
 git checkout -q crates/oxeon/examples/assets/oxeon-bindings.ox 2>/dev/null
+# Host extensions outside the workspace, each with its own lock file.
+for manifest in extensions/*/Cargo.toml; do
+    ext=$(basename "$(dirname "$manifest")")
+    step "extension $ext: fmt" cargo fmt --manifest-path "$manifest" --check
+    step "extension $ext: clippy" "${pin[@]}" cargo clippy --manifest-path "$manifest" \
+        --all-targets --locked "${jobs[@]}" -- -D warnings
+    step "extension $ext: tests" "${pin[@]}" cargo test --manifest-path "$manifest" --locked \
+        "${jobs[@]}" "${threads[@]}"
+done
 
 if [ "${1:-}" != "fast" ]; then
     step "clippy (wasm32)" "${pin[@]}" cargo clippy --target wasm32-unknown-unknown \

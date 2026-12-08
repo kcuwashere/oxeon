@@ -112,7 +112,9 @@ impl Layout<'_> {
             }
             chars += width(&s);
             out.push_str(&s);
-            if top[k] && matches!(self.class(node), Some(Class::Dot | Class::Question)) {
+            // A link is a `.`: rustfmt's chain width doesn't count a `?`
+            // (`conn.prepare("..")?` is no chain).
+            if top[k] && self.class(node) == Some(Class::Dot) {
                 links += 1;
             }
             prev = Some(self.last_tok(node));

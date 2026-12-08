@@ -798,17 +798,29 @@ impl<'t, 'a> FnCx<'t, 'a> {
             self.unify(&ty, &target);
             return;
         }
-        // An integer (float) literal not yet settled, for a bound with
-        // arguments: the one impl whose type, with those arguments, is a
-        // number of its kind decides it. `v.extend(vec![1, 2])` on a
-        // `Vec<u8>` (`A: ExtendItem<u8>`, with impls for `u8` and `&u8`)
-        // takes `u8`s.
+        // An integer (float) literal not yet settled: the one impl whose
+        // type, with the bound's arguments, is a number of its kind decides
+        // it. `v.extend(vec![1, 2])` on a `Vec<u8>` (`A: ExtendItem<u8>`,
+        // with impls for `u8` and `&u8`) takes `u8`s, and `row.get(0)`
+        // (`I: RowIndex`, with impls for `usize` and `&str`) a `usize`.
         if let Ty::Infer(v) = ty
             && self.vars[v as usize].0 != VarKind::General
-            && !bound_args.is_empty()
         {
             let kind = self.vars[v as usize].0;
             let args: Vec<Ty> = bound_args.iter().map(|a| self.deep(a)).collect();
+            // A bound without arguments that a blanket impl could meet
+            // (`impl<T: Display> ToString for T`) leaves the literal to its
+            // default, as Rust does.
+            let blanket = |cx: &Self| {
+                cx.t.trait_impls.iter().any(|i| {
+                    i.trait_ == tr
+                        && !i.negative
+                        && matches!(i.self_ty, Ty::Param(_) | Ty::Infer(_))
+                })
+            };
+            if args.is_empty() && blanket(self) {
+                return;
+            }
             let mut found: Vec<Ty> = Vec::new();
             for imp in self
                 .t
