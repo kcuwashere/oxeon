@@ -70,6 +70,8 @@ pub(crate) struct LoadedMod {
     pub asset_types: HashMap<String, std::any::TypeId>,
     /// The handles it holds, by id (kept across a hot reload).
     pub handles: std::sync::Arc<crate::handles::HandleTable>,
+    /// The game's methods it calls, by the index it calls them with.
+    pub methods: std::sync::Arc<[crate::methods::Resolved]>,
 }
 
 /// A mod's instances: those free, and how many there are in all.
@@ -721,6 +723,21 @@ fn field_value(
     }
 }
 
+/// A method's arguments, from the struct of them a mod laid out: each
+/// field's value, as a value of its `infos` (in order).
+pub(crate) fn argument_values(
+    infos: &[&'static TypeInfo],
+    value: View<'_, '_>,
+    mem: &mut dyn Memory,
+) -> Result<Vec<Box<dyn PartialReflect>>, String> {
+    let layout = value.layout();
+    value
+        .fields()
+        .zip(infos)
+        .map(|((f, bytes), info)| field_value(Some(info), layout, f.name(), bytes, mem))
+        .collect()
+}
+
 fn field<'a>(value: &'a dyn PartialReflect, name: &str) -> Option<&'a dyn PartialReflect> {
     match value.reflect_ref() {
         ReflectRef::Struct(s) => s.field(name),
@@ -1140,6 +1157,7 @@ fn spawn(mut commands: Commands) {
             status: crate::ModStatus::default(),
             asset_types: HashMap::new(),
             handles: std::sync::Arc::default(),
+            methods: Vec::new().into(),
         };
         (m, world)
     }

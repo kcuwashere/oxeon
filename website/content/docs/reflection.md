@@ -21,7 +21,11 @@ When a system runs, components and resources are copied into the mod's memory an
 
 ## Editors see the bindings
 
-With `OxeonPlugin { bindings_file: Some(path), .. }`, the plugin writes the generated declarations to a file (`oxeon-bindings.ox`); the language server reads it from the mod's folder or one above, so completion, hover and type errors know the game's types. The language server also reads them straight from the game's Rust source (with the types' doc comments) when the mod is inside the game's crate, so the game doesn't have to run first.
+With `OxeonPlugin { bindings_file: Some(path), .. }`, the plugin writes the generated declarations to a file (`oxeon-bindings.ox`); the language server reads it from the mod's folder or one above, so completion, hover and type errors know the game's types. The language server also reads them straight from the game's Rust source (with the types' doc comments) when the mod is inside the game's crate, so the game doesn't have to run first. The game's methods (`expose_method_to_mods`) come only through the bindings file so far.
+
+## The game's methods
+
+A game gives mods Rust functions as methods of its resources with `expose_method_to_mods` (see [Queries and resources](/docs/latest/queries-and-resources/)). The bindings declare each resource that has methods (a generic one, like `ButtonInput<T>`, once), the types the methods' arguments use (from the type registry, so `KeyCode` must be registered, as Bevy's `InputPlugin` does), and an `impl` with each method. A method's body puts its arguments in a struct and calls the host, which reads them through reflection as it reads fields and builds each with `FromReflect`.
 
 ## The game's own Oxeon code
 

@@ -1,6 +1,6 @@
 # Queries and resources
 
-> Queries with filters, the game's resources and a mod's own resources, Time, and messages between the game and mods.
+> Queries with filters, the game's resources and a mod's own resources, Time, the game's methods on its resources, and messages between the game and mods.
 
 ## Queries
 
@@ -56,6 +56,38 @@ A hot reload keeps a resource that `init_resource` added and replaces one that `
 ## Time
 
 `Res<Time>` gives `delta_secs()` (seconds since the previous frame) and `elapsed_secs()`.
+
+## The game's methods
+
+A game can give mods methods of its resources: Rust functions of its own, which a mod calls as Rust code does. This is how a game lets mods read the keyboard, through Bevy's `ButtonInput<KeyCode>`:
+
+```rust
+app.expose_method_to_mods("pressed", &["input"], |keys: &ButtonInput<KeyCode>, input: KeyCode| {
+    keys.pressed(input)
+})
+.expose_method_to_mods("just_pressed", &["input"], |keys: &ButtonInput<KeyCode>, input: KeyCode| {
+    keys.just_pressed(input)
+});
+```
+
+```oxeon
+fn steer(keys: Res<ButtonInput<KeyCode>>, mut q: Query<&mut Transform, With<Health>>) {
+    for mut t in &mut q {
+        if keys.pressed(KeyCode::ArrowLeft) {
+            t.translation.x -= 2.0;
+        }
+        if keys.just_pressed(KeyCode::Space) {
+            t.translation.y += 10.0;
+        }
+    }
+}
+```
+
+- **What a method takes:** up to four arguments, each a type that crosses as a field does (numbers, `bool`, `char`, `String`, structs and enums of those, `Option`s and `Vec`s). It gives back `()`, a number, `bool` or `char`. `params` names the arguments. The bindings declare each method in an `impl` of its resource's type (`impl ButtonInput<KeyCode> { pub fn pressed(&self, input: KeyCode) -> bool }`), and the types its arguments use (`KeyCode`).
+- **Which systems may call one:** a system that takes `Res<R>` (or `ResMut<R>`), so Bevy schedules it as reading `R`. Called from another system, the call fails.
+- **What it sees:** a copy of `R` made when the system's call starts, kept while `R` doesn't change, so `R` must be `Clone`. A resource the game also exposes as data, taken by `ResMut`, could have been changed by the mod before the call, so calling its methods fails: take `Res`.
+- **Checked when the mod loads:** a method the game doesn't have, or one called with other arguments or another result (a mod compiled against another version of the game's bindings), fails the load.
+- **The game's code runs inside the mod's call.** It isn't sandboxed (it's the game's, as in a Rust system), and its time isn't counted in the mod's fuel. Only the arguments' bytes come from the mod, read as fields are.
 
 ## Messages
 

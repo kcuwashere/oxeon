@@ -1281,6 +1281,37 @@ impl Emitter<'_, '_> {
                         self.emit(I::Call(import));
                         self.store_result(dest, Scalar::I64 { signed: false })?;
                     }
+                    HostFn::Method {
+                        name,
+                        args: args_ty,
+                        ret,
+                    } => {
+                        let index = self.calls.borrow_mut().method(name, args_ty, ret)?;
+                        let import = self.calls.borrow_mut().import("call_method");
+                        // (method index, the arguments' address, where a
+                        // larger result goes: none yet)
+                        self.emit(I::I32Const(index as i32));
+                        self.operand(&args[0])?;
+                        self.emit(I::I32Const(0));
+                        self.emit(I::Call(import));
+                        match self.scalar_of(ret)? {
+                            None => self.emit(I::Drop),
+                            Some(s) => {
+                                // The result's bits, in the low end of
+                                // the `i64`.
+                                match s {
+                                    Scalar::I64 { .. } => {}
+                                    Scalar::I32 { .. } => self.emit(I::I32WrapI64),
+                                    Scalar::F32 => {
+                                        self.emit(I::I32WrapI64);
+                                        self.emit(I::F32ReinterpretI32);
+                                    }
+                                    Scalar::F64 => self.emit(I::F64ReinterpretI64),
+                                }
+                                self.store_result(dest, s)?;
+                            }
+                        }
+                    }
                     HostFn::Despawn => {
                         let import = self.calls.borrow_mut().import("despawn");
                         self.operand(&args[0])?;

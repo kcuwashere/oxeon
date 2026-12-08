@@ -4,11 +4,14 @@
 
 use std::any::TypeId;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
 use bevy_ecs::reflect::ReflectComponent;
 use bevy_reflect::enums::VariantInfo;
 use bevy_reflect::{TypeInfo, TypeRegistry};
+
+use crate::methods::{ModMethod, ret_name};
 
 /// Field types a binding can use as they are (structs of them are declared
 /// too): those with a fixed memory layout.
@@ -33,6 +36,9 @@ pub struct OxeonBindings {
     /// Asset types the exposed types hold handles to, by their name in
     /// Oxeon: what `AssetServer::load` may load.
     pub assets: HashMap<String, TypeId>,
+    /// The game's methods mods may call, by their name in modules
+    /// (`ButtonInput<KeyCode>::pressed`).
+    pub(crate) methods: HashMap<String, Arc<ModMethod>>,
 }
 
 /// The types declared for mods so far, by name: structs and enums used as
@@ -58,6 +64,7 @@ pub(crate) fn generate(
     registry: &TypeRegistry,
     exposed: &[TypeId],
     messages: &[TypeId],
+    methods: &[Arc<ModMethod>],
 ) -> (OxeonBindings, Vec<String>) {
     let mut bindings = OxeonBindings {
         prelude: oxeon_compiler::bevy_prelude().to_owned(),
@@ -65,6 +72,7 @@ pub(crate) fn generate(
         components: HashMap::new(),
         messages: HashMap::new(),
         assets: HashMap::new(),
+        methods: HashMap::new(),
     };
     let mut problems = Vec::new();
     let mut declared = Declared::default();
@@ -111,8 +119,225 @@ pub(crate) fn generate(
             Err(why) => problems.push(format!("`{name}` can't be exposed to mods yet: {why}")),
         }
     }
+    declare_methods(
+        registry,
+        methods,
+        &mut declared,
+        &mut bindings,
+        &mut problems,
+    );
     bindings.assets = declared.assets;
     (bindings, problems)
+}
+
+/// Whether `name` can name a method or an argument in Oxeon.
+fn is_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name != "_"
+        && !KEYWORDS.contains(&name)
+}
+
+/// Rust's keywords, which can't name a method or an argument.
+const KEYWORDS: &[&str] = &[
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
+    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
+    "ref", "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use",
+    "where", "while", "abstract", "become", "box", "do", "final", "gen", "macro", "override",
+    "priv", "try", "typeof", "unsized", "virtual", "yield",
+];
+
+/// `ButtonInput<KeyCode>` and `just_pressed` as `ButtonInputKeyCodeJustPressed`.
+fn camel(parts: &[&str]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        for word in part.split(|c: char| !c.is_ascii_alphanumeric()) {
+            let mut chars = word.chars();
+            if let Some(first) = chars.next() {
+                out.push(first.to_ascii_uppercase());
+                out.extend(chars);
+            }
+        }
+    }
+    out
+}
+
+/// Declares the game's methods for mods: each resource they're on (unless
+/// it's exposed already), the types their arguments use, and an `impl`
+/// with each method, whose body calls the host with a struct of its
+/// arguments.
+fn declare_methods(
+    registry: &TypeRegistry,
+    methods: &[Arc<ModMethod>],
+    declared: &mut Declared,
+    bindings: &mut OxeonBindings,
+    problems: &mut Vec<String>,
+) {
+    // By resource, in the order the game gave them.
+    let mut receivers: Vec<(&str, Vec<&Arc<ModMethod>>)> = Vec::new();
+    for m in methods {
+        match receivers.iter_mut().find(|(r, _)| *r == m.receiver) {
+            Some((_, ms)) => ms.push(m),
+            None => receivers.push((&m.receiver, vec![m])),
+        }
+    }
+    // Generic resources' types (`ButtonInput<T>`), declared once.
+    let mut generic_bases: HashMap<String, &'static str> = HashMap::new();
+    for (receiver, ms) in receivers {
+        let mut nested = String::new();
+        let before = declared.clone();
+        let declaration = (|| -> Result<String, String> {
+            let info = ms[0].receiver_info;
+            let mut text = String::new();
+            if !bindings.components.contains_key(receiver) {
+                let table = info.type_path_table();
+                let ident = table.ident().ok_or("it has no name")?;
+                // (`Time` and `AssetServer` are the library's, with theirs.)
+                let library = oxeon_compiler::bevy_prelude();
+                if library.contains(&format!("pub struct {ident} "))
+                    || library.contains(&format!("pub struct {ident}<"))
+                    || library.contains(&format!("pub struct {ident};"))
+                {
+                    return Err(format!("mods' library declares `{ident}` itself"));
+                }
+                let generics: Vec<_> = info.generics().iter().collect();
+                if generics.is_empty() {
+                    if declared.types.contains_key(ident) || declared.assets.contains_key(ident) {
+                        return Err("it has the same name as another type mods see".to_owned());
+                    }
+                    declared.types.insert(ident.to_owned(), info.type_path());
+                    text.push_str(&format!(
+                        "/// The game's resource `{ident}`: mods call its methods.\npub struct {ident} {{ unused: u8 }}\n"
+                    ));
+                } else {
+                    // Its arguments' names, as mods name them.
+                    let mut args = Vec::new();
+                    let mut params = Vec::new();
+                    for g in &generics {
+                        let bevy_reflect::GenericInfo::Type(t) = g else {
+                            return Err("it has a constant parameter".to_owned());
+                        };
+                        let arg = registry.get_type_info(t.ty().id()).ok_or_else(|| {
+                            format!("its type argument `{}` isn't registered", t.ty().path())
+                        })?;
+                        args.push(field_ty(arg.type_path(), Some(arg), declared, &mut nested)?);
+                        params.push(t.name().to_string());
+                    }
+                    let base = table.module_path().unwrap_or_default();
+                    match generic_bases.get(ident) {
+                        Some(b) if *b == base => {}
+                        Some(_) => return Err(format!("another `{ident}` has methods for mods")),
+                        None => {
+                            if declared.types.contains_key(ident) {
+                                return Err(
+                                    "it has the same name as another type mods see".to_owned()
+                                );
+                            }
+                            generic_bases.insert(ident.to_owned(), base);
+                            let markers: Vec<String> = params
+                                .iter()
+                                .map(|p| format!("core::marker::PhantomData<{p}>"))
+                                .collect();
+                            text.push_str(&format!(
+                                "/// The game's resource `{ident}`: mods call its methods.\npub struct {ident}<{}>({});\n",
+                                params.join(", "),
+                                markers.join(", ")
+                            ));
+                        }
+                    }
+                    let named = format!("{ident}<{}>", args.join(", "));
+                    if named != receiver {
+                        return Err(format!("mods would name it `{named}`"));
+                    }
+                }
+            }
+            let mut fns = String::new();
+            for m in &ms {
+                let full = m.full_name();
+                let declared_fn = (|| -> Result<(String, String), String> {
+                    if !is_ident(&m.name) {
+                        return Err("its name isn't an Oxeon name".to_owned());
+                    }
+                    let ret = ret_name(m.ret).ok_or_else(|| {
+                        format!(
+                            "it returns `{}`: methods give back only numbers, `bool`, `char` and `()` yet",
+                            m.ret.type_path()
+                        )
+                    })?;
+                    let mut params = Vec::new();
+                    for (name, info) in &m.params {
+                        if !is_ident(name) {
+                            return Err(format!("its argument name `{name}` isn't an Oxeon name"));
+                        }
+                        let ty = field_ty(info.type_path(), Some(info), declared, &mut nested)?;
+                        params.push((name.as_str(), ty));
+                    }
+                    let ret = if ret == "()" {
+                        String::new()
+                    } else {
+                        format!(" -> {ret}")
+                    };
+                    let signature: Vec<String> =
+                        params.iter().map(|(n, t)| format!(", {n}: {t}")).collect();
+                    let (args_decl, args) = if params.is_empty() {
+                        (String::new(), "()".to_owned())
+                    } else {
+                        let args_ty = camel(&[receiver, &m.name, "args"]);
+                        let fields: String = params
+                            .iter()
+                            .map(|(n, t)| format!("    pub {n}: {t},\n"))
+                            .collect();
+                        let names: Vec<&str> = params.iter().map(|(n, _)| *n).collect();
+                        (
+                            format!("#[doc(hidden)]\npub struct {args_ty} {{\n{fields}}}\n"),
+                            format!("{args_ty} {{ {} }}", names.join(", ")),
+                        )
+                    };
+                    Ok((
+                        args_decl,
+                        format!(
+                            "    /// The game's `{full}`.\n    pub fn {}(&self{}){ret} {{\n        HostTable.call(\"{full}\", &{args})\n    }}\n",
+                            m.name,
+                            signature.concat()
+                        ),
+                    ))
+                })();
+                match declared_fn {
+                    Ok((args_decl, f)) => {
+                        nested.push_str(&args_decl);
+                        fns.push_str(&f);
+                        bindings.methods.insert(full, Arc::clone(m));
+                    }
+                    Err(why) => {
+                        problems.push(format!("`{full}` can't be given to mods yet: {why}"))
+                    }
+                }
+            }
+            if !fns.is_empty() {
+                text.push_str(&format!("impl {receiver} {{\n{fns}}}\n"));
+            }
+            Ok(text)
+        })();
+        match declaration {
+            Ok(text) => {
+                let text = format!("{nested}{text}");
+                bindings.prelude.push_str(&text);
+                bindings.declarations.push_str(&text);
+            }
+            Err(why) => {
+                *declared = before;
+                for m in ms {
+                    bindings.methods.remove(&m.full_name());
+                }
+                problems.push(format!(
+                    "`{receiver}`'s methods can't be given to mods yet: {why}"
+                ));
+            }
+        }
+    }
 }
 
 /// The Oxeon declaration of an exposed type: a struct whose fields are
@@ -331,7 +556,7 @@ mod tests {
             std::any::TypeId::of::<Book>(),
             std::any::TypeId::of::<Queue>(),
         ];
-        let (bindings, problems) = super::generate(&registry, &ids, &[]);
+        let (bindings, problems) = super::generate(&registry, &ids, &[], &[]);
         assert!(
             bindings.declarations.contains(
                 "pub struct Book {\n    pub title: String,\n    pub lines: Vec<Line>,\n    pub pages: Vec<Vec<u8>>,\n    pub note: Option<String>,\n}"

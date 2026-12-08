@@ -281,9 +281,11 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Program 10: a notes store on SQLite through an extension (`oxeon-ext-sqlite` in `extensions/sqlite`, over `rusqlite` with its files kept in the sandbox), compared with the same program built by `rustc` with `rusqlite`
 - [x] Fields of every kind across the bridge ([PROGRAMS.md](PROGRAMS.md) section 8, step 1): enums, `Option`, `String`, `Vec`
 - [x] Handles across the bridge (section 8, step 2): `Handle<A>` fields as ids the host keeps per mod (from a path: the same id for the same path), `Res<AssetServer>` and `load` (the `assets` capability, only from the game's asset folders)
-- [ ] Bevy's built-ins for games and mods ([PROGRAMS.md](PROGRAMS.md) section 8): the methods of the host's resources (`keys.pressed(KeyCode::ArrowLeft)`, `time.delta_secs()`: M10's host table), and their declarations (`Sprite`, `Color`, `Camera2d`, `Text2d`, `KeyCode`) generated from the types the runner registers
+- [x] The game's methods on its resources (section 8, step 3, M10's host table for Bevy games): `expose_method_to_mods` gives mods a Rust function as a method of a resource (`keys.pressed(KeyCode::ArrowLeft)` on `Res<ButtonInput<KeyCode>>`), declared in the bindings and checked when a mod loads, run on a copy of the resource; and inherent impls for two instances of one type (`impl Input<Key>`, `impl Input<Mouse>`) dispatched by the receiver's type, as in Rust
+- [ ] Bevy's built-ins for games and mods ([PROGRAMS.md](PROGRAMS.md) section 8, step 4): their declarations (`Sprite`, `Color`, `Camera2d`, `Text2d`, `KeyCode`) generated from the types the runner registers, and their methods (`ButtonInput`'s `pressed`, `just_pressed` and `just_released`) given by the runner
 - [ ] Games as packages: `[game]` in `Oxeon.toml`, its root module's `plugin(app)` with the program's grants, and the `oxeon-game` runner (Bevy 2D and `OxeonPlugin`): `oxeon run` with hot reload, `oxeon build` with the assets bundled and the code compiled ahead of time, released for each platform beside `oxeon-standalone`
 - [ ] Program 8: `dodge`, a 2D game in Oxeon, run headless in CI with scripted keys and compared with its Rust build (`oxeon-shim`)
+- [ ] More of the game's methods: results that are structs, enums or `String`s, handles as arguments, `&mut self` methods (on `ResMut`), methods of components; and the language server reading `expose_method_to_mods` from the game's source (today only from the bindings file)
 
 
 ## M7: Threads
@@ -451,7 +453,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Explicit imports in mods (`use bevy::prelude::*;`, `use crate::Health;`), and every example mod compiled by `rustc` in its game, its output compared with the mod's
 - [x] README, DESIGN.md and the home page lead with iteration; Bevy as the first host, not the only one
 - [x] A path into a crate a mod doesn't have (`use bevy::prelude::Nope;`) is an error in the mod, not only under `rustc`
-- [ ] The host table open to hosts: a Rust program declares the functions and types scripts may use, and gets their bindings
+- [ ] The host table open to hosts other than Bevy: a Rust program declares the functions and types scripts may use, and gets their bindings (a Bevy game does so for its resources' methods with `expose_method_to_mods`)
 - [ ] An embedding crate without Bevy (compile, load, call, hot-reload, sandbox), with the Bevy plugin on top of it
 - [ ] A plain Rust host, as an example with a test
 - [ ] A macroquad host, as an example with a test

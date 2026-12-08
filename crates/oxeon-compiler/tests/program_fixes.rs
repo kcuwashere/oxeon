@@ -2759,3 +2759,38 @@ fn main() {
         "column 0, max true / column `name` / column 3, max true\n7000 5 5\n"
     );
 }
+
+/// Inherent impls for two instances of one type, each with a method of
+/// the same name: a call picks the impl whose `Self` the receiver is, as
+/// in Rust (Bevy's `ButtonInput<KeyCode>` and `ButtonInput<MouseButton>`
+/// both have `pressed`).
+#[test]
+fn methods_of_impls_for_instances_follow_the_receiver() {
+    let out = run(r#"
+use std::marker::PhantomData;
+struct Input<T> { marker: PhantomData<T> }
+#[derive(Clone, Copy, PartialEq)]
+enum Key { A, B }
+#[derive(Clone, Copy)]
+enum Mouse { Left, Right }
+impl Input<Key> {
+    fn pressed(&self, key: Key) -> bool { key == Key::A }
+    fn name(&self) -> &'static str { "keys" }
+}
+impl Input<Mouse> {
+    fn pressed(&self, button: Mouse) -> bool { matches!(button, Mouse::Left) }
+    fn name(&self) -> String { String::from("mouse") }
+}
+impl<T> Input<T> {
+    fn new() -> Self { Input { marker: PhantomData } }
+}
+fn main() {
+    let k: Input<Key> = Input::new();
+    let m = Input::<Mouse>::new();
+    let r = &m;
+    println!("{} {} {} {}", k.pressed(Key::A), k.pressed(Key::B), m.pressed(Mouse::Left), r.pressed(Mouse::Right));
+    println!("{} {}", k.name(), r.name().len());
+}
+"#);
+    assert_eq!(out, "true false true false\nkeys 5\n");
+}

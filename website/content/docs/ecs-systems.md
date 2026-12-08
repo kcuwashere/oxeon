@@ -48,6 +48,7 @@ A system's changes to components and resources take effect when it returns, as a
 | `Query<&T>`, `Query<&mut T>`, `Query<(Entity, &A, &mut B), F>` | Matching entities' components (see [Queries and resources](/docs/latest/queries-and-resources/)) |
 | `Res<T>`, `ResMut<T>` | A resource: the game's (exposed) or the mod's own |
 | `Res<Time>` | `delta_secs()` and `elapsed_secs()` |
+| `Res<R>` with the game's methods | `keys.pressed(KeyCode::ArrowLeft)`: methods the game gives the resource (see [Queries and resources](/docs/latest/queries-and-resources/)) |
 | `Commands` | Spawn, insert and despawn |
 | `MessageReader<M>`, `MessageWriter<M>` | Messages: the game's exposed ones, or the mod's own |
 

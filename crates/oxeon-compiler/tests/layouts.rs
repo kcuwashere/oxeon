@@ -129,3 +129,60 @@ fn host_layouts_of_handles() {
     );
     assert!(get("Handle<Picture>").is_none(), "no struct to the host");
 }
+
+/// A call of the game's method (`HostTable.call`, as the bindings write
+/// it) lists the method with the struct of its arguments and its result,
+/// once however often it's called; the list survives a module's metadata.
+/// A result the host can't give back yet, or arguments that aren't a
+/// struct, aren't compiled.
+#[test]
+fn methods_the_module_calls_are_listed() {
+    let src = r#"
+pub struct Board { unused: u8 }
+#[doc(hidden)]
+pub struct BoardCellArgs { pub x: u32, pub y: u32 }
+impl Board {
+    pub fn cell(&self, x: u32, y: u32) -> u8 { HostTable.call("Board::cell", &BoardCellArgs { x, y }) }
+    pub fn len(&self) -> f32 { HostTable.call("Board::len", &()) }
+    pub fn spot(&self) -> Vec2 { HostTable.call("Board::spot", &()) }
+    pub fn odd(&self, n: u32) -> u32 { HostTable.call("Board::odd", &n) }
+}
+fn look(board: Res<Board>) {
+    let a = board.cell(1, 2) as f32 + board.len();
+    let b = board.cell(0, 0) as f32 + board.len();
+    info!("{a} {b}");
+}
+fn far(board: Res<Board>) { info!("{}", board.spot().x); }
+fn other(board: Res<Board>) { info!("{}", board.odd(3)); }
+pub fn plugin(app: &mut App) { app.add_systems(Update, (look, far, other)); }
+"#;
+    let prelude = oxeon_compiler::bevy_prelude();
+    let out = oxeon_compiler::compile_with_prelude(src, prelude).expect("compiles");
+    let method = |name: &str, args: Option<&str>, ret: &str| oxeon_compiler::MethodUse {
+        name: name.to_owned(),
+        args: args.map(str::to_owned),
+        ret: ret.to_owned(),
+    };
+    assert_eq!(
+        out.methods,
+        [
+            method("Board::cell", Some("BoardCellArgs"), "u8"),
+            method("Board::len", None, "f32"),
+        ]
+    );
+    assert!(out.layouts.iter().any(|l| l.name == "BoardCellArgs"));
+    let notes: Vec<String> = out.warnings.iter().map(|w| w.message.clone()).collect();
+    assert!(
+        notes.iter().any(|n| n.contains("which returns `Vec2`")),
+        "{notes:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("arguments the game can't read (`u32`)")),
+        "{notes:?}"
+    );
+    let wasm = oxeon_compiler::metadata::embed(&out, prelude);
+    let back = oxeon_compiler::metadata::load(&wasm, prelude).unwrap();
+    assert_eq!(back.methods, out.methods);
+}

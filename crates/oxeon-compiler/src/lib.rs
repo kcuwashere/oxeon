@@ -24,7 +24,8 @@ pub use sandbox::Target;
 pub const SOURCE_EXTENSION: &str = "ox";
 
 pub use oxeon_codegen::{
-    FieldLayout, FunctionInfo, Layout, QueryComponent, SystemInfo, SystemParam, VariantLayout,
+    FieldLayout, FunctionInfo, Layout, MethodUse, QueryComponent, SystemInfo, SystemParam,
+    VariantLayout,
 };
 
 pub struct Compiled {
@@ -39,6 +40,9 @@ pub struct Compiled {
     pub layouts: Vec<Layout>,
     /// The component types the module's commands refer to, by index.
     pub command_components: Vec<String>,
+    /// The game's methods the module calls, by the index it passes the
+    /// host.
+    pub methods: Vec<MethodUse>,
     /// What each logging call fills in, by the index it passes the host
     /// (see [`format::render`]).
     pub log_sites: Vec<format::Site>,
@@ -926,6 +930,7 @@ fn compile_file(
         systems: output.systems,
         layouts: output.layouts,
         command_components: output.command_components,
+        methods: output.methods,
         log_sites: output.log_sites,
         types: declared,
         tests: Vec::new(),

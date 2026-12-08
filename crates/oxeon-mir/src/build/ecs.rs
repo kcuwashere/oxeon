@@ -18,6 +18,7 @@ impl Builder<'_> {
             ("App", "init_resource") => Some("init_resource"),
             ("App", "insert_resource") => Some("insert_resource"),
             ("AssetServer", "load_id") => Some("load_asset"),
+            ("HostTable", "call") => Some("call_method"),
             _ => None,
         }
     }
@@ -107,6 +108,43 @@ impl Builder<'_> {
                 let ptr = self.expr(ptr)?;
                 let len = self.expr(len)?;
                 Ok(self.host_call(HostFn::LoadAsset(asset), vec![ptr, len], u64_ty))
+            }
+            "call_method" => {
+                let types = self
+                    .types
+                    .call_type_args
+                    .get(&span)
+                    .map(|a| {
+                        a.iter()
+                            .map(|t| self.types.normalize(&t.subst(&self.subst)))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let [args_ty, ret] = &types[..] else {
+                    return Err("calls one of the game's methods with unknown types".to_owned());
+                };
+                let [name, args] = args else {
+                    return Err("calls one of the game's methods without its name".to_owned());
+                };
+                let ast::ExprKind::Lit(lit) = &name.kind else {
+                    return Err(
+                        "names one of the game's methods with other than a string literal"
+                            .to_owned(),
+                    );
+                };
+                let name = oxeon_syntax::lit::unescape_str(&lit.text)
+                    .filter(|_| lit.kind == oxeon_syntax::ast::LitKind::Str)
+                    .ok_or("names one of the game's methods with other than a string literal")?;
+                let args = self.expr(args)?;
+                Ok(self.host_call(
+                    HostFn::Method {
+                        name,
+                        args: args_ty.clone(),
+                        ret: ret.clone(),
+                    },
+                    vec![args],
+                    ty,
+                ))
             }
             "insert_resource" => {
                 let app = self.expr(receiver)?;

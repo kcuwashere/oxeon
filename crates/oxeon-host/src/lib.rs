@@ -291,6 +291,19 @@ pub const IMPORTS: &[Import] = &[
         ASSETS,
         true,
     ),
+    // A method the game exposes on a resource (the host table): the
+    // method's index in the module's list, the address of a struct of its
+    // arguments, and where a result too large for an `i64` goes; the
+    // result (a number, `bool` or `char`'s bits).
+    f(
+        O,
+        "call_method",
+        &[I32, I32, I32],
+        &[I64],
+        NOTHING,
+        "",
+        true,
+    ),
     // 64 random bits
     f(
         O,

@@ -21,6 +21,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use bevy_ecs::change_detection::Tick;
 use bevy_ecs::component::ComponentId;
 use bevy_ecs::intern::Interned;
 use bevy_ecs::prelude::*;
@@ -40,6 +41,7 @@ use crate::components::{ComponentRef, mod_resource};
 use crate::failures::{CallFailure, ModFailureKind};
 use crate::heap::{Heap, Live, Snapshot};
 use crate::messages::{Cursor, MessageFns, ModMessages};
+use crate::methods::{self, ModMethod, Snapshots};
 use crate::{FailureAction, ModFailure, ModFailurePolicy, ModPanic, ModReport};
 use bevy_asset::AssetServer;
 
@@ -206,13 +208,40 @@ fn plan(
     bindings: &OxeonBindings,
     m: &LoadedMod,
     system: &SystemInfo,
-) -> (Vec<Param>, Vec<QuerySpec>) {
+) -> (Vec<Param>, Vec<QuerySpec>, Vec<Receiver>) {
     let mut params = Vec::new();
     let mut queries: Vec<QuerySpec> = Vec::new();
+    let mut receivers: Vec<Receiver> = Vec::new();
     let layout = |ty: &str| m.layout(ty).map(LayoutRef::to_owned);
+    // The resources whose methods the mod calls (one of each).
+    let mut with_methods: HashMap<&str, &Arc<ModMethod>> = HashMap::new();
+    for r in m.methods.iter() {
+        with_methods
+            .entry(r.method.receiver.as_str())
+            .or_insert(&r.method);
+    }
     for param in &system.params {
         let planned = (|| -> Result<Param, String> {
             Ok(match param {
+                // A resource of the game's with methods, not exposed as
+                // data: read for the copy its methods run on.
+                SystemParam::Res { ty, .. }
+                    if !bindings.components.contains_key(ty)
+                        && let Some(method) = with_methods.get(ty.as_str()) =>
+                {
+                    let id = (method.component_id)(world);
+                    queries.push(QuerySpec {
+                        reads: vec![id],
+                        with: vec![id],
+                        ..Default::default()
+                    });
+                    receivers.push(Receiver {
+                        query: queries.len() - 1,
+                        method: Arc::clone(method),
+                        mutable: false,
+                    });
+                    Param::Placeholder
+                }
                 // Bevy's `AssetServer`: its `load` is a host call, so the
                 // mod gets nothing for it.
                 SystemParam::Res { ty, .. }
@@ -396,9 +425,30 @@ fn plan(
                 }
             })
         })();
+        // One exposed as data too: its query gives the copy. Taken by
+        // `ResMut`, the mod may change it before calling a method, which
+        // would then see it as it was: such a call fails, saying so.
+        if let (SystemParam::Res { ty, mutable }, Ok(Param::Rows { query, .. })) = (param, &planned)
+            && let Some(method) = with_methods.get(ty.as_str())
+        {
+            receivers.push(Receiver {
+                query: *query,
+                method: Arc::clone(method),
+                mutable: *mutable,
+            });
+        }
         params.push(planned.unwrap_or_else(Param::Missing));
     }
-    (params, queries)
+    (params, queries, receivers)
+}
+
+/// A resource the system takes whose methods the mod calls: the query
+/// that reaches it, and one of its methods (for its copy).
+struct Receiver {
+    query: usize,
+    method: Arc<ModMethod>,
+    /// Exposed as data and taken by `ResMut`: its methods can't be called.
+    mutable: bool,
 }
 
 /// What a system keeps between its runs.
@@ -409,6 +459,9 @@ struct SystemState {
     cursors: HashMap<usize, Cursor>,
     /// Each message reader's last seen mod message, by parameter.
     seen: HashMap<usize, u64>,
+    /// The copies of the resources the mod's methods run on, by receiver,
+    /// and when each resource last changed: kept until it changes.
+    snapshots: HashMap<usize, (Tick, methods::Snapshot)>,
 }
 
 /// One call of a system, with what Bevy gave it.
@@ -416,6 +469,7 @@ struct Call<'a, 'w, 's, 'q, 'r> {
     m: &'a LoadedMod,
     system: &'a SystemInfo,
     params: &'a [Param],
+    receivers: &'a [Receiver],
     state: &'a mut SystemState,
     ticks: &'a SystemChangeTick,
     queries: &'a mut [Query<'w, 's, FilteredEntityMut<'q, 'r>>],
@@ -456,6 +510,7 @@ impl Call<'_, '_, '_, '_, '_> {
             m,
             system,
             params,
+            receivers,
             state,
             ticks,
             queries,
@@ -700,7 +755,34 @@ impl Call<'_, '_, '_, '_, '_> {
         // allocated is free again.
         let heap = (base + buf.len()).div_ceil(8) * 8;
         instance.reset_heap(heap as i32);
+        // The game's methods, on copies of their resources.
+        if !m.methods.is_empty() {
+            let mut snapshots = Snapshots::new();
+            for (i, r) in receivers.iter().enumerate() {
+                if r.mutable {
+                    snapshots.insert(
+                        r.method.receiver_type,
+                        Err(format!(
+                            "runs on `{0}` as the system started, but the system takes `ResMut<{0}>` and may have changed it: take `Res<{0}>` to call `{0}`'s methods",
+                            r.method.receiver
+                        )),
+                    );
+                    continue;
+                }
+                let e = queries[r.query].iter().next().ok_or_else(|| {
+                    host(format!("the game has no `{}` resource", r.method.receiver))
+                })?;
+                let (tick, copy) =
+                    (r.method.snapshot)(&e, state.snapshots.get(&i)).ok_or_else(|| {
+                        host(format!("the game has no `{}` resource", r.method.receiver))
+                    })?;
+                state.snapshots.insert(i, (tick, copy.clone()));
+                snapshots.insert(r.method.receiver_type, Ok(copy));
+            }
+            instance.set_methods(Some(methods::calls(m.methods.clone(), snapshots, limit)));
+        }
         let result = instance.call(&system.name, &args);
+        instance.set_methods(None);
         // (Never more than it drew.)
         m.return_fuel(frame, instance.remaining_fuel().min(fuel));
         if let Err(e) = result {
@@ -971,7 +1053,7 @@ pub(crate) fn build(
     system: &SystemInfo,
 ) -> impl System<In = (), Out = ()> + use<> {
     let registry = world.resource::<AppTypeRegistry>().clone();
-    let (params, specs) = plan(world, &registry.read(), bindings, m, system);
+    let (params, specs, receivers) = plan(world, &registry.read(), bindings, m, system);
     let queries: Vec<_> = specs
         .into_iter()
         .map(|spec| {
@@ -1012,6 +1094,7 @@ pub(crate) fn build(
             m: &m,
             system: &system,
             params: &params,
+            receivers: &receivers,
             state: &mut state,
             ticks: &ticks,
             queries: &mut queries,

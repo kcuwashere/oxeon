@@ -110,6 +110,22 @@ pub fn plugin(app: &mut App) {
 
 `init_resource` starts a resource at its default (all zeros, which is why `Kills` derives `Default`). `insert_resource` gives it a starting value.
 
+## The game's methods
+
+Some of the game's resources come with methods the game chose to give mods. Bevy keeps the keyboard's state in a `ButtonInput<KeyCode>` resource, and a game that gives mods its `pressed` and `just_pressed` lets them read keys as a Rust system does:
+
+```oxeon
+fn steer(keys: Res<ButtonInput<KeyCode>>, mut q: Query<&mut Transform, With<Health>>) {
+    for mut t in &mut q {
+        if keys.pressed(KeyCode::ArrowRight) {
+            t.translation.x += 2.0;
+        }
+    }
+}
+```
+
+The method is the game's own Rust code. It runs on the resource as it was when the system started. The system has to take the resource (`Res<ButtonInput<KeyCode>>`) to call its methods.
+
 ## Messages
 
 A **message** is something that happened, sent by one system and read by others in the same frame or the next. `MessageWriter<M>` sends and `MessageReader<M>` reads. `Hit` is the game's message, so the game's own Rust systems see what a mod sends, and the other way round:
@@ -140,4 +156,4 @@ A mod can declare its own message types with `#[derive(Message)]`. Mods that dec
 
 - `#[derive(Component)]` and `#[derive(Resource)]` declare a mod's own data. Only that mod sees it.
 - `Commands` queues spawning, inserting and despawning, applied after the system returns.
-- `Res` and `ResMut` read and change resources. `MessageWriter` and `MessageReader` send and read messages.
+- `Res` and `ResMut` read and change resources. Methods the game gives a resource (`keys.pressed(..)`) are called on `Res`. `MessageWriter` and `MessageReader` send and read messages.
