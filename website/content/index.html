@@ -115,7 +115,7 @@
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Sandboxed by default</h3><span class="pill pill-wip">Limits and capabilities work</span></div>
-            <p>Each mod runs in WebAssembly instances of its own, with fuel limits per call and per frame and memory limits. The game chooses what mods may use (logging, commands, messages, resources, random numbers). A failed call changes nothing, and the game decides what a failure does: by default a mod&rsquo;s panic stops the game as a panic in its own code would, or the game disables the mod and keeps running. Standalone programs built with <code>oxeon build</code> run in the same sandbox, reaching files, the network and threads only as their <code>Oxeon.toml</code> grants.</p>
+            <p>Each mod runs in WebAssembly instances of its own, with fuel limits per call and per frame and memory limits. The game chooses what mods may use (logging, commands, messages, resources, assets, random numbers). A failed call changes nothing, and the game decides what a failure does: by default a mod&rsquo;s panic stops the game as a panic in its own code would, or the game disables the mod and keeps running. Standalone programs built with <code>oxeon build</code> run in the same sandbox, reaching files, the network and threads only as their <code>Oxeon.toml</code> grants.</p>
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Bevy-native</h3><span class="pill pill-wip">Mods run in parallel</span></div>

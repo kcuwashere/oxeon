@@ -170,18 +170,33 @@ impl Instances<'_> {
         };
         if !self.host_layouts.contains(d) {
             return Err(format!(
-                "spawns `{}`, which the game can't build (only components whose fields are numbers, `bool`, `char`, or structs, enums and `Option`s of those)",
+                "spawns `{}`, which the game can't build (only components whose fields are numbers, `bool`, `char`, `String`, handles, or structs, enums, `Option`s and `Vec`s of those)",
                 self.res.def(*d).name
             ));
         }
-        let name = self.res.def(*d).name.clone();
-        Ok(match self.components.iter().position(|n| *n == name) {
+        Ok(self.type_index(self.res.def(*d).name.clone()))
+    }
+
+    /// The index of the asset type `ty` in the module's list of types the
+    /// host is asked about (with the components), for `AssetServer::load`.
+    pub(crate) fn asset(&mut self, ty: &Ty) -> Result<u32> {
+        let Ty::Adt(d, _) = ty else {
+            return Err(format!(
+                "loads a `{}`, which isn't one of the game's asset types",
+                ty.display(self.res)
+            ));
+        };
+        Ok(self.type_index(self.res.def(*d).name.clone()))
+    }
+
+    fn type_index(&mut self, name: String) -> u32 {
+        match self.components.iter().position(|n| *n == name) {
             Some(i) => i as u32,
             None => {
                 self.components.push(name);
                 self.components.len() as u32 - 1
             }
-        })
+        }
     }
 
     /// Where the method table of `ty` as a `dyn trait_def` starts in the

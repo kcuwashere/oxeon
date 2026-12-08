@@ -14,6 +14,7 @@ categories = ["game-development", "compilers", "wasm"]
 [dependencies]
 oxeon-compiler.workspace = true
 oxeon-runtime.workspace = true
+oxeon-host.workspace = true
 thiserror.workspace = true
 bevy_app.workspace = true
 bevy_asset.workspace = true

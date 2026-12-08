@@ -11,7 +11,11 @@
 
 use std::collections::HashMap;
 
+use bevy_asset::{ReflectHandle, UntypedHandle};
+use bevy_reflect::{PartialReflect, TypeInfo, TypeRegistry};
 use oxeon_runtime::ModInstance;
+
+use crate::handles::HandleTable;
 
 /// Room for contents in a call's data: appended to it, at addresses in the
 /// mod's memory starting at `base`.
@@ -20,11 +24,40 @@ pub(crate) struct Heap<'a> {
     base: usize,
     /// The most the call's data may take (the mod's memory).
     limit: usize,
+    /// The mod's handles, for handles in the values.
+    handles: Option<(&'a HandleTable, &'a TypeRegistry)>,
 }
 
 impl<'a> Heap<'a> {
     pub fn new(buf: &'a mut Vec<u8>, base: usize, limit: usize) -> Heap<'a> {
-        Heap { buf, base, limit }
+        Heap {
+            buf,
+            base,
+            limit,
+            handles: None,
+        }
+    }
+
+    /// With the mod's handles, which handles in the values are given ids in.
+    pub fn with_handles(mut self, table: &'a HandleTable, registry: &'a TypeRegistry) -> Heap<'a> {
+        self.handles = Some((table, registry));
+        self
+    }
+
+    /// The id the mod holds for `value`, one of the game's handles.
+    pub fn handle_id(&mut self, value: &dyn PartialReflect) -> Result<u64, String> {
+        let (table, registry) = self
+            .handles
+            .ok_or("a handle where the mod's handles aren't known")?;
+        let handle = value
+            .try_as_reflect()
+            .and_then(|v| {
+                registry
+                    .get_type_data::<ReflectHandle>(v.reflect_type_info().type_id())?
+                    .downcast_handle_untyped(v.as_any())
+            })
+            .ok_or_else(|| format!("`{}` isn't a handle", value.reflect_type_path()))?;
+        table.id_of(&handle)
     }
 
     /// Room for `len` bytes, aligned to `align`, zeroed: their address in
@@ -56,6 +89,25 @@ pub(crate) trait Memory {
     /// counts too, so one of empty values can't be endless, and one of
     /// bytes can't make the host build far more than the bytes.
     fn charge(&mut self, n: usize) -> Result<(), String>;
+
+    /// The game's handle a mod's id stands for, as a value of `info` (a
+    /// `Handle<A>`): `Err` unless the mod was given it, as a handle to
+    /// `A`s.
+    fn handle(
+        &mut self,
+        id: u64,
+        info: &'static TypeInfo,
+    ) -> Result<Box<dyn PartialReflect>, String>;
+}
+
+/// `info`'s `ReflectHandle`: what turns handles into values of it.
+fn reflect_handle<'r>(
+    registry: &'r TypeRegistry,
+    info: &'static TypeInfo,
+) -> Result<&'r ReflectHandle, String> {
+    registry
+        .get_type_data::<ReflectHandle>(info.type_id())
+        .ok_or_else(|| format!("`{}` isn't a handle the game registered", info.type_path()))
 }
 
 /// A mod instance's memory, while a call holds it: each read counts
@@ -66,15 +118,24 @@ pub(crate) struct Live<'a> {
     left: usize,
     pub record: bool,
     pub snapshot: Snapshot,
+    handles: &'a HandleTable,
+    registry: &'a TypeRegistry,
 }
 
 impl<'a> Live<'a> {
-    pub fn new(instance: &'a mut ModInstance, budget: usize) -> Live<'a> {
+    pub fn new(
+        instance: &'a mut ModInstance,
+        budget: usize,
+        handles: &'a HandleTable,
+        registry: &'a TypeRegistry,
+    ) -> Live<'a> {
         Live {
             instance,
             left: budget,
             record: false,
             snapshot: Snapshot::default(),
+            handles,
+            registry,
         }
     }
 
@@ -98,7 +159,7 @@ impl Memory for Live<'_> {
             .read_memory(ptr as usize, len)
             .map_err(|_| format!("a value points past the mod's memory ({len} bytes at {ptr})"))?;
         if self.record {
-            self.snapshot.0.insert((ptr, len), bytes.clone());
+            self.snapshot.bytes.insert((ptr, len), bytes.clone());
         }
         Ok(bytes)
     }
@@ -107,16 +168,35 @@ impl Memory for Live<'_> {
         self.left = self.left.checked_sub(n).ok_or_else(|| too_much(n))?;
         Ok(())
     }
+
+    fn handle(
+        &mut self,
+        id: u64,
+        info: &'static TypeInfo,
+    ) -> Result<Box<dyn PartialReflect>, String> {
+        let reflect = reflect_handle(self.registry, info)?;
+        let handle = self.handles.handle(id, reflect.asset_type_id())?;
+        if self.record {
+            self.snapshot
+                .handles
+                .insert((id, info.type_id()), (handle.clone(), reflect.clone()));
+        }
+        Ok(reflect.typed(handle).into_partial_reflect())
+    }
 }
 
 /// What a call's values pointed to, read while the call held its
 /// instance: commands are applied after it gave the instance back.
 #[derive(Default)]
-pub(crate) struct Snapshot(HashMap<(u32, usize), Vec<u8>>);
+pub(crate) struct Snapshot {
+    bytes: HashMap<(u32, usize), Vec<u8>>,
+    /// Handles, by id and handle type.
+    handles: HashMap<(u64, std::any::TypeId), (UntypedHandle, ReflectHandle)>,
+}
 
 impl Memory for Snapshot {
     fn read(&mut self, ptr: u32, len: usize) -> Result<Vec<u8>, String> {
-        self.0
+        self.bytes
             .get(&(ptr, len))
             .cloned()
             .ok_or_else(|| format!("{len} bytes at {ptr} weren't read when the call returned"))
@@ -125,6 +205,18 @@ impl Memory for Snapshot {
     /// (Charged when the snapshot was taken.)
     fn charge(&mut self, _: usize) -> Result<(), String> {
         Ok(())
+    }
+
+    fn handle(
+        &mut self,
+        id: u64,
+        info: &'static TypeInfo,
+    ) -> Result<Box<dyn PartialReflect>, String> {
+        let (handle, reflect) = self
+            .handles
+            .get(&(id, info.type_id()))
+            .ok_or_else(|| format!("handle {id} wasn't looked up when the call returned"))?;
+        Ok(reflect.typed(handle.clone()).into_partial_reflect())
     }
 }
 
@@ -138,6 +230,10 @@ impl Memory for NoMemory {
 
     fn charge(&mut self, _: usize) -> Result<(), String> {
         Ok(())
+    }
+
+    fn handle(&mut self, _: u64, _: &'static TypeInfo) -> Result<Box<dyn PartialReflect>, String> {
+        Err("a value without handles holds a handle".to_owned())
     }
 }
 
@@ -166,5 +262,9 @@ impl Memory for Bytes {
     fn charge(&mut self, n: usize) -> Result<(), String> {
         self.left = self.left.checked_sub(n).ok_or_else(|| too_much(n))?;
         Ok(())
+    }
+
+    fn handle(&mut self, _: u64, _: &'static TypeInfo) -> Result<Box<dyn PartialReflect>, String> {
+        Err("no handles in a test's memory".to_owned())
     }
 }

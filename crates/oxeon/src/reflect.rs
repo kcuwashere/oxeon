@@ -504,7 +504,9 @@ fn read_value(value: View<'_, '_>) -> Box<dyn PartialReflect> {
             FieldView::Struct(inner) | FieldView::Enum(inner) => read_value(inner),
             // A value its type can't have (a `char` that isn't one).
             FieldView::Scalar(s, b) => crate::values::read(s, b).unwrap_or_else(|_| Box::new(())),
-            // (Refused in a mod's own types: `mod_types_refuse_heap`.)
+            // A handle as the id the mod holds.
+            FieldView::Handle(id, _) => Box::new(id),
+            // (Refused in a mod's own types: `components::own_type`.)
             FieldView::String(_) | FieldView::Vec(..) => Box::new(()),
         }
     };
@@ -605,6 +607,18 @@ fn write_field<'a>(
                 given.reflect_type_path()
             )
         }),
+        FieldViewMut::Handle(bytes, _) => {
+            crate::values::write(oxeon_compiler::layout::Scalar::U64, given, bytes).ok_or_else(
+                || {
+                    format!(
+                        "`{}.{}` is a handle (its id, a `u64`), not a `{}`",
+                        layout.name(),
+                        f.name(),
+                        given.reflect_type_path()
+                    )
+                },
+            )
+        }
         FieldViewMut::String(_) | FieldViewMut::Vec(..) => Err(format!(
             "`{}.{}` is a `{}`, which a mod's own type can't hold",
             layout.name(),

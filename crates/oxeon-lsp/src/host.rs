@@ -181,7 +181,7 @@ fn field_type(ty: &syn::Type) -> String {
     match &last.arguments {
         syn::PathArguments::None => last.ident.to_string(),
         syn::PathArguments::AngleBracketed(args)
-            if last.ident == "Option" || last.ident == "Vec" =>
+            if last.ident == "Option" || last.ident == "Vec" || last.ident == "Handle" =>
         {
             match args.args.iter().collect::<Vec<_>>().as_slice() {
                 [syn::GenericArgument::Type(inner)] => {
@@ -452,6 +452,18 @@ fn field_ty(
     if ty == "String" {
         return Some(ty.to_owned());
     }
+    // A handle: its asset type is declared as one (as the game does).
+    if let Some(asset) = ty.strip_prefix("Handle<").and_then(|t| t.strip_suffix('>')) {
+        if asset.contains(['<', '?']) {
+            return None;
+        }
+        if declared.insert(asset.to_owned()) {
+            nested.push_str(&format!(
+                "/// The game's asset type `{asset}`: mods hold handles to it.\npub struct {asset} {{ unused: u8 }}\nimpl Asset for {asset} {{}}\n"
+            ));
+        }
+        return Some(ty.to_owned());
+    }
     if PRIMITIVES.contains(&ty) || PRELUDE_TYPES.contains(&ty) || declared.contains(ty) {
         return Some(ty.to_owned());
     }
@@ -509,6 +521,11 @@ mod tests {
             #[derive(Component, Reflect)]
             #[reflect(Component)]
             struct Boxed { b: Box<u32> }
+            #[derive(Asset, TypePath)]
+            struct Picture;
+            #[derive(Component, Reflect)]
+            #[reflect(Component)]
+            struct Badge { picture: Handle<Picture>, all: Vec<Handle<Image>> }
             #[derive(Message, Reflect, Clone)]
             struct Hit { damage: f32, at: Vec3 }
             fn main() {
@@ -518,6 +535,7 @@ mod tests {
                     .expose_to_mods::<Unit>()
                     .expose_to_mods::<Plan>()
                     .expose_to_mods::<Boxed>()
+                    .expose_to_mods::<Badge>()
                     .expose_to_mods::<Mode>()
                     .expose_to_mods::<Transform>()
                     .expose_message_to_mods::<Hit>()
@@ -548,6 +566,20 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("struct Boxed"), "{text}");
+        // Handles, with their asset types declared as the game declares
+        // them.
+        assert!(
+            text.contains("pub struct Badge {\n    pub picture: Handle<Picture>,\n    pub all: Vec<Handle<Image>>,\n}"),
+            "{text}"
+        );
+        assert!(
+            text.contains("pub struct Picture { unused: u8 }\nimpl Asset for Picture {}"),
+            "{text}"
+        );
+        assert!(
+            text.contains("pub struct Image { unused: u8 }\nimpl Asset for Image {}"),
+            "{text}"
+        );
         assert!(
             text.contains("/// What a unit is doing.\n#[derive(Debug)]\npub enum Mode {\n    Idle,\n    Walk(f32),\n    Jump { height: f32, at: Option<Vec2> },\n}"),
             "{text}"

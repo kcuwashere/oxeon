@@ -16,6 +16,20 @@ fn heal(mut q: Query<&mut Health>) {
 
 Exposed components need `#[derive(Reflect)]` and `#[reflect(Component)]`. Their fields must be numbers, `bool`, `char`, `String`s, structs and enums of those, or `Option`s and `Vec`s of any of them, like `Transform` (with `Vec3` and `Quat`) or an inventory's `items: Vec<Item>`. Enums the fields use are declared for mods too, with the game's variants, so a mod matches on them and sets them; a game's enum isn't a component of its own.
 
+A `Handle<A>` field (a sprite's `Handle<Image>`) is a handle in the mod too, and its asset type `A` is declared for mods. A system that takes `Res<AssetServer>` loads more from the game's assets folder, as in Rust:
+
+```oxeon
+fn dress(mut q: Query<&mut Badge>, assets: Res<AssetServer>) {
+    for mut badge in &mut q {
+        if badge.picture == Handle::default() {
+            badge.picture = assets.load("badges/gold.png");
+        }
+    }
+}
+```
+
+The mod holds a number for each handle; the host keeps the handles themselves, and gives a handle back only as the one the mod was given or loaded, of the same asset type. The same path gives an equal handle (`assets.load("a.png")` equals the game's handle for `a.png`). `load` needs the `assets` capability, loads only asset types the exposed types hold handles to, and only from the game's asset folders: a path with `..` out of them, an absolute path or another asset source (`http://..`) fails the system. A mod's own components and resources can hold handles too, and keep them across a hot reload.
+
 The game's types are under `bevy` too, as a Bevy plugin's code names them: `use bevy::prelude::*;`, `use bevy::prelude::Health;` and `bevy::math::Vec3::ZERO` reach the same definitions as the bare names. A path to what the game doesn't expose is an error in the mod (`use bevy::prelude::Nope;` is E0432, unresolved import), as `rustc` would give in the game.
 
 ## A mod's own components

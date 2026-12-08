@@ -2818,6 +2818,7 @@ dependencies = [
  "getrandom 0.4.3",
  "oxeon-compiler",
  "oxeon-diagnostics",
+ "oxeon-host",
  "oxeon-runtime",
  "rand",
  "serde",

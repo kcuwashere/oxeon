@@ -97,3 +97,35 @@ fn host_layouts_of_enums_and_options() {
     // A box is an address the host doesn't follow.
     assert!(get("Boxed").is_none());
 }
+
+/// A handle crosses as its id (a `u64`), with its asset type by name (Bevy's
+/// types are in mods' prelude).
+#[test]
+fn host_layouts_of_handles() {
+    let src = "struct Picture { unused: u8 }\n\
+               impl Asset for Picture {}\n\
+               struct Badge { n: u8, picture: Handle<Picture>, all: Vec<Handle<Picture>> }";
+    let out = oxeon_compiler::compile_with_prelude(
+        &format!("{src}\nfn main() {{}}\n"),
+        oxeon_compiler::bevy_prelude(),
+    )
+    .expect("compiles");
+    let get = |name: &str| out.layouts.iter().find(|l| l.name == name);
+    let fields = |fields: &[oxeon_compiler::FieldLayout]| -> Vec<Field> {
+        fields
+            .iter()
+            .map(|f| (f.name.clone(), f.ty.clone(), f.offset))
+            .collect()
+    };
+    let field = |name: &str, ty: &str, offset| (name.to_owned(), ty.to_owned(), offset);
+    let badge = get("Badge").expect("Badge");
+    assert_eq!(
+        fields(&badge.fields),
+        [
+            field("n", "u8", 0),
+            field("picture", "Handle<Picture>", 8),
+            field("all", "Vec<Handle<Picture>>", 16)
+        ]
+    );
+    assert!(get("Handle<Picture>").is_none(), "no struct to the host");
+}

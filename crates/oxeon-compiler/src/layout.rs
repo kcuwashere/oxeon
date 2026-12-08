@@ -127,13 +127,16 @@ enum Kind {
     /// A `Vec`: where its elements are in the mod's memory, by the index of
     /// their kind in the set's element kinds.
     Vec(usize),
+    /// A `Handle<A>`: the id the mod holds ([`HANDLE_SIZE`] bytes), by the
+    /// index of `A`'s name in the set's asset types.
+    Handle(usize),
 }
 
 impl Kind {
     /// The layout it is, or a `Vec`'s elements are, if any.
     fn layout(self, elems: &[Kind]) -> Option<usize> {
         match self {
-            Kind::Scalar(_) | Kind::String => None,
+            Kind::Scalar(_) | Kind::String | Kind::Handle(_) => None,
             Kind::Struct(i) | Kind::Enum(i) => Some(i),
             Kind::Vec(e) => elems[e].layout(elems),
         }
@@ -145,6 +148,7 @@ impl Kind {
             Kind::Scalar(s) => s.size() as u64,
             Kind::Struct(i) | Kind::Enum(i) => u64::from(list[i].size),
             Kind::String | Kind::Vec(_) => HEAP_PARTS as u64,
+            Kind::Handle(_) => HANDLE_SIZE as u64,
         }
     }
 }
@@ -152,6 +156,9 @@ impl Kind {
 /// The bytes a `String` or `Vec` takes in a struct: its address, length
 /// and capacity, each a `u32`.
 pub const HEAP_PARTS: usize = 12;
+
+/// The bytes a `Handle` takes: the `u64` id the host knows the asset by.
+pub const HANDLE_SIZE: usize = 8;
 
 /// Where a `String`'s or `Vec`'s contents are in the mod's memory: what
 /// its bytes say, not checked (the mod could have written anything).
@@ -211,6 +218,10 @@ struct Checked {
     /// Whether each layout holds a `String` or a `Vec`, itself or in a
     /// struct or enum it holds.
     heap: Vec<bool>,
+    /// Asset types' names ([`Kind::Handle`]).
+    assets: Vec<String>,
+    /// Whether each layout holds a handle, as `heap`.
+    handles: Vec<bool>,
     by_name: HashMap<String, usize>,
 }
 
@@ -239,12 +250,14 @@ impl Layouts {
             }
         }
         let mut elems = Vec::new();
+        let mut assets: Vec<String> = Vec::new();
         // A type's kind: `Vec<..>`s nest no deeper than layouts may.
         fn kind_of(
             ty: &str,
             by_name: &HashMap<String, usize>,
             list: &[Layout],
             elems: &mut Vec<Kind>,
+            assets: &mut Vec<String>,
             level: usize,
         ) -> Option<Kind> {
             if let Some(s) = Scalar::from_name(ty) {
@@ -253,11 +266,24 @@ impl Layouts {
             if ty == "String" {
                 return Some(Kind::String);
             }
+            if let Some(asset) = ty.strip_prefix("Handle<").and_then(|t| t.strip_suffix('>')) {
+                if asset.is_empty() || asset.contains(['<', '>', ',']) {
+                    return None;
+                }
+                let i = match assets.iter().position(|a| a == asset) {
+                    Some(i) => i,
+                    None => {
+                        assets.push(asset.to_owned());
+                        assets.len() - 1
+                    }
+                };
+                return Some(Kind::Handle(i));
+            }
             if let Some(inner) = ty.strip_prefix("Vec<").and_then(|t| t.strip_suffix('>')) {
                 if level >= MAX_NESTING {
                     return None;
                 }
-                let elem = kind_of(inner, by_name, list, elems, level + 1)?;
+                let elem = kind_of(inner, by_name, list, elems, assets, level + 1)?;
                 elems.push(elem);
                 return Some(Kind::Vec(elems.len() - 1));
             }
@@ -273,7 +299,7 @@ impl Layouts {
         let mut fields_of = |l: &Layout, fields: &[FieldLayout], start: u32| {
             let mut kinds = Vec::with_capacity(fields.len());
             for f in fields {
-                let Some(kind) = kind_of(&f.ty, &by_name, &list, &mut elems, 0) else {
+                let Some(kind) = kind_of(&f.ty, &by_name, &list, &mut elems, &mut assets, 0) else {
                     return Err(format!(
                         "`{}`'s field `{}` has an unknown type `{}`",
                         l.name, f.name, f.ty
@@ -365,15 +391,24 @@ impl Layouts {
             _ => 0,
         });
         let mut heap = vec![false; list.len()];
+        let mut handles = vec![false; list.len()];
+        // (A `Vec`'s elements count: a `Vec<Handle<..>>` holds handles.)
+        fn holds_handle(k: Kind, elems: &[Kind], handles: &[bool]) -> bool {
+            match k {
+                Kind::Handle(_) => true,
+                Kind::Vec(e) => holds_handle(elems[e], elems, handles),
+                Kind::Struct(j) | Kind::Enum(j) => handles[j],
+                Kind::Scalar(_) | Kind::String => false,
+            }
+        }
         for i in order {
-            heap[i] = kinds[i]
-                .iter()
-                .chain(variant_kinds[i].iter().flatten())
-                .any(|k| match *k {
-                    Kind::String | Kind::Vec(_) => true,
-                    Kind::Struct(j) | Kind::Enum(j) => heap[j],
-                    Kind::Scalar(_) => false,
-                });
+            let all = || kinds[i].iter().chain(variant_kinds[i].iter().flatten());
+            heap[i] = all().any(|k| match *k {
+                Kind::String | Kind::Vec(_) => true,
+                Kind::Struct(j) | Kind::Enum(j) => heap[j],
+                Kind::Scalar(_) | Kind::Handle(_) => false,
+            });
+            handles[i] = all().any(|k| holds_handle(*k, &elems, &handles));
         }
         Ok(Layouts(Arc::new(Checked {
             list,
@@ -381,6 +416,8 @@ impl Layouts {
             variant_kinds,
             elems,
             heap,
+            assets,
+            handles,
             by_name,
         })))
     }
@@ -471,6 +508,12 @@ impl<'a> LayoutRef<'a> {
     /// mod's memory.
     pub fn has_heap(self) -> bool {
         self.set.0.heap[self.index]
+    }
+
+    /// Whether it holds a handle (itself, in a `Vec`, or in a struct or
+    /// enum it holds): ids the host turns into the game's handles.
+    pub fn has_handles(self) -> bool {
+        self.set.0.handles[self.index]
     }
 
     /// Whether it's an enum's: a tag and variants, no fields of its own.
@@ -597,6 +640,8 @@ pub enum FieldType<'a> {
     String,
     /// A `Vec` of elements of this type.
     Vec(Elem<'a>),
+    /// A `Handle` to an asset of this type (its name).
+    Handle(&'a str),
 }
 
 /// The type of a `Vec`'s elements.
@@ -618,6 +663,7 @@ impl<'a> Elem<'a> {
             FieldType::Struct(l) | FieldType::Enum(l) => l.name().to_owned(),
             FieldType::String => "String".to_owned(),
             FieldType::Vec(e) => format!("Vec<{}>", e.type_name()),
+            FieldType::Handle(asset) => format!("Handle<{asset}>"),
         }
     }
 
@@ -649,6 +695,7 @@ fn kind_type(set: &Layouts, kind: Kind) -> FieldType<'_> {
             set,
             kind: set.0.elems[e],
         }),
+        Kind::Handle(a) => FieldType::Handle(&set.0.assets[a]),
     }
 }
 
@@ -659,6 +706,10 @@ fn field_view<'a, 'b>(ty: FieldType<'a>, bytes: &'b [u8]) -> FieldView<'a, 'b> {
         FieldType::Enum(layout) => FieldView::Enum(View { layout, bytes }),
         FieldType::String => FieldView::String(HeapParts::read(bytes)),
         FieldType::Vec(e) => FieldView::Vec(HeapParts::read(bytes), e),
+        FieldType::Handle(asset) => FieldView::Handle(
+            u64::from_le_bytes(bytes.try_into().expect("a handle's 8 bytes")),
+            asset,
+        ),
     }
 }
 
@@ -669,6 +720,7 @@ fn field_view_mut<'a, 'b>(ty: FieldType<'a>, bytes: &'b mut [u8]) -> FieldViewMu
         FieldType::Enum(layout) => FieldViewMut::Enum(ViewMut { layout, bytes }),
         FieldType::String => FieldViewMut::String(bytes),
         FieldType::Vec(e) => FieldViewMut::Vec(bytes, e),
+        FieldType::Handle(asset) => FieldViewMut::Handle(bytes, asset),
     }
 }
 
@@ -725,6 +777,8 @@ pub enum FieldView<'a, 'b> {
     /// A `Vec`'s address and length in the mod's memory, and its elements'
     /// type.
     Vec(HeapParts, Elem<'a>),
+    /// A handle's id, and its asset type's name.
+    Handle(u64, &'a str),
 }
 
 impl<'a, 'b> View<'a, 'b> {
@@ -792,6 +846,8 @@ pub enum FieldViewMut<'a, 'c> {
     String(&'c mut [u8]),
     /// A `Vec`'s [`HEAP_PARTS`] bytes, and its elements' type.
     Vec(&'c mut [u8], Elem<'a>),
+    /// A handle's [`HANDLE_SIZE`] bytes (its id), and its asset type's name.
+    Handle(&'c mut [u8], &'a str),
 }
 
 impl<'a, 'b> ViewMut<'a, 'b> {
@@ -1090,6 +1146,58 @@ mod tests {
         }
         .write(b);
         assert_eq!(&out[0..12], &[8, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn handles_are_their_ids() {
+        let set = Layouts::new([
+            layout("Plain", 4, &[("n", "u32", 0)]),
+            layout(
+                "Badge",
+                24,
+                &[
+                    ("picture", "Handle<Picture>", 0),
+                    ("all", "Vec<Handle<Sound>>", 8),
+                ],
+            ),
+            layout("Holder", 24, &[("badge", "Badge", 0)]),
+        ])
+        .unwrap();
+        let badge = set.get("Badge").unwrap();
+        assert!(badge.has_handles() && badge.has_heap());
+        assert!(set.get("Holder").unwrap().has_handles(), "through a field");
+        assert!(!set.get("Plain").unwrap().has_handles());
+        let mut bytes = vec![0u8; 24];
+        bytes[0..8].copy_from_slice(&77u64.to_le_bytes());
+        let view = badge.view(&bytes).unwrap();
+        let fields: Vec<_> = view.fields().collect();
+        let FieldView::Handle(77, "Picture") = fields[0].1 else {
+            panic!("`picture` is a handle: {:?}", fields[0].1);
+        };
+        let (_, FieldView::Vec(_, elem)) = fields[1] else {
+            panic!("`all` is a `Vec`");
+        };
+        assert_eq!(
+            (elem.size(), elem.type_name()),
+            (8, "Handle<Sound>".to_owned())
+        );
+        refused(
+            vec![layout("A", 8, &[("h", "Handle<>", 0)])],
+            "unknown type",
+        );
+        refused(
+            vec![layout("A", 8, &[("h", "Handle<Vec<u8>>", 0)])],
+            "unknown type",
+        );
+        refused(
+            vec![layout("A", 4, &[("h", "Handle<P>", 0)])],
+            "past its end",
+        );
+    }
+
+    fn refused(layouts: Vec<Layout>, why: &str) {
+        let err = Layouts::new(layouts).unwrap_err();
+        assert!(err.contains(why), "{err}");
     }
 
     #[test]

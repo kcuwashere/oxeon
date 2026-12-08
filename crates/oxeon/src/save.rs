@@ -289,6 +289,8 @@ fn fields_saved<'a, 'b>(
         let value = match bytes {
             FieldView::Struct(inner) | FieldView::Enum(inner) => to_saved(inner),
             FieldView::Scalar(s, b) => scalar(s, b).unwrap_or(SavedValue::Int(0)),
+            // A handle as the id the mod holds.
+            FieldView::Handle(id, _) => SavedValue::UInt(id),
             // (A mod's own types can't hold them.)
             FieldView::String(_) | FieldView::Vec(..) => continue,
         };
@@ -454,6 +456,10 @@ fn fill<'a>(
                 }
             }
             FieldViewMut::Scalar(s, slot) => match encode(s, v) {
+                Some(new) => slot.copy_from_slice(&new),
+                None => report.mismatched.push(field_path),
+            },
+            FieldViewMut::Handle(slot, _) => match encode(Scalar::U64, v) {
                 Some(new) => slot.copy_from_slice(&new),
                 None => report.mismatched.push(field_path),
             },

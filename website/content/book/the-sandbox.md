@@ -15,6 +15,7 @@ An Oxeon program is compiled to WebAssembly and runs in its own instance, with i
 | `commands` | Spawn, change and despawn entities | `Commands`, in mods |
 | `messages` | Send messages | `MessageWriter`, in mods |
 | `resources` | Add resources | `app.init_resource` and `insert_resource`, in mods |
+| `assets` | Load the game's assets | `AssetServer::load`, in mods: only from the game's asset folder |
 
 All of them are allowed by default. A program that uses one that's denied doesn't start at all: it's refused when it loads, with an error naming what it needs.
 
@@ -41,7 +42,7 @@ Two limits stop a program from taking over the machine it runs on.
 
 ```text
 $ oxeon run --fuel 100000 --stats
-fuel: 100000; memory: up to 65536 KiB; seed: new each run; allowed: log, random, commands, messages, resources
+fuel: 100000; memory: up to 65536 KiB; seed: new each run; allowed: log, random, commands, messages, resources, assets
 fuel used: 100000 of 100000
 error: ran out of fuel (it ran too long)
 ```
@@ -127,7 +128,7 @@ A game sets its mods' sandbox in Rust, with `RuntimeConfig` (see [Runtime capabi
 
 ## Summary
 
-- A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages and resources. Each can be denied. A program, not a mod, can be granted its arguments, input, the clock, environment variables and directories.
+- A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages, resources and loading the game's assets. Each can be denied. A program, not a mod, can be granted its arguments, input, the clock, environment variables and directories.
 - Fuel and a memory cap bound what a run can use.
 - A failing program stops by itself. A failing mod's call changes nothing; by default, a panic panics the game and any other failure stops the mod.
 - `[sandbox]` in `Oxeon.toml` sets all of this for a package.

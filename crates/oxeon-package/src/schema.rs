@@ -223,6 +223,7 @@ pub const CAPABILITIES: &[(&str, &str)] = &[
         "resources",
         "Adding resources (`app.init_resource`, `app.insert_resource`).",
     ),
+    ("assets", "Loading the game's assets (`AssetServer::load`)."),
 ];
 
 /// The table named `name`.

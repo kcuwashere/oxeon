@@ -85,6 +85,7 @@ pub enum Capability {
     Commands,
     Messages,
     Resources,
+    Assets,
 }
 
 impl Capability {
@@ -96,6 +97,7 @@ impl Capability {
             Capability::Commands => "commands",
             Capability::Messages => "messages",
             Capability::Resources => "resources",
+            Capability::Assets => "assets",
         }
     }
 }
@@ -214,6 +216,7 @@ const WASI_SOCKETS: &str = "WASI's sockets (not available)";
 const LOG: &str = "`info!`, `println!` and the other logging macros";
 const COMMANDS: &str = "`Commands`";
 const RESOURCES: &str = "`app.init_resource` and `app.insert_resource`";
+const ASSETS: &str = "`AssetServer::load`";
 
 use Module::{Net as N, Oxeon as O, Process as P, Term as T, Thread as Th, Wasi as W};
 
@@ -275,6 +278,17 @@ pub const IMPORTS: &[Import] = &[
         &[],
         Need::Capability(Capability::Resources),
         RESOURCES,
+        true,
+    ),
+    // asset type index, the path's address and length; the handle's id
+    // ([`asset_id`])
+    f(
+        O,
+        "load_asset",
+        &[I32, I32, I32],
+        &[I64],
+        Need::Capability(Capability::Assets),
+        ASSETS,
         true,
     ),
     // 64 random bits
@@ -820,6 +834,22 @@ pub fn extension_module(name: &str) -> String {
 }
 
 /// What [`extension_module`] starts with.
+/// The id a mod's `Handle` holds for the asset at `path` (as
+/// `AssetServer::load` was given it): the same in every runtime and every
+/// session, so a mod's handle from `load("a.png")` is equal to the game's
+/// handle for that path. Ids from paths have the top bit clear and are
+/// never 0, which is `Handle::default()`; the host numbers handles without
+/// a path with the top bit set.
+pub fn asset_id(path: impl AsRef<[u8]>) -> u64 {
+    // FNV-1a, 64 bits.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in path.as_ref() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (hash & !(1 << 63)).max(1)
+}
+
 pub const EXTENSION_PREFIX: &str = "oxeon_ext_";
 
 /// The extension a module name is an extension's module for
@@ -887,6 +917,10 @@ mod tests {
     #[test]
     fn extension_modules() {
         assert_eq!(extension_module("sqlite"), "oxeon_ext_sqlite");
+        assert_eq!(asset_id("player.png"), asset_id("player.png"));
+        assert_ne!(asset_id("player.png"), asset_id("enemy.png"));
+        assert_eq!(asset_id("a") >> 63, 0);
+        assert_ne!(asset_id(""), 0);
         assert_eq!(extension_of("oxeon_ext_sqlite"), Some("sqlite"));
         assert_eq!(extension_of("oxeon_ext_"), None);
         assert_eq!(extension_of("oxeon_ext_Bad"), None);

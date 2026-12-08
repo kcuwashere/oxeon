@@ -17,6 +17,7 @@ impl Builder<'_> {
             ("App", "add_systems" | "add_message") => Some("app"),
             ("App", "init_resource") => Some("init_resource"),
             ("App", "insert_resource") => Some("insert_resource"),
+            ("AssetServer", "load_id") => Some("load_asset"),
             _ => None,
         }
     }
@@ -91,6 +92,21 @@ impl Builder<'_> {
                     .ok_or("adds a resource of an unknown type")?;
                 self.host_call(HostFn::InitResource(resource), Vec::new(), Ty::Unit);
                 Ok(app)
+            }
+            "load_asset" => {
+                let asset = self
+                    .types
+                    .call_type_args
+                    .get(&span)
+                    .and_then(|a| a.last())
+                    .map(|t| self.types.normalize(&t.subst(&self.subst)))
+                    .ok_or("loads an asset of an unknown type")?;
+                let [ptr, len] = args else {
+                    return Err("loads an asset without a path".to_owned());
+                };
+                let ptr = self.expr(ptr)?;
+                let len = self.expr(len)?;
+                Ok(self.host_call(HostFn::LoadAsset(asset), vec![ptr, len], u64_ty))
             }
             "insert_resource" => {
                 let app = self.expr(receiver)?;

@@ -50,6 +50,17 @@ pub struct Hit {
 }
 // ANCHOR_END: types
 
+/// A picture, an asset of the game's (for the docs' examples of handles).
+#[derive(bevy_asset::Asset, bevy_reflect::TypePath)]
+pub struct Picture;
+
+/// A unit's badge: a handle to its picture.
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+pub struct Badge {
+    pub picture: bevy_asset::Handle<Picture>,
+}
+
 // ANCHOR: plugin
 /// Oxeon, and what mods may see: two components, a resource and a message.
 pub struct ModApi;

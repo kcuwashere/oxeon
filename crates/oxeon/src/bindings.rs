@@ -30,6 +30,17 @@ pub struct OxeonBindings {
     pub components: HashMap<String, TypeId>,
     /// Exposed message types by their name in Oxeon.
     pub messages: HashMap<String, TypeId>,
+    /// Asset types the exposed types hold handles to, by their name in
+    /// Oxeon: what `AssetServer::load` may load.
+    pub assets: HashMap<String, TypeId>,
+}
+
+/// The types declared for mods so far, by name: structs and enums used as
+/// fields (`Vec3` in `Transform`) with their type paths, and asset types.
+#[derive(Clone, Default)]
+struct Declared {
+    types: HashMap<String, &'static str>,
+    assets: HashMap<String, TypeId>,
 }
 
 /// Types the game opted in with [`crate::OxeonAppExt::expose_to_mods`].
@@ -53,11 +64,10 @@ pub(crate) fn generate(
         declarations: String::new(),
         components: HashMap::new(),
         messages: HashMap::new(),
+        assets: HashMap::new(),
     };
     let mut problems = Vec::new();
-    // Structs used as fields (`Vec3` in `Transform`), declared once, by
-    // name, with their type paths.
-    let mut declared: HashMap<String, &'static str> = HashMap::new();
+    let mut declared = Declared::default();
     let kinds = exposed
         .iter()
         .map(|id| (id, false))
@@ -101,6 +111,7 @@ pub(crate) fn generate(
             Err(why) => problems.push(format!("`{name}` can't be exposed to mods yet: {why}")),
         }
     }
+    bindings.assets = declared.assets;
     (bindings, problems)
 }
 
@@ -110,7 +121,7 @@ pub(crate) fn generate(
 /// are declared in `nested` (each once).
 fn declare(
     info: &'static TypeInfo,
-    declared: &mut HashMap<String, &'static str>,
+    declared: &mut Declared,
     nested: &mut String,
 ) -> Result<String, String> {
     let name = info.type_path_table().short_path();
@@ -169,7 +180,7 @@ fn declare(
 fn field_ty(
     type_path: &str,
     info: Option<&'static TypeInfo>,
-    declared: &mut HashMap<String, &'static str>,
+    declared: &mut Declared,
     nested: &mut String,
 ) -> Result<String, String> {
     if let Ok(p) = primitive(type_path) {
@@ -177,7 +188,7 @@ fn field_ty(
     }
     let unsupported = || {
         format!(
-            "its field of type `{type_path}` isn't a number, `bool`, `char`, `String`, or a struct, enum, `Option` or `Vec` of those"
+            "its field of type `{type_path}` isn't a number, `bool`, `char`, `String`, a `Handle`, or a struct, enum, `Option` or `Vec` of those"
         )
     };
     if type_path == "alloc::string::String" {
@@ -204,6 +215,31 @@ fn field_ty(
         let inner = field_ty(inner.type_path(), inner.type_info(), declared, nested)?;
         return Ok(format!("Option<{inner}>"));
     }
+    // `Handle<A>`: the asset type `A` is declared (once) for mods.
+    if let Some(TypeInfo::Enum(e)) = info
+        && e.type_path_table().module_path() == Some("bevy_asset::handle")
+        && e.type_path_table().ident() == Some("Handle")
+    {
+        let asset = e.generics().get_named("A").ok_or_else(unsupported)?.ty();
+        let short = asset.short_path().to_owned();
+        if let Some(id) = declared.assets.get(&short) {
+            if *id != asset.id() {
+                return Err(format!(
+                    "its field of type `{type_path}` holds an asset type with the same name as another one"
+                ));
+            }
+        } else if let Some(path) = declared.types.get(&short) {
+            return Err(format!(
+                "its field of type `{type_path}` holds an asset type with the same name as `{path}`"
+            ));
+        } else {
+            declared.assets.insert(short.clone(), asset.id());
+            nested.push_str(&format!(
+                "/// The game's asset type `{short}`: mods hold handles to it.\npub struct {short} {{ unused: u8 }}\nimpl Asset for {short} {{}}\n"
+            ));
+        }
+        return Ok(format!("Handle<{short}>"));
+    }
     let Some(info @ (TypeInfo::Struct(_) | TypeInfo::TupleStruct(_) | TypeInfo::Enum(_))) = info
     else {
         return Err(unsupported());
@@ -216,7 +252,12 @@ fn field_ty(
     if PRELUDE_TYPES.contains(&info.type_path()) {
         return Ok(short);
     }
-    match declared.get(&short) {
+    if declared.assets.contains_key(&short) {
+        return Err(format!(
+            "its field of type `{type_path}` has the same name as an asset type"
+        ));
+    }
+    match declared.types.get(&short) {
         Some(path) if *path == info.type_path() => {}
         Some(path) => {
             return Err(format!(
@@ -224,7 +265,7 @@ fn field_ty(
             ));
         }
         None => {
-            declared.insert(short.clone(), info.type_path());
+            declared.types.insert(short.clone(), info.type_path());
             let text = declare(info, declared, nested)?;
             nested.push_str(&format!("/// The game's `{short}`.\n{text}"));
         }
