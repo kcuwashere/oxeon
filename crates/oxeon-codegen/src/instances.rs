@@ -52,6 +52,8 @@ pub(crate) struct Instances<'r> {
         HashMap<&'static str, (Vec<wasm_encoder::ValType>, Vec<wasm_encoder::ValType>)>,
     /// Component types used in commands, by the index `oxeon.insert` gets.
     pub(crate) components: Vec<String>,
+    /// The game's methods called, by the index `oxeon.call_method` gets.
+    pub(crate) methods: Vec<crate::MethodUse>,
     /// The logging calls, by the index `oxeon.log` gets.
     pub(crate) log_sites: Vec<oxeon_syntax::format::Site>,
     /// The text of string literals, placed after the stack.
@@ -187,6 +189,51 @@ impl Instances<'_> {
             ));
         };
         Ok(self.type_index(self.res.def(*d).name.clone()))
+    }
+
+    /// The index of the game's method `name` in the module's list, for
+    /// `oxeon.call_method`: its arguments are an `args` (a struct the game
+    /// can read, or `()`), and it returns a `ret` (`()`, a number, `bool`
+    /// or `char`).
+    pub(crate) fn method(&mut self, name: &str, args: &Ty, ret: &Ty) -> Result<u32> {
+        let args = match args {
+            Ty::Unit => None,
+            Ty::Adt(d, _) if self.host_layouts.contains(d) => {
+                let name = self.res.def(*d).name.clone();
+                self.type_index(name.clone());
+                Some(name)
+            }
+            _ => {
+                return Err(format!(
+                    "calls the game's `{name}` with arguments the game can't read (`{}`)",
+                    args.display(self.res)
+                ));
+            }
+        };
+        let ret = match ret {
+            Ty::Unit | Ty::Bool | Ty::Char | Ty::Int(_) | Ty::Float(_) => ret.display(self.res),
+            _ => {
+                return Err(format!(
+                    "calls the game's `{name}`, which returns `{}`: methods give back only numbers, `bool`, `char` and `()` yet",
+                    ret.display(self.res)
+                ));
+            }
+        };
+        let used = crate::MethodUse {
+            name: name.to_owned(),
+            args,
+            ret,
+        };
+        if let Some(i) = self.methods.iter().position(|m| *m == used) {
+            return Ok(i as u32);
+        }
+        if self.methods.iter().any(|m| m.name == used.name) {
+            return Err(format!(
+                "calls the game's `{name}` with two different signatures"
+            ));
+        }
+        self.methods.push(used);
+        Ok(self.methods.len() as u32 - 1)
     }
 
     fn type_index(&mut self, name: String) -> u32 {

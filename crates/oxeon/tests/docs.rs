@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use bevy_app::{App, TaskPoolPlugin};
 use bevy_asset::{AssetApp, AssetPlugin};
+use bevy_input::ButtonInput;
+use bevy_input::keyboard::KeyCode;
 use bevy_time::{TimePlugin, TimeUpdateStrategy};
 use bevy_transform::components::Transform;
 use oxeon::prelude::*;
@@ -35,6 +37,19 @@ fn game() -> App {
     .expose_to_mods::<Transform>()
     .init_asset::<docs_game::Picture>()
     .expose_to_mods::<docs_game::Badge>()
+    // The keyboard's methods, as the docs show a game giving them.
+    .register_type::<KeyCode>()
+    .init_resource::<ButtonInput<KeyCode>>()
+    .expose_method_to_mods(
+        "pressed",
+        &["input"],
+        |keys: &ButtonInput<KeyCode>, input: KeyCode| keys.pressed(input),
+    )
+    .expose_method_to_mods(
+        "just_pressed",
+        &["input"],
+        |keys: &ButtonInput<KeyCode>, input: KeyCode| keys.just_pressed(input),
+    )
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
         16,
     )));

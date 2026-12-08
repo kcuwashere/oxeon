@@ -284,7 +284,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// references, `map.into_iter()` the entries.
     pub(super) fn method_for_receiver(&self, owner: DefId, name: &str, recv: &Ty) -> Option<DefId> {
         let first = self.t.method(owner, name)?;
-        let candidates: Vec<DefId> = self
+        let mut candidates: Vec<DefId> = self
             .t
             .methods_of
             .get(&owner)
@@ -296,6 +296,36 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 def.kind == DefKind::Method && def.name == name
             })
             .collect();
+        // Impls for different instances of the type (`impl Input<Key>` and
+        // `impl Input<Mouse>`, each with `pressed`): the one whose `Self`
+        // the receiver is, once its type is known that far.
+        let deref = |mut t: Ty| {
+            while let Ty::Ref(_, inner) = t {
+                t = *inner;
+            }
+            t
+        };
+        let recv_base = deref(self.deep(recv));
+        let fitting: Vec<DefId> = candidates
+            .iter()
+            .copied()
+            .filter(|d| {
+                self.t.fns.get(d).is_some_and(|i| {
+                    crate::check::match_ty(
+                        &deref(i.self_ty.clone()),
+                        &recv_base,
+                        &mut HashMap::default(),
+                    )
+                })
+            })
+            .collect();
+        if !fitting.is_empty() && fitting.len() < candidates.len() {
+            candidates = fitting;
+        }
+        let first = match candidates.first() {
+            Some(&c) if !candidates.contains(&first) => c,
+            _ => first,
+        };
         if candidates.len() < 2 {
             return Some(first);
         }

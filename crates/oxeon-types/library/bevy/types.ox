@@ -65,6 +65,18 @@ impl AssetServer {
     fn load_id<A>(&self, ptr: usize, len: usize) -> u64 { panic!() }
 }
 
+/// The methods the game gives mods on its resources (M10's host table).
+/// The bindings' declarations of them call `HostTable.call`, with a struct
+/// of their arguments; the game checks both against the method's.
+#[doc(hidden)]
+pub struct HostTable;
+
+impl HostTable {
+    /// (Done by the host: calls the game's method `name`, a string
+    /// literal, with `args`.)
+    pub fn call<A, R>(&self, name: &str, args: &A) -> R { panic!() }
+}
+
 /// Queues changes to the world (Bevy's `Commands`). They're applied after
 /// the system returns.
 pub struct Commands { unused: u8 }

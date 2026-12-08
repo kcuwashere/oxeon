@@ -5,12 +5,12 @@
 //! The section holds a format version, the game bindings' fingerprint (a
 //! module only runs with the bindings it was compiled against: the
 //! component layouts it reads and writes come from them), and the
-//! module's functions, systems, layouts, command components, log sites and
-//! types.
+//! module's functions, systems, layouts, command components, the game's
+//! methods it calls, log sites and types.
 
 use crate::{
-    Compiled, FieldLayout, FunctionInfo, Layout, QueryComponent, SystemInfo, SystemParam, TypeInfo,
-    VariantLayout, format,
+    Compiled, FieldLayout, FunctionInfo, Layout, MethodUse, QueryComponent, SystemInfo,
+    SystemParam, TypeInfo, VariantLayout, format,
 };
 use oxeon_diagnostics::Span;
 
@@ -18,7 +18,7 @@ use oxeon_diagnostics::Span;
 pub const SECTION: &str = "oxeon";
 
 /// The section's format; a module of another one isn't loaded.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// `compiled`'s module with its metadata, for `bindings` (the host
 /// prelude it was compiled with), in a custom section at its end.
@@ -83,6 +83,12 @@ pub fn embed(compiled: &Compiled, bindings: &str) -> Vec<u8> {
         w.layout(l);
     }
     w.strs(&compiled.command_components);
+    w.len(compiled.methods.len());
+    for m in &compiled.methods {
+        w.str(&m.name);
+        w.opt_str(m.args.as_deref());
+        w.str(&m.ret);
+    }
     w.len(compiled.log_sites.len());
     for site in &compiled.log_sites {
         w.u8(LEVELS.iter().position(|l| *l == site.level).unwrap_or(0) as u8);
@@ -204,6 +210,14 @@ pub fn load(wasm: &[u8], bindings: &str) -> Result<Compiled, String> {
             layouts.push(r.layout()?);
         }
         let command_components = r.strs()?;
+        let mut methods = Vec::new();
+        for _ in 0..r.len()? {
+            methods.push(MethodUse {
+                name: r.str()?,
+                args: r.opt_str()?,
+                ret: r.str()?,
+            });
+        }
         let mut log_sites = Vec::new();
         for _ in 0..r.len()? {
             let level = *LEVELS.get(r.u8()? as usize)?;
@@ -247,6 +261,7 @@ pub fn load(wasm: &[u8], bindings: &str) -> Result<Compiled, String> {
             systems,
             layouts,
             command_components,
+            methods,
             log_sites,
             types,
             tests: Vec::new(),

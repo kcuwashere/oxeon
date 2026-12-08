@@ -611,6 +611,7 @@ dependencies = [
  "bevy_reflect",
  "derive_more",
  "log",
+ "smol_str",
  "thiserror 2.0.21",
 ]
 
@@ -2809,6 +2810,7 @@ dependencies = [
  "bevy_app",
  "bevy_asset",
  "bevy_ecs",
+ "bevy_input",
  "bevy_log",
  "bevy_math",
  "bevy_reflect",

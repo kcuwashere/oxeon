@@ -87,6 +87,9 @@ pub struct Output {
     /// The types `oxeon.insert`, `oxeon.write` and the resource imports
     /// refer to, by index.
     pub command_components: Vec<String>,
+    /// The game's methods the module calls, by the index
+    /// `oxeon.call_method` gets.
+    pub methods: Vec<MethodUse>,
     /// What each `oxeon.log` call fills in, by the site index it passes.
     pub log_sites: Vec<oxeon_syntax::format::Site>,
     /// Notes about functions that couldn't be compiled yet.
@@ -145,6 +148,20 @@ pub struct FieldLayout {
 pub struct VariantLayout {
     pub name: String,
     pub fields: Vec<FieldLayout>,
+}
+
+/// A method of the game's the module calls (M10's host table), through
+/// `HostTable.call`: the game checks its arguments and result against
+/// the method's before the module runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MethodUse {
+    /// `ButtonInput<KeyCode>::pressed`.
+    pub name: String,
+    /// The struct of its arguments, one field each, in order (its layout
+    /// is in `layouts`); `None` for a method without arguments.
+    pub args: Option<String>,
+    /// What it returns: `()`, or a number, `bool` or `char` (`"f32"`).
+    pub ret: String,
 }
 
 /// A Bevy system the module exports.
@@ -437,6 +454,7 @@ fn generate_once(
         imports,
         ext_signatures,
         command_components,
+        methods,
         log_sites,
         table,
         indirect_types,
@@ -459,6 +477,7 @@ fn generate_once(
             imports: Vec::new(),
             ext_signatures: HashMap::default(),
             components: Vec::new(),
+            methods: Vec::new(),
             log_sites: Vec::new(),
             host_layouts: layouts.keys().copied().collect(),
             types,
@@ -631,6 +650,7 @@ fn generate_once(
                 calls.imports,
                 calls.ext_signatures,
                 calls.components,
+                calls.methods,
                 calls.log_sites,
                 calls.table,
                 calls.indirect_types,
@@ -1304,6 +1324,7 @@ fn generate_once(
         systems,
         layouts,
         command_components,
+        methods,
         log_sites,
         notes,
     }

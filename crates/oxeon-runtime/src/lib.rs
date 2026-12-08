@@ -583,6 +583,14 @@ pub enum HostCall {
     Abort,
 }
 
+/// The game's methods a mod calls (M10's host table), for
+/// `oxeon.call_method`: given the method's index in the module's list of
+/// methods, the mod's memory, the address of its arguments and where a
+/// larger result goes, the result's bits, or why the call fails. See
+/// `ModInstance::set_methods`.
+pub type MethodCalls =
+    Box<dyn FnMut(u32, &mut dyn oxeon_host::Memory, u32, u32) -> Result<u64, String> + Send + Sync>;
+
 /// Receives each message a mod logs as it logs it (its site and args), in
 /// place of [`HostCall::Log`] entries: see `ModInstance::set_log_sink`.
 pub type LogSink = Box<dyn FnMut(u32, &[(u32, u64)]) + Send + Sync>;
@@ -1335,8 +1343,75 @@ mod tests {
         }
     }
 
-    /// A module that imports a host function whose capability is denied
-    /// is refused when it's loaded, naming the capability.
+    /// `oxeon.call_method` reaches the methods the host gives the
+    /// instance, with the mod's memory (checked: an address outside it
+    /// reads nothing), and returns the result; without methods, or when the
+    /// method fails, the call fails with the reason.
+    #[test]
+    fn methods_reach_the_host_with_the_mods_memory() {
+        let wat = r#"(import "oxeon" "call_method" (func $call (param i32 i32 i32) (result i64)))
+               (memory (export "memory") 1 1)
+               (data (i32.const 16) "\07\00\00\00")
+               (func (export "run") (param i32 i32) (result i64)
+                 (call $call (local.get 0) (local.get 1) (i32.const 0)))"#;
+        let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+        let mut instance = rt.instantiate(&module(&rt, wat)).unwrap();
+        let err = instance
+            .call("run", &[Value::I32(0), Value::I32(16)])
+            .unwrap_err();
+        assert!(err.to_string().contains("only from a system"), "{err}");
+        instance.set_methods(Some(Box::new(|method, memory, args, _ret| {
+            if method != 1 {
+                return Err(format!("no method {method}"));
+            }
+            let bytes = memory.read(args, 4).ok_or("outside")?;
+            Ok(u32::from_le_bytes(bytes.try_into().unwrap()) as u64 * 3)
+        })));
+        let out = instance
+            .call("run", &[Value::I32(1), Value::I32(16)])
+            .unwrap();
+        assert_eq!(out, [Value::I64(21)]);
+        let err = instance
+            .call("run", &[Value::I32(1), Value::I32(65534)])
+            .unwrap_err();
+        assert!(err.to_string().contains("outside"), "{err}");
+        let err = instance
+            .call("run", &[Value::I32(2), Value::I32(16)])
+            .unwrap_err();
+        assert!(err.to_string().contains("no method 2"), "{err}");
+        // The methods stay for the next call.
+        let out = instance
+            .call("run", &[Value::I32(1), Value::I32(16)])
+            .unwrap();
+        assert_eq!(out, [Value::I64(21)]);
+
+        // Each call costs fuel, and so does what the method reads.
+        let rt = Runtime::new(RuntimeConfig {
+            fuel_per_instance: 1_000_000,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut instance = rt.instantiate(&module(&rt, wat)).unwrap();
+        instance.set_methods(Some(Box::new(|method, memory, _args, _ret| {
+            memory.read(0, method).ok_or("outside")?;
+            Ok(0)
+        })));
+        instance
+            .call("run", &[Value::I32(4), Value::I32(0)])
+            .unwrap();
+        let small = 1_000_000 - instance.remaining_fuel();
+        assert!(small >= HOST_CALL_FUEL as u64, "{small}");
+        instance.refuel().unwrap();
+        instance
+            .call("run", &[Value::I32(65536), Value::I32(0)])
+            .unwrap();
+        let large = 1_000_000 - instance.remaining_fuel();
+        assert!(
+            large >= small + 65532 / HOST_BYTES_PER_FUEL as u64,
+            "{small} {large}"
+        );
+    }
+
     /// A module whose `run` runs `call`, a call to the host import that
     /// `import` declares, `count` times, charging fuel for each turn of its
     /// loop as Oxeon's code generation does.
@@ -1421,6 +1496,8 @@ mod tests {
         assert_eq!(instance.take_host_calls().len(), 10);
     }
 
+    /// A module that imports a host function whose capability is denied
+    /// is refused when it's loaded, naming the capability.
     #[test]
     fn denied_capabilities_refuse_modules() {
         let wat = r#"(import "oxeon" "random" (func (result i64)))

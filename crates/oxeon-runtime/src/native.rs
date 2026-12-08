@@ -931,6 +931,13 @@ impl ModInstance {
         std::mem::take(&mut state.calls)
     }
 
+    /// The game's methods the mod's next calls reach through
+    /// `oxeon.call_method` ([`crate::MethodCalls`]); `None` takes them away
+    /// (a call then fails, saying so).
+    pub fn set_methods(&mut self, methods: Option<crate::MethodCalls>) {
+        self.store.data_mut().methods = methods;
+    }
+
     /// Sends logged messages to `sink` as they're logged (a terminal can show
     /// them while the call runs), instead of recording them as
     /// [`HostCall::Log`]s; `None` records them again. Panics are still
@@ -1006,6 +1013,8 @@ pub struct HostState {
     log_args: Vec<(u32, u64)>,
     /// Where logged messages go as they're logged, if not into `calls`.
     log_sink: Option<crate::LogSink>,
+    /// The game's methods, while a system runs.
+    methods: Option<crate::MethodCalls>,
     /// Arguments set aside by `log_save` while a message formats a value
     /// with messages of its own (your `fmt`); `log_restore` brings them back.
     saved_log_args: Vec<Vec<(u32, u64)>>,
@@ -1116,6 +1125,13 @@ fn record(caller: &mut Caller<'_, HostState>, bytes: usize) -> wasmtime::Result<
         .recorded
         .add(bytes)
         .map_err(wasmtime::Error::msg)?;
+    charge(caller, bytes)
+}
+
+/// Charges the fuel of a host call that reads `bytes` of the mod's memory
+/// ([`crate::host_call_fuel`]), from the module's own count or, for a
+/// module without one, Wasmtime's.
+fn charge(caller: &mut Caller<'_, HostState>, bytes: usize) -> wasmtime::Result<()> {
     let cost = crate::host_call_fuel(bytes);
     match caller.get_export(FUEL_GLOBAL).and_then(|e| e.into_global()) {
         Some(fuel) => {
@@ -1180,6 +1196,33 @@ fn write_heap(caller: &mut Caller<'_, HostState>, bytes: &[u8]) -> wasmtime::Res
 }
 
 /// Copies `len` bytes at `ptr` out of the calling mod's memory.
+/// The mod's memory, for one call of a game's method: checked ranges,
+/// and how many bytes were read (charged as fuel after the call).
+struct MethodMemory<'c, 'h> {
+    caller: &'c mut Caller<'h, HostState>,
+    read: usize,
+}
+
+impl oxeon_host::Memory for MethodMemory<'_, '_> {
+    fn read(&mut self, addr: u32, len: u32) -> Option<Vec<u8>> {
+        let memory = GuestMemory::of(self.caller)?;
+        let end = (addr as usize).checked_add(len as usize)?;
+        if end > memory.size(&*self.caller) {
+            return None;
+        }
+        let mut bytes = vec![0; len as usize];
+        if !memory.read(&*self.caller, addr as usize, &mut bytes) {
+            return None;
+        }
+        self.read = self.read.saturating_add(bytes.len());
+        Some(bytes)
+    }
+    fn write(&mut self, addr: u32, bytes: &[u8]) -> bool {
+        GuestMemory::of(self.caller)
+            .is_some_and(|m| m.write(&mut *self.caller, addr as usize, bytes))
+    }
+}
+
 fn copy_out(caller: &mut Caller<'_, HostState>, ptr: u32, len: u32) -> wasmtime::Result<Vec<u8>> {
     let memory =
         GuestMemory::of(caller).ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
@@ -1288,6 +1331,35 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
                 .calls
                 .push(HostCall::LoadAsset { ty, id, path });
             Ok(id)
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "call_method",
+        |mut caller: Caller<'_, HostState>,
+         method: u32,
+         args: u32,
+         ret: u32|
+         -> wasmtime::Result<u64> {
+            charge(&mut caller, 0)?;
+            // Taken out for the call: the game's code gets the mod's
+            // memory, not the rest of the state.
+            let Some(mut methods) = caller.data_mut().methods.take() else {
+                return Err(wasmtime::Error::msg(
+                    "the game's methods can't be called here (only from a system)",
+                ));
+            };
+            let mut memory = MethodMemory {
+                caller: &mut caller,
+                read: 0,
+            };
+            let result = methods(method, &mut memory, args, ret);
+            let read = memory.read;
+            caller.data_mut().methods = Some(methods);
+            let result = result.map_err(wasmtime::Error::msg)?;
+            // What it read of the mod's memory costs fuel, as a copy does.
+            charge(&mut caller, read)?;
+            Ok(result)
         },
     )?;
     linker.func_wrap(

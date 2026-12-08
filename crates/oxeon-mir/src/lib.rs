@@ -848,6 +848,14 @@ pub enum HostFn {
     /// path, as an `A` (args: the path's address and length); returns the
     /// handle's id.
     LoadAsset(Ty),
+    /// `HostTable.call::<A, R>(name, &args)`: calls the game's method
+    /// `name` (args: the address of its arguments, an `A`); returns an
+    /// `R`.
+    Method {
+        name: String,
+        args: Ty,
+        ret: Ty,
+    },
     /// `app.init_resource::<R>()`: adds the mod's resource `R`, all zeros,
     /// unless it exists.
     InitResource(Ty),

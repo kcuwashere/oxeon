@@ -62,6 +62,7 @@ mod failures;
 mod handles;
 mod heap;
 mod messages;
+mod methods;
 pub mod reflect;
 pub mod save;
 mod systems;
@@ -73,6 +74,7 @@ pub use failures::{
     FailureAction, FailureHandler, ModFailure, ModFailureKind, ModFailurePolicy, ModHealth,
     ModPanic, ModStatus,
 };
+pub use methods::IntoModMethod;
 /// Diagnostics, as [`ModReport::CompileFailed`] carries them.
 pub use oxeon_diagnostics as diagnostics;
 pub use systems::ModSystems;
@@ -212,7 +214,13 @@ impl Plugin for OxeonPlugin {
             .map(|m| m.0.clone())
             .unwrap_or_default();
         let registry = app.world().resource::<AppTypeRegistry>().clone();
-        let (mut bindings, problems) = bindings::generate(&registry.read(), &exposed, &messages);
+        let methods = app
+            .world()
+            .get_resource::<methods::ExposedMethods>()
+            .map(|m| m.0.clone())
+            .unwrap_or_default();
+        let (mut bindings, problems) =
+            bindings::generate(&registry.read(), &exposed, &messages, &methods);
         if let Some(source) = app.world().get_resource::<ModSource>() {
             for text in &source.0 {
                 let text = format!("\n{text}\n");
@@ -266,6 +274,33 @@ pub trait OxeonAppExt {
         &mut self,
     ) -> &mut Self;
 
+    /// Gives mods a method of the resource `R`: a Rust function of the
+    /// game's, which a mod's system that takes `Res<R>` calls as Rust code
+    /// does. `params` names its arguments (for the declarations mods and
+    /// editors see). For example:
+    ///
+    /// ```ignore
+    /// app.expose_method_to_mods("pressed", &["input"], |keys: &ButtonInput<KeyCode>, input: KeyCode| {
+    ///     keys.pressed(input)
+    /// });
+    /// // In a mod: `fn steer(keys: Res<ButtonInput<KeyCode>>) { if keys.pressed(KeyCode::ArrowLeft) { .. } }`
+    /// ```
+    ///
+    /// It takes up to four arguments, each a type that crosses as a field
+    /// does (numbers, `bool`, `char`, `String`, structs and enums of those,
+    /// `Option`s and `Vec`s), and returns `()`, a number, `bool` or `char`.
+    /// It runs on a copy of `R` made when the system's call starts (kept
+    /// while `R` doesn't change), so `R` must be `Clone`, and reflected
+    /// (`#[derive(Reflect)]`) for its name.
+    fn expose_method_to_mods<R, M>(
+        &mut self,
+        name: &str,
+        params: &[&str],
+        method: impl IntoModMethod<R, M>,
+    ) -> &mut Self
+    where
+        R: Resource + Clone + bevy_reflect::Typed + TypePath;
+
     /// Gives mods Oxeon code of the game's: methods on its exposed types,
     /// constants, enums and functions. Mods are compiled with it, and
     /// editors see it with the bindings. For example:
@@ -316,6 +351,23 @@ impl OxeonAppExt for App {
             .entry(path.to_owned())
             .or_default()
             .push(Box::new(migration));
+        self
+    }
+
+    fn expose_method_to_mods<R, M>(
+        &mut self,
+        name: &str,
+        params: &[&str],
+        method: impl IntoModMethod<R, M>,
+    ) -> &mut Self
+    where
+        R: Resource + Clone + bevy_reflect::Typed + TypePath,
+    {
+        let method = methods::method::<R, M, _>(name, params, method);
+        self.world_mut()
+            .get_resource_or_init::<methods::ExposedMethods>()
+            .0
+            .push(Arc::new(method));
         self
     }
 
@@ -393,6 +445,8 @@ enum Pending {
         compiled: Box<oxeon_compiler::Compiled>,
         layouts: oxeon_compiler::layout::Layouts,
         module: oxeon_runtime::LoadedModule,
+        /// The game's methods it calls, checked.
+        methods: Vec<methods::Resolved>,
     },
     /// A mod was removed.
     Remove(AssetId<OxeonSource>),
@@ -694,6 +748,25 @@ fn compile_mods(
                 continue;
             }
         };
+        // The game's methods it calls: the game's, with the same
+        // arguments and result.
+        let resolved = match methods::resolve(&bindings.methods, &compiled.methods, &layouts) {
+            Ok(resolved) => resolved,
+            Err(e) => {
+                bevy_log::error!("{path}: {e}");
+                reports.write(ModReport::CompileFailed {
+                    name: path.clone(),
+                    errors: vec![e.clone()],
+                    diagnostics: vec![diagnostics::Diagnostic::error(
+                        e,
+                        diagnostics::Span::default(),
+                    )],
+                    source: source.source.clone(),
+                    kept_previous: mods.0.contains_key(&id),
+                });
+                continue;
+            }
+        };
         bevy_log::info!("loaded {path} ({} system(s))", compiled.systems.len());
         reports.write(ModReport::Loaded {
             name: path.clone(),
@@ -714,6 +787,7 @@ fn compile_mods(
             compiled: Box::new(compiled),
             layouts,
             module,
+            methods: resolved,
         });
     }
 }
@@ -750,6 +824,7 @@ fn install_mods(world: &mut World) {
                 compiled,
                 layouts,
                 module,
+                methods,
             } => {
                 // The handles it holds stay good across a reload.
                 let mut handles = Arc::default();
@@ -761,7 +836,7 @@ fn install_mods(world: &mut World) {
                         handles = old.m.handles.clone();
                     }
                 }
-                let installed = install(world, path, *compiled, layouts, module, handles);
+                let installed = install(world, path, *compiled, layouts, module, handles, methods);
                 world.resource_mut::<LoadedMods>().0.insert(id, installed);
             }
         }
@@ -788,6 +863,7 @@ fn install(
     layouts: oxeon_compiler::layout::Layouts,
     module: oxeon_runtime::LoadedModule,
     handles: Arc<handles::HandleTable>,
+    methods: Vec<methods::Resolved>,
 ) -> Installed {
     let runtime = world.resource::<OxeonRuntime>().0.clone();
     let bindings = world.resource::<OxeonBindings>().clone();
@@ -862,6 +938,7 @@ fn install(
         status: world.resource::<ModStatus>().clone(),
         asset_types,
         handles,
+        methods: methods.into(),
     });
     m.publish(&bridge::Health::default());
     let mut installed = Installed {

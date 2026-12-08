@@ -534,6 +534,13 @@ impl ModInstance {
         self.state.borrow_mut().log_sink = sink;
     }
 
+    /// The game's methods the mod's next calls reach through
+    /// `oxeon.call_method` ([`crate::MethodCalls`]); `None` takes them away
+    /// (a call then fails, saying so).
+    pub fn set_methods(&mut self, methods: Option<crate::MethodCalls>) {
+        self.state.borrow_mut().methods = methods;
+    }
+
     /// Sets an exported mutable `i32` global; false if the module has none.
     pub fn set_global_i32(&mut self, name: &str, value: i32) -> bool {
         match self.global(name) {
@@ -596,6 +603,8 @@ struct HostState {
     log_args: Vec<(u32, u64)>,
     /// Where logged messages go as they're logged, if not into `calls`.
     log_sink: Option<crate::LogSink>,
+    /// The game's methods, while a system runs.
+    methods: Option<crate::MethodCalls>,
     /// Arguments set aside by `log_save` while a message formats a value
     /// with messages of its own (your `fmt`); `log_restore` brings them back.
     saved_log_args: Vec<Vec<(u32, u64)>>,
@@ -644,13 +653,19 @@ impl HostState {
             self.error.get_or_insert(e);
             return false;
         }
+        self.charge(bytes);
+        true
+    }
+
+    /// Charges the fuel of a host call that copies `bytes` of the mod's
+    /// memory ([`crate::host_call_fuel`]).
+    fn charge(&mut self, bytes: usize) {
         if let Some(fuel) = &self.fuel
             && let Ok(left) = i64::try_from(fuel.value())
         {
             let left = left.saturating_sub(crate::host_call_fuel(bytes));
             fuel.set_value(&JsValue::from(left));
         }
-        true
     }
 
     /// Puts `bytes` on the call's arena, past its heap pointer (growing the
@@ -792,6 +807,35 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
             let id = oxeon_host::asset_id(&path);
             state.calls.push(HostCall::LoadAsset { ty, id, path });
             id
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "call_method",
+        Closure::<dyn FnMut(u32, u32, u32) -> u64>::new(move |method, args, ret| {
+            // Nothing of the state is borrowed while the game's code runs.
+            let (methods, memory) = {
+                let mut state = s.borrow_mut();
+                state.charge(0);
+                (state.methods.take(), state.memory.clone())
+            };
+            let (Some(mut methods), Some(memory)) = (methods, memory) else {
+                s.borrow_mut().error.get_or_insert_with(|| {
+                    "the game's methods can't be called here (only from a system)".to_owned()
+                });
+                return 0;
+            };
+            let mut memory = MethodMemory { memory, read: 0 };
+            let result = methods(method, &mut memory, args, ret);
+            let mut state = s.borrow_mut();
+            state.methods = Some(methods);
+            // What it read of the mod's memory costs fuel, as a copy does.
+            state.charge(memory.read);
+            result.unwrap_or_else(|e| {
+                state.error.get_or_insert(e);
+                0
+            })
         })
         .into_js_value(),
     );
@@ -1122,6 +1166,43 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
     let imports = Object::new();
     Reflect::set(&imports, &"oxeon".into(), &oxeon).expect("setting a property on a new object");
     (imports, closures)
+}
+
+/// The mod's memory, for one call of a game's method: checked ranges,
+/// and how many bytes were read (charged as fuel after the call).
+struct MethodMemory {
+    memory: WebAssembly::Memory,
+    read: usize,
+}
+
+impl oxeon_host::Memory for MethodMemory {
+    fn read(&mut self, addr: u32, len: u32) -> Option<Vec<u8>> {
+        let end = addr.checked_add(len)?;
+        if end > byte_len(&self.memory) {
+            return None;
+        }
+        let mut bytes = vec![0; len as usize];
+        Uint8Array::new(&self.memory.buffer())
+            .subarray(addr, end)
+            .copy_to(&mut bytes);
+        self.read = self.read.saturating_add(bytes.len());
+        Some(bytes)
+    }
+    fn write(&mut self, addr: u32, bytes: &[u8]) -> bool {
+        let Some(end) = u32::try_from(bytes.len())
+            .ok()
+            .and_then(|n| addr.checked_add(n))
+        else {
+            return false;
+        };
+        if end > byte_len(&self.memory) {
+            return false;
+        }
+        Uint8Array::new(&self.memory.buffer())
+            .subarray(addr, end)
+            .copy_from(bytes);
+        true
+    }
 }
 
 fn byte_len(memory: &WebAssembly::Memory) -> u32 {
