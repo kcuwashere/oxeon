@@ -259,9 +259,11 @@ runner:   oxeon-standalone 0.0.14, for x86_64-linux, with the host extensions te
 uses:     the host extensions test 0.1.0
 ```
 
+`oxeon test` builds a test executable the same way, as `cargo test` builds a test binary: the package's tests on its runner, in `target/test/<name>` (`<name>-lib` for its library's), run with the filter and the test options, and reported as `oxeon test` reports any package's. `oxeon inspect` says it's one (`tests:    4 tests of src/main.ox (a test executable)`).
+
 `OXEON_RUNNER_PROFILE` builds runners with another Cargo profile (`dev` builds sooner; the default is `runner`, small and fast), and `OXEON_RUNNER_TARGET_DIR` moves the folder Cargo builds them in (`target/runners/cargo`). For another platform, `oxeon build --target` takes a runner built there with `--runner`.
 
-Extensions are trusted native code: what they do isn't sandboxed, so add only those you'd run yourself. A dependency can't name extensions yet, nor can `oxeon test` run the tests of a package with extensions, and extensions don't come from crates.io yet (`sqlite = "0.1"`). [PROGRAMS.md](https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md), section 7, has the plan.
+Extensions are trusted native code: what they do isn't sandboxed, so add only those you'd run yourself. A dependency can't name extensions yet, and extensions don't come from crates.io yet (`sqlite = "0.1"`). [PROGRAMS.md](https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md), section 7, has the plan.
 
 ## Workspaces
 
