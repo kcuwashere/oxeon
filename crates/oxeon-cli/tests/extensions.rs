@@ -143,7 +143,7 @@ fn a_package_runs_on_a_runner_with_its_extensions() {
     let (status, _, err) = oxeon(&p.0, &["check"]);
     assert_eq!(status, Some(1), "{err}");
     assert!(
-        err.contains("mismatched types") && err.contains("src/main.ox:4:"),
+        err.contains("mismatched types") && err.replace('\\', "/").contains("src/main.ox:4:"),
         "{err}"
     );
     assert!(!err.contains("Building the runner"), "{err}");
