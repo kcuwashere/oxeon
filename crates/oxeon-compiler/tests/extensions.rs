@@ -109,7 +109,9 @@ fn main() {
             "oxeon_ext_test.add",
             "oxeon_ext_test.count",
             "oxeon_ext_test.fail",
-            "oxeon_ext_test.greet"
+            "oxeon_ext_test.greet",
+            "oxeon_ext_test.read_file",
+            "oxeon_ext_test.write_file"
         ]
     );
     run(&runtime(), &wasm, &granted()).unwrap();
@@ -214,8 +216,8 @@ impl Extension for Mismatched {
     fn functions(&self) -> &'static [ExtFunction] {
         Test.functions()
     }
-    fn state(&self) -> State {
-        Test.state()
+    fn state(&self, sandbox: &oxeon_host::Sandbox) -> State {
+        Test.state(sandbox)
     }
 }
 
@@ -274,4 +276,69 @@ fn an_extension_function_names_its_extension() {
             .contains("an extension's function says whose it is")),
         "{errors:?}"
     );
+}
+
+/// An extension reaches files only through the program's sandbox
+/// (`oxeon_host::Sandbox`): the test extension reads and writes the files
+/// the program's `std::fs` could, by the same names, and is refused the
+/// rest: outside the granted directories, `..`, writing where the program
+/// may only read, a link (on Unix, where the test makes one), and, for a
+/// file SQLite would open by name more than once, a subdirectory.
+#[test]
+fn an_extension_reaches_files_only_in_the_sandbox() {
+    let root = std::env::temp_dir().join(format!("oxeon-ext-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for dir in ["data/sub", "docs", "outside"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("docs/readme.txt"), "read me").unwrap();
+    std::fs::write(root.join("outside/secret.txt"), "secret").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("outside/secret.txt"), root.join("data/link.txt"))
+        .unwrap();
+    let wasm = compile(
+        r#"use ext::test;
+
+fn main() {
+    assert_eq!(test::write("data/notes.txt", "noted", true), Ok(()));
+    assert_eq!(std::fs::read_to_string("data/notes.txt").unwrap(), "noted");
+    assert_eq!(test::read("./data/notes.txt"), Ok("noted".to_string()));
+    assert_eq!(test::read("docs/readme.txt"), Ok("read me".to_string()));
+    assert_eq!(test::write("data/sub/deep.txt", "deep", false), Ok(()));
+    assert_eq!(test::write("data/sub/deep.txt", "deep", true), Err(-7));
+    assert_eq!(test::read("outside/secret.txt"), Err(-3));
+    assert_eq!(test::read("data/../outside/secret.txt"), Err(-5));
+    assert_eq!(test::write("docs/readme.txt", "changed", false), Err(-4));
+    assert_eq!(test::read("docs/missing.txt"), Err(-8));
+    if std::env::args().nth(1).as_deref() == Some("unix") {
+        assert_eq!(test::read("data/link.txt"), Err(-6));
+    }
+}
+"#,
+        &Test,
+    );
+    let dir = |host: &str, guest: &str, write: bool| oxeon_runtime::DirGrant {
+        host: root.join(host),
+        guest: guest.to_owned(),
+        write,
+    };
+    let grants = OsGrants {
+        args: vec!["files".to_owned(), std::env::consts::FAMILY.to_owned()],
+        dirs: vec![
+            dir("data", "data", true),
+            dir("data", "data", false),
+            dir("docs", "docs", false),
+        ],
+        ..granted()
+    };
+    run(&runtime(), &wasm, &grants).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("data/sub/deep.txt")).unwrap(),
+        "deep"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("docs/readme.txt")).unwrap(),
+        "read me"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

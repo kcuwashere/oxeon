@@ -278,11 +278,39 @@ impl Runtime {
                 )));
             }
         }
+        // What it may reach, as its extensions see it: an extension that
+        // opens files takes their places from it.
+        let wanted = self
+            .extensions
+            .iter()
+            .any(|e| grants.extensions.iter().any(|g| g == e.name()));
+        let sandbox = if wanted {
+            oxeon_host::Sandbox {
+                dirs: dirs
+                    .iter()
+                    .map(|d| oxeon_host::SandboxDir::new(&d.host, &d.guest, d.write))
+                    .collect::<std::io::Result<Vec<_>>>()
+                    .map_err(|e| {
+                        RuntimeError::Instantiate(format!(
+                            "could not find a granted directory for the host extensions: {e}"
+                        ))
+                    })?,
+                max_memory: self.config.max_memory_bytes,
+                fuel_limited: self.config.fuel_per_instance < crate::UNLIMITED_FUEL,
+            }
+        } else {
+            oxeon_host::Sandbox::default()
+        };
         net.extensions = std::sync::Arc::new(
             self.extensions
                 .iter()
                 .filter(|e| grants.extensions.iter().any(|g| g == e.name()))
-                .map(|e| (e.name().to_owned(), std::sync::Mutex::new(e.state())))
+                .map(|e| {
+                    (
+                        e.name().to_owned(),
+                        std::sync::Mutex::new(e.state(&sandbox)),
+                    )
+                })
                 .collect(),
         );
         self.instantiate_inner(module, Some((wasi.build_p1(), net, grants.threads)))
