@@ -20,6 +20,51 @@ impl Entity {
     pub const PLACEHOLDER: Entity = Entity { bits: 1 };
 }
 
+/// One of the game's assets (Bevy's `Handle<A>`): an image, a sound, a
+/// font... The mod holds a number for it; the host keeps the asset. Get one
+/// from `AssetServer::load`, or from the game's components, and give it to
+/// others (`sprite.image = handle.clone()`). `Handle::default()` is Bevy's
+/// default handle.
+#[lang = "handle"]
+pub struct Handle<A> { id: u64 }
+
+impl<A> Clone for Handle<A> {
+    fn clone(&self) -> Handle<A> { Handle { id: self.id } }
+}
+
+impl<A> PartialEq for Handle<A> {
+    fn eq(&self, other: &Handle<A>) -> bool { self.id == other.id }
+}
+
+impl<A> Eq for Handle<A> {}
+
+impl<A> Default for Handle<A> {
+    fn default() -> Handle<A> { Handle { id: 0 } }
+}
+
+impl<A> std::fmt::Debug for Handle<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "Handle({})", self.id) }
+}
+
+/// A kind of asset (Bevy's `Asset`): the game's types that its exposed
+/// components hold handles to (`Image`, ...).
+pub trait Asset {}
+
+/// Loads the game's assets from its assets folder (Bevy's `AssetServer`):
+/// a system takes `Res<AssetServer>`. It needs the `assets` capability.
+pub struct AssetServer { unused: u8 }
+
+impl AssetServer {
+    /// Starts loading the asset at `path` (in the game's assets folder),
+    /// and gives its handle at once; Bevy loads it in the background. The
+    /// same path gives an equal handle.
+    pub fn load<A: Asset>(&self, path: &str) -> Handle<A> {
+        Handle { id: self.load_id::<A>(path.as_ptr() as usize, path.len()) }
+    }
+    /// (Done by the host: the handle's id.)
+    fn load_id<A>(&self, ptr: usize, len: usize) -> u64 { panic!() }
+}
+
 /// Queues changes to the world (Bevy's `Commands`). They're applied after
 /// the system returns.
 pub struct Commands { unused: u8 }

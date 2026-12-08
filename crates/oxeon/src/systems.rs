@@ -41,6 +41,7 @@ use crate::failures::{CallFailure, ModFailureKind};
 use crate::heap::{Heap, Live, Snapshot};
 use crate::messages::{Cursor, MessageFns, ModMessages};
 use crate::{FailureAction, ModFailure, ModFailurePolicy, ModPanic, ModReport};
+use bevy_asset::AssetServer;
 
 /// Every mod system, in whichever schedule it's in: a game orders the
 /// mods as a whole against its own systems with it, such as
@@ -212,6 +213,13 @@ fn plan(
     for param in &system.params {
         let planned = (|| -> Result<Param, String> {
             Ok(match param {
+                // Bevy's `AssetServer`: its `load` is a host call, so the
+                // mod gets nothing for it.
+                SystemParam::Res { ty, .. }
+                    if ty == "AssetServer" && !bindings.components.contains_key(ty) =>
+                {
+                    Param::Placeholder
+                }
                 SystemParam::Res { ty, .. } if ty == "Time" => Param::Time {
                     layout: m.layouts.get("Time").map(LayoutRef::to_owned),
                 },
@@ -414,6 +422,7 @@ struct Call<'a, 'w, 's, 'q, 'r> {
     time: Option<&'a Time>,
     mod_messages: Option<&'a ModMessages>,
     registry: &'a TypeRegistry,
+    assets: Option<&'a AssetServer>,
     frame: u64,
 }
 
@@ -453,6 +462,7 @@ impl Call<'_, '_, '_, '_, '_> {
             time,
             mod_messages,
             registry,
+            assets,
             frame,
         } = self;
         let host = |e: String| (CallFailure::from(e), Vec::new());
@@ -536,7 +546,8 @@ impl Call<'_, '_, '_, '_, '_> {
                             let layout = layout.get();
                             let mut bytes = vec![0; layout.size()];
                             let mut out = layout.view_mut(&mut bytes).expect("its size");
-                            let mut heap = Heap::new(&mut buf, base, limit);
+                            let mut heap =
+                                Heap::new(&mut buf, base, limit).with_handles(&m.handles, registry);
                             write_fields(value.as_ref(), &mut out, &mut heap).map_err(host)?;
                             messages.push(bytes);
                         }
@@ -611,7 +622,8 @@ impl Call<'_, '_, '_, '_, '_> {
                                             let mut bytes = vec![0; layout.size()];
                                             let mut out =
                                                 layout.view_mut(&mut bytes).expect("its size");
-                                            let mut heap = Heap::new(&mut buf, base, limit);
+                                            let mut heap = Heap::new(&mut buf, base, limit)
+                                                .with_handles(&m.handles, registry);
                                             write_fields(
                                                 value.as_partial_reflect(),
                                                 &mut out,
@@ -718,8 +730,10 @@ impl Call<'_, '_, '_, '_, '_> {
         // so one that fails here changes nothing either.
         // What values point to is read through `mem`: checked, and no more
         // in all than the mod's memory holds.
-        let mut mem = Live::new(instance, limit);
+        let mut mem = Live::new(instance, limit, &m.handles, registry);
         let checked = (|| -> Result<Vec<Write>, String> {
+            // Assets first: the values may hold their handles.
+            load_assets(m, assets, &calls)?;
             let mut writes = Vec::new();
             // The call's data as it left it, read once.
             let after = if write_backs.is_empty() {
@@ -733,7 +747,8 @@ impl Call<'_, '_, '_, '_, '_> {
                 let range = wb.offset..wb.offset + wb.layout.size();
                 let bytes = &after[range.clone()];
                 // (A `String`'s or `Vec`'s contents may have changed in
-                // place: those are compared below.)
+                // place: those are compared below. A handle's id is the
+                // handle.)
                 if bytes == &buf[range] && !wb.layout.has_heap() {
                     continue;
                 }
@@ -751,7 +766,7 @@ impl Call<'_, '_, '_, '_, '_> {
                         let view = wb.layout.view(&bytes).expect("its size");
                         bridge::check_values(info, view)?;
                         let mut patches = Vec::new();
-                        if wb.layout.has_heap() {
+                        if bridge::takes_patches(wb.layout) {
                             // The whole value, contents read: unchanged
                             // values aren't written (they'd count as
                             // changed).
@@ -983,6 +998,7 @@ pub(crate) fn build(
                     mut queries: Vec<Query<FilteredEntityMut>>,
                     time: Option<Res<Time>>,
                     mod_messages: Option<Res<ModMessages>>,
+                    asset_server: Option<Res<AssetServer>>,
                     policy: Res<ModFailurePolicy>,
                     frame: Res<ModFrame>,
                     registry: Res<AppTypeRegistry>,
@@ -1002,6 +1018,7 @@ pub(crate) fn build(
             time: time.as_deref(),
             mod_messages: mod_messages.as_deref(),
             registry: &registry,
+            assets: asset_server.as_deref(),
             frame,
         };
         match call.run() {
@@ -1048,9 +1065,52 @@ pub(crate) fn build(
         ParamBuilder,
         ParamBuilder,
         ParamBuilder,
+        ParamBuilder,
     )
         .build_state(world)
         .build_system(run)
+}
+
+/// Starts loading what the call asked for with `AssetServer::load`, and
+/// records the handles under the ids the mod holds. Done as the call
+/// returns, so the values it wrote can hold them.
+fn load_assets(
+    m: &LoadedMod,
+    assets: Option<&AssetServer>,
+    calls: &[HostCall],
+) -> Result<(), String> {
+    for call in calls {
+        let HostCall::LoadAsset { ty, id, path } = call else {
+            continue;
+        };
+        let name = m
+            .command_components
+            .get(*ty as usize)
+            .ok_or("an asset of an unknown type")?;
+        let asset = *m.asset_types.get(name).ok_or_else(|| {
+            format!("`{name}` isn't an asset type the game's types hold handles to")
+        })?;
+        let path = std::str::from_utf8(path).map_err(|_| "an asset path that isn't UTF-8")?;
+        let parsed = bevy_asset::AssetPath::try_parse(path)
+            .map_err(|e| format!("`{path}` isn't an asset path: {e}"))?;
+        // A mod reaches the game's own assets only: nothing outside its
+        // asset folders (whatever `AssetPlugin::unapproved_path_mode` the
+        // game chose), and no other source (`http://..`).
+        if parsed.is_unapproved() {
+            return Err(format!("`{path}` is outside the game's assets"));
+        }
+        if !matches!(parsed.source(), bevy_asset::io::AssetSourceId::Default) {
+            return Err(format!(
+                "`{path}` names an asset source: mods load from the game's assets"
+            ));
+        }
+        let server = assets.ok_or("the game has no `AssetServer` (`AssetPlugin`)")?;
+        let handle = server
+            .load_builder()
+            .load_erased(asset, parsed.into_owned());
+        m.handles.loaded(*id, path, &handle)?;
+    }
+    Ok(())
 }
 
 /// Applies a call's commands, messages and log lines, at a sync point.

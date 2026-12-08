@@ -1271,6 +1271,16 @@ impl Emitter<'_, '_> {
                         self.emit(I::I32Const(layout.size as i32));
                         self.emit(I::Call(import));
                     }
+                    HostFn::LoadAsset(asset) => {
+                        let index = self.calls.borrow_mut().asset(asset)?;
+                        let import = self.calls.borrow_mut().import("load_asset");
+                        // (asset type index, the path's address, its length)
+                        self.emit(I::I32Const(index as i32));
+                        self.operand(&args[0])?;
+                        self.operand(&args[1])?;
+                        self.emit(I::Call(import));
+                        self.store_result(dest, Scalar::I64 { signed: false })?;
+                    }
                     HostFn::Despawn => {
                         let import = self.calls.borrow_mut().import("despawn");
                         self.operand(&args[0])?;

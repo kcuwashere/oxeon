@@ -189,6 +189,9 @@ pub struct Capabilities {
     pub messages: bool,
     /// `app.init_resource` and `app.insert_resource` (a mod's own resources).
     pub resources: bool,
+    /// `AssetServer::load`: loading the game's assets (images, sounds, ...)
+    /// from its assets folder.
+    pub assets: bool,
 }
 
 impl Default for Capabilities {
@@ -204,6 +207,7 @@ impl Capabilities {
         commands: true,
         messages: true,
         resources: true,
+        assets: true,
     };
     pub const NONE: Capabilities = Capabilities {
         log: false,
@@ -211,9 +215,17 @@ impl Capabilities {
         commands: false,
         messages: false,
         resources: false,
+        assets: false,
     };
     /// Their names, as `oxeon run --allow` takes them.
-    pub const NAMES: [&'static str; 5] = ["log", "random", "commands", "messages", "resources"];
+    pub const NAMES: [&'static str; 6] = [
+        "log",
+        "random",
+        "commands",
+        "messages",
+        "resources",
+        "assets",
+    ];
 
     /// The capability `name` (from [`Capabilities::NAMES`]), to change.
     pub fn get_mut(&mut self, name: &str) -> Option<&mut bool> {
@@ -223,6 +235,7 @@ impl Capabilities {
             "commands" => &mut self.commands,
             "messages" => &mut self.messages,
             "resources" => &mut self.resources,
+            "assets" => &mut self.assets,
             _ => return None,
         })
     }
@@ -240,6 +253,7 @@ impl Capabilities {
             oxeon_host::Capability::Commands => self.commands,
             oxeon_host::Capability::Messages => self.messages,
             oxeon_host::Capability::Resources => self.resources,
+            oxeon_host::Capability::Assets => self.assets,
         };
         Some((c.name(), allowed, import.uses))
     }
@@ -508,6 +522,15 @@ pub enum HostCall {
         bytes: Vec<u8>,
     },
     Despawn(u64),
+    /// `AssetServer::load`: loads the asset at `path` (the bytes the mod
+    /// gave, not yet checked to be text) as the asset type with index `ty`
+    /// (in the module's list). The mod's handle holds `id`
+    /// (`oxeon_host::asset_id` of the path).
+    LoadAsset {
+        ty: u32,
+        id: u64,
+        path: Vec<u8>,
+    },
     /// Sends a message of the type with index `ty` (in the module's list).
     Write {
         ty: u32,
@@ -1266,6 +1289,50 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// `AssetServer::load` records the path and gives the path's id at
+    /// once; without the `assets` capability the module is refused.
+    #[test]
+    fn asset_loads_are_recorded_and_need_their_capability() {
+        let wat = r#"(import "oxeon" "load_asset" (func $load (param i32 i32 i32) (result i64)))
+               (memory (export "memory") 1 1)
+               (data (i32.const 16) "a.png")
+               (func (export "run") (result i64)
+                 (call $load (i32.const 2) (i32.const 16) (i32.const 5)))"#;
+        let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+        let mut instance = rt.instantiate(&module(&rt, wat)).unwrap();
+        let id = instance.call("run", &[]).unwrap();
+        assert_eq!(id, [Value::I64(oxeon_host::asset_id("a.png") as i64)]);
+        assert_eq!(
+            instance.take_host_calls(),
+            [HostCall::LoadAsset {
+                ty: 2,
+                id: oxeon_host::asset_id("a.png"),
+                path: b"a.png".to_vec(),
+            }]
+        );
+        let mut capabilities = Capabilities::ALL;
+        *capabilities.get_mut("assets").unwrap() = false;
+        let rt = Runtime::new(RuntimeConfig {
+            capabilities,
+            ..Default::default()
+        })
+        .unwrap();
+        let wasm = wat::parse_str(format!(
+            "(module {wat} (global (export \"oxeon_fuel\") (mut i64) (i64.const 0)))"
+        ))
+        .unwrap();
+        match rt.load(&wasm) {
+            Err(RuntimeError::Denied(m)) => {
+                assert!(
+                    m.contains("`assets`") && m.contains("`AssetServer::load`"),
+                    "{m}"
+                );
+            }
+            Err(e) => panic!("{e}"),
+            Ok(_) => panic!("loaded"),
+        }
     }
 
     /// A module that imports a host function whose capability is denied

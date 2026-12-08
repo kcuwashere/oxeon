@@ -59,6 +59,7 @@ mod bindings;
 mod bridge;
 mod components;
 mod failures;
+mod handles;
 mod heap;
 mod messages;
 pub mod reflect;
@@ -750,13 +751,17 @@ fn install_mods(world: &mut World) {
                 layouts,
                 module,
             } => {
+                // The handles it holds stay good across a reload.
+                let mut handles = Arc::default();
                 if let Some(old) = world.resource_mut::<LoadedMods>().0.remove(&id) {
                     uninstall(world, &old);
                     if restart {
                         restart_mod(world, &old.m.path);
+                    } else {
+                        handles = old.m.handles.clone();
                     }
                 }
-                let installed = install(world, path, *compiled, layouts, module);
+                let installed = install(world, path, *compiled, layouts, module, handles);
                 world.resource_mut::<LoadedMods>().0.insert(id, installed);
             }
         }
@@ -782,6 +787,7 @@ fn install(
     compiled: oxeon_compiler::Compiled,
     layouts: oxeon_compiler::layout::Layouts,
     module: oxeon_runtime::LoadedModule,
+    handles: Arc<handles::HandleTable>,
 ) -> Installed {
     let runtime = world.resource::<OxeonRuntime>().0.clone();
     let bindings = world.resource::<OxeonBindings>().clone();
@@ -827,6 +833,11 @@ fn install(
             }
         }
     }
+    let asset_types = compiled
+        .command_components
+        .iter()
+        .filter_map(|name| Some((name.clone(), *bindings.assets.get(name)?)))
+        .collect();
     let m = Arc::new(LoadedMod {
         path: path.clone(),
         runtime,
@@ -849,6 +860,8 @@ fn install(
         fuel_per_frame: world.resource::<FuelPerFrame>().0,
         frame_fuel: Mutex::new((0, 0)),
         status: world.resource::<ModStatus>().clone(),
+        asset_types,
+        handles,
     });
     m.publish(&bridge::Health::default());
     let mut installed = Installed {

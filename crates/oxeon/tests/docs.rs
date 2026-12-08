@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use bevy_app::{App, TaskPoolPlugin};
-use bevy_asset::AssetPlugin;
+use bevy_asset::{AssetApp, AssetPlugin};
 use bevy_time::{TimePlugin, TimeUpdateStrategy};
 use bevy_transform::components::Transform;
 use oxeon::prelude::*;
@@ -33,6 +33,8 @@ fn game() -> App {
         docs_game::ModApi,
     ))
     .expose_to_mods::<Transform>()
+    .init_asset::<docs_game::Picture>()
+    .expose_to_mods::<docs_game::Badge>()
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
         16,
     )));

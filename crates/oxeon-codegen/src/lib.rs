@@ -1354,6 +1354,7 @@ fn collect_layouts(
         option: res.lang(oxeon_types::LangItem::Option),
         string: res.lang(oxeon_types::LangItem::String),
         vec: res.lang(oxeon_types::LangItem::Vec),
+        handle: res.lang(oxeon_types::LangItem::Handle),
         done: HashMap::default(),
         refused: HashSet::default(),
     };
@@ -1394,6 +1395,7 @@ struct HostLayouts<'a, 'b> {
     option: Option<DefId>,
     string: Option<DefId>,
     vec: Option<DefId>,
+    handle: Option<DefId>,
     /// Each type laid out so far, by name, with every layout its fields
     /// use.
     done: HashMap<String, Layout>,
@@ -1421,6 +1423,14 @@ impl HostLayouts<'_, '_> {
                 [elem] => Some(format!("Vec<{}>", self.field_type(elem)?)),
                 _ => None,
             },
+            // A handle crosses as the id the mod holds; its asset type by
+            // name.
+            Ty::Adt(d, args) if Some(*d) == self.handle => match args.as_slice() {
+                [asset @ Ty::Adt(_, asset_args)] if asset_args.is_empty() => {
+                    Some(format!("Handle<{}>", asset.display(self.res)))
+                }
+                _ => None,
+            },
             Ty::Adt(d, args) if args.is_empty() || Some(*d) == self.option => self.adt(ty),
             _ => None,
         }
@@ -1428,9 +1438,10 @@ impl HostLayouts<'_, '_> {
 
     /// A struct's or enum's layout, by name.
     fn adt(&mut self, ty: &Ty) -> Option<String> {
-        // (`String` and `Vec` cross as themselves, not as their fields.)
+        // (`String`, `Vec` and handles cross as themselves, not as their
+        // fields.)
         if let Ty::Adt(d, _) = ty
-            && [self.string, self.vec].contains(&Some(*d))
+            && [self.string, self.vec, self.handle].contains(&Some(*d))
         {
             return None;
         }

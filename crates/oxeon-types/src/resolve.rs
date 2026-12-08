@@ -187,6 +187,7 @@ pub enum LangItem {
     Vec4,
     Quat,
     Entity,
+    Handle,
     OrderingFromSign,
     PartialOrderingFromSign,
     SignOfOrdering,
@@ -256,6 +257,7 @@ impl LangItem {
         ("vec4", LangItem::Vec4),
         ("quat", LangItem::Quat),
         ("entity", LangItem::Entity),
+        ("handle", LangItem::Handle),
         ("ordering_from_sign", LangItem::OrderingFromSign),
         (
             "partial_ordering_from_sign",

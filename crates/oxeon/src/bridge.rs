@@ -66,6 +66,10 @@ pub(crate) struct LoadedMod {
     pub frame_fuel: Mutex<(u64, u64)>,
     /// The game's [`crate::ModStatus`], updated as the health changes.
     pub status: crate::ModStatus,
+    /// The asset types it loads (`AssetServer::load`), by name.
+    pub asset_types: HashMap<String, std::any::TypeId>,
+    /// The handles it holds, by id (kept across a hot reload).
+    pub handles: std::sync::Arc<crate::handles::HandleTable>,
 }
 
 /// A mod's instances: those free, and how many there are in all.
@@ -398,6 +402,8 @@ pub(crate) fn apply_commands(
     };
     for call in calls {
         match call {
+            // (Loaded when the call returned: see `load_assets`.)
+            HostCall::LoadAsset { .. } => {}
             HostCall::Spawn(id) => {
                 let entity = world.spawn_empty().id();
                 spawned.insert(id, entity);
@@ -671,6 +677,9 @@ fn field_value(
     match bytes {
         FieldView::Scalar(s, b) => crate::values::read(s, b),
         FieldView::Struct(inner) | FieldView::Enum(inner) => component_value(info()?, inner, mem),
+        FieldView::Handle(id, _) => mem
+            .handle(id, info()?)
+            .map_err(|e| format!("`{}.{name}`: {e}", owner.name())),
         FieldView::String(parts) => {
             let bytes = if parts.len == 0 {
                 Vec::new()
@@ -802,6 +811,13 @@ fn write_view(
         }
         FieldViewMut::Scalar(s, bytes) => crate::values::write(s, v, bytes)
             .ok_or_else(|| format!("`{}` isn't a `{}`", what(), s.name())),
+        FieldViewMut::Handle(bytes, _) => {
+            let id = heap
+                .handle_id(v)
+                .map_err(|e| format!("`{}`: {e}", what()))?;
+            bytes.copy_from_slice(&id.to_le_bytes());
+            Ok(())
+        }
         FieldViewMut::String(bytes) => {
             let text = v
                 .try_downcast_ref::<String>()
@@ -865,7 +881,7 @@ pub(crate) fn check_values(info: &'static TypeInfo, value: View<'_, '_>) -> Resu
         }
         FieldView::Scalar(..) => Ok(()),
         // (What they hold is checked when it's read.)
-        FieldView::String(_) | FieldView::Vec(..) => Ok(()),
+        FieldView::String(_) | FieldView::Vec(..) | FieldView::Handle(..) => Ok(()),
     };
     if !layout.is_enum() {
         for (f, bytes) in value.fields() {
@@ -962,11 +978,17 @@ pub(crate) fn read_fields(
     Ok(())
 }
 
+/// Whether a value of `layout` written back takes patches: it holds a
+/// `String`, a `Vec` or a handle.
+pub(crate) fn takes_patches(layout: LayoutRef<'_>) -> bool {
+    layout.has_heap() || layout.has_handles()
+}
+
 /// Whether a field is replaced whole by a patch (see [`read_fields`]).
 fn patched(bytes: &FieldView<'_, '_>) -> bool {
     match bytes {
-        FieldView::String(_) | FieldView::Vec(..) => true,
-        FieldView::Enum(inner) => inner.layout().has_heap(),
+        FieldView::String(_) | FieldView::Vec(..) | FieldView::Handle(..) => true,
+        FieldView::Enum(inner) => takes_patches(inner.layout()),
         FieldView::Struct(_) | FieldView::Scalar(..) => false,
     }
 }
@@ -998,7 +1020,9 @@ fn read_field(
                 f.type_name()
             )
         }),
-        FieldView::String(_) | FieldView::Vec(..) => unreachable!("patched"),
+        FieldView::String(_) | FieldView::Vec(..) | FieldView::Handle(..) => {
+            unreachable!("patched")
+        }
     }
 }
 
@@ -1017,7 +1041,7 @@ pub(crate) fn patches(
     // none.)
     for (f, bytes) in from.fields() {
         if !patched(&bytes)
-            && !matches!(bytes, FieldView::Struct(inner) if inner.layout().has_heap())
+            && !matches!(bytes, FieldView::Struct(inner) if takes_patches(inner.layout()))
         {
             continue;
         }
@@ -1025,6 +1049,11 @@ pub(crate) fn patches(
             .ok_or_else(|| format!("`{}` has no field `{}`", layout.name(), f.name()))?;
         match bytes {
             FieldView::Struct(inner) => patches(inner, v, registry, out)?,
+            // A handle is the game's own value already (`Memory::handle`).
+            FieldView::Handle(..) => out.push(
+                v.reflect_clone()
+                    .map_err(|e| format!("couldn't copy `{}.{}`: {e}", layout.name(), f.name()))?,
+            ),
             _ => {
                 let info = v.get_represented_type_info().ok_or_else(|| {
                     format!("`{}.{}` has no type information", layout.name(), f.name())
@@ -1109,6 +1138,8 @@ fn spawn(mut commands: Commands) {
             fuel_per_frame: None,
             frame_fuel: Mutex::new((0, 0)),
             status: crate::ModStatus::default(),
+            asset_types: HashMap::new(),
+            handles: std::sync::Arc::default(),
         };
         (m, world)
     }

@@ -159,7 +159,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 > Mods as Bevy systems: queries, `Commands`, resources, messages, capabilities.
 
-- [x] Generate Oxeon bindings from a `TypeRegistry`, for components the game exposes with `expose_to_mods` (fields that are numbers, `bool`, `char`, `String`s, structs and enums of those, or `Option`s and `Vec`s of them, like `Transform`'s `Vec3` and `Quat`, which are declared too)
+- [x] Generate Oxeon bindings from a `TypeRegistry`, for components the game exposes with `expose_to_mods` (fields that are numbers, `bool`, `char`, `String`s, handles, structs and enums of those, or `Option`s and `Vec`s of them, like `Transform`'s `Vec3` and `Quat`, which are declared too)
 - [x] Batched copy of query data in and out of guest memory, converted through reflection
 - [x] Values cross only through checked layouts (`oxeon_compiler::layout::Layouts`, made only by a constructor that refuses what the host couldn't walk safely) and views of bytes of the right size
 - [x] `Res<T>`, `ResMut<T>` and `Query<..>` as built-in system parameter types; `Res<Time>`
@@ -186,7 +186,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Enum and `Option` fields, in the game's types and mods' own: the game's enums declared for mods, values crossing by variant name, reflected as `DynamicEnum`s, saved by variant name, kept across hot reloads
 - [x] `String` and `Vec` fields in the game's types: contents copied into the call's data, read back checked (bounds, a budget, UTF-8), patched through `FromReflect`; command data snapshotted while the call holds the instance
 - [ ] `String` and `Vec` fields in mods' own components, resources and messages (kept by the host, not as guest addresses)
-- [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `Oxeon.toml`
+- [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources, assets), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `Oxeon.toml`
 - [x] `oxeon run` streams what a program prints (`ModInstance::set_log_sink`); `--frames` and `--fps` call a function frame after frame, each with fresh fuel and heap
 - [ ] Per-mod capabilities (a fuel budget per mod per frame is done, M7)
 
@@ -279,7 +279,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Host extensions a dependency names (a library over an extension), and extensions from crates.io with packages from a registry
 - [x] Host extensions reach files only inside the program's sandbox: `Extension::state` takes an `oxeon_host::Sandbox` (granted directories, `resolve`, memory limit, fuel) ([PROGRAMS.md](PROGRAMS.md) section 7, step 5)
 - [x] Program 10: a notes store on SQLite through an extension (`oxeon-ext-sqlite` in `extensions/sqlite`, over `rusqlite` with its files kept in the sandbox), compared with the same program built by `rustc` with `rusqlite`
-- [ ] Bevy's built-ins for games and mods ([PROGRAMS.md](PROGRAMS.md) section 8): fields of every kind across the bridge (enums, `Option`, `String`, `Vec`), handles (`Handle<Image>` from the `AssetServer`), the methods of the host's resources (`keys.pressed(KeyCode::ArrowLeft)`, `time.delta_secs()`: M10's host table), and their declarations (`Sprite`, `Color`, `Camera2d`, `Text2d`, `KeyCode`) generated from the types the runner registers
+- [x] Fields of every kind across the bridge ([PROGRAMS.md](PROGRAMS.md) section 8, step 1): enums, `Option`, `String`, `Vec`
+- [x] Handles across the bridge (section 8, step 2): `Handle<A>` fields as ids the host keeps per mod (from a path: the same id for the same path), `Res<AssetServer>` and `load` (the `assets` capability, only from the game's asset folders)
+- [ ] Bevy's built-ins for games and mods ([PROGRAMS.md](PROGRAMS.md) section 8): the methods of the host's resources (`keys.pressed(KeyCode::ArrowLeft)`, `time.delta_secs()`: M10's host table), and their declarations (`Sprite`, `Color`, `Camera2d`, `Text2d`, `KeyCode`) generated from the types the runner registers
 - [ ] Games as packages: `[game]` in `Oxeon.toml`, its root module's `plugin(app)` with the program's grants, and the `oxeon-game` runner (Bevy 2D and `OxeonPlugin`): `oxeon run` with hot reload, `oxeon build` with the assets bundled and the code compiled ahead of time, released for each platform beside `oxeon-standalone`
 - [ ] Program 8: `dodge`, a 2D game in Oxeon, run headless in CI with scripted keys and compared with its Rust build (`oxeon-shim`)
 

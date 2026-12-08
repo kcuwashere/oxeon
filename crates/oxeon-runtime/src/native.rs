@@ -1278,6 +1278,20 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
     )?;
     linker.func_wrap(
         "oxeon",
+        "load_asset",
+        |mut caller: Caller<'_, HostState>, ty: u32, ptr: u32, len: u32| -> wasmtime::Result<u64> {
+            record(&mut caller, len as usize)?;
+            let path = copy_out(&mut caller, ptr, len)?;
+            let id = oxeon_host::asset_id(&path);
+            caller
+                .data_mut()
+                .calls
+                .push(HostCall::LoadAsset { ty, id, path });
+            Ok(id)
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
         "init_resource",
         |mut caller: Caller<'_, HostState>, ty: u32| -> wasmtime::Result<()> {
             record(&mut caller, 0)?;

@@ -11,6 +11,7 @@
 | Spawn, insert, despawn | `Commands` | Applied by the host after the system returns |
 | Its own components, resources and messages | `#[derive(..)]` in the mod | Visible only to that mod (messages: to mods that declare them the same way) |
 | Time | `Res<Time>` | The game's `Time` |
+| Handles to the game's assets | `Handle<A>` fields, `Res<AssetServer>` and its `load` | Only asset types the exposed types hold handles to; only from the game's asset folders (no `..`, no absolute path, no other asset source), whatever the game's `AssetPlugin` allows |
 | Random numbers | `rand::random` | Seeded by the host (`RuntimeConfig::random_seed`) |
 | Logging | `info!` and friends | Formatted by the host, as `ModLog` messages and Bevy logs |
 
@@ -36,7 +37,7 @@ App::new().add_plugins(OxeonPlugin {
 
 ## Capabilities and the CLI
 
-`RuntimeConfig::capabilities` lists what mods may ask the host for: `log` (logging macros), `random` (`rand::random`), `commands` (`Commands`), `messages` (`MessageWriter`) and `resources` (`app.init_resource` and `insert_resource`). All are allowed by default. A mod that uses one that's denied is refused when it loads, with an error naming it:
+`RuntimeConfig::capabilities` lists what mods may ask the host for: `log` (logging macros), `random` (`rand::random`), `commands` (`Commands`), `messages` (`MessageWriter`), `resources` (`app.init_resource` and `insert_resource`) and `assets` (`AssetServer::load`). All are allowed by default. A mod that uses one that's denied is refused when it loads, with an error naming it:
 
 ```text
 error: the module isn't allowed what it uses: `random`, which it needs for `rand::random` and friends

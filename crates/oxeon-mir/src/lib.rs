@@ -844,6 +844,10 @@ pub enum HostFn {
     /// `writer.write(message)`: sends a message of this type (args: the
     /// message).
     Write(Ty),
+    /// `asset_server.load::<A>(path)`: starts loading the asset at the
+    /// path, as an `A` (args: the path's address and length); returns the
+    /// handle's id.
+    LoadAsset(Ty),
     /// `app.init_resource::<R>()`: adds the mod's resource `R`, all zeros,
     /// unless it exists.
     InitResource(Ty),

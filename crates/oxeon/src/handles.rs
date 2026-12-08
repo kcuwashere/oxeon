@@ -1,0 +1,188 @@
+//! Handles mods hold: the ids the host knows the game's assets by.
+//!
+//! A mod's `Handle<A>` is a number. Each mod has a table of the handles it
+//! was given or loaded: a handle going into a call gets an id there, and an
+//! id coming back is looked up, checked to be one the mod was given and of
+//! the asset type its field holds. A handle with a path is known by
+//! `oxeon_host::asset_id` of the path, so `load("a.png")` in the mod and
+//! the game's handle for `a.png` are equal; others are numbered from
+//! [`UNNAMED`]. 0 is `Handle::default()`.
+//!
+//! The table outlives a hot reload (ids in a mod's resources stay good)
+//! and is dropped with the mod; it holds the handles strongly, so what a
+//! mod was given stays loaded while the mod is.
+
+use std::any::TypeId;
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use bevy_asset::{AssetId, UntypedAssetId, UntypedHandle};
+
+/// The most handles one mod's table holds.
+pub const MAX_HANDLES: usize = 1 << 16;
+
+/// The first id of handles without a path (the top bit set: never an
+/// id from a path).
+const UNNAMED: u64 = 1 << 63;
+
+/// One mod's handles, by id.
+#[derive(Default)]
+pub(crate) struct HandleTable(Mutex<Inner>);
+
+#[derive(Default)]
+struct Inner {
+    by_id: HashMap<u64, UntypedHandle>,
+    by_asset: HashMap<UntypedAssetId, u64>,
+    next: u64,
+}
+
+impl Inner {
+    fn add(&mut self, id: u64, handle: &UntypedHandle) -> Result<(), String> {
+        if self.by_id.len() >= MAX_HANDLES {
+            return Err(format!("the mod holds more than {MAX_HANDLES} handles"));
+        }
+        self.by_id.insert(id, handle.clone());
+        self.by_asset.entry(handle.id()).or_insert(id);
+        Ok(())
+    }
+}
+
+/// Whether it's `Handle::default()` (of any asset type).
+fn is_default(handle: &UntypedHandle) -> bool {
+    matches!(handle, UntypedHandle::Uuid { uuid, .. } if *uuid == AssetId::<()>::DEFAULT_UUID)
+}
+
+impl HandleTable {
+    fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The id a game's handle crosses into a mod as: the one it has, or a
+    /// new one.
+    pub fn id_of(&self, handle: &UntypedHandle) -> Result<u64, String> {
+        if is_default(handle) {
+            return Ok(0);
+        }
+        let mut t = self.inner();
+        if let Some(&id) = t.by_asset.get(&handle.id()) {
+            return Ok(id);
+        }
+        let by_path = handle
+            .path()
+            .map(|p| oxeon_host::asset_id(p.to_string()))
+            .filter(|id| !t.by_id.contains_key(id));
+        let id = match by_path {
+            Some(id) => id,
+            None => {
+                t.next += 1;
+                UNNAMED | t.next
+            }
+        };
+        t.add(id, handle)?;
+        Ok(id)
+    }
+
+    /// The handle a mod's id stands for, as a handle to `asset`s: one the
+    /// mod was given (or `Handle::default()` for 0).
+    pub fn handle(&self, id: u64, asset: TypeId) -> Result<UntypedHandle, String> {
+        if id == 0 {
+            return Ok(UntypedHandle::Uuid {
+                type_id: asset,
+                uuid: AssetId::<()>::DEFAULT_UUID,
+            });
+        }
+        let t = self.inner();
+        let handle = t
+            .by_id
+            .get(&id)
+            .ok_or_else(|| format!("a handle the mod wasn't given (id {id})"))?;
+        if handle.type_id() != asset {
+            return Err(format!("a handle to another type of asset (id {id})"));
+        }
+        Ok(handle.clone())
+    }
+
+    /// Records `handle`, which the mod loaded from `path` and holds as `id`.
+    pub fn loaded(&self, id: u64, path: &str, handle: &UntypedHandle) -> Result<(), String> {
+        let mut t = self.inner();
+        match t.by_id.get(&id) {
+            Some(known) if known.id() == handle.id() => Ok(()),
+            Some(_) => Err(format!(
+                "`{path}` was loaded as another type of asset, or shares its id with another path"
+            )),
+            None => t.add(id, handle),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Picture;
+    struct Sound;
+
+    fn uuid_handle<A: 'static>(n: u128) -> UntypedHandle {
+        UntypedHandle::Uuid {
+            type_id: TypeId::of::<A>(),
+            uuid: bevy_asset::uuid::Uuid::from_u128(n),
+        }
+    }
+
+    /// An id comes back only as the handle it was given for, as a handle
+    /// to its asset type; ids the mod wasn't given are refused.
+    #[test]
+    fn ids_are_checked_coming_back() {
+        let table = HandleTable::default();
+        let pic = uuid_handle::<Picture>(7);
+        let id = table.id_of(&pic).unwrap();
+        assert_eq!(id >> 63, 1, "no path: numbered");
+        assert_eq!(
+            table.id_of(&pic).unwrap(),
+            id,
+            "the same handle, the same id"
+        );
+        assert_ne!(table.id_of(&uuid_handle::<Picture>(8)).unwrap(), id);
+        assert_eq!(
+            table.handle(id, TypeId::of::<Picture>()).unwrap().id(),
+            pic.id()
+        );
+        let err = table.handle(id, TypeId::of::<Sound>()).unwrap_err();
+        assert!(err.contains("another type of asset"), "{err}");
+        let err = table.handle(id + 100, TypeId::of::<Picture>()).unwrap_err();
+        assert!(err.contains("wasn't given"), "{err}");
+        // 0 is the default handle, of the type asked for.
+        let default = table.handle(0, TypeId::of::<Sound>()).unwrap();
+        assert!(is_default(&default) && default.type_id() == TypeId::of::<Sound>());
+        assert_eq!(table.id_of(&default).unwrap(), 0);
+    }
+
+    /// A loaded handle is known by its path's id; the same id for another
+    /// asset is refused.
+    #[test]
+    fn loads_are_kept_by_their_path() {
+        let table = HandleTable::default();
+        let id = oxeon_host::asset_id("a.png");
+        let pic = uuid_handle::<Picture>(1);
+        table.loaded(id, "a.png", &pic).unwrap();
+        table.loaded(id, "a.png", &pic).unwrap();
+        assert_eq!(table.id_of(&pic).unwrap(), id);
+        let err = table
+            .loaded(id, "a.png", &uuid_handle::<Sound>(2))
+            .unwrap_err();
+        assert!(err.contains("another type of asset"), "{err}");
+    }
+
+    /// A mod holds at most `MAX_HANDLES`.
+    #[test]
+    fn the_table_is_bounded() {
+        let table = HandleTable::default();
+        for n in 0..MAX_HANDLES as u128 {
+            table.id_of(&uuid_handle::<Picture>(n + 1)).unwrap();
+        }
+        let err = table
+            .id_of(&uuid_handle::<Picture>(0xFFFF_FFFF))
+            .unwrap_err();
+        assert!(err.contains("more than"), "{err}");
+    }
+}

@@ -463,7 +463,7 @@ mod tests {
                 "`2d` isn't a valid package name: use letters, digits, `-` and `_`, starting with a letter [\"2d\"]",
                 "unknown feature `warp` [warp]",
                 "dependencies from a registry aren't supported yet: give its `path` or `git`, like `physics = { git = \"https://..\" }` [physics]",
-                "unknown capability `files` (known: log, random, commands, messages, resources) [files]",
+                "unknown capability `files` (known: log, random, commands, messages, resources, assets) [files]",
                 "`16 parsecs` has an unknown unit (use KiB, MiB or GiB) [\"16 parsecs\"]",
             ]
         );
@@ -575,7 +575,14 @@ mod tests {
         let text = "[sandbox]\nallow = [\"";
         assert_eq!(
             labels(text, 1, 10),
-            ["log", "random", "commands", "messages", "resources"]
+            [
+                "log",
+                "random",
+                "commands",
+                "messages",
+                "resources",
+                "assets"
+            ]
         );
         let text = "[dependencies]\nphysics = { ";
         assert_eq!(

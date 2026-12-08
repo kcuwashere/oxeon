@@ -1825,7 +1825,9 @@ mod tests {
         );
         assert_eq!(
             diagnostics(&open),
-            ["unknown capability `files` (known: log, random, commands, messages, resources)"]
+            [
+                "unknown capability `files` (known: log, random, commands, messages, resources, assets)"
+            ]
         );
         let fixed = send(
             &mut server,

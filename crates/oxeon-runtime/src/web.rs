@@ -780,6 +780,23 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
     );
     let s = state.clone();
     add(
+        "load_asset",
+        Closure::<dyn FnMut(u32, u32, u32) -> u64>::new(move |ty, ptr, len| {
+            let mut state = s.borrow_mut();
+            if !state.record(len as usize) {
+                return 0;
+            }
+            let Some(path) = state.copy_out(ptr, len) else {
+                return 0;
+            };
+            let id = oxeon_host::asset_id(&path);
+            state.calls.push(HostCall::LoadAsset { ty, id, path });
+            id
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
         "init_resource",
         Closure::<dyn FnMut(u32)>::new(move |ty| {
             let mut state = s.borrow_mut();
