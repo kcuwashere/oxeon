@@ -961,7 +961,11 @@ mod tests {
             // language server's layout reads only a file's own modules).
             if layout == Layout::Spliced {
                 assert_eq!(p.errors.len(), 1, "{:?}", p.errors);
-                assert!(p.errors[0].help[0].contains("target/ext/c/a.ox"));
+                assert!(
+                    p.errors[0].help[0]
+                        .replace('\\', "/")
+                        .contains("target/ext/c/a.ox")
+                );
             }
             for (item, path) in [
                 ("pub fn a", "crates/a/oxeon/a.ox"),
