@@ -77,6 +77,7 @@ fn inconsistent_metadata_is_refused() {
             ty: "u64".to_owned(),
             offset: 8,
         }],
+        ..Default::default()
     });
     let err = load(&embed(&compiled, ""), "").err().unwrap();
     assert!(err.contains("inconsistent"), "{err}");
@@ -97,6 +98,7 @@ fn layouts_that_contain_themselves_are_refused() {
         size: 4,
         align: 4,
         fields: vec![field("Loop")],
+        ..Default::default()
     });
     let err = load(&embed(&compiled, ""), "").err().unwrap();
     assert!(err.contains("`Loop` contains itself"), "{err}");
@@ -108,6 +110,7 @@ fn layouts_that_contain_themselves_are_refused() {
             size: 4,
             align: 4,
             fields: vec![field(&format!("L{}", i + 1))],
+            ..Default::default()
         });
     }
     compiled.layouts.push(oxeon_compiler::Layout {
@@ -115,6 +118,7 @@ fn layouts_that_contain_themselves_are_refused() {
         size: 4,
         align: 4,
         fields: Vec::new(),
+        ..Default::default()
     });
     let err = load(&embed(&compiled, ""), "").err().unwrap();
     assert!(err.contains("nests more than"), "{err}");
@@ -127,6 +131,7 @@ fn layouts_that_contain_themselves_are_refused() {
         size: 4,
         align: 4,
         fields,
+        ..Default::default()
     };
     compiled.layouts.push(a(vec![field("A")]));
     compiled.types.push(oxeon_compiler::TypeInfo {
@@ -158,6 +163,7 @@ fn wide_nesting_loads_quickly() {
                     offset: 0,
                 })
                 .collect(),
+            ..Default::default()
         });
     }
     compiled.layouts.push(oxeon_compiler::Layout {
@@ -165,8 +171,26 @@ fn wide_nesting_loads_quickly() {
         size: 4,
         align: 4,
         fields: Vec::new(),
+        ..Default::default()
     });
     let start = std::time::Instant::now();
     load(&embed(&compiled, ""), "").unwrap();
     assert!(start.elapsed().as_secs() < 5);
+}
+
+/// Enums' layouts (their variants and their fields) come back as they
+/// were written.
+#[test]
+fn enum_layouts_round_trip() {
+    let compiled = oxeon_compiler::compile(
+        "enum Mode { Idle, Run(f32), Jump { height: f32, twice: bool } }\n\
+         struct Player { mode: Mode, target: Option<u32> }\n\
+         fn main() {}\n",
+    )
+    .unwrap();
+    let mode = compiled.layouts.iter().find(|l| l.name == "Mode").unwrap();
+    assert_eq!(mode.variants.len(), 3);
+    assert!(compiled.layouts.iter().any(|l| l.name == "Option<u32>"));
+    let loaded = load(&embed(&compiled, ""), "").unwrap();
+    assert_eq!(loaded.layouts, compiled.layouts);
 }

@@ -44,7 +44,7 @@ A mod is an asset. Spawning `OxeonMod(handle)` loads it; the plugin compiles it 
 
 This game is a runnable example in the repository, headless, with the mods from [Practical examples](/docs/latest/practical-examples/): `cargo run -p oxeon --example docs_game`.
 
-Exposed types' fields must be numbers, `bool`, `char`, or structs of those, like `Transform` with its `Vec3` and `Quat`. Bevy's `Time` is always available.
+Exposed types' fields must be numbers, `bool`, `char`, structs and enums of those, or `Option`s of any of them, like `Transform` with its `Vec3` and `Quat`. Bevy's `Time` is always available.
 
 ## Load mods from text
 

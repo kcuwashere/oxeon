@@ -59,7 +59,6 @@ use schedule::*;
 
 use layout::{Class, LayoutCx};
 use oxeon_diagnostics::Diagnostic;
-use oxeon_mir::adt::lower_ty;
 use oxeon_mir::build::def_named;
 use oxeon_syntax::ast::{self, ExprKind};
 use oxeon_types::{DefId, DefKind, FloatTy, IntTy, Resolution, Ty, TypeckResults};
@@ -112,25 +111,40 @@ pub struct FunctionInfo {
     pub result: Option<String>,
 }
 
-/// How a struct is laid out in memory: fields in declaration order, each
-/// aligned to its own size. Shared with the host, which copies components
-/// in and out using it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How a struct or enum is laid out in memory: a struct's fields in
+/// declaration order, each aligned to its own alignment; an enum's tag (a
+/// `u32` at offset 0, the variant's index) followed by the variant's
+/// fields, laid out the same way from there. Shared with the host, which
+/// copies components in and out using it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Layout {
+    /// The type as Oxeon writes it: `Transform`, `Option<Vec2>`.
     pub name: String,
     pub size: u32,
     pub align: u32,
+    /// A struct's fields (an enum has none).
     pub fields: Vec<FieldLayout>,
+    /// An enum's variants, by tag: a struct has none.
+    pub variants: Vec<VariantLayout>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldLayout {
     /// The field's name, or its index (`"0"`) in a tuple struct.
     pub name: String,
-    /// `f32`, `u8`, `bool`, ..., or the name of a struct with its own
-    /// [`Layout`] (`Vec3` in `Transform`).
+    /// `f32`, `u8`, `bool`, ..., or the name of a struct or enum with its
+    /// own [`Layout`] (`Vec3` in `Transform`, `Option<Vec2>`).
     pub ty: String,
+    /// From the start of the struct or enum (past the tag, in an enum).
     pub offset: u32,
+}
+
+/// An enum's variant: its name and its fields (named, or `"0"`, `"1"`, ...
+/// in a tuple variant; none in a unit variant).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariantLayout {
+    pub name: String,
+    pub fields: Vec<FieldLayout>,
 }
 
 /// A Bevy system the module exports.
@@ -394,9 +408,8 @@ fn generate_once(
 ) -> Output {
     // Threads need memory that's freed: the free-list allocator.
     let free_list = options.free_list || options.threads;
-    let mut layouts = Layouts::default();
-    collect_layouts(&file.items, res, &mut layouts);
     let lcx = LayoutCx::new(res, &cx.adts, &types.closures);
+    let (layouts, host_layouts) = collect_layouts(&file.items, res, &lcx);
     let fns_cx = FnsCx {
         res,
         types,
@@ -1276,8 +1289,7 @@ fn generate_once(
             result: matches!(c.ret, RetRepr::Value(_)).then(|| c.ret_ty.display(res)),
         })
         .collect();
-    let mut layouts: Vec<Layout> = layouts.into_values().collect();
-    layouts.sort_by(|a, b| a.name.cmp(&b.name));
+    let layouts = host_layouts;
     Output {
         lines,
         spawns: imports.contains(&wasi_import_name("oxeon_thread/spawn")),
@@ -1324,55 +1336,44 @@ fn frame_name(c: &Candidate, compiled: &[Candidate]) -> String {
 }
 
 /// The host-facing layouts of the file's non-generic structs whose fields
-/// are numbers, `bool`, `char`, or structs like that (`Vec3` in
-/// `Transform`). Fields are in declaration order, each aligned to its own
-/// alignment: the same rule as the `layout` module's, so the host's offsets are the
-/// ones compiled code uses.
-fn collect_layouts(items: &[ast::Item], res: &Resolution, out: &mut Layouts) {
+/// are numbers, `bool`, `char`, structs and enums like that, or `Option`s
+/// of those (`Vec3` in `Transform`, `Option<Vec2>`), by struct; and those
+/// layouts with the enums' and `Option`s' their fields use, by name. They
+/// are made from code generation's own layouts, so the host's offsets are
+/// the ones compiled code uses.
+fn collect_layouts(
+    items: &[ast::Item],
+    res: &Resolution,
+    lcx: &LayoutCx,
+) -> (Layouts, Vec<Layout>) {
     let mut structs = Vec::new();
     collect_structs(items, res, &mut structs);
-    // A struct may come before the structs its fields use: repeat until
-    // nothing more can be laid out.
-    loop {
-        let before = out.len();
-        for (def, name, fields) in &structs {
-            if out.contains_key(def) {
-                continue;
-            }
-            if let Some(layout) = host_layout(name, fields, res, out) {
-                out.insert(*def, layout);
-            }
-        }
-        if out.len() == before {
-            break;
+    let mut host = HostLayouts {
+        res,
+        lcx,
+        option: res.lang(oxeon_types::LangItem::Option),
+        done: HashMap::default(),
+        refused: HashSet::default(),
+    };
+    let mut by_struct = Layouts::default();
+    for def in structs {
+        if let Some(name) = host.adt(&Ty::Adt(def, Vec::new())) {
+            by_struct.insert(def, host.done[&name].clone());
         }
     }
+    let mut all: Vec<Layout> = host.done.into_values().collect();
+    all.sort_by(|a, b| a.name.cmp(&b.name));
+    (by_struct, all)
 }
 
-/// A struct, its name, and its fields with their types.
-type StructFields = (DefId, String, Vec<(String, Ty)>);
-
-/// Each struct in `items` (and its modules) with its fields' types.
-fn collect_structs(items: &[ast::Item], res: &Resolution, out: &mut Vec<StructFields>) {
+/// Each non-generic struct in `items` (and its modules).
+fn collect_structs(items: &[ast::Item], res: &Resolution, out: &mut Vec<DefId>) {
     for item in items {
         match &item.kind {
             ast::ItemKind::Struct(s) if s.generics.params.is_empty() => {
-                let Some(def) = def_named(res, &s.name) else {
-                    continue;
-                };
-                let fields = match &s.fields {
-                    ast::VariantData::Named(fs) => fs
-                        .iter()
-                        .filter_map(|f| Some((f.name.as_ref()?.name.clone(), lower_ty(&f.ty, res))))
-                        .collect(),
-                    ast::VariantData::Tuple(fs) => fs
-                        .iter()
-                        .enumerate()
-                        .map(|(i, f)| (i.to_string(), lower_ty(&f.ty, res)))
-                        .collect(),
-                    ast::VariantData::Unit => Vec::new(),
-                };
-                out.push((def, s.name.name.clone(), fields));
+                if let Some(def) = def_named(res, &s.name) {
+                    out.push(def);
+                }
             }
             ast::ItemKind::Mod(m) => {
                 if let Some(items) = &m.items {
@@ -1384,43 +1385,79 @@ fn collect_structs(items: &[ast::Item], res: &Resolution, out: &mut Vec<StructFi
     }
 }
 
-/// A struct's host layout, if each field is a scalar or a struct already in
-/// `done`.
-fn host_layout(
-    name: &str,
-    fields: &[(String, Ty)],
-    res: &Resolution,
-    done: &Layouts,
-) -> Option<Layout> {
-    let none = Layouts::default();
-    let mut layout = Layout {
-        name: name.to_owned(),
-        size: 0,
-        align: 1,
-        fields: Vec::new(),
-    };
-    for (field, ty) in fields {
-        let (size, align) = match ty {
-            Ty::Adt(d, args) if args.is_empty() => {
-                let inner = done.get(d)?;
-                (inner.size, inner.align)
-            }
-            _ => match scalar(ty, res, &none) {
-                Ok(Some(s)) => (s.size(), s.size()),
-                _ => return None,
-            },
-        };
-        let offset = align_to(layout.size, align);
-        layout.fields.push(FieldLayout {
-            name: field.clone(),
-            ty: ty.display(res),
-            offset,
-        });
-        layout.size = offset + size;
-        layout.align = layout.align.max(align);
+/// Lays out the types the host can copy in and out, each once.
+struct HostLayouts<'a, 'b> {
+    res: &'a Resolution,
+    lcx: &'a LayoutCx<'b>,
+    option: Option<DefId>,
+    /// Each type laid out so far, by name, with every layout its fields
+    /// use.
+    done: HashMap<String, Layout>,
+    /// Types that can't cross, and those being laid out (so a type that
+    /// contained itself would be refused rather than loop).
+    refused: HashSet<Ty>,
+}
+
+impl HostLayouts<'_, '_> {
+    /// The name the host knows a field's type by, laying it out (and what
+    /// it uses) if it's a struct or an enum. `None` for a type that can't
+    /// cross: a reference, a pointer, a generic type other than `Option`
+    /// (`Vec<u8>` holds an address in the mod's memory), a 128-bit integer.
+    fn field_type(&mut self, ty: &Ty) -> Option<String> {
+        match ty {
+            Ty::Int(IntTy::I128 | IntTy::U128) => None,
+            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Float(_) => Some(ty.display(self.res)),
+            Ty::Adt(d, args) if args.is_empty() || Some(*d) == self.option => self.adt(ty),
+            _ => None,
+        }
     }
-    layout.size = align_to(layout.size, layout.align);
-    Some(layout)
+
+    /// A struct's or enum's layout, by name.
+    fn adt(&mut self, ty: &Ty) -> Option<String> {
+        let name = ty.display(self.res);
+        if self.done.contains_key(&name) {
+            return Some(name);
+        }
+        if !self.refused.insert(ty.clone()) {
+            return None;
+        }
+        let laid_out = self.lcx.layout(ty).ok()?;
+        let mut layout = Layout {
+            name: name.clone(),
+            size: laid_out.size,
+            align: laid_out.align,
+            ..Layout::default()
+        };
+        match &laid_out.shape {
+            layout::Shape::Struct(slots) => layout.fields = self.fields(slots)?,
+            layout::Shape::Enum(variants) if !variants.is_empty() => {
+                for (variant, slots) in variants {
+                    let fields = self.fields(slots)?;
+                    layout.variants.push(VariantLayout {
+                        name: self.res.def(*variant).name.clone(),
+                        fields,
+                    });
+                }
+            }
+            _ => return None,
+        }
+        self.refused.remove(ty);
+        self.done.insert(name.clone(), layout);
+        Some(name)
+    }
+
+    fn fields(&mut self, slots: &[layout::FieldSlot]) -> Option<Vec<FieldLayout>> {
+        slots
+            .iter()
+            .map(|slot| {
+                Some(FieldLayout {
+                    name: slot.name.clone(),
+                    ty: self.field_type(&slot.ty)?,
+                    offset: slot.offset,
+                })
+            })
+            .collect()
+    }
 }
 
 /// The most memory a module declares unless told otherwise

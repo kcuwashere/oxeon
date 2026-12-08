@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use bevy_ecs::prelude::*;
 use bevy_ecs::reflect::ReflectComponent;
+use bevy_reflect::enums::VariantInfo;
 use bevy_reflect::{TypeInfo, TypeRegistry};
 
 /// Field types a binding can use as they are (structs of them are declared
@@ -73,6 +74,12 @@ pub(crate) fn generate(
             ));
             continue;
         }
+        if matches!(info, TypeInfo::Enum(_)) {
+            problems.push(format!(
+                "`{name}` can't be exposed to mods yet: it's an enum (an enum can be a field of an exposed struct)"
+            ));
+            continue;
+        }
         let mut nested = String::new();
         // A type that can't be exposed declares nothing, nested types included.
         let before = declared.clone();
@@ -97,48 +104,18 @@ pub(crate) fn generate(
     (bindings, problems)
 }
 
-/// The Oxeon declaration of an exposed type's fields: numbers, `bool`,
-/// `char`, and structs of those, whose own declarations go into `nested`
-/// (each once).
+/// The Oxeon declaration of an exposed type: a struct whose fields are
+/// numbers, `bool`, `char`, structs and enums of those, and `Option`s of
+/// any of them, or an enum like that. The structs and enums its fields use
+/// are declared in `nested` (each once).
 fn declare(
     info: &'static TypeInfo,
     declared: &mut HashMap<String, &'static str>,
     nested: &mut String,
 ) -> Result<String, String> {
     let name = info.type_path_table().short_path();
-    let mut field_ty = |type_path: &str,
-                        info: Option<&'static TypeInfo>|
-     -> Result<String, String> {
-        if let Ok(p) = primitive(type_path) {
-            return Ok(p.to_owned());
-        }
-        let Some(info @ (TypeInfo::Struct(_) | TypeInfo::TupleStruct(_))) = info else {
-            return Err(format!(
-                "its field of type `{type_path}` isn't a number, `bool`, `char` or a struct of those"
-            ));
-        };
-        if info.generics().iter().next().is_some() {
-            return Err(format!("its field of type `{type_path}` is generic"));
-        }
-        let short = info.type_path_table().short_path().to_owned();
-        // Bevy's math types are in the prelude, with their methods.
-        if PRELUDE_TYPES.contains(&info.type_path()) {
-            return Ok(short);
-        }
-        match declared.get(&short) {
-            Some(path) if *path == info.type_path() => {}
-            Some(path) => {
-                return Err(format!(
-                    "its field of type `{type_path}` has the same name as `{path}`, which is exposed too"
-                ));
-            }
-            None => {
-                declared.insert(short.clone(), info.type_path());
-                let text = declare(info, declared, nested)?;
-                nested.push_str(&format!("/// The game's `{short}`.\n{text}"));
-            }
-        }
-        Ok(short)
+    let mut field_ty = |type_path: &str, info: Option<&'static TypeInfo>| {
+        field_ty(type_path, info, declared, nested)
     };
     // Mods can log every type the game gives them.
     let derive = if COPY_TYPES.contains(&info.type_path()) {
@@ -162,9 +139,85 @@ fn declare(
             .map(|f| field_ty(f.type_path(), f.type_info()).map(|ty| format!("pub {ty}")))
             .collect::<Result<Vec<String>, String>>()
             .map(|fields| format!("pub struct {name}({});\n", fields.join(", "))),
-        _ => Err("it isn't a struct".to_owned()),
+        TypeInfo::Enum(e) => e
+            .iter()
+            .map(|v| match v {
+                VariantInfo::Unit(v) => Ok(format!("    {},\n", v.name())),
+                VariantInfo::Tuple(v) => v
+                    .iter()
+                    .map(|f| field_ty(f.type_path(), f.type_info()))
+                    .collect::<Result<Vec<String>, String>>()
+                    .map(|fields| format!("    {}({}),\n", v.name(), fields.join(", "))),
+                VariantInfo::Struct(v) => v
+                    .iter()
+                    .map(|f| {
+                        field_ty(f.type_path(), f.type_info())
+                            .map(|ty| format!("{}: {ty}", f.name()))
+                    })
+                    .collect::<Result<Vec<String>, String>>()
+                    .map(|fields| format!("    {} {{ {} }},\n", v.name(), fields.join(", "))),
+            })
+            .collect::<Result<String, String>>()
+            .map(|variants| format!("pub enum {name} {{\n{variants}}}\n")),
+        _ => Err("it isn't a struct or an enum".to_owned()),
     }?;
     Ok(format!("{derive}{declaration}{extras}"))
+}
+
+/// A field's type in Oxeon, declaring the structs and enums it uses (into
+/// `nested`, each once).
+fn field_ty(
+    type_path: &str,
+    info: Option<&'static TypeInfo>,
+    declared: &mut HashMap<String, &'static str>,
+    nested: &mut String,
+) -> Result<String, String> {
+    if let Ok(p) = primitive(type_path) {
+        return Ok(p.to_owned());
+    }
+    let unsupported = || {
+        format!(
+            "its field of type `{type_path}` isn't a number, `bool`, `char`, or a struct, enum or `Option` of those"
+        )
+    };
+    // `Option<T>`, of a type that crosses.
+    if let Some(TypeInfo::Enum(e)) = info
+        && e.type_path_table().module_path() == Some("core::option")
+        && e.type_path_table().ident() == Some("Option")
+    {
+        let Some(VariantInfo::Tuple(some)) = e.variant("Some") else {
+            return Err(unsupported());
+        };
+        let inner = some.field_at(0).ok_or_else(unsupported)?;
+        let inner = field_ty(inner.type_path(), inner.type_info(), declared, nested)?;
+        return Ok(format!("Option<{inner}>"));
+    }
+    let Some(info @ (TypeInfo::Struct(_) | TypeInfo::TupleStruct(_) | TypeInfo::Enum(_))) = info
+    else {
+        return Err(unsupported());
+    };
+    if info.generics().iter().next().is_some() {
+        return Err(format!("its field of type `{type_path}` is generic"));
+    }
+    let short = info.type_path_table().short_path().to_owned();
+    // Bevy's math types are in the prelude, with their methods.
+    if PRELUDE_TYPES.contains(&info.type_path()) {
+        return Ok(short);
+    }
+    match declared.get(&short) {
+        Some(path) if *path == info.type_path() => {}
+        Some(path) => {
+            return Err(format!(
+                "its field of type `{type_path}` has the same name as `{path}`, which is exposed too"
+            ));
+        }
+        None => {
+            declared.insert(short.clone(), info.type_path());
+            let text = declare(info, declared, nested)?;
+            nested.push_str(&format!("/// The game's `{short}`.\n{text}"));
+        }
+    }
+    Ok(short)
 }
 
 /// Bevy's math types, which the prelude declares with glam's methods.

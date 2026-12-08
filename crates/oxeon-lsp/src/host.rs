@@ -107,6 +107,12 @@ struct Struct {
     fields: Fields,
 }
 
+/// An enum the game defines: its variants, with their fields.
+struct Enum {
+    doc: Option<String>,
+    variants: Vec<(String, Fields)>,
+}
+
 enum Fields {
     Named(Vec<(String, String, Option<String>)>),
     Tuple(Vec<String>),
@@ -122,6 +128,7 @@ enum Source {
 #[derive(Default)]
 struct Scan {
     structs: HashMap<String, Struct>,
+    enums: HashMap<String, Enum>,
     exposed: Vec<String>,
     sources: Vec<Source>,
     /// String constants (`const API: &str = include_str!(..)`), by name.
@@ -161,45 +168,72 @@ fn type_name(ty: &syn::Type) -> Option<(String, bool)> {
     }
 }
 
+/// A field's type as the bindings would name it: its last name
+/// (`bevy::math::Vec3` is `Vec3`), `Option<..>` of one, or `?` for a type
+/// that can't cross (any other generic type).
+fn field_type(ty: &syn::Type) -> String {
+    let syn::Type::Path(p) = ty else {
+        return "?".to_owned();
+    };
+    let Some(last) = p.path.segments.last().filter(|_| p.qself.is_none()) else {
+        return "?".to_owned();
+    };
+    match &last.arguments {
+        syn::PathArguments::None => last.ident.to_string(),
+        syn::PathArguments::AngleBracketed(args) if last.ident == "Option" => {
+            match args.args.iter().collect::<Vec<_>>().as_slice() {
+                [syn::GenericArgument::Type(inner)] => format!("Option<{}>", field_type(inner)),
+                _ => "?".to_owned(),
+            }
+        }
+        _ => "?".to_owned(),
+    }
+}
+
+fn fields(fields: &syn::Fields) -> Fields {
+    match fields {
+        syn::Fields::Named(f) => Fields::Named(
+            f.named
+                .iter()
+                .map(|f| {
+                    (
+                        f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(),
+                        field_type(&f.ty),
+                        doc(&f.attrs),
+                    )
+                })
+                .collect(),
+        ),
+        syn::Fields::Unnamed(f) => {
+            Fields::Tuple(f.unnamed.iter().map(|f| field_type(&f.ty)).collect())
+        }
+        syn::Fields::Unit => Fields::Unit,
+    }
+}
+
 impl<'ast> Visit<'ast> for Scan {
     fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) {
         if s.generics.params.is_empty() {
-            let fields = match &s.fields {
-                syn::Fields::Named(f) => Fields::Named(
-                    f.named
-                        .iter()
-                        .map(|f| {
-                            let ty = type_name(&f.ty).map_or_else(
-                                || "?".to_owned(),
-                                |(n, g)| if g { "?".to_owned() } else { n },
-                            );
-                            (
-                                f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(),
-                                ty,
-                                doc(&f.attrs),
-                            )
-                        })
-                        .collect(),
-                ),
-                syn::Fields::Unnamed(f) => Fields::Tuple(
-                    f.unnamed
-                        .iter()
-                        .map(|f| {
-                            type_name(&f.ty).map_or_else(
-                                || "?".to_owned(),
-                                |(n, g)| if g { "?".to_owned() } else { n },
-                            )
-                        })
-                        .collect(),
-                ),
-                syn::Fields::Unit => Fields::Unit,
-            };
             self.structs.entry(s.ident.to_string()).or_insert(Struct {
                 doc: doc(&s.attrs),
-                fields,
+                fields: fields(&s.fields),
             });
         }
         syn::visit::visit_item_struct(self, s);
+    }
+
+    fn visit_item_enum(&mut self, e: &'ast syn::ItemEnum) {
+        if e.generics.params.is_empty() {
+            self.enums.entry(e.ident.to_string()).or_insert(Enum {
+                doc: doc(&e.attrs),
+                variants: e
+                    .variants
+                    .iter()
+                    .map(|v| (v.ident.to_string(), fields(&v.fields)))
+                    .collect(),
+            });
+        }
+        syn::visit::visit_item_enum(self, e);
     }
 
     fn visit_item_const(&mut self, c: &'ast syn::ItemConst) {
@@ -260,7 +294,10 @@ fn generate(files: &[PathBuf]) -> Option<String> {
             continue;
         };
         // Only files that could matter.
-        if !text.contains("struct") && !text.contains("expose_") && !text.contains("add_mod_source")
+        if !text.contains("struct")
+            && !text.contains("enum")
+            && !text.contains("expose_")
+            && !text.contains("add_mod_source")
         {
             continue;
         }
@@ -277,6 +314,10 @@ fn generate(files: &[PathBuf]) -> Option<String> {
         String::from("// The game's types, read from its Rust source by the language server.\n\n");
     let mut declared: HashSet<String> = HashSet::new();
     for name in &scan.exposed {
+        // The game exposes structs; an enum is declared as a field's type.
+        if !scan.structs.contains_key(name) && scan.enums.contains_key(name) {
+            continue;
+        }
         let mut nested = String::new();
         if let Some(text) = declare(name, &scan, &mut declared, &mut nested) {
             out.push_str(&nested);
@@ -312,21 +353,48 @@ fn declare(
             oxeon_types::prelude::TRANSFORM_METHODS
         ));
     }
+    if !scan.structs.contains_key(name)
+        && let Some(e) = scan.enums.get(name)
+    {
+        if !declared.insert(name.to_owned()) {
+            return Some(String::new());
+        }
+        let mut variants = String::new();
+        for (variant, fields) in &e.variants {
+            let line = match fields {
+                Fields::Unit => format!("    {variant},\n"),
+                Fields::Tuple(tys) => {
+                    let tys: Option<Vec<String>> = tys
+                        .iter()
+                        .map(|t| field_ty(t, scan, declared, nested))
+                        .collect();
+                    format!("    {variant}({}),\n", tys?.join(", "))
+                }
+                Fields::Named(named) => {
+                    let named: Option<Vec<String>> = named
+                        .iter()
+                        .map(|(f, t, _)| {
+                            Some(format!("{f}: {}", field_ty(t, scan, declared, nested)?))
+                        })
+                        .collect();
+                    format!("    {variant} {{ {} }},\n", named?.join(", "))
+                }
+            };
+            variants.push_str(&line);
+        }
+        let doc = match &e.doc {
+            Some(d) => d.lines().map(|l| format!("/// {l}\n")).collect::<String>(),
+            None => format!("/// The game's `{name}`.\n"),
+        };
+        return Some(format!(
+            "{doc}#[derive(Debug)]\npub enum {name} {{\n{variants}}}\n"
+        ));
+    }
     let s = scan.structs.get(name)?;
     if !declared.insert(name.to_owned()) {
         return Some(String::new());
     }
-    let mut field_ty = |ty: &str| -> Option<String> {
-        if PRIMITIVES.contains(&ty) || PRELUDE_TYPES.contains(&ty) {
-            return Some(ty.to_owned());
-        }
-        if declared.contains(ty) {
-            return Some(ty.to_owned());
-        }
-        let text = declare(ty, scan, declared, nested)?;
-        nested.push_str(&text);
-        Some(ty.to_owned())
-    };
+    let mut field_ty = |ty: &str| field_ty(ty, scan, declared, nested);
     let body = match &s.fields {
         Fields::Unit => format!("pub struct {name};\n"),
         Fields::Named(fields) => {
@@ -355,6 +423,28 @@ fn declare(
         None => format!("/// The game's `{name}`.\n"),
     };
     Some(format!("{doc}#[derive(Debug)]\n{body}"))
+}
+
+/// A field's type in the bindings, declaring the structs and enums it uses
+/// (into `nested`); `None` if it can't cross.
+fn field_ty(
+    ty: &str,
+    scan: &Scan,
+    declared: &mut HashSet<String>,
+    nested: &mut String,
+) -> Option<String> {
+    if let Some(inner) = ty.strip_prefix("Option<").and_then(|t| t.strip_suffix('>')) {
+        return Some(format!(
+            "Option<{}>",
+            field_ty(inner, scan, declared, nested)?
+        ));
+    }
+    if PRIMITIVES.contains(&ty) || PRELUDE_TYPES.contains(&ty) || declared.contains(ty) {
+        return Some(ty.to_owned());
+    }
+    let text = declare(ty, scan, declared, nested)?;
+    nested.push_str(&text);
+    Some(ty.to_owned())
 }
 
 #[cfg(test)]
@@ -394,12 +484,24 @@ mod tests {
             struct Regen(f32);
             #[derive(Component, Reflect)]
             struct Name { text: String }
+            /// What a unit is doing.
+            #[derive(Reflect)]
+            enum Mode { Idle, Walk(f32), Jump { height: f32, at: Option<Vec2> } }
+            #[derive(Component, Reflect)]
+            #[reflect(Component)]
+            struct Unit { mode: Mode, target: Option<Vec3>, tags: Vec<u32> }
+            #[derive(Component, Reflect)]
+            #[reflect(Component)]
+            struct Plan { mode: Mode, next: Option<Mode> }
             #[derive(Message, Reflect, Clone)]
             struct Hit { damage: f32, at: Vec3 }
             fn main() {
                 App::new()
                     .expose_to_mods::<Health>()
                     .expose_to_mods::<Name>()
+                    .expose_to_mods::<Unit>()
+                    .expose_to_mods::<Plan>()
+                    .expose_to_mods::<Mode>()
                     .expose_to_mods::<Transform>()
                     .expose_message_to_mods::<Hit>()
                     .add_mod_source("impl Health { pub fn low(&self) -> bool { self.current < 1.0 } }")
@@ -420,6 +522,17 @@ mod tests {
         );
         // `String` can't be exposed: the game skips `Name`, and so do editors.
         assert!(!text.contains("struct Name"), "{text}");
+        // Enums and `Option`s can, as fields; a `Vec` can't (`Unit`).
+        assert!(
+            text.contains("/// What a unit is doing.\n#[derive(Debug)]\npub enum Mode {\n    Idle,\n    Walk(f32),\n    Jump { height: f32, at: Option<Vec2> },\n}"),
+            "{text}"
+        );
+        assert!(
+            text.contains("pub struct Plan {\n    pub mode: Mode,\n    pub next: Option<Mode>,\n}"),
+            "{text}"
+        );
+        assert!(!text.contains("struct Unit"), "{text}");
+        assert_eq!(text.matches("pub enum Mode").count(), 1, "{text}");
         assert!(text.contains("pub fn low(&self)"), "{text}");
         assert!(text.contains("pub const LIVES: u32 = 3;"), "{text}");
         // It checks with the prelude: an Oxeon file using them compiles.

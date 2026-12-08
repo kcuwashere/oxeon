@@ -20,13 +20,15 @@ use std::collections::{BTreeMap, HashMap};
 
 use bevy_ecs::prelude::*;
 use bevy_ecs::world::EntityRef;
-use oxeon_compiler::layout::{FieldView, FieldViewMut, Layouts, Scalar, View, ViewMut};
+use oxeon_compiler::layout::{Field, FieldView, FieldViewMut, Layouts, Scalar, View, ViewMut};
 use serde::{Deserialize, Serialize};
 
 use crate::components::{insert_bytes, mod_resource, read_bytes, set_mod_resource, write_bytes};
 use crate::reflect::{ModType, ModTypeKind, ModTypes};
 
 /// A saved value: a number, `bool`, `char`, or a struct's fields by name.
+/// An enum is saved as a struct with one field, named after its variant,
+/// holding the variant's fields (`{"Some": {"0": 1.5}}`, `{"Idle": {}}`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SavedValue {
@@ -266,17 +268,31 @@ pub fn load_mods(
     report
 }
 
-/// A value, by field name.
+/// A value, by field name (an enum by its variant's name, then field).
 pub(crate) fn to_saved(value: View<'_, '_>) -> SavedValue {
-    let mut fields = BTreeMap::new();
-    for (f, bytes) in value.fields() {
+    if value.layout().is_enum() {
+        let mut variant = BTreeMap::new();
+        // (A tag no variant has saves as no variant, which doesn't load.)
+        if let Some((v, fields)) = value.variant_fields() {
+            variant.insert(v.name().to_owned(), fields_saved(fields));
+        }
+        return SavedValue::Struct(variant);
+    }
+    fields_saved(value.fields())
+}
+
+fn fields_saved<'a, 'b>(
+    fields: impl Iterator<Item = (Field<'a>, FieldView<'a, 'b>)>,
+) -> SavedValue {
+    let mut saved = BTreeMap::new();
+    for (f, bytes) in fields {
         let value = match bytes {
-            FieldView::Struct(inner) => to_saved(inner),
+            FieldView::Struct(inner) | FieldView::Enum(inner) => to_saved(inner),
             FieldView::Scalar(s, b) => scalar(s, b).unwrap_or(SavedValue::Int(0)),
         };
-        fields.insert(f.name().to_owned(), value);
+        saved.insert(f.name().to_owned(), value);
     }
-    SavedValue::Struct(fields)
+    SavedValue::Struct(saved)
 }
 
 /// A scalar's bytes (exactly its size) as a saved value.
@@ -366,16 +382,51 @@ pub(crate) fn from_saved(
         return;
     };
     let layout = out.layout();
+    if layout.is_enum() {
+        // Its one field names the variant.
+        let mut entries = given.iter();
+        let (Some((name, fields)), None) = (entries.next(), entries.next()) else {
+            report.mismatched.push(path.to_owned());
+            return;
+        };
+        let variant_path = format!("{path}::{name}");
+        let (Some(variant), SavedValue::Struct(saved)) = (layout.variant(name), fields) else {
+            report.mismatched.push(variant_path);
+            return;
+        };
+        if out.as_view().variant().map(|v| v.index()) != Some(variant.index()) {
+            out.set_variant(variant);
+        }
+        let fields: Vec<Field<'_>> = variant.fields().collect();
+        fill(out, fit, &fields, saved, &variant_path, entities, report);
+        return;
+    }
+    let fields: Vec<Field<'_>> = layout.fields().collect();
+    fill(out, fit, &fields, given, path, entities, report);
+}
+
+/// Writes the saved values in `given` into `out`'s `fields` (a struct's,
+/// or its variant's), matching them by name.
+fn fill<'a>(
+    out: &mut ViewMut<'a, '_>,
+    fit: &Fit,
+    fields: &[Field<'a>],
+    given: &BTreeMap<String, SavedValue>,
+    path: &str,
+    entities: &HashMap<u64, Entity>,
+    report: &mut LoadReport,
+) {
+    let layout = out.layout();
     let aliases = |field: &str| fit.aliases(layout.name(), field);
     for name in given.keys() {
-        if !layout
-            .fields()
+        if !fields
+            .iter()
             .any(|f| f.name() == name || aliases(f.name()).iter().any(|a| a == name))
         {
             report.unknown.push(format!("{path}.{name}"));
         }
     }
-    for f in layout.fields() {
+    for &f in fields {
         let field_path = format!("{path}.{}", f.name());
         // Under its name, or a name it had (`#[oxeon(was = "..")]`).
         let found = given
@@ -386,6 +437,9 @@ pub(crate) fn from_saved(
             continue;
         };
         match out.field(f) {
+            FieldViewMut::Enum(mut inner) => {
+                from_saved(&mut inner, fit, v, &field_path, entities, report);
+            }
             FieldViewMut::Struct(mut inner) => {
                 from_saved(&mut inner, fit, v, &field_path, entities, report);
                 // An entity saved in another world: this world's entity.

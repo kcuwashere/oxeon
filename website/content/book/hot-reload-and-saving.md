@@ -76,7 +76,7 @@ let saved: SavedMods = serde_json::from_str(&text)?;
 let report = oxeon::save::load_mods(world, &saved, &mut HashMap::new());
 ```
 
-Values are saved by field name, so loading follows the same rules as a hot reload: an old save still loads after a mod's structs change, `#[oxeon(was = ..)]` and migrations apply, and `Entity` fields follow their entities. The `LoadReport` says what didn't line up, such as types that no loaded mod declares any more.
+Values are saved by field name (an enum by its variant's name, holding that variant's fields: `{"Go": {"speed": 1.5}}`), so loading follows the same rules as a hot reload: an old save still loads after a mod's structs change, `#[oxeon(was = ..)]` and migrations apply, and `Entity` fields follow their entities. The `LoadReport` says what didn't line up, such as types that no loaded mod declares any more.
 
 ## Summary
 

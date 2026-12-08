@@ -6,18 +6,18 @@ Oxeon is built on Bevy's reflection. Nobody writes bindings by hand: the game's 
 
 ## Bindings from the type registry
 
-When the app finishes building, `OxeonPlugin` reads the `TypeRegistry` and generates Oxeon declarations for every type exposed with `expose_to_mods` (components and resources) and `expose_message_to_mods` (messages). Structs used as fields are declared too (`Transform` brings `Vec3` and `Quat`). Mods are compiled with these declarations, so they're type-checked against the game's real types.
+When the app finishes building, `OxeonPlugin` reads the `TypeRegistry` and generates Oxeon declarations for every type exposed with `expose_to_mods` (components and resources) and `expose_message_to_mods` (messages). Structs and enums used as fields are declared too (`Transform` brings `Vec3` and `Quat`). Mods are compiled with these declarations, so they're type-checked against the game's real types.
 
 A type can be exposed when:
 
 - it derives `Reflect`, with `#[reflect(Component)]` or `#[reflect(Resource)]` (messages need only `Reflect`);
-- its fields are numbers, `bool`, `char`, or structs of those.
+- its fields are numbers, `bool`, `char`, structs and enums of those, or `Option`s of any of them (an enum crosses as a field's type, not as a component of its own).
 
 A type that can't be exposed is left out, with a warning that says why. An error in the bindings is reported as a problem with the game, not with the mod.
 
 ## Values through reflection
 
-When a system runs, components and resources are copied into the mod's memory and back through reflection: each field is read with `bevy_reflect` and laid out as the mod expects, and only changed values are written back. A mod's own components (declared in the mod) aren't Rust types: they're dynamic Bevy components holding the mod's bytes.
+When a system runs, components and resources are copied into the mod's memory and back through reflection: each field is read with `bevy_reflect` and laid out as the mod expects, and only changed values are written back. An enum crosses as its variant (by name) and that variant's fields: one the mod left in the same variant is updated field by field, and one it changed to another variant is replaced by the variant the mod set. A mod's own components (declared in the mod) aren't Rust types: they're dynamic Bevy components holding the mod's bytes.
 
 ## Editors see the bindings
 
@@ -41,6 +41,6 @@ The [playground](/play/)'s game uses this for its builders and input methods (`D
 
 ## Mods' own types
 
-- **Reflection:** the `ModTypes` resource (`oxeon::reflect`) describes every type a mod declares (its mod, fields, types, offsets, docs and Bevy `ComponentId`), and reads and writes their values as `DynamicStruct`, for inspectors and editor tools.
+- **Reflection:** the `ModTypes` resource (`oxeon::reflect`) describes every type a mod declares (its mod, fields, types, offsets, docs and Bevy `ComponentId`), and reads and writes their values as `DynamicStruct` (an enum field as a `DynamicEnum`), for inspectors and editor tools.
 - **Saving mods' data** by field name with serde (`oxeon::save`), for save games and editor projects. See [Hot reload and saving](/book/hot-reload-and-saving/).
 - **Hot reloads keep data** when a component's or resource's fields change: values move by field name, and `#[oxeon(was = "old")]` follows a rename.

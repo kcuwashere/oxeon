@@ -18,7 +18,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 - There's no `&mut str`. `&str`, `String`, `format!` and the common methods work, Unicode's letters and case mappings included (see [Strings](/book/strings/)).
 - **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows`, `chunks`, `chunks_exact`, `concat` and `join`. An array's length must be a number or a constant, and `std::array::from_fn` takes it from the type written where the array goes (`let a: [u32; 4] = from_fn(..)`, a parameter's, a result's), not from how the array is used later. Large values that aren't alive at the same time share their room on the 1 MiB stack, as rustc's do, and a value is built where it goes (a struct's array field in the struct, a function's result in the caller's variable, `Box::new([0; N])` in the box), values that need dropping (holding a `String` or a `Vec`) included. Still, a function with several big values alive at once can overflow sooner than under rustc: keep big data in a `Vec` or a `Box`.
 - **The collections are Rust's**, with simpler insides: `BTreeMap` and `BTreeSet` are sorted lists (adding moves later entries along) and `VecDeque` moves its values when you add or take at the front. A `HashMap`'s `{:?}` and iteration order are unspecified, as in Rust.
-- **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
+- **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, structs and enums of those, and `Option`s of them. `String`s and `Vec`s in components are planned.
 
 ## Printing
 

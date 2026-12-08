@@ -50,7 +50,7 @@ A failed call changes nothing, and what failed never runs again. By default, a m
 
 ## Problems in the game's bindings
 
-`error: in the host bindings: ...` is a problem with the types the game exposes, not with the mod: a name defined twice (a mod type with the same name as a game type), or a game type that can't be exposed. Warnings at startup say which types were left out and why: usually a missing `#[reflect(Component)]`, or a field whose type isn't a number, `bool`, `char` or a struct of those.
+`error: in the host bindings: ...` is a problem with the types the game exposes, not with the mod: a name defined twice (a mod type with the same name as a game type), or a game type that can't be exposed. Warnings at startup say which types were left out and why: usually a missing `#[reflect(Component)]`, or a field whose type isn't a number, `bool`, `char`, or a struct, enum or `Option` of those.
 
 ## The editor doesn't know the game's types
 

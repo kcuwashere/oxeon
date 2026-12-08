@@ -23,7 +23,7 @@ pub fn plugin(app: &mut App) {
 }
 ```
 
-Only the mod that declares a component sees it. Its fields can be numbers, `bool`, `char`, `Entity`, and structs of those.
+Only the mod that declares a component sees it. Its fields can be numbers, `bool`, `char`, `Entity`, structs and enums of those, and `Option`s of them.
 
 ## Commands
 

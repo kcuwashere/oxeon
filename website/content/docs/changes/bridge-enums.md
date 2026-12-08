@@ -1,0 +1,4 @@
+- Enum and `Option` fields cross between the game and mods: a game's exposed component, resource or message can hold its own enums and `Option`s of what crosses (`Option<Vec2>`), which are declared for mods (and for editors, from the game's source) with the game's variants. Mods match on them, change their variants and fields, spawn components and send messages holding them; values cross by variant name.
+- A mod's own components, resources and messages can hold enums and `Option`s too: `ModTypes` reflects them as `DynamicEnum`s (`FieldType::Enum`), `oxeon::save` saves them by variant name (`{"Go": {"speed": 1.5}}`), and a hot reload keeps them.
+- Mod-declared messages are shared only between mods whose message types are laid out the same all the way down, nested structs and enums included.
+- Modules compiled ahead of time carry metadata format 2 (enum layouts); modules built by earlier versions are refused and need building again.

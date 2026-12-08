@@ -10,7 +10,7 @@
 
 use crate::{
     Compiled, FieldLayout, FunctionInfo, Layout, QueryComponent, SystemInfo, SystemParam, TypeInfo,
-    format,
+    VariantLayout, format,
 };
 use oxeon_diagnostics::Span;
 
@@ -18,7 +18,7 @@ use oxeon_diagnostics::Span;
 pub const SECTION: &str = "oxeon";
 
 /// The section's format; a module of another one isn't loaded.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// `compiled`'s module with its metadata, for `bindings` (the host
 /// prelude it was compiled with), in a custom section at its end.
@@ -411,8 +411,16 @@ impl Writer {
         self.str(&l.name);
         self.u32(l.size);
         self.u32(l.align);
-        self.len(l.fields.len());
-        for f in &l.fields {
+        self.fields(&l.fields);
+        self.len(l.variants.len());
+        for v in &l.variants {
+            self.str(&v.name);
+            self.fields(&v.fields);
+        }
+    }
+    fn fields(&mut self, fields: &[FieldLayout]) {
+        self.len(fields.len());
+        for f in fields {
             self.str(&f.name);
             self.str(&f.ty);
             self.u32(f.offset);
@@ -468,6 +476,23 @@ impl Reader<'_> {
         let name = self.str()?;
         let size = self.u32()?;
         let align = self.u32()?;
+        let fields = self.fields()?;
+        let mut variants = Vec::new();
+        for _ in 0..self.len()? {
+            variants.push(VariantLayout {
+                name: self.str()?,
+                fields: self.fields()?,
+            });
+        }
+        Some(Layout {
+            name,
+            size,
+            align,
+            fields,
+            variants,
+        })
+    }
+    fn fields(&mut self) -> Option<Vec<FieldLayout>> {
         let mut fields = Vec::new();
         for _ in 0..self.len()? {
             fields.push(FieldLayout {
@@ -476,11 +501,6 @@ impl Reader<'_> {
                 offset: self.u32()?,
             });
         }
-        Some(Layout {
-            name,
-            size,
-            align,
-            fields,
-        })
+        Some(fields)
     }
 }

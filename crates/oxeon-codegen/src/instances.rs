@@ -170,7 +170,7 @@ impl Instances<'_> {
         };
         if !self.host_layouts.contains(d) {
             return Err(format!(
-                "spawns `{}`, which the game can't build (only components with number, `bool` or `char` fields)",
+                "spawns `{}`, which the game can't build (only components whose fields are numbers, `bool`, `char`, or structs, enums and `Option`s of those)",
                 self.res.def(*d).name
             ));
         }
