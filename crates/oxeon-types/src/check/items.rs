@@ -294,6 +294,29 @@ impl<'a> Tables<'a> {
         Vec::new()
     }
 
+    /// What type alias `d` stands for, with the arguments `given` (each
+    /// parameter not given is its default, which may name the ones before
+    /// it): `type Res<T> = Result<T, Error>;`.
+    pub(super) fn expand_alias(&self, d: DefId, given: Vec<Ty>, self_ty: &Ty) -> Ty {
+        let Some((ty, generics, defaults)) = self.type_aliases.get(&d) else {
+            return Ty::Unknown;
+        };
+        let own: HashSet<DefId> = generics.iter().copied().collect();
+        let target = self.lower(ty, self_ty, &own);
+        let mut map: HashMap<DefId, Ty> = HashMap::default();
+        for (i, g) in generics.iter().enumerate() {
+            let t = match given.get(i) {
+                Some(t) => t.clone(),
+                None => match defaults.get(i).and_then(Option::as_ref) {
+                    Some(d) => self.lower(d, self_ty, &own).subst(&map),
+                    None => Ty::Unknown,
+                },
+            };
+            map.insert(*g, t);
+        }
+        target.subst(&map)
+    }
+
     /// Converts a written type. Generic parameters outside `allowed` (seen
     /// from outside their function) become unknown.
     pub(super) fn lower(&self, ty: &ast::Ty, self_ty: &Ty, allowed: &HashSet<DefId>) -> Ty {
@@ -385,40 +408,22 @@ impl<'a> Tables<'a> {
                         DefKind::GenericParam if allowed.contains(&d) => Ty::Param(d),
                         // `type Res<T> = Result<T, Error>;`: what it stands
                         // for, with the given arguments.
-                        DefKind::TypeAlias => match self.type_aliases.get(&d) {
-                            Some((ty, generics, defaults)) => {
-                                let own: HashSet<DefId> = generics.iter().copied().collect();
-                                let target = self.lower(ty, self_ty, &own);
-                                let given: Vec<Ty> =
-                                    match path.segments.last().and_then(|s| s.args.as_ref()) {
-                                        Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
-                                            .iter()
-                                            .filter_map(|a| match a {
-                                                ast::GenericArg::Type(t) => {
-                                                    Some(self.lower(t, self_ty, allowed))
-                                                }
-                                                _ => None,
-                                            })
-                                            .collect(),
-                                        _ => Vec::new(),
-                                    };
-                                // Each parameter not given is its default,
-                                // which may name the ones before it.
-                                let mut map: HashMap<DefId, Ty> = HashMap::default();
-                                for (i, g) in generics.iter().enumerate() {
-                                    let t = match given.get(i) {
-                                        Some(t) => t.clone(),
-                                        None => match defaults.get(i).and_then(Option::as_ref) {
-                                            Some(d) => self.lower(d, self_ty, &own).subst(&map),
-                                            None => Ty::Unknown,
-                                        },
-                                    };
-                                    map.insert(*g, t);
-                                }
-                                target.subst(&map)
-                            }
-                            None => Ty::Unknown,
-                        },
+                        DefKind::TypeAlias => {
+                            let given: Vec<Ty> =
+                                match path.segments.last().and_then(|s| s.args.as_ref()) {
+                                    Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
+                                        .iter()
+                                        .filter_map(|a| match a {
+                                            ast::GenericArg::Type(t) => {
+                                                Some(self.lower(t, self_ty, allowed))
+                                            }
+                                            _ => None,
+                                        })
+                                        .collect(),
+                                    _ => Vec::new(),
+                                };
+                            self.expand_alias(d, given, self_ty)
+                        }
                         // `Self::Output` in an impl that says `type Output = Vec3;`.
                         DefKind::AssocType => match self.assoc_types.get(&d) {
                             Some((ty, self_ty, allowed)) => self.lower(ty, self_ty, allowed),
@@ -1015,6 +1020,8 @@ pub(super) fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
         }
         // `impl ToSocketAddrs for (&str, u16)`: a trait for a tuple.
         Ty::Tuple(ts) if item.trait_ref.is_some() && !ts.is_empty() => Ty::Tuple(ts),
+        // `impl Params for ()`: a trait for the unit type.
+        Ty::Unit if item.trait_ref.is_some() => Ty::Unit,
         _ => Ty::Unknown,
     }
 }

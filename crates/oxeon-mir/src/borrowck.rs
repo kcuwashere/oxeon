@@ -1472,11 +1472,23 @@ impl Checker<'_> {
                     dest,
                     ..
                 } => {
+                    // A closure held in a variable of a type parameter
+                    // (`f(&row)` for `F: FnOnce(&Row) -> Option<T>`): its
+                    // arguments' lifetimes are the bound's own, so the
+                    // result holds one only where the bound's return type
+                    // has a reference, not through `T`, which is fixed
+                    // outside it.
+                    let value = matches!(
+                        self.res.def(*func).kind,
+                        oxeon_types::DefKind::Local | oxeon_types::DefKind::Param
+                    );
+                    let bound =
+                        value && !self.may_hold_reference_besides_params(&self.body.place_ty(dest));
                     // (With what's behind a reference argument, as above.)
                     let held: Vec<Local> = args
                         .iter()
                         .enumerate()
-                        .filter(|(i, _)| reaches_result(func, type_args, *i))
+                        .filter(|(i, _)| !bound && reaches_result(func, type_args, *i))
                         .flat_map(|(_, a)| roots(&mut std::iter::once(a)))
                         .collect();
                     let mut from: Vec<Local> = held
@@ -1639,6 +1651,25 @@ impl Checker<'_> {
     }
 
     /// Whether a value of this type can contain a reference.
+    /// Whether a type may hold a reference other than through a type
+    /// parameter: what a closure bound's return type (`Option<T>`) can
+    /// borrow from the bound's arguments, whose lifetimes `T` can't name.
+    fn may_hold_reference_besides_params(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Param(_) => false,
+            Ty::Tuple(ts) => ts.iter().any(|t| self.may_hold_reference_besides_params(t)),
+            Ty::Adt(d, ts) => {
+                self.types.adt_lifetimes.contains(d)
+                    || ts.iter().any(|t| self.may_hold_reference_besides_params(t))
+                    || self.fields_hold_reference(*d, &mut HashSet::default())
+            }
+            Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) | Ty::Box(t) => {
+                self.may_hold_reference_besides_params(t)
+            }
+            other => self.may_hold_reference(other),
+        }
+    }
+
     fn may_hold_reference(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Ref(..) | Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => true,

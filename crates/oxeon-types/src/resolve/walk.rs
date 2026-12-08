@@ -87,10 +87,17 @@ impl<'a> Resolver<'a> {
                         r.resolve_path(trait_ref, Ns::Type);
                     }
                     r.walk_ty(&i.self_ty);
+                    // `Self` names the impl's type whatever it is: a type
+                    // that isn't an item here (`i64`, a tuple, a reference)
+                    // is still one, which the checker knows.
                     let self_ty = match &i.self_ty.kind {
-                        TyKind::Path(p) => Some(r.lookup_path(p, Ns::Type)),
-                        _ => None,
+                        TyKind::Path(p) => match r.lookup_path(p, Ns::Type) {
+                            Res::NotFound => Res::External,
+                            found => found,
+                        },
+                        _ => Res::External,
                     };
+                    let self_ty = Some(self_ty);
                     r.frames.last_mut().expect("frame").self_ty = self_ty;
                     for assoc in &i.items {
                         r.walk_assoc(assoc);

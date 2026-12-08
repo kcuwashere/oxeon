@@ -111,7 +111,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     Some(d)
                         if matches!(self.t.res.def(d).kind, DefKind::Local | DefKind::Param) =>
                     {
-                        self.locals.get(&d).cloned().unwrap_or(Ty::Unknown)
+                        let ty = self.locals.get(&d).cloned().unwrap_or(Ty::Unknown);
+                        // Its type, where a coercion of it is lowered.
+                        self.expr_types.push((f.name.span, ty.clone()));
+                        ty
                     }
                     _ => Ty::Unknown,
                 },
