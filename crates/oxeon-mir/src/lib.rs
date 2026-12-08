@@ -415,7 +415,7 @@ fn collect_traits(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Vec<D
         match &item.kind {
             ast::ItemKind::Trait(t) => {
                 if let Some(def) = build::def_named(res, &t.name) {
-                    let methods = t
+                    let mut methods: Vec<DefId> = t
                         .items
                         .iter()
                         .filter_map(|a| match &a.kind {
@@ -423,6 +423,7 @@ fn collect_traits(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Vec<D
                             _ => None,
                         })
                         .collect();
+                    methods.extend(text_methods_of_supertraits(t, res, &methods));
                     out.insert(def, methods);
                 }
             }
@@ -437,6 +438,48 @@ fn collect_traits(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Vec<D
     let mut nested = Vec::new();
     in_bodies(items, &|i| collect_traits(i, res), &mut nested);
     out.extend(nested.into_iter().flatten());
+    out
+}
+
+/// For `trait Shape: Display` (or `Debug`), the slots that print a `dyn
+/// Shape`: `Display`'s `__display` (`Debug`'s `__debug` and
+/// `__debug_pretty`), which a method table fills with the type's text as
+/// its supertrait's (Rust's method tables hold the supertraits' methods
+/// too). A trait that has its own (`Error`) keeps those.
+fn text_methods_of_supertraits(t: &ast::TraitItem, res: &Resolution, own: &[DefId]) -> Vec<DefId> {
+    let text = [oxeon_types::LangItem::Display, oxeon_types::LangItem::Debug]
+        .into_iter()
+        .filter_map(|item| res.lang(item))
+        .collect::<Vec<_>>();
+    let mut out = Vec::new();
+    for bound in &t.supertraits {
+        let ast::GenericBound::Trait {
+            path, maybe: false, ..
+        } = bound
+        else {
+            continue;
+        };
+        let Some(last) = path.segments.last() else {
+            continue;
+        };
+        let Some(sup) = res
+            .use_at(last.ident.span.start)
+            .filter(|d| text.contains(d))
+        else {
+            continue;
+        };
+        for (i, d) in res.defs.iter().enumerate() {
+            let named = |m: &DefId| res.def(*m).name == d.name;
+            if d.kind == oxeon_types::DefKind::Method
+                && d.parent == Some(sup)
+                && d.name.starts_with("__")
+                && !own.iter().any(named)
+                && !out.iter().any(named)
+            {
+                out.push(DefId(i as u32));
+            }
+        }
+    }
     out
 }
 

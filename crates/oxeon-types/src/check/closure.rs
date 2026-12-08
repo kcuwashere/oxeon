@@ -354,6 +354,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// The generic parameters a closure here can use, in a fixed order.
     pub(super) fn closure_generics(&self) -> Vec<DefId> {
         let mut generics: Vec<DefId> = self.allowed.iter().copied().collect();
+        // In a trait's default method, `Self` (the trait, as a parameter):
+        // each instance of the method has its own.
+        if let Ty::Param(d) = self.self_ty
+            && self.t.res.def(d).kind == DefKind::Trait
+            && !generics.contains(&d)
+        {
+            generics.push(d);
+        }
         generics.sort();
         generics
     }

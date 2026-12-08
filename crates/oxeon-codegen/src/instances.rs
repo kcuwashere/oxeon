@@ -24,6 +24,9 @@ pub(crate) enum Callee {
     Tracked(DefId, oxeon_diagnostics::Span),
     /// A `static`'s initializer, as a function returning its value.
     StaticInit(DefId),
+    /// A function as a `dyn Fn`: its body after a data pointer it doesn't
+    /// read, where a closure's body takes its environment.
+    FnAsDyn(DefId),
 }
 
 /// The functions in the module, in function-index order. Generic functions
@@ -191,13 +194,20 @@ impl Instances<'_> {
         // A closure as a `dyn Fn`: one slot, its body (which takes the
         // closure by address, as the data pointer).
         if matches!(trait_name.as_str(), "Fn" | "FnMut" | "FnOnce") {
-            let Ty::Closure(id, generics) = ty else {
-                return Err(format!(
-                    "uses `{}` as a `dyn {trait_name}` (only closures are, yet)",
-                    ty.display(self.res)
-                ));
+            let slot = match ty {
+                Ty::Closure(id, generics) => self.closure(*id, generics)?,
+                Ty::FnDef(def, args)
+                    if !matches!(self.res.def(*def).kind, DefKind::Struct | DefKind::Variant) =>
+                {
+                    self.fn_as_dyn(*def, args)?
+                }
+                _ => {
+                    return Err(format!(
+                        "uses `{}` as a `dyn {trait_name}`",
+                        ty.display(self.res)
+                    ));
+                }
             };
-            let slot = self.closure(*id, generics)?;
             let drop = self.dyn_drop(ty)?;
             let base = self.table.len() as u32;
             self.table.push(drop);
@@ -354,6 +364,23 @@ impl Instances<'_> {
         let key = (Callee::Closure(id), generics.to_vec());
         if self.skipped.contains_key(&key) {
             return Err("calls a closure that isn't compiled yet".to_owned());
+        }
+        Ok(match self.index.get(&key) {
+            Some(&i) => i,
+            None => self.add(key),
+        })
+    }
+
+    /// A function (`f64::powf`, a generic one's instance) as a `dyn Fn`'s
+    /// one method: [`Callee::FnAsDyn`].
+    fn fn_as_dyn(&mut self, def: DefId, args: &[Ty]) -> Result<u32> {
+        let (def, args) = self.resolve_trait_method(def, args);
+        let key = (Callee::FnAsDyn(def), args);
+        if self.skipped.contains_key(&key) {
+            return Err(format!(
+                "uses `{}` as a `dyn Fn`, which isn't compiled yet",
+                self.res.def(def).name
+            ));
         }
         Ok(match self.index.get(&key) {
             Some(&i) => i,
@@ -561,22 +588,37 @@ pub(crate) fn compile_fn_body(
     let body = item.body.as_ref().expect("candidates have bodies");
     // The written parameters after `self`, for those that are patterns.
     let skip = usize::from(item.sig.self_param.is_some());
+    // A function as a `dyn Fn` takes a data pointer first, unread.
+    static DATA: ast::Pat = ast::Pat {
+        kind: ast::PatKind::Wild,
+        span: oxeon_diagnostics::Span { start: 0, end: 0 },
+    };
+    let data = usize::from(c.data_param);
+    let data_param = (
+        oxeon_mir::Param::Pat(&DATA),
+        Ty::Ref(false, Box::new(Ty::Unit)),
+    );
     let params: Vec<(oxeon_mir::Param, Ty)> = c
-        .params
-        .iter()
-        .zip(&c.param_tys)
-        .enumerate()
-        .map(|(i, ((def, _), ty))| {
-            let pattern = i
-                .checked_sub(skip)
-                .and_then(|j| item.sig.params.get(j))
-                .filter(|p| !matches!(p.pat.kind, ast::PatKind::Ident { sub: None, .. }));
-            let param = match pattern {
-                Some(p) => oxeon_mir::Param::Pat(&p.pat),
-                None => oxeon_mir::Param::Var(*def),
-            };
-            (param, ty.clone())
-        })
+        .data_param
+        .then_some(data_param)
+        .into_iter()
+        .chain(
+            c.params[data..]
+                .iter()
+                .zip(&c.param_tys[data..])
+                .enumerate()
+                .map(|(i, ((def, _), ty))| {
+                    let pattern = i
+                        .checked_sub(skip)
+                        .and_then(|j| item.sig.params.get(j))
+                        .filter(|p| !matches!(p.pat.kind, ast::PatKind::Ident { sub: None, .. }));
+                    let param = match pattern {
+                        Some(p) => oxeon_mir::Param::Pat(&p.pat),
+                        None => oxeon_mir::Param::Var(*def),
+                    };
+                    (param, ty.clone())
+                }),
+        )
         .collect();
     let mut mir = if c.reports_err {
         // A program's `main` reports its error as Rust does: `Error: {e:?}`.
@@ -640,6 +682,7 @@ pub(crate) fn closure_candidate<'a>(
         system: None,
         fallible_system: None,
         reports_err: false,
+        data_param: false,
     })
 }
 
@@ -682,6 +725,7 @@ pub(crate) fn static_candidate<'a>(
         system: None,
         fallible_system: None,
         reports_err: false,
+        data_param: false,
     })
 }
 

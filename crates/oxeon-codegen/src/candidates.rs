@@ -60,6 +60,9 @@ pub(crate) struct Candidate<'a> {
     /// The system compiled from a [`fallible_system`](Self::fallible_system):
     /// it returns nothing, and reports an `Err` to the host.
     pub(crate) reports_err: bool,
+    /// A function as a `dyn Fn` ([`Callee::FnAsDyn`](crate::instances::Callee::FnAsDyn)):
+    /// `params` and `param_tys` start with the data pointer it doesn't read.
+    pub(crate) data_param: bool,
 }
 
 impl Candidate<'_> {
@@ -538,6 +541,7 @@ pub(crate) fn candidate<'a>(
         system: (is_system && subst.is_empty()).then_some(system),
         fallible_system,
         reports_err: false,
+        data_param: false,
     })
 }
 

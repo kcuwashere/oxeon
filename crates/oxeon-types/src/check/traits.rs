@@ -200,7 +200,15 @@ impl<'a> Tables<'a> {
                                 .map(|(_, _, ty)| ty)
                         })
                 {
-                    let lowered = self.lower(bound, &Ty::Unknown, &self.all_generics);
+                    let mut lowered = self.lower(bound, &Ty::Unknown, &self.all_generics);
+                    // `Item = Self` on a trait's method (`fn concat<I:
+                    // IntoIterator<Item = Self>>`): `Self` is the trait, as a
+                    // parameter, which each instance gives a type.
+                    if !lowered.is_known()
+                        && let Some(tr) = self.trait_of_method_param(p)
+                    {
+                        lowered = self.lower(bound, &Ty::Param(tr), &self.all_generics);
+                    }
                     return self.normalize(&lowered);
                 }
                 let inner = n(t);
@@ -223,6 +231,22 @@ impl<'a> Tables<'a> {
             Ty::Range(t) => Ty::Range(Box::new(n(t))),
             t => t.clone(),
         }
+    }
+
+    /// The trait whose method declares generic parameter `p`, if one does.
+    fn trait_of_method_param(&self, p: DefId) -> Option<DefId> {
+        let at = self.res.def(p).name_span;
+        self.res
+            .defs
+            .iter()
+            .find(|d| {
+                d.kind == DefKind::Method
+                    && d.decl.start <= at.start
+                    && at.end <= d.decl.end
+                    && d.parent
+                        .is_some_and(|t| self.res.def(t).kind == DefKind::Trait)
+            })
+            .and_then(|d| d.parent)
     }
 
     /// The associated type `name` of trait `tr`: its own, or a

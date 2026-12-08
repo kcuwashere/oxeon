@@ -541,6 +541,29 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.unify(&src, p);
             }
         }
+        // `let h: BinaryHeap<(u8, String)> = vec![(2, "b".into())].into();`:
+        // a source known only in part (`Vec<(_, _)>`) takes the argument of
+        // the target's only `from` it can be, which tells the inner `into()`
+        // its target.
+        for (_, src, target) in self.into_checks.clone() {
+            let src = self.deep(&src);
+            if src.is_known() || matches!(src, Ty::Infer(_)) {
+                continue;
+            }
+            let target = self.deep(&target);
+            let Some(owner) = self.conversion_owner(&target).filter(|_| target.is_known()) else {
+                continue;
+            };
+            let takes: Vec<Ty> = self
+                .candidate_froms(owner, &src, "from", Some(&target))
+                .into_iter()
+                .map(|(_, p)| p)
+                .filter(Ty::is_known)
+                .collect();
+            if let [p] = takes.as_slice() {
+                self.unify(&src, p);
+            }
+        }
     }
 
     pub(super) fn block(&mut self, block: &ast::Block) -> Ty {
@@ -669,6 +692,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
             };
             u.defs
                 .extend(self.t.vec_def.and_then(|v| self.t.method(v, name)));
+        }
+        // A `dyn` value printed: the text method its method table holds
+        // (`Error`'s `__display`, or `Display`'s for `trait Shape:
+        // Display`), which code generation calls.
+        for (_, ty, kind) in &self.format_checks {
+            let mut ty = self.deep(ty);
+            while let Ty::Ref(_, inner) | Ty::Box(inner) = ty {
+                ty = *inner;
+            }
+            if let Ty::Dyn(tr, _, _) = ty {
+                u.defs
+                    .extend(self.t.method(tr, super::fmt::dyn_text_method(*kind)));
+            }
         }
         // `format!`, `print!` and `write!` make their text in a `String`.
         if self.makes_text {

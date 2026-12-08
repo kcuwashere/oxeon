@@ -1119,7 +1119,7 @@ fn main() {
 
 /// An `if`'s or `while`'s condition drops its temporaries before the branch
 /// runs, as in Rust: `if c.borrow().len() < 5 { c.borrow_mut().push(3); }`
-/// panicked (`already borrowed: BorrowMutError`), and a value made in the
+/// panicked (`RefCell already borrowed`), and a value made in the
 /// condition is dropped before the block, each turn of a loop.
 #[test]
 fn condition_temporaries_dropped_before_the_branch() {

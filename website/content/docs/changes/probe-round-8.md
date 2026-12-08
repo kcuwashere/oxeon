@@ -1,0 +1,11 @@
+- Ranges print with `{:?}` as Rust writes them (`1..3`, `2..=4`, `3..`, `..=6`).
+- A `dyn Trait` prints through its `Debug` or `Display` supertrait (`format!("{:?}", shape)` for a `Box<dyn Shape>` with `trait Shape: Debug`).
+- Named functions work as `dyn Fn`, `dyn FnMut` and `dyn FnOnce` (`Box::new(f64::sqrt)`, `&str::len`, `&shout`, `Box::new(ident::<String>)`); only closures did.
+- A generic function declared inside a method of a generic `impl` has only its own type parameters (it took the impl's, and calling it failed with E0282).
+- `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, `VecDeque` and `BinaryHeap` can be cloned (and so can a struct that derives `Clone` and holds one).
+- `HashMap` and `BTreeMap` have `into_keys` and `into_values`; a `BTreeMap`'s `iter()`, `keys()` and `values()` go from the back too (`.rev()`, `next_back`).
+- `v.into()` turns a `Vec` into a `VecDeque` or a `BinaryHeap` (it looked for `into` among the slice's methods), and `"b".into()` inside such a `Vec` knows its target from the outer `into()`.
+- Arrays of arrays where a slice of slices is expected (`&[&[1.0], &[2.0, 3.0]]` for a `&[&[f64]]`).
+- `i.to_string()` on a number whose type comes later (`(0..3).map(|i| (i, i.to_string()))` collected into a `Vec<(u8, String)>`) no longer makes it an `i32`.
+- `RefCell::try_borrow` and `try_borrow_mut` give a `Result` (with `BorrowError` and `BorrowMutError`), as in Rust; they gave an `Option`. A conflicting borrow panics with Rust's message, `RefCell already mutably borrowed` (`RefCell already borrowed`).
+- A trait's default method with a parameter bounded by `IntoIterator<Item = Self>`, and a closure in a default method that uses `Self` (`it.into_iter().fold(Self::zero(), |a, b| a.combine(&b))`), compile.
