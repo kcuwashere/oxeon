@@ -784,9 +784,14 @@ impl Builder<'_> {
     // ---- Types and names -------------------------------------------------------
 
     fn ty(&self, e: &ast::Expr) -> Result<Ty> {
+        self.ty_at(e.span)
+    }
+
+    /// The type of the expression at `span`.
+    fn ty_at(&self, span: Span) -> Result<Ty> {
         self.types
             .expr_types
-            .get(&e.span)
+            .get(&span)
             .map(|t| self.types.normalize(&t.subst(&self.subst)))
             .ok_or_else(|| "has an expression without a type".to_owned())
     }

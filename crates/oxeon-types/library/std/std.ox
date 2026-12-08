@@ -2403,6 +2403,15 @@ pub mod std {
         pub use crate::{Deref, DerefMut};
         pub use crate::{Index, IndexMut};
     }
+    /// Marker types. (`Copy`, `Send`, `Sync` and `Sized` the compiler
+    /// knows by name.)
+    pub mod marker {
+        /// A type parameter a type uses without holding a value of it
+        /// (`MappedRows<'stmt, F, T>` mapping rows to `T`s): no size, and
+        /// no drop of its own.
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+        pub struct PhantomData<T: ?Sized>;
+    }
     /// Values' memory: `drop`, `forget`, `swap`, `replace` and `take`.
     pub mod mem {
         pub use crate::drop;

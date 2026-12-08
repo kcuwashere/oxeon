@@ -2093,3 +2093,202 @@ fn main() {
         ["mismatched types: expected `i32`, found `*const u8`"]
     );
 }
+
+/// Probe round 7 (the rusqlite-shaped API program 10 uses): `Self` in an
+/// impl for a primitive type, a tuple or `()`.
+#[test]
+fn probe_round_self_in_impls_for_any_type() {
+    let out = run(r#"trait Make: Sized {
+    fn make(n: i64) -> Self;
+}
+impl Make for i64 {
+    fn make(n: i64) -> Self {
+        n
+    }
+}
+impl Make for (i64, bool) {
+    fn make(n: i64) -> Self {
+        (n, n > 0)
+    }
+}
+struct S(i64);
+impl Make for S {
+    fn make(n: i64) -> Self {
+        S(n)
+    }
+}
+fn main() {
+    println!("{} {:?} {}", i64::make(1), <(i64, bool) as Make>::make(2), S::make(3).0);
+}
+"#);
+    assert_eq!(out, "1 (2, true) 3\n");
+}
+
+/// A closure held in a type parameter, called with a reference to a
+/// temporary: its result (`Result<T, _>`) can't borrow the argument, since
+/// `T` is fixed outside the bound, so returning it isn't E0515.
+#[test]
+fn probe_round_closure_results_dont_borrow_their_arguments() {
+    let out = run(r#"struct Row<'a> {
+    v: &'a [i64],
+}
+fn first<T, F: FnOnce(&Row<'_>) -> Option<T>>(data: &Vec<i64>, f: F) -> Option<T> {
+    let v: &[i64] = data;
+    f(&Row { v })
+}
+trait Get: Sized {
+    fn get(n: i64) -> Self;
+}
+impl Get for String {
+    fn get(n: i64) -> String {
+        n.to_string()
+    }
+}
+struct Cell;
+impl Cell {
+    fn get<T: Get>(&self, i: i64) -> Result<T, ()> {
+        Ok(T::get(i))
+    }
+}
+fn query<T, F: FnOnce(&Cell) -> Result<T, ()>>(f: F) -> Result<T, ()> {
+    f(&Cell)
+}
+fn main() {
+    println!("{:?}", first(&vec![4, 5], |r| r.v.first().copied()));
+    let s: String = query(|c| c.get(7)).unwrap();
+    println!("{s}");
+}
+"#);
+    assert_eq!(out, "Some(4)\n7\n");
+    // A bound whose result has a reference still borrows the argument.
+    assert_eq!(
+        errors(
+            "fn pick<F: FnOnce(&String) -> &str>(f: F) -> &'static str {\n    let s = String::from(\"x\");\n    f(&s)\n}\nfn main() {}\n"
+        )
+        .len(),
+        1
+    );
+}
+
+/// An impl for a type alias is the aliased type's, defaults and all
+/// (rusqlite's `impl<T> OptionalExtension<T> for Result<T>`), and `_` in
+/// an alias's arguments is inferred (`collect::<Result<Vec<_>>>()`).
+#[test]
+fn probe_round_impls_and_turbofish_through_aliases() {
+    let out = run(r#"#[derive(Debug)]
+enum Error {
+    NoRows,
+    Other,
+}
+type Result<T, E = Error> = std::result::Result<T, E>;
+trait OptionalExtension<T> {
+    fn optional(self) -> Result<Option<T>>;
+}
+impl<T> OptionalExtension<T> for Result<T> {
+    fn optional(self) -> Result<Option<T>> {
+        match self {
+            Ok(v) => Ok(Some(v)),
+            Err(Error::NoRows) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+fn find(n: i64) -> Result<i64> {
+    match n {
+        0 => Err(Error::NoRows),
+        1 => Err(Error::Other),
+        n => Ok(n),
+    }
+}
+fn main() {
+    println!("{:?} {:?} {:?}", find(0).optional(), find(1).optional(), find(5).optional());
+    let all = [2, 3].iter().map(|n| find(*n)).collect::<Result<Vec<_>>>().unwrap();
+    println!("{all:?}");
+}
+"#);
+    assert_eq!(out, "Ok(None) Err(Other) Ok(Some(5))\n[2, 3]\n");
+}
+
+/// A trait implemented for `()` (rusqlite's `Params`, for no parameters),
+/// called through a type parameter.
+#[test]
+fn probe_round_trait_impls_for_unit() {
+    let out = run(r#"trait Params {
+    fn values(self) -> Vec<i64>;
+}
+impl Params for () {
+    fn values(self) -> Vec<i64> {
+        Vec::new()
+    }
+}
+impl<A: Into<i64>> Params for (A,) {
+    fn values(self) -> Vec<i64> {
+        vec![self.0.into()]
+    }
+}
+fn count<P: Params>(p: P) -> usize {
+    p.values().len()
+}
+fn main() {
+    println!("{} {}", count(()), count((3i32,)));
+}
+"#);
+    assert_eq!(out, "0 1\n");
+}
+
+/// A shorthand field (`Row { values }`) coerces as `values: values` does:
+/// `&Vec<T>` to `&[T]`.
+#[test]
+fn probe_round_shorthand_fields_coerce() {
+    let out = run(r#"struct Row<'a> {
+    values: &'a [i64],
+}
+fn sum(r: &Row) -> i64 {
+    r.values.iter().sum()
+}
+fn main() {
+    let v = vec![1, 2, 3];
+    let values = &v;
+    println!("{}", sum(&Row { values }));
+}
+"#);
+    assert_eq!(out, "6\n");
+}
+
+/// `std::marker::PhantomData`, and a `for` loop over an iterator whose
+/// impl declares its parameters in another order than its type
+/// (`impl<T, F> Iterator for Mapped<F, T>`).
+#[test]
+fn probe_round_phantom_data_and_impl_parameter_order() {
+    let out = run(r#"use std::marker::PhantomData;
+struct Mapped<F, T> {
+    at: i64,
+    map: F,
+    _t: PhantomData<T>,
+}
+impl<T, F> Iterator for Mapped<F, T>
+where
+    F: FnMut(i64) -> T,
+{
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        if self.at == 3 {
+            return None;
+        }
+        self.at += 1;
+        Some((self.map)(self.at))
+    }
+}
+fn mapped<T, F: FnMut(i64) -> T>(map: F) -> Mapped<F, T> {
+    Mapped { at: 0, map, _t: PhantomData }
+}
+fn main() {
+    for s in mapped(|i| format!("<{i}>")) {
+        print!("{s}");
+    }
+    let v: Vec<i64> = mapped(|i| i * 10).collect();
+    println!(" {v:?} {}", std::mem::size_of::<PhantomData<String>>());
+}
+"#);
+    assert_eq!(out, "<1><2><3> [10, 20, 30] 0\n");
+}

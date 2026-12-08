@@ -330,6 +330,26 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// `ty` (lowered from `ast`) with the `Unknown` where `ast` has `_`
     /// replaced by fresh variables.
     pub(super) fn fill_holes(&mut self, ast: &ast::Ty, ty: Ty) -> Ty {
+        // An alias (`Result<Vec<_>>` for `type Result<T> = ..`): its
+        // arguments' holes, then what it stands for.
+        if let TyKind::Path(path) = &ast.kind
+            && let Some(d) = self.t.path_def(path)
+            && self.t.res.def(d).kind == DefKind::TypeAlias
+            && let Some(ast::GenericArgs::AngleBracketed { args, .. }) =
+                path.segments.last().and_then(|s| s.args.as_ref())
+            && args
+                .iter()
+                .any(|a| matches!(a, ast::GenericArg::Type(t) if has_hole(t)))
+        {
+            let given: Vec<Ty> = args
+                .iter()
+                .filter_map(|a| match a {
+                    ast::GenericArg::Type(t) => Some(self.lower(t)),
+                    _ => None,
+                })
+                .collect();
+            return self.t.expand_alias(d, given, &self.self_ty);
+        }
         match (&ast.kind, ty) {
             (TyKind::Infer, Ty::Unknown) => self.fresh(VarKind::General),
             (TyKind::Ref { ty: a, .. }, Ty::Ref(m, t)) => {
@@ -1188,5 +1208,22 @@ impl<'t, 'a> FnCx<'t, 'a> {
             .extend(self.slice_coercions.iter().copied());
         out.member_refs.extend(self.member_refs);
         out.diagnostics.extend(self.diagnostics);
+    }
+}
+
+/// Whether a written type has a `_` in it.
+fn has_hole(ty: &ast::Ty) -> bool {
+    match &ty.kind {
+        TyKind::Infer => true,
+        TyKind::Ref { ty, .. } | TyKind::Slice(ty) => has_hole(ty),
+        TyKind::Array { elem, .. } => has_hole(elem),
+        TyKind::Tuple(ts) => ts.iter().any(has_hole),
+        TyKind::Path(path) => path.segments.iter().any(|s| match &s.args {
+            Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
+                .iter()
+                .any(|a| matches!(a, ast::GenericArg::Type(t) if has_hole(t))),
+            _ => false,
+        }),
+        _ => false,
     }
 }

@@ -243,7 +243,8 @@ impl Builder<'_> {
 
     /// [`Builder::iterator_of`], for a value of type `iter_ty`.
     /// The type arguments of the impl whose `next` this is, for the
-    /// iterator type `owner<args>`: its own arguments, and those a bound
+    /// iterator type `owner<args>`: its own arguments, in the impl's
+    /// order, and those a bound
     /// decides (`T` in `impl<'a, I: Iterator<Item = &'a T>, T> .. for
     /// Copied<I>`).
     fn next_type_args(&self, next: DefId, owner: DefId, args: Vec<Ty>) -> Vec<Ty> {
@@ -253,7 +254,9 @@ impl Builder<'_> {
             .trait_impls
             .iter()
             .find(|i| i.methods.iter().any(|(_, m)| *m == next));
-        let Some(imp) = imp.filter(|i| !i.wheres.is_empty()) else {
+        // (By the impl's parameters, which may be in another order than
+        // the type's: `impl<T, F> Iterator for MappedRows<F, T>`.)
+        let Some(imp) = imp else {
             return args;
         };
         let mut map = HashMap::default();

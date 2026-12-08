@@ -12,6 +12,7 @@ impl<'a> Resolver<'a> {
             primitives: HashMap::default(),
             members: HashMap::default(),
             impls: Vec::new(),
+            alias_targets: HashMap::default(),
             pending_externs: Vec::new(),
             closed_until: 0,
             library: None,
@@ -100,6 +101,50 @@ impl<'a> Resolver<'a> {
         let def = self.new_def(DefKind::Primitive, name, decl, Vec::new(), None);
         self.primitives.insert(name.name.clone(), def);
         def
+    }
+
+    /// The type or trait an impl's methods belong to, for its type
+    /// `self_ty` written in `module` (not a reference or an alias).
+    fn impl_owner(
+        &mut self,
+        self_ty: &oxeon_syntax::ast::Ty,
+        module: ModId,
+        header: Span,
+    ) -> Option<DefId> {
+        match &self_ty.kind {
+            TyKind::Path(path) => {
+                match self.resolve_path_in_module(module, path, Ns::Type, &mut HashSet::default()) {
+                    Res::Def(d) => Some(d),
+                    // `impl u32 { .. }` (only the prelude may write
+                    // that), or `impl Mul<Vec3> for f32`.
+                    _ => path
+                        .as_ident()
+                        .filter(|i| is_primitive(&i.name))
+                        .map(|i| self.primitive(i, header)),
+                }
+            }
+            // `impl dyn Any { .. }`: the trait object's own methods.
+            TyKind::DynTrait(bounds) => bounds
+                .iter()
+                .find_map(|b| match b {
+                    GenericBound::Trait {
+                        path, maybe: false, ..
+                    } => match self.resolve_path_in_module(
+                        module,
+                        path,
+                        Ns::Type,
+                        &mut HashSet::default(),
+                    ) {
+                        Res::Def(d) if self.out.defs[d.0 as usize].kind == DefKind::Trait => {
+                            Some(d)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .map(|tr| self.dyn_owner(tr, header)),
+            _ => None,
+        }
     }
 
     /// The definition holding `dyn Trait`'s own methods.
@@ -382,6 +427,9 @@ impl<'a> Resolver<'a> {
                 let decl = self.header(item.span, &item.attrs, t.name.span.end, false);
                 let def = self.new_def(DefKind::TypeAlias, &t.name, decl, doc, parent);
                 self.declare_in_module(module, Ns::Type, def);
+                if let Some(ty) = &t.ty {
+                    self.alias_targets.insert(def, (ty, module));
+                }
             }
             ItemKind::MacroRules { name, .. } => {
                 let after_attrs = item
@@ -519,48 +567,29 @@ impl<'a> Resolver<'a> {
             });
             // `impl Shout for &str`: its methods belong with `str`.
             let mut self_ty = &imp.item.self_ty;
-            while let TyKind::Ref { ty, .. } = &self_ty.kind {
-                self_ty = ty;
-            }
-            let owner = match &self_ty.kind {
-                TyKind::Path(path) => {
-                    match self.resolve_path_in_module(
-                        imp.module,
+            let mut in_module = imp.module;
+            let owner = loop {
+                while let TyKind::Ref { ty, .. } = &self_ty.kind {
+                    self_ty = ty;
+                }
+                // An alias (`impl Ext for Result<T>`): the aliased type.
+                if let TyKind::Path(path) = &self_ty.kind
+                    && let Res::Def(d) = self.resolve_path_in_module(
+                        in_module,
                         path,
                         Ns::Type,
                         &mut HashSet::default(),
-                    ) {
-                        Res::Def(d) => Some(d),
-                        // `impl u32 { .. }` (only the prelude may write
-                        // that), or `impl Mul<Vec3> for f32`.
-                        _ => path
-                            .as_ident()
-                            .filter(|i| is_primitive(&i.name))
-                            .map(|i| self.primitive(i, imp.header)),
-                    }
+                    )
+                    && let Some(&(target, module)) = self.alias_targets.get(&d)
+                    && !std::ptr::eq(target, self_ty)
+                {
+                    self_ty = target;
+                    in_module = module;
+                    continue;
                 }
-                // `impl dyn Any { .. }`: the trait object's own methods.
-                TyKind::DynTrait(bounds) => bounds
-                    .iter()
-                    .find_map(|b| match b {
-                        GenericBound::Trait {
-                            path, maybe: false, ..
-                        } => match self.resolve_path_in_module(
-                            imp.module,
-                            path,
-                            Ns::Type,
-                            &mut HashSet::default(),
-                        ) {
-                            Res::Def(d) if self.out.defs[d.0 as usize].kind == DefKind::Trait => {
-                                Some(d)
-                            }
-                            _ => None,
-                        },
-                        _ => None,
-                    })
-                    .map(|tr| self.dyn_owner(tr, imp.header)),
-                _ => None,
+                break self.impl_owner(self_ty, in_module, imp.header);
             };
+
             if owner.is_some() || trait_.is_some() {
                 self.out.impls.push(ImplInfo {
                     self_ty: owner,

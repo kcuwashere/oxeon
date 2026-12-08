@@ -83,6 +83,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] An array calling a slice's trait method (`a.total()` with `impl Total for [i32]`), unsized as Rust's method lookup does
 - [x] A tuple's fields coerced to the type expected of them (`v.push((w, n))` with `w: &&str` into a `Vec<(&str, usize)>`)
 - [x] Lifetime bounds: `'a: 'b` (in the parameters or `where`) lets a `'b` result borrow an `'a` parameter, and a caller's borrow then lasts as long as the result; `T: 'a` and `for<'a>` are accepted, their borrows followed conservatively
+- [x] Found by probing rusqlite's API (program 10): `Self` in an impl for a primitive, a tuple or `()`; an impl for a type alias (`impl<T> OptionalExtension<T> for Result<T>` with `type Result<T, E = Error>`) and `_` in an alias's arguments (`collect::<Result<Vec<_>>>()`); trait impls for `()`; a closure of a type parameter called with a reference to a temporary, whose result (`Result<T, _>`) can't borrow it (a false E0515); a shorthand field coerced (`Row { values }`, `&Vec<T>` as `&[T]`); `std::marker::PhantomData`; a `for` loop over an iterator whose impl orders its parameters unlike its type (`impl<T, F> Iterator for Mapped<F, T>`)
+- [ ] A qualified path on a tuple without its trait (`<(i64, bool)>::make(2)`), and a method called on a `()` value itself (`().values()`)
 
 ## M3: Codegen
 

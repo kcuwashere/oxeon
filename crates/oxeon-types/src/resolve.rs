@@ -1236,6 +1236,10 @@ struct Resolver<'a> {
     /// Variants, fields and associated items of a type or trait.
     members: HashMap<DefId, Names>,
     impls: Vec<PendingImpl<'a>>,
+    /// Each type alias's type, and the module it's written in: an impl
+    /// for an alias (`impl Ext for Result<T>`, with `Result` an alias) is
+    /// the aliased type's.
+    alias_targets: HashMap<DefId, (&'a oxeon_syntax::ast::Ty, ModId)>,
     frames: Vec<Frame>,
     /// The module whose items are visible in the body being walked.
     current_module: ModId,

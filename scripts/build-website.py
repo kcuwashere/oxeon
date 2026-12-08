@@ -574,7 +574,7 @@ def build_example_index(examples: list[dict]) -> str:
 STD_AREAS = {
     "option": "`Option`", "result": "`Result`", "vec": "`Vec` and slices", "array": "Arrays", "str": "`str`",
     "string": "`String`", "char": "`char`", "num": "Numbers", "iter": "Iterators",
-    "coll": "Collections", "mem": "`std::mem`", "cmp": "`std::cmp`",
+    "coll": "Collections", "mem": "`std::mem`", "marker": "`std::marker`", "cmp": "`std::cmp`",
     "smart": "`Rc`, `Cell`, `RefCell`, `Arc`", "traits": "`Default` and other traits",
     "time": "`std::time`", "path": "`std::path`", "net": "`std::net`", "fmt": "Formatting", "ops": "Ranges",
     "sync": "`std::sync` and atomics", "process": "`std::process`",

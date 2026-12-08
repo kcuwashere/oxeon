@@ -231,26 +231,34 @@ impl Builder<'_> {
         let saved = std::mem::replace(&mut self.span, e.span);
         let value = self.expr_value(e);
         self.span = saved;
-        let mut value = value?;
+        let value = value?;
+        let call = matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
+        self.coerced(e.span, value, call)
+    }
+
+    /// `value`, the expression at `span`, with the coercion the checker
+    /// found for it applied (`&Vec<T>` as `&[T]`, `Box<T>` as `Box<dyn
+    /// Trait>`, ...). `call`: whether it's a call, which converts an array
+    /// into a `Vec` itself.
+    fn coerced(&mut self, span: Span, value: Operand, call: bool) -> Result<Operand> {
+        let mut value = value;
         // An array passed where a `Vec` is taken (`HashMap::from([..])`):
         // a `Vec` of its elements.
-        if self.types.array_into_vec.contains(&e.span)
-            && !matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
-        {
-            let arr_ty = self.ty(e)?;
+        if self.types.array_into_vec.contains(&span) && !call {
+            let arr_ty = self.ty_at(span)?;
             return self.array_value_to_vec(value, arr_ty);
         }
         // A function, or a closure capturing nothing, as a `fn` pointer.
-        if self.types.fn_pointers.contains(&e.span) {
-            let f = self.ty(e)?;
+        if self.types.fn_pointers.contains(&span) {
+            let f = self.ty_at(span)?;
             return Ok(self.rvalue_temp(
                 Ty::FnPtr(Vec::new(), Box::new(Ty::Unit)),
                 Rvalue::FnPointer(f),
             ));
         }
         // `&res` passed as `&T`: look through the outer references.
-        if let Some(&n) = self.types.deref_coercions.get(&e.span) {
-            let mut ty = self.ty(e)?;
+        if let Some(&n) = self.types.deref_coercions.get(&span) {
+            let mut ty = self.ty_at(span)?;
             for _ in 0..n {
                 let Ty::Ref(mutable, inner) = ty else {
                     return Err("looks through something that isn't a reference".to_owned());
@@ -274,11 +282,11 @@ impl Builder<'_> {
             }
         }
         // `&String` passed as `&str`: its text.
-        if self.types.string_derefs.contains(&e.span) {
+        if self.types.string_derefs.contains(&span) {
             value = self.as_str(value)?;
         }
         // `&PathBuf` passed as `&Path`: `&*Deref::deref(&x)`, step by step.
-        if let Some(steps) = self.types.deref_target_coercions.get(&e.span) {
+        if let Some(steps) = self.types.deref_target_coercions.get(&span) {
             let steps: Vec<Ty> = steps
                 .iter()
                 .map(|t| self.types.normalize(&t.subst(&self.subst)))
@@ -295,8 +303,8 @@ impl Builder<'_> {
             value = Operand::Copy(Place::local(out));
         }
         // `&Vec<T>` or `&[T; N]` passed as `&[T]`: its address and length.
-        if let Some(&from) = self.types.slice_coercions.get(&e.span) {
-            let Ty::Ref(m, inner) = self.ty(e)? else {
+        if let Some(&from) = self.types.slice_coercions.get(&span) {
+            let Ty::Ref(m, inner) = self.ty_at(span)? else {
                 return Err("takes a slice of something that isn't a reference".to_owned());
             };
             let r = self.temp(Ty::Ref(m, inner.clone()));
@@ -321,12 +329,12 @@ impl Builder<'_> {
             };
             value = self.slice_value(ptr, len, elem, m);
         }
-        let Some((ty, trait_def)) = self.types.dyn_coercions.get(&e.span).cloned() else {
+        let Some((ty, trait_def)) = self.types.dyn_coercions.get(&span).cloned() else {
             return Ok(value);
         };
         let ty = self.types.normalize(&ty.subst(&self.subst));
         // A `Box<T>` becomes a `Box<dyn Trait>`; a reference a `&dyn Trait`.
-        let dyn_ty = match self.ty(e)? {
+        let dyn_ty = match self.ty_at(span)? {
             Ty::Box(_) => Ty::Box(Box::new(Ty::Dyn(trait_def, Vec::new(), Default::default()))),
             _ => Ty::Ref(
                 false,
@@ -1160,7 +1168,7 @@ impl Builder<'_> {
                         // (In a closure, `x` may be a capture.)
                         None => {
                             let def = self.res.def_at(f.name.span.start);
-                            match def.and_then(|d| self.captured.get(&d)) {
+                            let v = match def.and_then(|d| self.captured.get(&d)) {
                                 Some(place) => Operand::Copy(place.clone()),
                                 None => {
                                     let var = def
@@ -1168,7 +1176,11 @@ impl Builder<'_> {
                                         .ok_or("uses a shorthand field it can't resolve")?;
                                     Operand::Copy(Place::local(var))
                                 }
-                            }
+                            };
+                            // (`Row { values }` for a `values: &Vec<T>`
+                            // and a field of `&[T]`: coerced, as the
+                            // value of `values: values` would be.)
+                            self.coerced(f.name.span, v, false)?
                         }
                     };
                     values.push((f.name.name.clone(), v));
