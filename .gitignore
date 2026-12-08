@@ -7,6 +7,10 @@
 /website/play
 **/*.rs.bk
 examples/programs/todo/data/todo.json
+examples/programs/notes/data/notes.db
+examples/programs/notes/target
+# The SQLite extension builds on its own (its own workspace and lock file)
+extensions/sqlite/target
 # `cargo test` and `oxeon test` in the libraries (the tests use copies)
 examples/programs/semver/target
 examples/programs/semver/Cargo.lock

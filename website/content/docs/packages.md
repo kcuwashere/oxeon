@@ -267,6 +267,19 @@ An extension that opens files opens only those the program could open itself: it
 
 Extensions are trusted native code: what they do isn't sandboxed, so add only those you'd run yourself. A dependency can't name extensions yet, and extensions don't come from crates.io yet (`sqlite = "0.1"`). [PROGRAMS.md](https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md), section 7, has the plan.
 
+### SQLite
+
+Oxeon's repository has one extension, `sqlite` ([`extensions/sqlite`](https://github.com/kcuwashere/oxeon/tree/main/extensions/sqlite), on `rusqlite` with SQLite bundled), whose `ext::sqlite` is a part of `rusqlite`'s API with its names and messages: `Connection` (`open`, `open_in_memory`, `execute`, `execute_batch`, `prepare`, `query_row`, `last_insert_rowid`), `Statement::query_map`, `Row::get` by index or column name, `ToSql` and `FromSql` for numbers, `bool`, text, bytes and `Option`, parameters as `()`, `[]`, tuples and `&[&dyn ToSql]`, `OptionalExtension` and `Error`. So one source builds with both, as [`examples/programs/notes`](https://github.com/kcuwashere/oxeon/tree/main/examples/programs/notes) does:
+
+```rust
+#[cfg(oxeon)]
+use ext::sqlite as rusqlite;
+
+use rusqlite::{Connection, OptionalExtension};
+```
+
+A database is opened only directly in a directory the sandbox grants (read-only, and left unchanged, in one granted only for reading), or in memory (`:memory:`). SQL can't reach another file: `ATTACH` and `VACUUM INTO` of a file, `load_extension`, and temporary files on disk are refused, and no link is followed in the database's place or the places of the files SQLite makes beside it. A query's rows count against the program's memory limit, and no value (or SQL text) may be bigger than it, and when its fuel is limited, a statement ends after 2^28 of SQLite's steps (`interrupted`). Unlike `rusqlite`, a query runs to its end before its rows are mapped.
+
 ## Workspaces
 
 A workspace is a folder whose `Oxeon.toml` lists packages that are built together:

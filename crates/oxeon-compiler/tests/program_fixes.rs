@@ -2292,3 +2292,58 @@ fn main() {
 "#);
     assert_eq!(out, "<1><2><3> [10, 20, 30] 0\n");
 }
+
+/// An integer literal for a bound whose trait (without arguments) only one
+/// integer type implements takes that type, as Rust infers it: `get(0)`
+/// with `I: RowIndex` (for `usize` and `&str`) is a `usize`, and `wide(7)`
+/// with `W: Wide` (for `u8`) a `u8`. A blanket impl leaves it `i32`.
+#[test]
+fn an_integer_literal_takes_the_only_integer_impl() {
+    let out = run(r#"trait RowIndex {
+    fn at(&self) -> String;
+}
+impl RowIndex for usize {
+    fn at(&self) -> String {
+        format!("column {self}, max {}", usize::MAX > u16::MAX as usize)
+    }
+}
+impl RowIndex for &str {
+    fn at(&self) -> String {
+        format!("column `{self}`")
+    }
+}
+fn get<I: RowIndex>(i: I) -> String {
+    i.at()
+}
+trait Wide {
+    fn wide(self) -> u64;
+}
+impl Wide for u8 {
+    fn wide(self) -> u64 {
+        self as u64 * 1000
+    }
+}
+fn wide<W: Wide>(w: W) -> u64 {
+    w.wide()
+}
+trait Named {
+    fn named(&self) -> String;
+}
+impl<T: std::fmt::Debug> Named for T {
+    fn named(&self) -> String {
+        format!("{self:?}")
+    }
+}
+fn main() {
+    let n = 3;
+    println!("{} / {} / {}", get(0), get("name"), get(n));
+    let k = 5;
+    let back: i32 = k;
+    println!("{} {} {back}", wide(7), k.named());
+}
+"#);
+    assert_eq!(
+        out,
+        "column 0, max true / column `name` / column 3, max true\n7000 5 5\n"
+    );
+}

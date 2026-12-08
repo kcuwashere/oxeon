@@ -1,0 +1,14 @@
+# Reference program 10: a notes store on SQLite through the host extension
+# `sqlite` (docs/PROGRAMS.md, section 7). The same source builds with
+# Cargo and rusqlite (Cargo.toml); crates/oxeon-cli/tests/programs.rs
+# compares the two.
+[package]
+name = "notes"
+version = "0.1.0"
+
+[extensions]
+sqlite = { path = "../../../extensions/sqlite" }
+
+[sandbox]
+allow = ["log", "args", "ext:sqlite"]
+fs = { read = ["data"], write = ["data"] }

@@ -399,10 +399,6 @@ impl Layout<'_> {
                     links += 1;
                     parts.push(vec![*n]);
                 }
-                Some(Class::Question) if top[k] => {
-                    links += 1;
-                    parts.last_mut().expect("a part").push(*n);
-                }
                 _ => parts.last_mut().expect("a part").push(*n),
             }
         }

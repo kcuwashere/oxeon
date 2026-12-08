@@ -855,3 +855,170 @@ fn chat_is_rust() {
     assert!(status.success(), "rustc failed on `chat`");
     assert_eq!(chat_session(Command::new(&exe)), (CHAT_LOG.to_owned(), 0));
 }
+
+/// Program 10's session: each command, then what it prints (its output and
+/// errors) and its exit status. A second process sees the first's notes:
+/// they're in `data/notes.db`.
+const NOTES_SESSION: &[(&[&str], &str, i32)] = &[
+    (&["list"], "no notes\n0 notes, 0 words\n", 0),
+    (
+        &["add", "groceries", "eggs, milk and flour"],
+        "added note 1\n",
+        0,
+    ),
+    (&["add", "bike", "fix the brakes"], "added note 2\n", 0),
+    (
+        &["add", "groceries", "again"],
+        "notes: UNIQUE constraint failed: notes.title\n",
+        1,
+    ),
+    (&["tag", "1", "home"], "tagged 1 note(s)\n", 0),
+    (
+        &["list"],
+        "  1  groceries [home]\n  2  bike\n2 notes, 7 words\n",
+        0,
+    ),
+    (&["show", "2"], "  2  bike\n     fix the brakes\n", 0),
+    (&["show", "9"], "notes: no note 9\n", 1),
+    (&["find", "MILK"], "1 found\n  1  groceries [home]\n", 0),
+    (&["find", "nothing"], "0 found\n", 0),
+    (&["rm", "2"], "removed note 2\n", 0),
+    (&["rm", "2"], "notes: no note 2\n", 1),
+    (
+        &["show", "x"],
+        "notes: `x` isn't a number: invalid digit found in string\n",
+        1,
+    ),
+    (&["list"], "  1  groceries [home]\n1 notes, 4 words\n", 0),
+];
+
+/// A copy of `notes`' package, its data left out.
+fn notes_copy(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let from = programs().join("notes");
+    for file in ["Oxeon.toml", "Cargo.toml", "Cargo.lock", "src/main.ox"] {
+        std::fs::copy(from.join(file), dir.join(file)).unwrap();
+    }
+    // The extension, where the copy's `Oxeon.toml` looks for it.
+    let ext = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/sqlite");
+    let toml = std::fs::read_to_string(dir.join("Oxeon.toml"))
+        .unwrap()
+        .replace(
+            "\"../../../extensions/sqlite\"",
+            &format!("\"{}\"", ext.to_string_lossy().replace('\\', "/")),
+        );
+    std::fs::write(dir.join("Oxeon.toml"), toml).unwrap();
+    dir
+}
+
+/// The session run by `exe` in `dir`: what each command printed (output,
+/// then errors) and its exit status.
+fn notes_session(dir: &Path, exe: &Path) -> Vec<(String, i32)> {
+    NOTES_SESSION
+        .iter()
+        .map(|(args, _, _)| {
+            let out = Command::new(exe)
+                .args(*args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            (
+                String::from_utf8_lossy(&out.stdout).into_owned()
+                    + &String::from_utf8_lossy(&out.stderr),
+                out.status.code().unwrap_or(-1),
+            )
+        })
+        .collect()
+}
+
+/// Where `oxeon build` builds the runner with the `sqlite` extension, and
+/// Cargo the Rust build: the folder `tests/extensions.rs`'s runners use, so
+/// the runtime is compiled once for them.
+fn notes_target() -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ext-runners")
+}
+
+/// `notes` built by `oxeon build`, on a runner with the `sqlite` extension
+/// built from this checkout, in a fresh copy named `name`: the copy and the
+/// executable.
+fn notes_built(name: &str) -> (PathBuf, PathBuf) {
+    let dir = notes_copy(name);
+    let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+        .arg("build")
+        .current_dir(&dir)
+        .env(
+            "OXEON_RUNNER_SOURCE",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+        )
+        .env("OXEON_RUNNER_PROFILE", "dev")
+        .env("OXEON_RUNNER_TARGET_DIR", notes_target())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let exe = dir
+        .join("target")
+        .join(format!("notes{}", std::env::consts::EXE_SUFFIX));
+    (dir, exe)
+}
+
+fn notes_expected() -> Vec<(String, i32)> {
+    NOTES_SESSION
+        .iter()
+        .map(|(_, out, status)| ((*out).to_owned(), *status))
+        .collect()
+}
+
+/// Program 10: built by `oxeon build` on a runner with the `sqlite`
+/// extension, the notes store keeps its notes in SQLite (`data/notes.db`,
+/// the directory its sandbox grants) and prints what the session expects.
+#[test]
+fn notes_keeps_its_notes_in_sqlite() {
+    let (dir, exe) = notes_built("notes-oxeon");
+    assert_eq!(notes_session(&dir, &exe), notes_expected());
+    assert!(dir.join("data").join("notes.db").exists());
+}
+
+/// Built by Cargo with `rusqlite` from the same source, `notes` does the
+/// same, and each build reads the database the other left. (Unix only, as
+/// the other programs' comparisons.)
+#[cfg(unix)]
+#[test]
+fn notes_is_rust() {
+    let native = notes_copy("notes-native");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let out = Command::new(&cargo)
+        .args(["build", "--locked", "--quiet"])
+        .current_dir(&native)
+        .env("CARGO_TARGET_DIR", notes_target())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let native_exe = notes_target().join("debug").join("notes");
+    let expected = notes_expected();
+    assert_eq!(notes_session(&native, &native_exe), expected);
+
+    // Each reads the database the other left.
+    let (ox, ox_exe) = notes_built("notes-oxeon-reads");
+    assert_eq!(notes_session(&ox, &ox_exe), expected);
+    let list = |dir: &Path, exe: &Path| {
+        let out = Command::new(exe)
+            .arg("list")
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert_eq!(list(&ox, &native_exe), expected.last().unwrap().0);
+    assert_eq!(list(&native, &ox_exe), expected.last().unwrap().0);
+}

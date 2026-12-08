@@ -49,6 +49,31 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
 
+  # Host extensions in `extensions/`: crates outside the workspace, each with
+  # its own lock file, so the workspace's builds don't compile their native
+  # code (SQLite, bundled: C).
+  extensions:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        extension: [sqlite]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: extensions/${{ matrix.extension }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: extensions/${{ matrix.extension }}
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
   # `oxeon-standalone`, the runner `oxeon build` puts programs on: without
   # the compiler, and small.
   standalone:

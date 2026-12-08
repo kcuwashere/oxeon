@@ -632,6 +632,14 @@ impl<'a> Formatter<'a> {
             T::Colon => Class::Colon,
             T::PathSep => Class::PathSep,
             T::Dot => Class::Dot,
+            // `T: ?Sized`, `A + ?Sized`: a bound's `?` is a prefix.
+            T::Question
+                if prev.is_some_and(|p| {
+                    matches!(p.kind, Some(T::Colon | T::Plus | T::Comma | T::Lt))
+                }) =>
+            {
+                Class::Prefix
+            }
             T::Question => Class::Question,
             T::Pound => Class::Pound,
             T::Dollar => Class::Dollar,
@@ -1070,6 +1078,26 @@ mod tests {
     #[test]
     fn syntax_errors_leave_the_file_alone() {
         assert_eq!(format("fn f( {"), Err(FormatError::Syntax));
+    }
+
+    /// A call with `?` after it is no chain: rustfmt's chain width (60)
+    /// doesn't hold it to one line, the line's does.
+    #[test]
+    fn a_question_mark_is_no_chain_link() {
+        check(
+            "fn all(conn: &Connection) -> Result<()> {\n    let mut stmt = conn.prepare(\"SELECT id, title, body, tag FROM notes ORDER BY id\")?;\n    let n = stmt\n        .query_map([], note)?\n        .collect::<rusqlite::Result<Vec<_>>>()?;\n    Ok(())\n}\n",
+            "fn all(conn: &Connection) -> Result<()> {\n    let mut stmt = conn.prepare(\"SELECT id, title, body, tag FROM notes ORDER BY id\")?;\n    let n = stmt\n        .query_map([], note)?\n        .collect::<rusqlite::Result<Vec<_>>>()?;\n    Ok(())\n}\n",
+        );
+    }
+
+    /// `?Sized` in a bound is a prefix (`T: Show + ?Sized`), and `?` after
+    /// an expression the operator (`f()?`).
+    #[test]
+    fn maybe_bounds_keep_their_question_mark() {
+        check(
+            "fn f<T: Show+?Sized, U: ?Sized>(t: &T, u: &U) -> Option<()> {\n    g(t)?;\n    None\n}\nstruct W<T: ?Sized>(Box<T>);\nfn h<T>(t: &T) where T: Clone + ?Sized { g(t); }\n",
+            "fn f<T: Show + ?Sized, U: ?Sized>(t: &T, u: &U) -> Option<()> {\n    g(t)?;\n    None\n}\nstruct W<T: ?Sized>(Box<T>);\nfn h<T>(t: &T)\nwhere\n    T: Clone + ?Sized,\n{\n    g(t);\n}\n",
+        );
     }
 }
 

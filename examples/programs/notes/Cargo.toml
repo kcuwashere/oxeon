@@ -1,0 +1,20 @@
+# The same program for Cargo, with rusqlite: crates/oxeon-cli/tests/programs.rs
+# compares the two builds.
+[package]
+name = "notes"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "notes"
+path = "src/main.ox"
+
+[dependencies]
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(oxeon)"] }
+
+# Not a member of Oxeon's own workspace.
+[workspace]

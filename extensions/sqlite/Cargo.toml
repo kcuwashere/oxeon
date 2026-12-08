@@ -1,0 +1,18 @@
+[package]
+name = "oxeon-ext-sqlite"
+description = "SQLite for Oxeon programs: a host extension with rusqlite's API, kept inside the program's sandbox."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# What makes it a host extension (docs/PROGRAMS.md, section 7): its name,
+# and its Oxeon source in `oxeon/sqlite.ox`.
+[package.metadata.oxeon]
+extension = "sqlite"
+
+[dependencies]
+oxeon-host = { path = "../../crates/oxeon-host", version = "0.0.14" }
+rusqlite = { version = "=0.43.0", features = ["bundled", "hooks", "limits"] }
+
+[workspace]
