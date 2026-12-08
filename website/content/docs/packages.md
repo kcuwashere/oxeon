@@ -212,6 +212,57 @@ The commit is written to `Oxeon.lock`, next to the project's `Oxeon.toml`, as Ca
 
 The language server never fetches: it reads what `oxeon` fetched, and says when a dependency hasn't been yet. Dependencies from a registry (`semver = "1.0"`) aren't supported yet.
 
+## Host extensions
+
+Some programs need what the sandbox's operating system doesn't give: a database, a GPU, a native library. A host extension is native code for them, written in Rust, that a program calls through functions of its own, when its sandbox grants it. It's a Rust crate that says it's an extension in its `Cargo.toml`, keeps the Oxeon module programs use it through in `oxeon/<name>.ox`, and gives its extension (an `oxeon_host::Extension`) as `pub fn extension()`:
+
+```toml
+# Cargo.toml of the extension
+[package]
+name = "oxeon-ext-sqlite"
+version = "0.1.0"
+
+[package.metadata.oxeon]
+extension = "sqlite"
+
+[dependencies]
+oxeon-host = "..."         # the version of your `oxeon`
+```
+
+A package names its extensions under `[extensions]`, by their crate's folder or from a git repository (found there by its name, and locked in `Oxeon.lock` as a git dependency is), and its sandbox grants each one:
+
+```toml
+[extensions]
+sqlite = { path = "../oxeon-ext-sqlite" }
+# sqlite = { git = "https://github.com/someone/oxeon-ext-sqlite", tag = "v0.1.0" }
+
+[sandbox]
+allow = ["log", "ext:sqlite"]
+```
+
+Its code uses each as a module of the crate `ext`: `use ext::sqlite::Connection;`. `oxeon check` and the editor read only the extension's `Cargo.toml` and its Oxeon file, so they don't need Rust.
+
+The extension's code isn't in `oxeon`, so a program with extensions runs on a runner that has it. `oxeon` writes that runner, a small Rust program on `oxeon-standalone` with the extension crates, into `target/runners/<hash>/`, and builds it with Cargo (so Rust must be installed). `oxeon build` puts the program on it, and `oxeon run` builds the executable into `target/run/` and runs it, as `cargo run` does (its `[sandbox]` folders are then found from the current folder, as an executable finds them). Cargo runs each time, and does nothing when nothing changed:
+
+```text
+$ oxeon run -- Ada
+    Building the runner for the host extensions test 0.1.0
+    Finished `runner` profile [optimized] target(s) in 0.10s
+     Running `target/run/greeter`
+hello, Ada
+```
+
+The runner records the extensions it has and the executable the ones its program was compiled with, by name and version; a runner without one, or with another version, refuses the program. `oxeon inspect` shows both:
+
+```text
+runner:   oxeon-standalone 0.0.14, for x86_64-linux, with the host extensions test 0.1.0
+uses:     the host extensions test 0.1.0
+```
+
+`OXEON_RUNNER_PROFILE` builds runners with another Cargo profile (`dev` builds sooner; the default is `runner`, small and fast), and `OXEON_RUNNER_TARGET_DIR` moves the folder Cargo builds them in (`target/runners/cargo`). For another platform, `oxeon build --target` takes a runner built there with `--runner`.
+
+Extensions are trusted native code: what they do isn't sandboxed, so add only those you'd run yourself. A dependency can't name extensions yet, nor can `oxeon test` run the tests of a package with extensions, and extensions don't come from crates.io yet (`sqlite = "0.1"`). [PROGRAMS.md](https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md), section 7, has the plan.
+
 ## Workspaces
 
 A workspace is a folder whose `Oxeon.toml` lists packages that are built together:
@@ -242,6 +293,9 @@ include = ["assets"]         # files the executable carries, read-only (see Stan
 
 [dependencies]
 physics = { path = "../physics" }
+
+[extensions]                 # host extensions: native code, granted below
+sqlite = { path = "../oxeon-ext-sqlite" }
 
 [workspace]
 members = ["crates/*"]

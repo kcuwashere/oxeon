@@ -114,6 +114,8 @@ fn in_package(path: &Path, files: &Overlay) -> Option<View> {
                 root: s.root,
                 dir: s.dir,
                 deps: s.deps,
+                text: s.text,
+                modules: s.modules,
             })
             .collect();
         let program = sources::load_with(&crates, files, Layout::Contiguous);

@@ -77,6 +77,7 @@ A program (never a mod) can reach the operating system through WASI, as far as i
 | `net = { connect = ["example.com:80", "localhost:*"], listen = ["127.0.0.1:8080"] }` | connections to those hosts and ports (`*` for any port), through `std::net::TcpStream` (`--net-connect HOST:PORT`), and listening at those addresses, through `std::net::TcpListener` and `UdpSocket::bind` (`--net-listen HOST:PORT`) |
 | `threads = 4` | up to that many threads besides `main` at once, through `std::thread::spawn` (`--threads N`) |
 | `process = ["git", "./tools/build.sh"]` | running those programs, through `std::process::Command` (`--process NAME`): a name is found on the `PATH`, a path from the `Oxeon.toml`'s folder (from the current folder for `--process`) |
+| `ext:sqlite` (in `allow`) | the host extension `sqlite`, which the package names in `[extensions]` ([Host extensions](/docs/latest/packages/#host-extensions)): native code the program calls through `ext::sqlite`. A program that uses an extension its sandbox doesn't grant is refused before it runs, and granting one `[extensions]` doesn't name is an error |
 
 Output (`print!`, `std::io::stdout()`, `stderr()`) is always there.
 

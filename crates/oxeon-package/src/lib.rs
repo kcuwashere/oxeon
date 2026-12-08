@@ -29,10 +29,12 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+pub mod extension;
 pub mod git;
 pub mod lock;
 pub mod schema;
 
+pub use extension::{ExtensionInfo, check_extension_name, read_extension};
 pub use git::{GitRef, GitSource};
 pub use lock::{LOCK, Lock, Locked};
 
@@ -94,6 +96,10 @@ pub struct Manifest {
     pub package: Option<Package>,
     #[serde(default)]
     pub dependencies: BTreeMap<String, Dependency>,
+    /// The host extensions its code uses, by name: `sqlite = { path = ..
+    /// }` or `{ git = .. }`, as dependencies are given.
+    #[serde(default)]
+    pub extensions: BTreeMap<String, Dependency>,
     pub workspace: Option<Workspace>,
     #[serde(default)]
     pub sandbox: Sandbox,
@@ -568,6 +574,12 @@ impl Manifest {
         if let Some(package) = &manifest.package {
             check_name(&package.name)?;
         }
+        for name in manifest.extensions.keys() {
+            check_extension_name(name)?;
+        }
+        if !manifest.extensions.is_empty() && manifest.package.is_none() {
+            return Err("`[extensions]` are a package's: it needs a `[package]`".to_owned());
+        }
         if let Some(run) = &manifest.run {
             if manifest.package.is_none() {
                 return Err("`[run]` is for a package's program: it needs a `[package]`".to_owned());
@@ -702,6 +714,8 @@ pub struct PackageInfo {
     pub deps: Vec<(String, usize)>,
     /// Where it was checked out from, for a git dependency.
     pub git: Option<GitOrigin>,
+    /// The host extensions its `[extensions]` names, in order of name.
+    pub extensions: Vec<ExtensionInfo>,
 }
 
 impl PackageInfo {
@@ -752,7 +766,17 @@ pub struct CrateSpec {
     /// read only inside.
     pub dir: PathBuf,
     pub deps: Vec<(String, usize)>,
+    /// Its root's text, for a crate that isn't files (`ext`, a package's
+    /// host extensions): `root` then only names it.
+    pub text: Option<String>,
+    /// Files of its root's modules that aren't next to it: `ext`'s module
+    /// for each extension is the extension's own file.
+    pub modules: Vec<(String, PathBuf)>,
 }
+
+/// The name a package's code uses for its host extensions' crate:
+/// `ext::sqlite`.
+pub const EXTENSIONS_CRATE: &str = "ext";
 
 impl Project {
     /// The project `start` is in: the nearest `Oxeon.toml` in it or a folder
@@ -886,7 +910,8 @@ impl Project {
                     }
                     DependencySource::Git(source) => {
                         let (dep_dir, origin, entry) =
-                            git_dependency(&alias, &source, &lock, options).map_err(at)?;
+                            git_checkout(&alias, &source, &lock, options, package_in)
+                                .map_err(at)?;
                         locked.push(entry);
                         (dep_dir, Some(origin))
                     }
@@ -913,6 +938,37 @@ impl Project {
                 project.packages[i]
                     .deps
                     .push((alias.replace('-', "_"), index));
+            }
+            let extensions = project.packages[i].manifest.extensions.clone();
+            for (name, ext) in extensions {
+                let at = |message: String| {
+                    Error::at(&manifest_path, format!("extension `{name}`: {message}"))
+                };
+                let registry = matches!(&ext, Dependency::Version(_))
+                    || matches!(&ext, Dependency::Detailed(t) if t.version.is_some());
+                if registry {
+                    return Err(at(format!(
+                        "extensions from crates.io aren't supported yet: give its crate's `path` or `git`, like `{name} = {{ path = \"../oxeon-ext-{name}\" }}`"
+                    )));
+                }
+                let info = match ext.source(&name).map_err(at)? {
+                    DependencySource::Path(path) => {
+                        let ext_dir =
+                            canonical(dir.join(&path)).map_err(|e| at(format!("`{path}`: {e}")))?;
+                        read_extension(&ext_dir, &name).map_err(at)?
+                    }
+                    DependencySource::Git(source) => {
+                        let (ext_dir, origin, entry) =
+                            git_checkout(&name, &source, &lock, options, extension::extension_in)
+                                .map_err(at)?;
+                        locked.push(entry);
+                        ExtensionInfo {
+                            git: Some(origin),
+                            ..read_extension(&ext_dir, &name).map_err(at)?
+                        }
+                    }
+                };
+                project.packages[i].extensions.push(info);
             }
             i += 1;
         }
@@ -969,6 +1025,7 @@ impl Project {
             bin,
             deps: Vec::new(),
             git: None,
+            extensions: Vec::new(),
         });
         Ok(self.packages.len() - 1)
     }
@@ -1037,6 +1094,8 @@ impl Project {
             root,
             dir: package.dir.clone(),
             deps: Vec::new(),
+            text: None,
+            modules: Vec::new(),
         }];
         // Package index -> crate index, for libraries.
         let mut done: Vec<Option<usize>> = vec![None; self.packages.len()];
@@ -1049,8 +1108,52 @@ impl Project {
             let lib = self.lib_crate(*dep, &mut crates, &mut done, &mut vec![index])?;
             deps.push((alias.clone(), lib));
         }
+        if let Some(ext) = self.extensions_crate(index, &mut crates) {
+            deps.push((EXTENSIONS_CRATE.to_owned(), ext));
+        }
         crates[0].deps = deps;
         Ok(crates)
+    }
+
+    /// The crate `ext` for package `index`'s host extensions, a module for
+    /// each, added to `crates` once; `None` if it has none.
+    fn extensions_crate(&self, index: usize, crates: &mut Vec<CrateSpec>) -> Option<usize> {
+        let package = &self.packages[index];
+        if package.extensions.is_empty() {
+            return None;
+        }
+        if let Some(i) = crates.iter().position(|c| {
+            c.name == EXTENSIONS_CRATE && c.text.is_some() && c.dir == self.extensions_dir(index)
+        }) {
+            return Some(i);
+        }
+        let text: String = package
+            .extensions
+            .iter()
+            .map(|e| format!("pub mod {};\n", e.name))
+            .collect();
+        let dir = self.extensions_dir(index);
+        crates.push(CrateSpec {
+            name: EXTENSIONS_CRATE.to_owned(),
+            root: dir.join("lib.ox"),
+            dir,
+            deps: Vec::new(),
+            text: Some(text),
+            modules: package
+                .extensions
+                .iter()
+                .map(|e| (e.name.clone(), e.source()))
+                .collect(),
+        });
+        Some(crates.len() - 1)
+    }
+
+    /// Where package `index`'s `ext` crate would be, if it were files: it
+    /// names that crate, and nothing is written there.
+    fn extensions_dir(&self, index: usize) -> PathBuf {
+        self.target_dir()
+            .join("ext")
+            .join(&self.packages[index].name)
     }
 
     /// Adds package `index`'s library and its dependencies to `crates`
@@ -1082,11 +1185,23 @@ impl Project {
             .lib
             .clone()
             .expect("dependencies are checked to have a library");
+        // A package's own library has its extensions, and no other.
+        if index != path[0] && !package.extensions.is_empty() {
+            return Err(Error::at(
+                &package.manifest_path(),
+                format!(
+                    "`{}` uses host extensions (`[extensions]`), which a dependency can't do yet: only the package that's run or built can",
+                    package.name
+                ),
+            ));
+        }
         crates.push(CrateSpec {
             name: package.crate_name(),
             root: lib,
             dir: package.dir.clone(),
             deps: Vec::new(),
+            text: None,
+            modules: Vec::new(),
         });
         let me = crates.len() - 1;
         path.push(index);
@@ -1096,21 +1211,28 @@ impl Project {
             deps.push((alias.clone(), c));
         }
         path.pop();
+        if index == path[0]
+            && let Some(ext) = self.extensions_crate(index, crates)
+        {
+            deps.push((EXTENSIONS_CRATE.to_owned(), ext));
+        }
         crates[me].deps = deps;
         done[index] = Some(me);
         Ok(me)
     }
 }
 
-/// The git dependency `name` from `source`: its package's folder, where it
-/// came from, and its entry for `Oxeon.lock`. The commit is the one `lock`
-/// names, unless it's being updated or there's none: then (if fetching is
-/// allowed) the newest its reference names.
-fn git_dependency(
+/// The git dependency or extension `name` from `source`: its folder in the
+/// repository (as `find` finds it there), where it came from, and its entry
+/// for `Oxeon.lock`. The commit is the one `lock` names, unless it's being
+/// updated or there's none: then (if fetching is allowed) the newest its
+/// reference names.
+fn git_checkout(
     name: &str,
     source: &GitSource,
     lock: &Lock,
     options: &LoadOptions,
+    find: fn(&Path, &str) -> Result<PathBuf, String>,
 ) -> Result<(PathBuf, GitOrigin, Locked), String> {
     let key = source.key();
     let updating = options
@@ -1159,7 +1281,7 @@ fn git_dependency(
         }
     };
     let checkout = git::checkout(&home, name, &source.url, &db, &commit)?;
-    let dir = package_in(&checkout, name).map_err(|e| format!("`{}`: {e}", source.url))?;
+    let dir = find(&checkout, name).map_err(|e| format!("`{}`: {e}", source.url))?;
     let dir = canonical(&dir).map_err(|e| e.to_string())?;
     Ok((
         dir,

@@ -8,130 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxeon_compiler::sources::{self, Crate, Files};
-use oxeon_host::{ExtFunction, Extension, Memory, State, Val};
+use oxeon_host::{ExtFunction, Extension, State};
 use oxeon_runtime::{OsGrants, Runtime, RuntimeConfig};
 
-/// A test extension: numbers in and out, a counter kept per program, and a
-/// function that fails.
-struct Test;
+use oxeon_ext_test::Test;
 
-/// Its state: how many times `count` was called.
-struct Counter(i64);
-
-fn add(_: &mut State, _: &mut dyn Memory, args: &[u64]) -> Result<u64, String> {
-    Ok((args[0] as u32 as i32).wrapping_add(args[1] as u32 as i32) as u32 as u64)
-}
-
-fn count(state: &mut State, _: &mut dyn Memory, _: &[u64]) -> Result<u64, String> {
-    let counter = state.downcast_mut::<Counter>().ok_or("not its state")?;
-    counter.0 += 1;
-    Ok(counter.0 as u64)
-}
-
-fn fail(_: &mut State, _: &mut dyn Memory, _: &[u64]) -> Result<u64, String> {
-    Err("asked to".to_owned())
-}
-
-/// `greet(name, len, out, cap)`: writes `hello, <name>` at `out`, if it
-/// fits in `cap` bytes, and gives its length; `-1` for a range outside the
-/// program's memory, `-2` when it doesn't fit.
-fn greet(_: &mut State, memory: &mut dyn Memory, args: &[u64]) -> Result<u64, String> {
-    let status = |n: i32| Ok(n as u32 as u64);
-    let Some(name) = memory.read(args[0] as u32, args[1] as u32) else {
-        return status(-1);
-    };
-    let text = [b"hello, ".as_slice(), &name].concat();
-    if text.len() > args[3] as usize {
-        return status(-2);
-    }
-    if !memory.write(args[2] as u32, &text) {
-        return status(-1);
-    }
-    Ok(text.len() as u64)
-}
-
-const SOURCE: &str = r#"
-#[ext = "test"]
-fn add(a: i32, b: i32) -> i32;
-#[ext = "test"]
-fn count() -> i64;
-#[ext = "test"]
-fn fail() -> i32;
-#[ext = "test"]
-fn greet(name: usize, len: usize, out: usize, cap: usize) -> i32;
-
-/// `a + b`, by the host.
-pub fn sum(a: i32, b: i32) -> i32 {
-    add(a, b)
-}
-
-/// How many times it was called in this program.
-pub fn next() -> i64 {
-    count()
-}
-
-pub fn crash() -> i32 {
-    fail()
-}
-
-/// `hello, <name>`, by the host, through the text's address and a buffer's.
-pub fn hello(name: &str) -> String {
-    let mut buf = vec![0u8; 32];
-    let n = greet(name.as_ptr() as usize, name.len(), buf.as_mut_ptr() as usize, buf.len());
-    buf.truncate(n.max(0) as usize);
-    String::from_utf8(buf).unwrap()
-}
-
-/// What the host says to a name at `addr`.
-pub fn hello_at(addr: usize) -> i32 {
-    let mut buf = vec![0u8; 32];
-    greet(addr, 4, buf.as_mut_ptr() as usize, buf.len())
-}
-"#;
-
-impl Extension for Test {
-    fn name(&self) -> &'static str {
-        "test"
-    }
-    fn version(&self) -> &'static str {
-        "0.1.0"
-    }
-    fn source(&self) -> &'static str {
-        SOURCE
-    }
-    fn functions(&self) -> &'static [ExtFunction] {
-        const FUNCTIONS: &[ExtFunction] = &[
-            ExtFunction {
-                name: "add",
-                params: &[Val::I32, Val::I32],
-                results: &[Val::I32],
-                call: add,
-            },
-            ExtFunction {
-                name: "count",
-                params: &[],
-                results: &[Val::I64],
-                call: count,
-            },
-            ExtFunction {
-                name: "fail",
-                params: &[],
-                results: &[Val::I32],
-                call: fail,
-            },
-            ExtFunction {
-                name: "greet",
-                params: &[Val::I32, Val::I32, Val::I32, Val::I32],
-                results: &[Val::I32],
-                call: greet,
-            },
-        ];
-        FUNCTIONS
-    }
-    fn state(&self) -> State {
-        Box::new(Counter(0))
-    }
-}
+/// The test extension's Oxeon source.
+const SOURCE: &str = include_str!("../../oxeon-ext-test/oxeon/test.ox");
 
 /// Files kept in memory.
 struct InMemory(HashMap<PathBuf, String>);

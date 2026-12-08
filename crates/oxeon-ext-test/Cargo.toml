@@ -1,0 +1,17 @@
+[package]
+name = "oxeon-ext-test"
+description = "A host extension for Oxeon's tests: numbers, state, a failure, and text through the program's memory."
+# Its own version: a runner lists it, and a program records it.
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# What makes it a host extension (docs/PROGRAMS.md, section 7): its name,
+# and its Oxeon source in `oxeon/test.ox`.
+[package.metadata.oxeon]
+extension = "test"
+
+[dependencies]
+oxeon-host.workspace = true

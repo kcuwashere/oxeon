@@ -68,6 +68,11 @@ pub const TABLES: &[Table] = &[
         keys: &[],
     },
     Table {
+        name: "extensions",
+        doc: "Host extensions this package's code uses, by name: `sqlite = { path = \"../oxeon-ext-sqlite\" }`, or from a git repository, `sqlite = { git = \"https://..\", tag = \"v0.1.0\" }` (locked in `Oxeon.lock`). Each is a Rust crate with `[package.metadata.oxeon] extension = \"<name>\"` and its Oxeon source in `oxeon/<name>.ox`. Code uses it as `ext::sqlite`; the sandbox grants it with `allow = [\"ext:sqlite\"]`. Built programs run on a runner with the extensions, which `oxeon` builds with Cargo.",
+        keys: &[],
+    },
+    Table {
         name: "workspace",
         doc: "Packages built together, sharing one `target` folder. In the workspace's folder, commands work on every member.",
         keys: &[

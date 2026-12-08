@@ -2868,6 +2868,7 @@ dependencies = [
  "libm",
  "oxeon-codegen",
  "oxeon-diagnostics",
+ "oxeon-ext-test",
  "oxeon-host",
  "oxeon-mir",
  "oxeon-runtime",
@@ -2880,6 +2881,13 @@ dependencies = [
 [[package]]
 name = "oxeon-diagnostics"
 version = "0.0.14"
+
+[[package]]
+name = "oxeon-ext-test"
+version = "0.1.0"
+dependencies = [
+ "oxeon-host",
+]
 
 [[package]]
 name = "oxeon-host"
@@ -2965,6 +2973,7 @@ version = "0.0.14"
 dependencies = [
  "ctrlc",
  "oxeon-compiler",
+ "oxeon-host",
  "oxeon-runtime",
  "oxeon-syntax",
 ]

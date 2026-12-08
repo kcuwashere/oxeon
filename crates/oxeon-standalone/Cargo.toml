@@ -12,6 +12,8 @@ authors.workspace = true
 # No `compiler` feature: this runner only loads code compiled ahead of time.
 oxeon-runtime = { workspace = true, default-features = false, features = ["wasi", "tls"] }
 oxeon-syntax.workspace = true
+# Host extensions, which a runner `oxeon build` makes for a program has.
+oxeon-host.workspace = true
 # Ctrl-C between frames, for programs with `[run]`.
 ctrlc.workspace = true
 
