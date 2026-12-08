@@ -2293,6 +2293,418 @@ fn main() {
     assert_eq!(out, "<1><2><3> [10, 20, 30] 0\n");
 }
 
+/// Ranges print with `{:?}` as they're written, also inside a derived
+/// `Debug` (an error that keeps the range it wanted), and that error goes
+/// through `?` into a `Box<dyn Error>`.
+#[test]
+fn probe_round_ranges_print_as_written() {
+    let out = run(r#"use std::error::Error;
+use std::fmt;
+use std::ops::RangeInclusive;
+
+#[derive(Debug)]
+enum Bad {
+    OutOfRange(i64, RangeInclusive<i64>),
+}
+impl fmt::Display for Bad {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Bad::OutOfRange(v, r) => write!(f, "{v} not in {}..={}", r.start(), r.end()),
+        }
+    }
+}
+impl Error for Bad {}
+
+fn check(v: i64, r: RangeInclusive<i64>) -> Result<i64, Bad> {
+    if r.contains(&v) { Ok(v) } else { Err(Bad::OutOfRange(v, r)) }
+}
+fn total() -> Result<i64, Box<dyn Error>> {
+    Ok(check(3, 0..=9)? + check(500, 0..=255)?)
+}
+fn main() {
+    println!("{:?} {:?} {:?} {:?} {:?}", 0..=255i64, 2..5, 3.., ..4, ..=6);
+    println!("{:?}", vec![1..3, 4..6]);
+    println!("{:?}", check(500, 0..=255));
+    match total() {
+        Ok(t) => println!("{t}"),
+        Err(e) => println!("error: {e}"),
+    }
+}
+"#);
+    assert_eq!(
+        out,
+        "0..=255 2..5 3.. ..4 ..=6\n[1..3, 4..6]\nErr(OutOfRange(500, 0..=255))\nerror: 500 not in 0..=255\n"
+    );
+}
+
+/// A `dyn` value whose trait has `Display` (or `Debug`) as a supertrait
+/// prints with `{}` (`{:?}`), through the supertrait, as Rust's method
+/// tables hold the supertraits' methods; with other methods and a default
+/// one beside it.
+#[test]
+fn probe_round_dyn_values_print_through_supertraits() {
+    let out = run(r#"use std::fmt;
+
+trait Shape: fmt::Display {
+    fn area(&self) -> f64;
+    fn name(&self) -> &'static str {
+        "shape"
+    }
+}
+trait Named: fmt::Debug {
+    fn name(&self) -> String;
+}
+
+struct Sq(f64);
+impl Shape for Sq {
+    fn area(&self) -> f64 {
+        self.0 * self.0
+    }
+}
+impl fmt::Display for Sq {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "square {}", self.0)
+    }
+}
+
+#[derive(Debug)]
+struct Tag(u8);
+impl Named for Tag {
+    fn name(&self) -> String {
+        format!("tag{}", self.0)
+    }
+}
+
+fn describe(s: &dyn Shape) -> String {
+    format!("{s} has area {} ({})", s.area(), s.name())
+}
+
+fn main() {
+    let shapes: Vec<Box<dyn Shape>> = vec![Box::new(Sq(2.0)), Box::new(Sq(1.5))];
+    for s in &shapes {
+        println!("{}", describe(s.as_ref()));
+        println!("[{s}]");
+    }
+    let n: Box<dyn Named> = Box::new(Tag(4));
+    println!("{n:?} {}", n.name());
+}
+"#);
+    assert_eq!(
+        out,
+        "square 2 has area 4 (shape)\n[square 2]\nsquare 1.5 has area 2.25 (shape)\n[square 1.5]\nTag(4) tag4\n"
+    );
+}
+
+/// A generic function declared in a method of a generic impl has only its
+/// own type parameters, not the impl's (`fn count<K>` in `impl<K> List<K>`),
+/// so it can call itself.
+#[test]
+fn probe_round_functions_in_methods_have_their_own_generics() {
+    let out = run(r#"struct Node<K> {
+    key: K,
+    next: Option<Box<Node<K>>>,
+}
+struct List<K> {
+    head: Option<Box<Node<K>>>,
+}
+impl<K: std::fmt::Debug> List<K> {
+    fn len(&self) -> usize {
+        fn count<K>(n: &Option<Box<Node<K>>>) -> usize {
+            match n {
+                None => 0,
+                Some(b) => 1 + count(&b.next),
+            }
+        }
+        count(&self.head)
+    }
+    fn keys(&self) -> String {
+        fn walk<T: std::fmt::Debug>(n: &Option<Box<Node<T>>>, out: &mut Vec<String>) {
+            if let Some(b) = n {
+                out.push(format!("{:?}", b.key));
+                walk(&b.next, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.head, &mut out);
+        out.join(",")
+    }
+}
+fn main() {
+    let l = List { head: Some(Box::new(Node { key: 'a', next: Some(Box::new(Node { key: 'b', next: None })) })) };
+    println!("{} {}", l.len(), l.keys());
+}
+"#);
+    assert_eq!(out, "2 'a','b'\n");
+}
+
+/// A named function as a `dyn Fn` (`Box::new(f64::sqrt)`, `&shout`): its
+/// method table's slot is the function, after a data pointer it doesn't
+/// read. Results returned through memory, generic instances, `FnMut` and
+/// `FnOnce` too.
+#[test]
+fn probe_round_functions_as_dyn_fn() {
+    let out = run(r#"#[derive(Debug, Clone)]
+struct P {
+    x: i64,
+    y: i64,
+}
+fn shift(p: P) -> P {
+    P { x: p.x + 1, y: p.y * 2 }
+}
+fn ident<T>(t: T) -> T {
+    t
+}
+fn shout(s: &str) -> String {
+    s.to_uppercase()
+}
+fn neg(x: i64) -> i64 {
+    -x
+}
+fn size(s: String) -> usize {
+    s.len()
+}
+fn apply_all(fs: &[&dyn Fn(i64) -> i64], v: i64) -> Vec<i64> {
+    fs.iter().map(|f| f(v)).collect()
+}
+fn run_once(f: Box<dyn FnOnce(String) -> usize>) -> usize {
+    f("hello".to_string())
+}
+fn main() {
+    let s: Box<dyn Fn(P) -> P> = Box::new(shift);
+    println!("{:?}", s(P { x: 1, y: 3 }));
+    let i: Box<dyn Fn(String) -> String> = Box::new(ident::<String>);
+    let u: &dyn Fn(&str) -> String = &shout;
+    let l: &dyn Fn(&str) -> usize = &str::len;
+    println!("{} {} {}", i("same".to_string()), u("quiet"), l("four"));
+    let a: &dyn Fn(i64) -> i64 = &i64::abs;
+    println!("{:?}", apply_all(&[&neg, a, &|x| x * 10], -7));
+    let mut m: Box<dyn FnMut(i64) -> i64> = Box::new(neg);
+    println!("{} {}", m(5), run_once(Box::new(size)));
+    let ops: Vec<(&str, Box<dyn Fn(f64) -> f64>)> =
+        vec![("sqrt", Box::new(f64::sqrt)), ("floor", Box::new(f64::floor))];
+    for (n, f) in &ops {
+        println!("{n} {}", f(6.25));
+    }
+}
+"#);
+    assert_eq!(
+        out,
+        "P { x: 2, y: 6 }\nsame QUIET 4\n[7, 7, -70]\n-5 5\nsqrt 2.5\nfloor 6\n"
+    );
+}
+
+/// Arrays of arrays where a slice of slices is expected (`&[&[1.0], &[2.0,
+/// 3.0]]` for a `&[&[f64]]`): each element's array becomes a slice, whatever
+/// its length.
+#[test]
+fn probe_round_arrays_of_arrays_become_slices_of_slices() {
+    let out = run(r#"fn total(rows: &[&[f64]]) -> f64 {
+    rows.iter().map(|r| r.iter().sum::<f64>()).sum()
+}
+fn main() {
+    let x: &[&[f64]] = &[&[1.0], &[2.0, 3.0]];
+    let names: &[&[&str]] = &[&["a", "b"], &[], &["c"]];
+    println!("{} {} {:?}", total(x), total(&[&[1.0, 2.0], &[3.0, 4.0]]), names);
+}
+"#);
+    assert_eq!(out, "6 10 [[\"a\", \"b\"], [], [\"c\"]]\n");
+}
+
+/// `into_keys` and `into_values` of `HashMap` and `BTreeMap`: the keys or
+/// the values themselves, the map used up.
+#[test]
+fn probe_round_maps_into_keys_and_values() {
+    let out = run(r#"use std::collections::{BTreeMap, HashMap};
+fn main() {
+    let mut h: HashMap<String, Vec<u32>> = HashMap::new();
+    h.entry("odd".to_string()).or_default().extend([1, 3]);
+    h.entry("even".to_string()).or_default().push(2);
+    let mut vs: Vec<Vec<u32>> = h.clone().into_values().collect();
+    vs.sort();
+    let mut ks: Vec<String> = h.into_keys().collect();
+    ks.sort();
+    println!("{:?} {:?}", vs, ks);
+    let b: BTreeMap<u8, String> = [(2, "b".to_string()), (1, "a".to_string())].into_iter().collect();
+    let total: String = b.clone().into_values().collect();
+    println!("{} {:?}", total, b.into_keys().collect::<Vec<_>>());
+}
+"#);
+    assert_eq!(out, "[[1, 3], [2]] [\"even\", \"odd\"]\nab [1, 2]\n");
+}
+
+/// `v.into()` on a `Vec` is its own, by the target's `From` (it went to the
+/// slice's methods), and a source known only in part takes the argument of
+/// the target's only `From` it can be, so `"b".into()` inside it is a
+/// `String`.
+#[test]
+fn probe_round_vec_into_other_collections() {
+    let out = run(r#"use std::collections::{BinaryHeap, VecDeque};
+fn main() {
+    let d: VecDeque<u8> = vec![4u8, 2].into();
+    let mut h: BinaryHeap<(u8, String)> = vec![(2, "b".into()), (9, "z".into())].into();
+    h.push((5, "m".to_string()));
+    println!("{:?} {:?} {}", d, h.peek(), h.len());
+}
+"#);
+    assert_eq!(out, "[4, 2] Some((9, \"z\")) 3\n");
+}
+
+/// A `BTreeMap`'s `iter()`, `keys()` and `values()` from the back too
+/// (`.rev()`, `next_back`).
+#[test]
+fn probe_round_btree_map_iterators_from_the_back() {
+    let out = run(r#"use std::collections::BTreeMap;
+fn main() {
+    let m: BTreeMap<char, usize> = [('b', 0), ('a', 1), ('c', 0)].into_iter().collect();
+    let ready: Vec<char> = m.iter().filter(|&(_, &d)| d == 0).map(|(&k, _)| k).rev().collect();
+    let mut keys = m.keys();
+    println!("{:?} {:?} {:?} {:?}", ready, keys.next_back(), keys.next(), m.values().rev().collect::<Vec<_>>());
+}
+"#);
+    assert_eq!(out, "['c', 'b'] Some('c') Some('a') [0, 0, 1]\n");
+}
+
+/// `Clone` for `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, `VecDeque` and
+/// `BinaryHeap` (and so `#[derive(Clone)]` on a struct holding them): a copy
+/// that changes apart from the original.
+#[test]
+fn probe_round_collections_clone() {
+    let out = run(r#"use std::collections::*;
+#[derive(Clone, Debug)]
+struct Db {
+    by_name: HashMap<String, Vec<u32>>,
+    order: BTreeMap<u32, String>,
+    seen: HashSet<String>,
+    queue: VecDeque<String>,
+    tags: BTreeSet<char>,
+    heap: BinaryHeap<u32>,
+}
+fn sorted<K: Ord + Clone, V: Clone>(m: &HashMap<K, V>) -> Vec<(K, V)> {
+    let mut v: Vec<_> = m.clone().into_iter().collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+fn main() {
+    let mut db = Db {
+        by_name: HashMap::new(),
+        order: BTreeMap::new(),
+        seen: HashSet::new(),
+        queue: VecDeque::new(),
+        tags: BTreeSet::new(),
+        heap: BinaryHeap::new(),
+    };
+    for (i, n) in ["ann", "bob", "ann"].iter().enumerate() {
+        db.by_name.entry(n.to_string()).or_default().push(i as u32);
+        db.order.insert(i as u32, n.to_string());
+        db.seen.insert(n.to_string());
+        db.queue.push_back(n.to_uppercase());
+        db.tags.extend(n.chars());
+        db.heap.push(i as u32 * 7 % 5);
+    }
+    let snap = db.clone();
+    db.by_name.get_mut("ann").unwrap().push(99);
+    db.by_name.remove("bob");
+    db.order.clear();
+    db.seen.insert("zed".into());
+    db.queue.pop_front();
+    db.tags.insert('z');
+    db.heap.pop();
+    println!("{:?} {:?}", sorted(&snap.by_name), sorted(&db.by_name));
+    println!("{:?} {} {} {}", snap.order, db.order.len(), snap.seen.len(), db.seen.len());
+    println!("{:?} {:?} {:?} {:?}", snap.queue, db.queue, snap.tags, db.tags);
+    println!("{:?} {:?}", snap.heap.into_sorted_vec(), db.heap.into_sorted_vec());
+    let big: HashMap<u32, u32> = (0..100).map(|i| (i, i * 2)).collect();
+    let mut c = big.clone();
+    c.insert(500, 1);
+    println!("{} {} {:?} {:?}", big.len(), c.len(), c.get(&42), big.get(&500));
+}
+"#);
+    assert_eq!(
+        out,
+        "[(\"ann\", [0, 2]), (\"bob\", [1])] [(\"ann\", [0, 2, 99])]\n\
+         {0: \"ann\", 1: \"bob\", 2: \"ann\"} 0 2 3\n\
+         [\"ANN\", \"BOB\", \"ANN\"] [\"BOB\", \"ANN\"] {'a', 'b', 'n', 'o'} {'a', 'b', 'n', 'o', 'z'}\n\
+         [0, 2, 4] [0, 2]\n\
+         100 101 Some(84) None\n"
+    );
+}
+
+/// `i.to_string()` on a number whose type comes later leaves it to the rest
+/// of the function (it made it an `i32`, so collecting into a `Vec<(u8,
+/// String)>` failed).
+#[test]
+fn probe_round_number_to_string_keeps_its_type_open() {
+    let out = run(r#"use std::collections::HashMap;
+fn main() {
+    let v: Vec<(u8, String)> = (0..3).map(|i| (i, i.to_string())).collect();
+    let m: HashMap<u64, String> = (7..8).map(|i| (i, i.to_string())).collect();
+    let x = 300;
+    println!("{:?} {:?} {} {}", v, m, x.to_string(), 2.5.to_string());
+}
+"#);
+    assert_eq!(
+        out,
+        "[(0, \"0\"), (1, \"1\"), (2, \"2\")] {7: \"7\"} 300 2.5\n"
+    );
+}
+
+/// `RefCell::try_borrow` and `try_borrow_mut` give a `Result`, with Rust's
+/// `BorrowError` and `BorrowMutError` (they gave an `Option`).
+#[test]
+fn probe_round_refcell_try_borrow_gives_a_result() {
+    let out = run(r#"use std::cell::RefCell;
+fn main() {
+    let c = RefCell::new(vec![1]);
+    {
+        let r = c.borrow();
+        let m = c.try_borrow_mut().unwrap_err();
+        println!("{} {:?} {} {}", r.len(), m, m, c.try_borrow().is_ok());
+    }
+    let w = c.borrow_mut();
+    let e = c.try_borrow().unwrap_err();
+    println!("{:?} {} {}", e, e, w.len());
+}
+"#);
+    assert_eq!(
+        out,
+        "1 BorrowMutError RefCell already borrowed true\nBorrowError RefCell already mutably borrowed 1\n"
+    );
+}
+
+/// A closure in a trait's default method that uses `Self`: each instance
+/// of the method has its own (`Self` was left as the trait).
+#[test]
+fn probe_round_closures_in_default_methods_use_self() {
+    let out = run(r#"trait Monoid: Sized {
+    fn zero() -> Self;
+    fn combine(&self, o: &Self) -> Self;
+    fn concat_all<I: IntoIterator<Item = Self>>(it: I) -> Self {
+        it.into_iter().fold(Self::zero(), |a, b| a.combine(&b))
+    }
+}
+impl Monoid for i64 {
+    fn zero() -> i64 {
+        0
+    }
+    fn combine(&self, o: &i64) -> i64 {
+        self + o
+    }
+}
+impl Monoid for String {
+    fn zero() -> String {
+        String::new()
+    }
+    fn combine(&self, o: &String) -> String {
+        format!("{self}{o}")
+    }
+}
+fn main() {
+    println!("{} {}", i64::concat_all(vec![1, 2, 3]), String::concat_all(["a".to_string(), "b".into()]));
+}
+"#);
+    assert_eq!(out, "6 ab\n");
+}
+
 /// An integer literal for a bound whose trait (without arguments) only one
 /// integer type implements takes that type, as Rust infers it: `get(0)`
 /// with `I: RowIndex` (for `usize` and `&str`) is a `usize`, and `wide(7)`

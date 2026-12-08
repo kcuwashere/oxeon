@@ -339,9 +339,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Adt(_, args) | Ty::Tuple(args) => args
                 .iter()
                 .any(|t| self.is_dyn_pointer(t) || self.holds_coercion_target(t)),
-            // `[Box<dyn Fn()>; 2]`, `&[Box<dyn Fn()>]`.
+            // `[Box<dyn Fn()>; 2]`, `&[Box<dyn Fn()>]`, and `&[&[f64]]`: its
+            // elements' arrays (`&[&[1.0], &[2.0, 3.0]]`) become slices.
             Ty::Array(t, _) | Ty::Slice(t) | Ty::Ref(_, t) => {
-                self.is_dyn_pointer(&t) || self.holds_coercion_target(&t)
+                self.is_dyn_pointer(&t)
+                    || matches!(self.shallow(&t), Ty::Ref(_, s) if matches!(self.shallow(&s), Ty::Slice(_)))
+                    || self.holds_coercion_target(&t)
             }
             _ => false,
         }

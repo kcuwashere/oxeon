@@ -258,6 +258,42 @@ pub mod std {
                 }
             }
         }
+
+        /// Ranges print as they're written: `2..5`, `0..=255`, `3..`.
+        impl<Idx: Debug> Debug for crate::Range<Idx> {
+            fn fmt(&self, f: &mut Formatter) -> Result {
+                write!(f, "{:?}..{:?}", self.start, self.end)
+            }
+        }
+        impl<Idx: Debug> Debug for crate::RangeInclusive<Idx> {
+            fn fmt(&self, f: &mut Formatter) -> Result {
+                write!(f, "{:?}..={:?}", self.start, self.end)?;
+                if self.exhausted {
+                    f.write_str(" (exhausted)")?;
+                }
+                Ok(())
+            }
+        }
+        impl<Idx: Debug> Debug for crate::RangeFrom<Idx> {
+            fn fmt(&self, f: &mut Formatter) -> Result {
+                write!(f, "{:?}..", self.start)
+            }
+        }
+        impl<Idx: Debug> Debug for crate::RangeTo<Idx> {
+            fn fmt(&self, f: &mut Formatter) -> Result {
+                write!(f, "..{:?}", self.end)
+            }
+        }
+        impl<Idx: Debug> Debug for crate::RangeToInclusive<Idx> {
+            fn fmt(&self, f: &mut Formatter) -> Result {
+                write!(f, "..={:?}", self.end)
+            }
+        }
+        impl Debug for crate::RangeFull {
+            fn fmt(&self, f: &mut Formatter) -> Result {
+                f.write_str("..")
+            }
+        }
     }
 
     /// `HashMap` and `HashSet`.
@@ -309,6 +345,36 @@ pub mod std {
             /// The entries themselves, as `(key, value)`.
             fn into_iter(self) -> IntoIter<K, V> {
                 IntoIter { map: self, i: 0 }
+            }
+        }
+
+        /// A copy of each entry, in the same slots (no hashing again, so
+        /// keys need only be `Clone`, as in Rust).
+        impl<K: Clone, V: Clone> Clone for HashMap<K, V> {
+            fn clone(&self) -> HashMap<K, V> {
+                let mut map = HashMap {
+                    states: self.states.clone(),
+                    keys: 0,
+                    values: 0,
+                    cap: self.cap,
+                    len: self.len,
+                    used: self.used,
+                };
+                if self.cap > 0 {
+                    map.keys = crate::__alloc(crate::__array_bytes::<K>(self.cap), crate::__align_of::<K>());
+                    map.values = crate::__alloc(crate::__array_bytes::<V>(self.cap), crate::__align_of::<V>());
+                    let mut i = 0;
+                    while i < self.cap {
+                        if self.states[i] == 1 {
+                            let k: &K = crate::__ref(self.keys + i * crate::__size_of::<K>());
+                            let v: &V = crate::__ref(self.values + i * crate::__size_of::<V>());
+                            crate::__write(map.keys + i * crate::__size_of::<K>(), k.clone());
+                            crate::__write(map.values + i * crate::__size_of::<V>(), v.clone());
+                        }
+                        i += 1;
+                    }
+                }
+                map
             }
         }
 
@@ -535,6 +601,14 @@ pub mod std {
             /// The values.
             pub fn values(&self) -> Values<K, V> {
                 Values { map: self, i: 0 }
+            }
+            /// The keys themselves, the map used up.
+            pub fn into_keys(self) -> IntoKeys<K, V> {
+                IntoKeys { inner: IntoIter { map: self, i: 0 } }
+            }
+            /// The values themselves, the map used up.
+            pub fn into_values(self) -> IntoValues<K, V> {
+                IntoValues { inner: IntoIter { map: self, i: 0 } }
             }
             /// The values, to change.
             pub fn values_mut(&mut self) -> ValuesMut<K, V> {
@@ -924,6 +998,36 @@ pub mod std {
             }
         }
 
+        /// A map's keys themselves: `map.into_keys()`.
+        pub struct IntoKeys<K, V> {
+            inner: IntoIter<K, V>,
+        }
+
+        impl<K, V> crate::Iterator for IntoKeys<K, V> {
+            type Item = K;
+            fn next(&mut self) -> Option<K> {
+                match self.inner.next() {
+                    Some((k, _)) => Some(k),
+                    None => None,
+                }
+            }
+        }
+
+        /// A map's values themselves: `map.into_values()`.
+        pub struct IntoValues<K, V> {
+            inner: IntoIter<K, V>,
+        }
+
+        impl<K, V> crate::Iterator for IntoValues<K, V> {
+            type Item = V;
+            fn next(&mut self) -> Option<V> {
+                match self.inner.next() {
+                    Some((_, v)) => Some(v),
+                    None => None,
+                }
+            }
+        }
+
         impl<K: super::fmt::Debug, V: super::fmt::Debug> super::fmt::Debug for HashMap<K, V> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 f.write_str("{")?;
@@ -941,6 +1045,7 @@ pub mod std {
 
         /// A set of values, found by their hashes (see `HashMap`).
         #[lang = "hash_set"]
+        #[derive(Clone)]
         pub struct HashSet<T> {
             map: HashMap<T, bool>,
         }
@@ -1123,6 +1228,7 @@ pub mod std {
 
         /// A queue that can grow and shrink at both ends (Rust's `VecDeque`).
         /// (Adding or taking at the front moves the others along.)
+        #[derive(Clone)]
         pub struct VecDeque<T> {
             items: crate::Vec<T>,
         }
@@ -1284,6 +1390,7 @@ pub mod std {
         }
 
         /// A queue that gives its largest value first (Rust's `BinaryHeap`).
+        #[derive(Clone)]
         pub struct BinaryHeap<T> {
             items: crate::Vec<T>,
         }
@@ -1398,6 +1505,7 @@ pub mod std {
         /// A map kept in key order (Rust's `BTreeMap`): iterating gives the
         /// entries from the smallest key. (A sorted list: finding is
         /// quick, adding moves the entries after it along.)
+        #[derive(Clone)]
         pub struct BTreeMap<K, V> {
             entries: crate::Vec<(K, V)>,
         }
@@ -1527,15 +1635,23 @@ pub mod std {
             }
             /// The entries, from the smallest key.
             pub fn iter(&self) -> BTreeIter<'_, K, V> {
-                BTreeIter { entries: &self.entries, i: 0 }
+                BTreeIter { entries: &self.entries, i: 0, end: self.entries.len() }
             }
             /// The keys, smallest first.
             pub fn keys(&self) -> BTreeKeys<'_, K, V> {
-                BTreeKeys { entries: &self.entries, i: 0 }
+                BTreeKeys { entries: &self.entries, i: 0, end: self.entries.len() }
             }
             /// The values, by their keys' order.
             pub fn values(&self) -> BTreeValues<'_, K, V> {
-                BTreeValues { entries: &self.entries, i: 0 }
+                BTreeValues { entries: &self.entries, i: 0, end: self.entries.len() }
+            }
+            /// The keys themselves, smallest first, the map used up.
+            pub fn into_keys(self) -> BTreeIntoKeys<K, V> {
+                BTreeIntoKeys { inner: self.entries.into_iter() }
+            }
+            /// The values themselves, by their keys' order, the map used up.
+            pub fn into_values(self) -> BTreeIntoValues<K, V> {
+                BTreeIntoValues { inner: self.entries.into_iter() }
             }
             /// The entries, from the smallest key, with each value to change.
             pub fn iter_mut(&mut self) -> BTreeIterMut<'_, K, V> {
@@ -1684,17 +1800,31 @@ pub mod std {
         pub struct BTreeIter<'a, K, V> {
             entries: &'a crate::Vec<(K, V)>,
             i: usize,
+            end: usize,
         }
 
         impl<'a, K, V> crate::Iterator for BTreeIter<'a, K, V> {
             type Item = (&'a K, &'a V);
             fn next(&mut self) -> Option<(&'a K, &'a V)> {
-                let entries: &'a crate::Vec<(K, V)> = self.entries;
-                if self.i >= entries.len() {
+                if self.i >= self.end {
                     return None;
                 }
+                let entries: &'a crate::Vec<(K, V)> = self.entries;
                 let e: &'a (K, V) = &entries[self.i];
                 self.i += 1;
+                Some((&e.0, &e.1))
+            }
+        }
+
+        impl<'a, K, V> crate::DoubleEndedIterator for BTreeIter<'a, K, V> {
+            type Item = (&'a K, &'a V);
+            fn next_back(&mut self) -> Option<(&'a K, &'a V)> {
+                if self.i >= self.end {
+                    return None;
+                }
+                self.end -= 1;
+                let entries: &'a crate::Vec<(K, V)> = self.entries;
+                let e: &'a (K, V) = &entries[self.end];
                 Some((&e.0, &e.1))
             }
         }
@@ -1797,17 +1927,31 @@ pub mod std {
         pub struct BTreeKeys<'a, K, V> {
             entries: &'a crate::Vec<(K, V)>,
             i: usize,
+            end: usize,
         }
 
         impl<'a, K, V> crate::Iterator for BTreeKeys<'a, K, V> {
             type Item = &'a K;
             fn next(&mut self) -> Option<&'a K> {
-                let entries: &'a crate::Vec<(K, V)> = self.entries;
-                if self.i >= entries.len() {
+                if self.i >= self.end {
                     return None;
                 }
+                let entries: &'a crate::Vec<(K, V)> = self.entries;
                 let e: &'a (K, V) = &entries[self.i];
                 self.i += 1;
+                Some(&e.0)
+            }
+        }
+
+        impl<'a, K, V> crate::DoubleEndedIterator for BTreeKeys<'a, K, V> {
+            type Item = &'a K;
+            fn next_back(&mut self) -> Option<&'a K> {
+                if self.i >= self.end {
+                    return None;
+                }
+                self.end -= 1;
+                let entries: &'a crate::Vec<(K, V)> = self.entries;
+                let e: &'a (K, V) = &entries[self.end];
                 Some(&e.0)
             }
         }
@@ -1815,17 +1959,31 @@ pub mod std {
         pub struct BTreeValues<'a, K, V> {
             entries: &'a crate::Vec<(K, V)>,
             i: usize,
+            end: usize,
         }
 
         impl<'a, K, V> crate::Iterator for BTreeValues<'a, K, V> {
             type Item = &'a V;
             fn next(&mut self) -> Option<&'a V> {
-                let entries: &'a crate::Vec<(K, V)> = self.entries;
-                if self.i >= entries.len() {
+                if self.i >= self.end {
                     return None;
                 }
+                let entries: &'a crate::Vec<(K, V)> = self.entries;
                 let e: &'a (K, V) = &entries[self.i];
                 self.i += 1;
+                Some(&e.1)
+            }
+        }
+
+        impl<'a, K, V> crate::DoubleEndedIterator for BTreeValues<'a, K, V> {
+            type Item = &'a V;
+            fn next_back(&mut self) -> Option<&'a V> {
+                if self.i >= self.end {
+                    return None;
+                }
+                self.end -= 1;
+                let entries: &'a crate::Vec<(K, V)> = self.entries;
+                let e: &'a (K, V) = &entries[self.end];
                 Some(&e.1)
             }
         }
@@ -1851,6 +2009,36 @@ pub mod std {
             fn next(&mut self) -> Option<&'a mut V> {
                 let e: &'a mut (K, V) = self.entries.next()?;
                 Some(&mut e.1)
+            }
+        }
+
+        /// A map's keys themselves: `map.into_keys()`.
+        pub struct BTreeIntoKeys<K, V> {
+            inner: crate::iter::IntoIter<(K, V)>,
+        }
+
+        impl<K, V> crate::Iterator for BTreeIntoKeys<K, V> {
+            type Item = K;
+            fn next(&mut self) -> Option<K> {
+                match self.inner.next() {
+                    Some((k, _)) => Some(k),
+                    None => None,
+                }
+            }
+        }
+
+        /// A map's values themselves: `map.into_values()`.
+        pub struct BTreeIntoValues<K, V> {
+            inner: crate::iter::IntoIter<(K, V)>,
+        }
+
+        impl<K, V> crate::Iterator for BTreeIntoValues<K, V> {
+            type Item = V;
+            fn next(&mut self) -> Option<V> {
+                match self.inner.next() {
+                    Some((_, v)) => Some(v),
+                    None => None,
+                }
             }
         }
 
@@ -1896,6 +2084,7 @@ pub mod std {
 
         /// A set kept in order (Rust's `BTreeSet`): iterating gives the
         /// values from the smallest.
+        #[derive(Clone)]
         pub struct BTreeSet<T> {
             items: crate::Vec<T>,
         }
@@ -2104,7 +2293,7 @@ pub mod std {
 
         /// `HashMap`, with its entries and iterators, at Rust's path.
         pub mod hash_map {
-            pub use super::{Entry, HashMap, IntoIter, Iter, IterMut, Keys, OccupiedEntry, Values, ValuesMut, VacantEntry};
+            pub use super::{Entry, HashMap, IntoIter, IntoKeys, IntoValues, Iter, IterMut, Keys, OccupiedEntry, Values, ValuesMut, VacantEntry};
         }
         /// `HashSet` and its iterators.
         pub mod hash_set {
@@ -2122,6 +2311,8 @@ pub mod std {
             pub use super::BTreeIter as Iter;
             pub use super::BTreeKeys as Keys;
             pub use super::BTreeValues as Values;
+            pub use super::BTreeIntoKeys as IntoKeys;
+            pub use super::BTreeIntoValues as IntoValues;
             pub use super::BTreeRange as Range;
             /// `map.into_iter()`.
             pub type IntoIter<K, V> = crate::iter::IntoIter<(K, V)>;
@@ -3656,6 +3847,44 @@ pub mod std {
             value: T,
         }
 
+        /// Why `try_borrow` failed: the value is borrowed to change.
+        pub struct BorrowError {
+            _private: (),
+        }
+
+        impl super::fmt::Debug for BorrowError {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                f.write_str("BorrowError")
+            }
+        }
+
+        impl super::fmt::Display for BorrowError {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                f.write_str("RefCell already mutably borrowed")
+            }
+        }
+
+        impl super::error::Error for BorrowError {}
+
+        /// Why `try_borrow_mut` failed: the value is borrowed.
+        pub struct BorrowMutError {
+            _private: (),
+        }
+
+        impl super::fmt::Debug for BorrowMutError {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                f.write_str("BorrowMutError")
+            }
+        }
+
+        impl super::fmt::Display for BorrowMutError {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                f.write_str("RefCell already borrowed")
+            }
+        }
+
+        impl super::error::Error for BorrowMutError {}
+
         impl<T> crate::From<T> for RefCell<T> {
             /// `RefCell::new(value)`.
             fn from(value: T) -> RefCell<T> { RefCell::new(value) }
@@ -3669,35 +3898,34 @@ pub mod std {
             #[track_caller]
             pub fn borrow(&self) -> Ref<'_, T> {
                 match self.try_borrow() {
-                    Some(r) => r,
-                    None => panic!("already mutably borrowed: BorrowError"),
+                    Ok(r) => r,
+                    Err(e) => panic!("{}", e),
                 }
             }
             /// The value, to change; panics if it's borrowed at all.
             #[track_caller]
             pub fn borrow_mut(&self) -> RefMut<'_, T> {
                 match self.try_borrow_mut() {
-                    Some(r) => r,
-                    None => panic!("already borrowed: BorrowMutError"),
+                    Ok(r) => r,
+                    Err(e) => panic!("{}", e),
                 }
             }
-            /// `borrow()`, or `None` where it would panic. (Rust's gives a
-            /// `Result`.)
-            pub fn try_borrow(&self) -> Option<Ref<'_, T>> {
+            /// `borrow()`, or a `BorrowError` where it would panic.
+            pub fn try_borrow(&self) -> Result<Ref<'_, T>, BorrowError> {
                 let n = self.borrows.get();
                 if n < 0 {
-                    return None;
+                    return Err(BorrowError { _private: () });
                 }
                 self.borrows.set(n + 1);
-                Some(Ref { cell: self })
+                Ok(Ref { cell: self })
             }
-            /// `borrow_mut()`, or `None` where it would panic.
-            pub fn try_borrow_mut(&self) -> Option<RefMut<'_, T>> {
+            /// `borrow_mut()`, or a `BorrowMutError` where it would panic.
+            pub fn try_borrow_mut(&self) -> Result<RefMut<'_, T>, BorrowMutError> {
                 if self.borrows.get() != 0 {
-                    return None;
+                    return Err(BorrowMutError { _private: () });
                 }
                 self.borrows.set(-1);
-                Some(RefMut { cell: self })
+                Ok(RefMut { cell: self })
             }
             /// Puts `value` in, and gives back the old one; panics if it's
             /// borrowed.

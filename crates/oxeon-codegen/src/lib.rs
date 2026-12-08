@@ -530,30 +530,33 @@ fn generate_once(
                     c.reports_err = true;
                     Ok(c)
                 }
-                Callee::Fn(def) | Callee::Tracked(def, _) => match generic_fns.get(&def) {
-                    Some(g) => {
-                        let subst: HashMap<DefId, Ty> = g
-                            .params
+                Callee::Fn(def) | Callee::Tracked(def, _) | Callee::FnAsDyn(def) => {
+                    match generic_fns.get(&def) {
+                        Some(g) => {
+                            let subst: HashMap<DefId, Ty> = g
+                                .params
+                                .iter()
+                                .copied()
+                                .zip(key.1.iter().cloned())
+                                .collect();
+                            candidate(g.item, &g.prefix, res, types, &layouts, &lcx, &subst).map(
+                                |mut c| {
+                                    let tys: Vec<String> =
+                                        key.1.iter().map(|t| t.display(res)).collect();
+                                    c.export_name =
+                                        format!("{}::<{}>", c.export_name, tys.join(", "));
+                                    c.type_args = key.1.clone();
+                                    c
+                                },
+                            )
+                        }
+                        None => Ok(candidates
                             .iter()
-                            .copied()
-                            .zip(key.1.iter().cloned())
-                            .collect();
-                        candidate(g.item, &g.prefix, res, types, &layouts, &lcx, &subst).map(
-                            |mut c| {
-                                let tys: Vec<String> =
-                                    key.1.iter().map(|t| t.display(res)).collect();
-                                c.export_name = format!("{}::<{}>", c.export_name, tys.join(", "));
-                                c.type_args = key.1.clone();
-                                c
-                            },
-                        )
+                            .find(|c| c.def == def)
+                            .expect("ordinary functions are candidates")
+                            .clone()),
                     }
-                    None => Ok(candidates
-                        .iter()
-                        .find(|c| c.def == def)
-                        .expect("ordinary functions are candidates")
-                        .clone()),
-                },
+                }
             };
             // A `#[track_caller]` instance: its call site, for its panics,
             // and a name of its own.
@@ -561,11 +564,23 @@ fn generate_once(
                 Callee::Tracked(_, at) => Some(at),
                 _ => None,
             };
-            let candidate = candidate.map(|mut c| {
+            let as_dyn = matches!(key.0, Callee::FnAsDyn(_));
+            let candidate = candidate.and_then(|mut c| {
                 if let Some(at) = caller {
                     c.export_name = format!("{} @{}", c.export_name, at.start);
                 }
-                c
+                // A function as a `dyn Fn`: a data pointer first, which a
+                // closure's body takes as its environment.
+                if as_dyn {
+                    if c.system.is_some() || c.reports_err {
+                        return Err("is a system, used as a `dyn Fn`".to_owned());
+                    }
+                    c.params.insert(0, (DefId(u32::MAX), ParamRepr::Memory));
+                    c.param_tys.insert(0, Ty::Ref(false, Box::new(Ty::Unit)));
+                    c.data_param = true;
+                    c.export_name = format!("{} as dyn Fn", c.export_name);
+                }
+                Ok(c)
             });
             match candidate.and_then(|c| compile_fn(&c, cx, &lcx, &calls, caller).map(|f| (c, f))) {
                 Ok((c, f)) => {
@@ -579,9 +594,10 @@ fn generate_once(
                     #[cfg(not(target_arch = "wasm32"))]
                     if std::env::var_os("OXEON_DEBUG_SKIPS").is_some() {
                         let name = match &key.0 {
-                            Callee::Fn(d) | Callee::System(d) | Callee::Tracked(d, _) => {
-                                res.def(*d).name.clone()
-                            }
+                            Callee::Fn(d)
+                            | Callee::System(d)
+                            | Callee::Tracked(d, _)
+                            | Callee::FnAsDyn(d) => res.def(*d).name.clone(),
                             Callee::StaticInit(d) => format!("static {}", res.def(*d).name),
                             Callee::Closure(id) | Callee::ClosurePointer(id) => {
                                 format!("closure {id}")
@@ -1092,7 +1108,7 @@ fn generate_once(
         .collect();
     for ((callee, args), reason) in &skipped {
         let def = match callee {
-            Callee::Fn(def) | Callee::Tracked(def, _) => def,
+            Callee::Fn(def) | Callee::Tracked(def, _) | Callee::FnAsDyn(def) => def,
             // Its uses' notes say so.
             Callee::StaticInit(def) => {
                 notes.push(Diagnostic::note(

@@ -1027,6 +1027,16 @@ pub(super) fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
 }
 
 impl Visitor for Collect<'_, '_> {
+    /// A body: the items in it (`fn helper<K>()` in a method) don't take
+    /// the enclosing impl's generics or `Self`, as in Rust.
+    fn visit_block(&mut self, block: &ast::Block) {
+        let ctx = std::mem::take(&mut self.ctx);
+        let impl_self = std::mem::take(&mut self.impl_self);
+        visit::walk_block(self, block);
+        self.ctx = ctx;
+        self.impl_self = impl_self;
+    }
+
     fn visit_item(&mut self, item: &ast::Item) {
         match &item.kind {
             ast::ItemKind::Fn(f) => self.record_fn(f),

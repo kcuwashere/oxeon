@@ -102,7 +102,7 @@ pub fn pick(big: bool) -> i32 {
 
 A function returns a closure as `impl Fn(i32) -> i32` (`fn adder(n: i32) -> impl Fn(i32) -> i32 { move |x| x + n }`), and a `FnMut` closure keeps what it changes from call to call (`fn counter() -> impl FnMut() -> u32`).
 
-Closures of different types go together as `Box<dyn Fn(i32) -> i32>` (or `&dyn Fn`, `dyn FnMut`, `dyn FnOnce`): in a `Vec`, a struct field or a `HashMap`, or returned from a function. They're called as any function, through a method table, even straight from a call (`make_adder(2)(3)`).
+Closures of different types go together as `Box<dyn Fn(i32) -> i32>` (or `&dyn Fn`, `dyn FnMut`, `dyn FnOnce`): in a `Vec`, a struct field or a `HashMap`, or returned from a function. They're called as any function, through a method table, even straight from a call (`make_adder(2)(3)`). Named functions go there too (`Box::new(f64::sqrt)`, `&str::len`).
 
 ```oxeon
 fn make_adder(n: i32) -> Box<dyn Fn(i32) -> i32> {

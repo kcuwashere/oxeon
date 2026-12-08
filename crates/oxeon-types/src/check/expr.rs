@@ -539,6 +539,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     .as_ref()
                     .is_some_and(|(_, d)| matches!(d, Ty::Float(_)))
                     && matches!(method.name.as_str(), "max" | "min" | "clamp");
+                // `i.to_string()` on a number whose type comes later
+                // (`(0..3).map(|i| (i, i.to_string()))` collected into a
+                // `Vec<(u8, String)>`): text, the number left to the rest of
+                // the function (`i32` if nothing says), as in Rust.
+                if method.name == "to_string"
+                    && args.is_empty()
+                    && !blanket
+                    && literal.is_some()
+                    && let Some(string) = self.t.string_def
+                {
+                    self.display_strings.push(e.span);
+                    return Ty::Adt(string, Vec::new());
+                }
                 if (blanket || float_ord || matches!(method.name.as_str(), "to_string" | "clone"))
                     && let Ty::Infer(v) = self.deep(&recv).strip_refs().clone()
                 {
@@ -595,8 +608,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let mut base = self.deep(&recv).strip_refs().clone();
                 let mut recv = recv;
                 // `c.len()` on a `Cow<[T]>`: the method of
-                // the slice it dereferences to, through `Deref`.
+                // the slice it dereferences to, through `Deref`. Not `into`
+                // (`try_into`): a `Vec`'s is its own, by the target's `From`
+                // (`let d: VecDeque<u8> = v.into()`).
                 if let Ty::Adt(d, _) = &base
+                    && !matches!(method.name.as_str(), "into" | "try_into")
                     && self.t.method(*d, &method.name).is_none()
                     && self.blanket_method(&base, &method.name).is_none()
                     && let Some((steps, target)) = self.slice_through_deref(&base, &method.name)

@@ -137,7 +137,7 @@ fn main() {
         println!("{} {} {:?}", c.get(), a.len() + b.len(), *a);
     }
     *r.borrow_mut() = vec![9];
-    println!("{:?} {}", r.borrow(), r.try_borrow_mut().is_some());
+    println!("{:?} {}", r.borrow(), r.try_borrow_mut().is_ok());
     let shared = Rc::new(RefCell::new(String::from("hi")));
     let other = Rc::clone(&shared);
     other.borrow_mut().push_str(" there");
@@ -156,7 +156,7 @@ fn main() {
 "#);
     assert_eq!(
         out,
-        "2 6 [1, 2, 3]\n[9] false\nhi there 2 true\nstill 5\ndrop 5\n6\npanicked at 31:19: already mutably borrowed: BorrowError"
+        "2 6 [1, 2, 3]\n[9] false\nhi there 2 true\nstill 5\ndrop 5\n6\npanicked at 31:19: RefCell already mutably borrowed"
     );
 }
 
