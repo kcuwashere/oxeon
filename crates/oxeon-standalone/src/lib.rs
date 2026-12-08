@@ -1820,7 +1820,7 @@ mod tests {
             fn functions(&self) -> &'static [oxeon_host::ExtFunction] {
                 &[]
             }
-            fn state(&self) -> oxeon_host::State {
+            fn state(&self, _: &oxeon_host::Sandbox) -> oxeon_host::State {
                 Box::new(())
             }
         }

@@ -263,6 +263,8 @@ uses:     the host extensions test 0.1.0
 
 `OXEON_RUNNER_PROFILE` builds runners with another Cargo profile (`dev` builds sooner; the default is `runner`, small and fast), and `OXEON_RUNNER_TARGET_DIR` moves the folder Cargo builds them in (`target/runners/cargo`). For another platform, `oxeon build --target` takes a runner built there with `--runner`.
 
+An extension that opens files opens only those the program could open itself: its `Extension::state` is given the program's sandbox (`oxeon_host::Sandbox`: the granted directories, the memory limit, and whether fuel is limited), and `Sandbox::resolve(path, write)` names a path as the program's `std::fs` does and gives its place on the machine, refusing a path outside the granted directories, `..`, a link on the way, and writing where the program may only read. `Sandbox::resolve_top` asks more, for a file opened by name more than once (a database, beside which SQLite makes its journal): it must be directly in a granted directory that isn't inside another the program may write.
+
 Extensions are trusted native code: what they do isn't sandboxed, so add only those you'd run yourself. A dependency can't name extensions yet, and extensions don't come from crates.io yet (`sqlite = "0.1"`). [PROGRAMS.md](https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md), section 7, has the plan.
 
 ## Workspaces

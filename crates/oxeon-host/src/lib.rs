@@ -9,6 +9,9 @@
 //! It has no dependencies: `oxeon-standalone`, which runs programs without
 //! the compiler, reads it too.
 
+mod sandbox;
+pub use sandbox::{Refused, Sandbox, SandboxDir};
+
 /// A WebAssembly value type a host function takes or gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Val {
@@ -804,8 +807,10 @@ pub trait Extension: Send + Sync {
     /// by name), and the API over them.
     fn source(&self) -> &'static str;
     fn functions(&self) -> &'static [ExtFunction];
-    /// Its state for a program that starts.
-    fn state(&self) -> State;
+    /// Its state for a program that starts, whose sandbox is `sandbox`:
+    /// an extension that opens files takes their places from
+    /// [`Sandbox::resolve`], and keeps within its limits.
+    fn state(&self, sandbox: &Sandbox) -> State;
 }
 
 /// The module extension `name`'s functions are imported from:

@@ -322,7 +322,7 @@ impl Extension for Seven {
             call: seven,
         }]
     }
-    fn state(&self) -> State {
+    fn state(&self, _: &oxeon_host::Sandbox) -> State {
         Box::new(())
     }
 }
