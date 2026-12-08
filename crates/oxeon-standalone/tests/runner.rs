@@ -22,6 +22,7 @@ fn payload(src: &str) -> Payload {
     Payload {
         bundle: Vec::new(),
         extensions: Vec::new(),
+        tests: None,
         built_by: env!("CARGO_PKG_VERSION").to_owned(),
         platform: oxeon_standalone::platform(),
         name: "prog".to_owned(),

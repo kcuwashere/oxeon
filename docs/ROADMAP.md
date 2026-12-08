@@ -266,7 +266,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Host extensions in the runtime: `oxeon_host::Extension` (functions on numbers, state per program shared by its threads, failures that stop it), `#[ext = "name"]` declarations in an extension's Oxeon module, `Runtime::add_extension`, the `ext:<name>` grant, mods refused
 - [x] Host extensions' text and bytes: an extension's source passes `s.as_ptr() as usize` and `buf.as_mut_ptr() as usize`, and the extension reads and writes them through checked ranges
 - [x] Host extensions in packages: `[extensions]` in `Oxeon.toml` (`path` and `git`), `use ext::sqlite::Connection;`, the `ext:<name>` grant, custom runners `oxeon build` builds with Cargo, `oxeon run` and `oxeon inspect` ([PROGRAMS.md](PROGRAMS.md) section 7, step 4)
-- [ ] `oxeon test` for packages with host extensions: test executables on their custom runner, as `cargo test` builds them
+- [x] `oxeon test` for packages with host extensions: test executables on their custom runner, as `cargo test` builds them
 - [ ] Host extensions a dependency names (a library over an extension), and extensions from crates.io with packages from a registry
 - [ ] Program 10: a notes store on SQLite through an extension (`oxeon-ext-sqlite`), compared with the same program built by `rustc` with `rusqlite`
 - [ ] The Bevy runner: whole Bevy games in Oxeon (`oxeon-game`, Bevy's types exposed)

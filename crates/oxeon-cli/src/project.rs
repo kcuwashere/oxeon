@@ -488,6 +488,7 @@ fn payload_of(
         frames: frames_of(p, compiled)?,
         bundle: bundle_of(project, index)?,
         extensions: crate::ext_runner::listed(&p.extensions),
+        tests: None,
     })
 }
 
@@ -568,6 +569,61 @@ fn run_built(
         Some(code) => ExitCode::from(code as u8),
         None => ExitCode::FAILURE,
     })
+}
+
+/// `oxeon test` for a package with host extensions, which `oxeon` can't
+/// run itself: its `target`'s tests, `compiled`, become a test executable
+/// on its runner, `target/test/<name>` (`<name>-lib` for its library's), as
+/// `cargo test` builds a test binary, run with the filter and the options.
+/// Whether they passed.
+#[allow(clippy::too_many_arguments)]
+fn test_built(
+    project: &Project,
+    index: usize,
+    target: Target,
+    root: &Path,
+    compiled: &oxeon_compiler::Compiled,
+    sandbox: &crate::SandboxArgs,
+    filter: Option<&str>,
+    args: &crate::test::TestArgs,
+) -> Result<bool, String> {
+    let p = &project.packages[index];
+    let mut payload = payload_of(project, index, compiled, sandbox, None)?;
+    payload.frames = None;
+    payload.tests = Some(oxeon_standalone::TestSuite {
+        label: shown(root),
+        tests: crate::test::tests_of(compiled),
+    });
+    let runner = extension_runner(project, p, None, None)?;
+    let dir = project.target_dir().join("test");
+    let name = match target {
+        Target::Bin => p.name.clone(),
+        Target::Lib => format!("{}-lib", p.name),
+    };
+    let out = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("could not write `{}`: {e}", dir.display()))?;
+    crate::standalone::write(&out, &runner, payload, None)?;
+    let mut command = std::process::Command::new(&out);
+    command.args(filter);
+    for (on, flag) in [
+        (args.ignored, "--ignored"),
+        (args.include_ignored, "--include-ignored"),
+        (args.exact, "--exact"),
+        (args.nocapture, "--nocapture"),
+    ] {
+        if on {
+            command.arg(flag);
+        }
+    }
+    let status = command
+        .status()
+        .map_err(|e| format!("could not run `{}`: {e}", out.display()))?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(101) => Ok(false),
+        _ => Err(format!("the test executable `{}` failed", shown(&out))),
+    }
 }
 
 /// The files package `index` bundles (`[package] include`), from its folder.
@@ -820,13 +876,6 @@ pub fn test(
     let mut failed = false;
     for index in selected {
         let p = &project.packages[index];
-        if !p.extensions.is_empty() {
-            eprintln!(
-                "error: `{}` uses host extensions, and `oxeon test` can't run its tests yet: that needs test executables on its runner (docs/PROGRAMS.md, section 7)",
-                p.name
-            );
-            return ExitCode::FAILURE;
-        }
         for target in targets(p) {
             let root = match target {
                 Target::Lib => p.lib.clone(),
@@ -837,6 +886,19 @@ pub fn test(
             else {
                 return ExitCode::FAILURE;
             };
+            // With host extensions: a test executable on their runner.
+            if !p.extensions.is_empty() {
+                match test_built(
+                    &project, index, target, &root, &compiled, sandbox, filter, args,
+                ) {
+                    Ok(passed) => failed |= !passed,
+                    Err(message) => {
+                        eprintln!("error: {message}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                continue;
+            }
             let (table, manifest_path) = sandbox_table(&project, index);
             let (config, _) = match crate::sandbox_from(table, Some(&manifest_path), sandbox) {
                 Ok(c) => c,

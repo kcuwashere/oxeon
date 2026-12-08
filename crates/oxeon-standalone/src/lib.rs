@@ -20,6 +20,8 @@ use std::process::ExitCode;
 
 use std::sync::Arc;
 
+pub mod harness;
+
 pub use oxeon_host;
 use oxeon_host::Extension;
 use oxeon_runtime::{Capabilities, LoadedModule, OsGrants, Runtime, RuntimeConfig, RuntimeError};
@@ -31,7 +33,8 @@ const MAGIC: &[u8; 8] = b"OXEONRUN";
 /// 5: last, its `[run]` frames. 6: where it can connect, after its
 /// directories. 7: where it can listen, after that. 8: how many threads it
 /// may start, after that. 9: last, the files bundled with it. 10: last,
-/// the host extensions it's granted, then those it was compiled with.
+/// the host extensions it's granted, then those it was compiled with, then
+/// a test executable's tests.
 pub const VERSION: u32 = 10;
 const TRAILER: u64 = 8 + 4 + 8;
 
@@ -151,6 +154,16 @@ pub struct Payload {
     /// The host extensions it was compiled with, by name and version: its
     /// runner must have each, at that version.
     pub extensions: Vec<(String, String)>,
+    /// Its tests, for a test executable (as `cargo test` builds a test
+    /// binary): it runs them instead of `main`, taking libtest's options.
+    pub tests: Option<TestSuite>,
+}
+
+/// A test executable's tests: what they're from (`src/main.ox`), and each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestSuite {
+    pub label: String,
+    pub tests: Vec<harness::Test>,
 }
 
 /// Files bundled into a program (`[package] include`): each one's path from
@@ -771,6 +784,15 @@ impl std::fmt::Display for Inspection {
         if let Some(frames) = &p.frames {
             writeln!(f, "runs:     {frames}")?;
         }
+        if let Some(suite) = &p.tests {
+            let n = suite.tests.len();
+            writeln!(
+                f,
+                "tests:    {n} test{} of {} (a test executable)",
+                if n == 1 { "" } else { "s" },
+                text(&suite.label)
+            )?;
+        }
         writeln!(
             f,
             "size:     {} ({} module, {} compiled code)",
@@ -993,11 +1015,20 @@ pub fn run_with(
     if let Some(message) = missing_extension(&payload.extensions, extensions) {
         return Stop::Failed(message).report(&format!("{name}: "), 101);
     }
-    // Its arguments are this command line's.
+    // Its arguments are this command line's; a test executable's are the
+    // tests', and the tests get none.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let program_args = if payload.tests.is_some() {
+        &[][..]
+    } else {
+        &args[..]
+    };
     // Its directories are found from where it runs; its own files are
     // unpacked for the run.
-    let mut os = match payload.grants.os_grants(&name, &args, Path::new(".")) {
+    let mut os = match payload
+        .grants
+        .os_grants(&name, program_args, Path::new("."))
+    {
         Ok(os) => os,
         Err(message) => return Stop::Failed(message).report(&format!("{name}: "), 101),
     };
@@ -1011,6 +1042,9 @@ pub fn run_with(
         backtraces: backtraces_wanted(),
         ..payload.config.clone()
     };
+    if let Some(suite) = &payload.tests {
+        return run_tests(suite, &payload, config, load, extensions, &os, &args);
+    }
     let mut rt = match Runtime::new(config) {
         Ok(rt) => rt,
         Err(e) => return Stop::Failed(e.to_string()).report(&format!("{name}: "), 101),
@@ -1056,6 +1090,56 @@ pub fn run_with(
         Ok(_) => ExitCode::SUCCESS,
         // A failure as a Rust program that panics: status 101.
         Err(stop) => stop.report(&format!("{name}: "), 101),
+    }
+}
+
+/// A test executable's run: its tests, with libtest's options and filter
+/// (`args`), as `oxeon test` runs them. Fails (101, as a test binary does)
+/// if one fails.
+fn run_tests(
+    suite: &TestSuite,
+    payload: &Payload,
+    config: RuntimeConfig,
+    load: Loader,
+    extensions: &[Arc<dyn Extension>],
+    os: &OsGrants,
+    args: &[String],
+) -> ExitCode {
+    let mut options = harness::TestOptions::default();
+    let filter = match harness::take_options(args, &mut options) {
+        Ok(rest) if rest.len() <= 1 => rest.into_iter().next(),
+        Ok(rest) => {
+            eprintln!("error: expected a filter at most, found {}", rest.join(" "));
+            return ExitCode::FAILURE;
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let loader = || {
+        let mut rt = Runtime::new(config.clone()).map_err(|e| e.to_string())?;
+        for e in extensions {
+            rt.add_extension(e.clone());
+        }
+        let module = load(&rt, payload, os)?;
+        Ok((rt, module))
+    };
+    match harness::run(
+        &suite.label,
+        &suite.tests,
+        &payload.log_sites,
+        &loader,
+        os,
+        filter.as_deref(),
+        &options,
+    ) {
+        Ok(counts) if counts.failed == 0 => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::from(101),
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::from(101)
+        }
     }
 }
 
@@ -1437,6 +1521,27 @@ fn encode(p: &Payload) -> Vec<u8> {
         w.str(name);
         w.str(version);
     }
+    match &p.tests {
+        None => w.u8(0),
+        Some(suite) => {
+            w.u8(1);
+            w.str(&suite.label);
+            w.u32(suite.tests.len() as u32);
+            for t in &suite.tests {
+                w.str(&t.name);
+                for attr in [&t.ignore, &t.should_panic] {
+                    match attr {
+                        None => w.u8(0),
+                        Some(None) => w.u8(1),
+                        Some(Some(text)) => {
+                            w.u8(2);
+                            w.str(text);
+                        }
+                    }
+                }
+            }
+        }
+    }
     w.0
 }
 
@@ -1535,6 +1640,33 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
     for _ in 0..r.u32()? {
         extensions.push((r.str()?, r.str()?));
     }
+    let tests = match r.u8()? {
+        0 => None,
+        1 => {
+            let label = r.str()?;
+            let mut tests = Vec::new();
+            for _ in 0..r.u32()? {
+                let name = r.str()?;
+                let mut attr = || -> Option<Option<Option<String>>> {
+                    Some(match r.u8()? {
+                        0 => None,
+                        1 => Some(None),
+                        2 => Some(Some(r.str()?)),
+                        _ => return None,
+                    })
+                };
+                let ignore = attr()?;
+                let should_panic = attr()?;
+                tests.push(harness::Test {
+                    name,
+                    ignore,
+                    should_panic,
+                });
+            }
+            Some(TestSuite { label, tests })
+        }
+        _ => return None,
+    };
     r.0.is_empty().then_some((
         Payload {
             built_by,
@@ -1561,6 +1693,7 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
             frames,
             bundle,
             extensions,
+            tests,
         },
         sizes,
     ))
@@ -1810,6 +1943,7 @@ mod tests {
             log_sites: Vec::new(),
             bundle: Vec::new(),
             extensions: Vec::new(),
+            tests: None,
         };
         let (decoded, _) = decode(&encode(&payload), true).unwrap();
         assert_eq!(decoded.grants.fs_read, ["data", "here"]);
@@ -1842,6 +1976,21 @@ mod tests {
                 ("assets/sub/b.bin".to_owned(), vec![0, 255, 7]),
             ],
             extensions: vec![("test".to_owned(), "0.1.0".to_owned())],
+            tests: Some(TestSuite {
+                label: "src/main.ox".to_owned(),
+                tests: vec![
+                    harness::Test {
+                        name: "tests::adds".to_owned(),
+                        ignore: None,
+                        should_panic: Some(Some("boom".to_owned())),
+                    },
+                    harness::Test {
+                        name: "slow".to_owned(),
+                        ignore: Some(None),
+                        should_panic: Some(None),
+                    },
+                ],
+            }),
             built_by: "0.0.14".to_owned(),
             platform: platform(),
             name: "asteroids".to_owned(),
@@ -2002,6 +2151,7 @@ mod tests {
         let payload = Payload {
             bundle: Vec::new(),
             extensions: Vec::new(),
+            tests: None,
             built_by: "0.0.14".to_owned(),
             platform: "x86_64-linux".to_owned(),
             name: "evil\u{1b}[2J".to_owned(),

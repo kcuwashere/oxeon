@@ -125,6 +125,49 @@ fn a_package_runs_on_a_runner_with_its_extensions() {
         assert!(out.contains(line), "{line:?} in {out}");
     }
 
+    // `oxeon test`: a test executable on the same runner, run as `cargo
+    // test` runs a test binary, with the filter and the options.
+    let tests = format!(
+        "{MAIN}\n#[cfg(test)]\nmod tests {{\n    use ext::test;\n\n    #[test]\n    fn greets() {{\n        assert_eq!(test::hello(\"Ada\"), \"hello, Ada\");\n    }}\n\n    #[test]\n    fn counts() {{\n        assert_eq!(test::next(), 1);\n    }}\n\n    #[test]\n    #[should_panic(expected = \"hello, Grace\")]\n    fn panics() {{\n        panic!(\"{{}}\", test::hello(\"Grace\"));\n    }}\n\n    #[test]\n    #[ignore]\n    fn wrong() {{\n        assert_eq!(test::sum(1, 1), 3);\n    }}\n}}\n"
+    );
+    package(&p.0, r#""log", "args", "ext:test""#, &tests);
+    let (status, out, err) = oxeon(&p.0, &["test"]);
+    assert_eq!(status, Some(0), "{out}{err}");
+    for line in [
+        "running 4 tests\n",
+        "test tests::counts ... ok\n",
+        "test tests::panics - should panic ... ok\n",
+        "test tests::greets ... ok\n",
+        "test tests::wrong ... ignored\n",
+        "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out;",
+    ] {
+        assert!(out.contains(line), "{line:?} in {out}");
+    }
+    assert!(
+        err.replace('\\', "/").contains("Running src/main.ox"),
+        "{err}"
+    );
+    let (status, out, err) = oxeon(&p.0, &["test", "greets"]);
+    assert_eq!(status, Some(0), "{err}");
+    assert!(
+        out.contains("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out;"),
+        "{out}"
+    );
+    let (status, out, err) = oxeon(&p.0, &["test", "--", "--ignored"]);
+    assert_eq!(status, Some(101), "{err}");
+    assert!(out.contains("test tests::wrong ... FAILED\n"), "{out}");
+    assert!(out.contains("assertion `left == right` failed"), "{out}");
+    let exe = p.0.join(format!(
+        "target/test/greeter{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    let (_, out, err) = oxeon(&p.0, &["inspect", &exe.to_string_lossy()]);
+    assert!(
+        out.replace('\\', "/")
+            .contains("tests:    4 tests of src/main.ox (a test executable)\n"),
+        "{out}{err}"
+    );
+
     // Not granted: refused before it runs, by the runner.
     package(&p.0, r#""log", "args""#, MAIN);
     let (status, _, err) = oxeon(&p.0, &["run"]);
@@ -151,7 +194,7 @@ fn a_package_runs_on_a_runner_with_its_extensions() {
 
 /// What's wrong is said before anything is built: a grant of an extension
 /// the package doesn't name, an extension from crates.io, a crate that
-/// isn't an extension, and `oxeon test`, which can't run them yet.
+/// isn't an extension, and a dependency's extensions.
 #[test]
 fn extensions_are_checked_before_building() {
     let p = Fresh::new("checked");
@@ -165,13 +208,6 @@ fn extensions_are_checked_before_building() {
         "{err}"
     );
     assert!(!err.contains("Building the runner"), "{err}");
-
-    let (status, _, err) = oxeon(&p.0, &["test"]);
-    assert_eq!(status, Some(1), "{err}");
-    assert!(
-        err.contains("`oxeon test` can't run its tests yet"),
-        "{err}"
-    );
 
     std::fs::write(
         p.0.join("Oxeon.toml"),
