@@ -270,7 +270,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Host extensions a dependency names (a library over an extension), and extensions from crates.io with packages from a registry
 - [ ] Host extensions reach files only inside the program's sandbox: `Extension::state` takes an `oxeon_host::Sandbox` (granted directories, `resolve`, memory limit, fuel) ([PROGRAMS.md](PROGRAMS.md) section 7, step 5)
 - [ ] Program 10: a notes store on SQLite through an extension (`oxeon-ext-sqlite` in `extensions/sqlite`, over `rusqlite` with its files kept in the sandbox), compared with the same program built by `rustc` with `rusqlite`
-- [ ] The Bevy runner: whole Bevy games in Oxeon (`oxeon-game`, Bevy's types exposed)
+- [ ] Bevy's built-ins for games and mods ([PROGRAMS.md](PROGRAMS.md) section 8): fields of every kind across the bridge (enums, `Option`, `String`, `Vec`), handles (`Handle<Image>` from the `AssetServer`), the methods of the host's resources (`keys.pressed(KeyCode::ArrowLeft)`, `time.delta_secs()`: M10's host table), and their declarations (`Sprite`, `Color`, `Camera2d`, `Text2d`, `KeyCode`) generated from the types the runner registers
+- [ ] Games as packages: `[game]` in `Oxeon.toml`, its root module's `plugin(app)` with the program's grants, and the `oxeon-game` runner (Bevy 2D and `OxeonPlugin`): `oxeon run` with hot reload, `oxeon build` with the assets bundled and the code compiled ahead of time, released for each platform beside `oxeon-standalone`
+- [ ] Program 8: `dodge`, a 2D game in Oxeon, run headless in CI with scripted keys and compared with its Rust build (`oxeon-shim`)
 
 
 ## M7: Threads
