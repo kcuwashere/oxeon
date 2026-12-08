@@ -38,6 +38,7 @@ use crate::bindings::OxeonBindings;
 use crate::bridge::{self, LoadedMod, align, read_fields, write_fields};
 use crate::components::{ComponentRef, mod_resource};
 use crate::failures::{CallFailure, ModFailureKind};
+use crate::heap::{Heap, Live, Snapshot};
 use crate::messages::{Cursor, MessageFns, ModMessages};
 use crate::{FailureAction, ModFailure, ModFailurePolicy, ModPanic, ModReport};
 
@@ -155,6 +156,9 @@ enum Write<'a> {
         reflect: &'a bevy_ecs::reflect::ReflectComponent,
         layout: LayoutRef<'a>,
         bytes: Vec<u8>,
+        /// Its `String`s and `Vec`s (and enums holding them), built as the
+        /// game's types (see `bridge::patches`).
+        patches: Vec<Box<dyn bevy_reflect::Reflect>>,
     },
     Mod {
         query: usize,
@@ -304,11 +308,14 @@ fn plan(
                                 row_size: *row_size as usize,
                             }
                         }
-                        _ => Param::ModMessages {
-                            key: ModMessages::key(ty, layout.get()),
-                            layout,
-                            row_size: *row_size as usize,
-                        },
+                        _ => {
+                            crate::components::own_type(ty, layout.get())?;
+                            Param::ModMessages {
+                                key: ModMessages::key(ty, layout.get()),
+                                layout,
+                                row_size: *row_size as usize,
+                            }
+                        }
                     }
                 }
                 SystemParam::Commands | SystemParam::MessageWriter { .. } => Param::Placeholder,
@@ -424,7 +431,7 @@ fn mod_bytes(entity: &FilteredEntityRef, id: ComponentId, size: usize) -> Option
 impl Call<'_, '_, '_, '_, '_> {
     /// Runs the call. `Ok` with its commands and log lines, checked; `Err`
     /// with why it failed and what it logged.
-    fn run(self) -> Result<Vec<HostCall>, (CallFailure, Vec<HostCall>)> {
+    fn run(self) -> Result<(Vec<HostCall>, Snapshot), (CallFailure, Vec<HostCall>)> {
         let m = self.m;
         let mut instance = m.take_instance().map_err(|e| (e.into(), Vec::new()))?;
         let result = self.run_on(&mut instance);
@@ -435,7 +442,7 @@ impl Call<'_, '_, '_, '_, '_> {
     fn run_on(
         self,
         instance: &mut oxeon_runtime::ModInstance,
-    ) -> Result<Vec<HostCall>, (CallFailure, Vec<HostCall>)> {
+    ) -> Result<(Vec<HostCall>, Snapshot), (CallFailure, Vec<HostCall>)> {
         let Call {
             m,
             system,
@@ -529,7 +536,8 @@ impl Call<'_, '_, '_, '_, '_> {
                             let layout = layout.get();
                             let mut bytes = vec![0; layout.size()];
                             let mut out = layout.view_mut(&mut bytes).expect("its size");
-                            write_fields(value.as_ref(), &mut out).map_err(host)?;
+                            let mut heap = Heap::new(&mut buf, base, limit);
+                            write_fields(value.as_ref(), &mut out, &mut heap).map_err(host)?;
                             messages.push(bytes);
                         }
                     }
@@ -590,24 +598,34 @@ impl Call<'_, '_, '_, '_, '_> {
                                 } => {
                                     let at = rows + i * row_size + offset;
                                     let layout = layout.get();
-                                    let mut out = buf
-                                        .get_mut(at..)
-                                        .and_then(|b| layout.view_mut(b))
-                                        .ok_or_else(|| host("a column past its row".into()))?;
+                                    if buf.len() < at + layout.size() {
+                                        return Err(host("a column past its row".into()));
+                                    }
                                     match component {
                                         ComponentRef::Host { reflect, .. } => {
                                             let value = reflect.reflect(*e).ok_or_else(|| {
                                                 host("a component disappeared".into())
                                             })?;
-                                            write_fields(value.as_partial_reflect(), &mut out)
-                                                .map_err(host)?;
+                                            // Written aside: its `String`s
+                                            // and `Vec`s go after the data.
+                                            let mut bytes = vec![0; layout.size()];
+                                            let mut out =
+                                                layout.view_mut(&mut bytes).expect("its size");
+                                            let mut heap = Heap::new(&mut buf, base, limit);
+                                            write_fields(
+                                                value.as_partial_reflect(),
+                                                &mut out,
+                                                &mut heap,
+                                            )
+                                            .map_err(host)?;
+                                            buf[at..at + bytes.len()].copy_from_slice(&bytes);
                                         }
                                         ComponentRef::Mod { id, size } => {
                                             let bytes =
                                                 mod_bytes(e, *id, *size).ok_or_else(|| {
                                                     host("a component disappeared".into())
                                                 })?;
-                                            out.bytes()
+                                            buf[at..at + layout.size()]
                                                 .get_mut(..*size)
                                                 .ok_or_else(|| {
                                                     host(
@@ -698,20 +716,25 @@ impl Call<'_, '_, '_, '_, '_> {
 
         // Everything the call does is checked before any of it is applied,
         // so one that fails here changes nothing either.
+        // What values point to is read through `mem`: checked, and no more
+        // in all than the mod's memory holds.
+        let mut mem = Live::new(instance, limit);
         let checked = (|| -> Result<Vec<Write>, String> {
             let mut writes = Vec::new();
             // The call's data as it left it, read once.
             let after = if write_backs.is_empty() {
                 Vec::new()
             } else {
-                instance
+                mem.instance()
                     .read_memory(base, buf.len())
                     .map_err(|e| e.to_string())?
             };
             for wb in write_backs {
                 let range = wb.offset..wb.offset + wb.layout.size();
                 let bytes = &after[range.clone()];
-                if bytes == &buf[range] {
+                // (A `String`'s or `Vec`'s contents may have changed in
+                // place: those are compared below.)
+                if bytes == &buf[range] && !wb.layout.has_heap() {
                     continue;
                 }
                 let bytes = bytes.to_vec();
@@ -725,13 +748,33 @@ impl Call<'_, '_, '_, '_, '_> {
                             .get(*type_id)
                             .ok_or_else(|| format!("`{}` isn't registered", wb.layout.name()))?
                             .type_info();
-                        bridge::check_values(info, wb.layout.view(&bytes).expect("its size"))?;
+                        let view = wb.layout.view(&bytes).expect("its size");
+                        bridge::check_values(info, view)?;
+                        let mut patches = Vec::new();
+                        if wb.layout.has_heap() {
+                            // The whole value, contents read: unchanged
+                            // values aren't written (they'd count as
+                            // changed).
+                            let value = bridge::component_value(info, view, &mut mem)?;
+                            let current = queries[wb.query]
+                                .get(wb.entity)
+                                .ok()
+                                .and_then(|e| reflect.reflect(e));
+                            if current.is_some_and(|c| {
+                                c.as_partial_reflect().reflect_partial_eq(value.as_ref())
+                                    == Some(true)
+                            }) {
+                                continue;
+                            }
+                            bridge::patches(view, value.as_ref(), registry, &mut patches)?;
+                        }
                         writes.push(Write::Host {
                             query: wb.query,
                             entity: wb.entity,
                             reflect,
                             layout: wb.layout,
                             bytes,
+                            patches,
                         });
                     }
                     ComponentRef::Mod { id, size } => {
@@ -753,9 +796,11 @@ impl Call<'_, '_, '_, '_, '_> {
                     }
                 }
             }
-            bridge::check_commands(registry, m, &calls)?;
+            mem.record = true;
+            bridge::check_commands(registry, m, &calls, &mut mem)?;
             Ok(writes)
         })();
+        let snapshot = std::mem::take(&mut mem.snapshot);
         let writes = match checked {
             Ok(writes) => writes,
             Err(e) => return Err((e.into(), calls)),
@@ -770,15 +815,18 @@ impl Call<'_, '_, '_, '_, '_> {
                     reflect,
                     layout,
                     bytes,
+                    patches,
                 } => {
                     if let Ok(mut e) = queries[query].get_mut(entity)
                         && let Some(mut target) = reflect.reflect_mut(&mut e)
                     {
-                        // Checked above: the fields match and the values
-                        // are valid, so this can't stop halfway.
+                        // Checked above: the fields match, the values are
+                        // valid and the patches built, so this can't stop
+                        // halfway.
                         let _ = read_fields(
                             target.as_partial_reflect_mut(),
                             layout.view(&bytes).expect("its size"),
+                            &mut patches.into_iter(),
                         );
                     }
                 }
@@ -805,7 +853,7 @@ impl Call<'_, '_, '_, '_, '_> {
                 }
             }
         }
-        Ok(calls)
+        Ok((calls, snapshot))
     }
 }
 
@@ -957,10 +1005,11 @@ pub(crate) fn build(
             frame,
         };
         match call.run() {
-            Ok(calls) => {
+            Ok((calls, mut snapshot)) => {
                 let m = m.clone();
                 let name = system.name.clone();
-                commands.queue(move |world: &mut World| apply(world, &m, &name, calls));
+                commands
+                    .queue(move |world: &mut World| apply(world, &m, &name, calls, &mut snapshot));
             }
             Err((e, calls)) => {
                 // What it logged before failing explains the failure, so
@@ -1005,9 +1054,15 @@ pub(crate) fn build(
 }
 
 /// Applies a call's commands, messages and log lines, at a sync point.
-fn apply(world: &mut World, m: &LoadedMod, system: &str, calls: Vec<HostCall>) {
+fn apply(
+    world: &mut World,
+    m: &LoadedMod,
+    system: &str,
+    calls: Vec<HostCall>,
+    snapshot: &mut Snapshot,
+) {
     let registry = world.resource::<AppTypeRegistry>().clone();
-    let result = bridge::apply_commands(world, &registry.read(), m, calls);
+    let result = bridge::apply_commands(world, &registry.read(), m, calls, snapshot);
     // Checked when the call returned, so this only fails if something the
     // checks don't cover went wrong: reported like any failure.
     if let Err(e) = result {

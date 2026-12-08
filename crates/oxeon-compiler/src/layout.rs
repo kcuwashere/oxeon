@@ -52,6 +52,28 @@ pub enum Scalar {
 }
 
 impl Scalar {
+    /// Its name, as layouts write it: `f32`, `u8`, ...
+    pub fn name(self) -> &'static str {
+        match self {
+            Scalar::Bool => "bool",
+            Scalar::U8 => "u8",
+            Scalar::I8 => "i8",
+            Scalar::U16 => "u16",
+            Scalar::I16 => "i16",
+            Scalar::U32 => "u32",
+            Scalar::I32 => "i32",
+            Scalar::F32 => "f32",
+            Scalar::Char => "char",
+            Scalar::Usize => "usize",
+            Scalar::Isize => "isize",
+            Scalar::U64 => "u64",
+            Scalar::I64 => "i64",
+            Scalar::F64 => "f64",
+            Scalar::U128 => "u128",
+            Scalar::I128 => "i128",
+        }
+    }
+
     /// The scalar a layout's field type names, if it names one.
     pub fn from_name(name: &str) -> Option<Scalar> {
         Some(match name {
@@ -100,20 +122,74 @@ enum Kind {
     Struct(usize),
     /// An enum, by its index in the set.
     Enum(usize),
+    /// A `String`: where its UTF-8 is in the mod's memory ([`HEAP_PARTS`]).
+    String,
+    /// A `Vec`: where its elements are in the mod's memory, by the index of
+    /// their kind in the set's element kinds.
+    Vec(usize),
 }
 
 impl Kind {
-    fn layout(self) -> Option<usize> {
+    /// The layout it is, or a `Vec`'s elements are, if any.
+    fn layout(self, elems: &[Kind]) -> Option<usize> {
         match self {
-            Kind::Scalar(_) => None,
+            Kind::Scalar(_) | Kind::String => None,
             Kind::Struct(i) | Kind::Enum(i) => Some(i),
+            Kind::Vec(e) => elems[e].layout(elems),
+        }
+    }
+
+    /// The bytes it takes inline (a `Vec`'s or `String`'s three numbers).
+    fn size(self, list: &[Layout]) -> u64 {
+        match self {
+            Kind::Scalar(s) => s.size() as u64,
+            Kind::Struct(i) | Kind::Enum(i) => u64::from(list[i].size),
+            Kind::String | Kind::Vec(_) => HEAP_PARTS as u64,
         }
     }
 }
 
+/// The bytes a `String` or `Vec` takes in a struct: its address, length
+/// and capacity, each a `u32`.
+pub const HEAP_PARTS: usize = 12;
+
+/// Where a `String`'s or `Vec`'s contents are in the mod's memory: what
+/// its bytes say, not checked (the mod could have written anything).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HeapParts {
+    pub ptr: u32,
+    /// Bytes in a `String`, elements in a `Vec`.
+    pub len: u32,
+    pub cap: u32,
+}
+
+impl HeapParts {
+    fn read(b: &[u8]) -> HeapParts {
+        let word = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().expect("4 bytes"));
+        HeapParts {
+            ptr: word(0),
+            len: word(4),
+            cap: word(8),
+        }
+    }
+
+    /// Writes them into a `String`'s or `Vec`'s bytes.
+    ///
+    /// # Panics
+    ///
+    /// If `b` isn't [`HEAP_PARTS`] long (a view's are).
+    pub fn write(self, b: &mut [u8]) {
+        assert_eq!(b.len(), HEAP_PARTS, "a `String`'s or `Vec`'s bytes");
+        b[0..4].copy_from_slice(&self.ptr.to_le_bytes());
+        b[4..8].copy_from_slice(&self.len.to_le_bytes());
+        b[8..12].copy_from_slice(&self.cap.to_le_bytes());
+    }
+}
+
 /// A set of layouts, each checked: names are unique, every field's type is
-/// a [`Scalar`] or another layout in the set, every field lies within its
-/// struct (an enum's fields after its tag, a `u32` at offset 0), an enum's
+/// a [`Scalar`], another layout in the set, `String`, or `Vec<T>` of any of
+/// those, every field lies within its struct (an enum's fields after its
+/// tag, a `u32` at offset 0), an enum's
 /// variants have different names, alignments are powers of two up to
 /// [`MAX_ALIGN`], sizes are at most [`MAX_SIZE`], and no layout contains
 /// itself or nests more than [`MAX_NESTING`] deep.
@@ -130,6 +206,11 @@ struct Checked {
     kinds: Vec<Vec<Kind>>,
     /// Each enum's variants' fields' kinds.
     variant_kinds: Vec<Vec<Vec<Kind>>>,
+    /// `Vec`s' elements' kinds ([`Kind::Vec`]).
+    elems: Vec<Kind>,
+    /// Whether each layout holds a `String` or a `Vec`, itself or in a
+    /// struct or enum it holds.
+    heap: Vec<bool>,
     by_name: HashMap<String, usize>,
 }
 
@@ -157,26 +238,48 @@ impl Layouts {
                 return Err(format!("`{}` has an invalid alignment {}", l.name, l.align));
             }
         }
+        let mut elems = Vec::new();
+        // A type's kind: `Vec<..>`s nest no deeper than layouts may.
+        fn kind_of(
+            ty: &str,
+            by_name: &HashMap<String, usize>,
+            list: &[Layout],
+            elems: &mut Vec<Kind>,
+            level: usize,
+        ) -> Option<Kind> {
+            if let Some(s) = Scalar::from_name(ty) {
+                return Some(Kind::Scalar(s));
+            }
+            if ty == "String" {
+                return Some(Kind::String);
+            }
+            if let Some(inner) = ty.strip_prefix("Vec<").and_then(|t| t.strip_suffix('>')) {
+                if level >= MAX_NESTING {
+                    return None;
+                }
+                let elem = kind_of(inner, by_name, list, elems, level + 1)?;
+                elems.push(elem);
+                return Some(Kind::Vec(elems.len() - 1));
+            }
+            let &i = by_name.get(ty)?;
+            Some(if list[i].variants.is_empty() {
+                Kind::Struct(i)
+            } else {
+                Kind::Enum(i)
+            })
+        }
         // Each field's kind, checked to lie within its layout, past the
         // tag in an enum (`start`).
-        let fields_of = |l: &Layout, fields: &[FieldLayout], start: u32| {
+        let mut fields_of = |l: &Layout, fields: &[FieldLayout], start: u32| {
             let mut kinds = Vec::with_capacity(fields.len());
             for f in fields {
-                let (kind, size) = match Scalar::from_name(&f.ty) {
-                    Some(s) => (Kind::Scalar(s), s.size() as u64),
-                    None => match by_name.get(&f.ty) {
-                        Some(&i) if list[i].variants.is_empty() => {
-                            (Kind::Struct(i), u64::from(list[i].size))
-                        }
-                        Some(&i) => (Kind::Enum(i), u64::from(list[i].size)),
-                        None => {
-                            return Err(format!(
-                                "`{}`'s field `{}` has an unknown type `{}`",
-                                l.name, f.name, f.ty
-                            ));
-                        }
-                    },
+                let Some(kind) = kind_of(&f.ty, &by_name, &list, &mut elems, 0) else {
+                    return Err(format!(
+                        "`{}`'s field `{}` has an unknown type `{}`",
+                        l.name, f.name, f.ty
+                    ));
                 };
+                let size = kind.size(&list);
                 if f.offset < start || u64::from(f.offset) + size > u64::from(l.size) {
                     return Err(format!("`{}`'s field `{}` is past its end", l.name, f.name));
                 }
@@ -224,6 +327,7 @@ impl Layouts {
             level: usize,
             kinds: &[Vec<Kind>],
             variant_kinds: &[Vec<Vec<Kind>>],
+            elems: &[Kind],
             state: &mut [State],
         ) -> Option<usize> {
             let d = match state[i] {
@@ -234,9 +338,9 @@ impl Layouts {
                     state[i] = State::Visiting;
                     let mut deepest = 0;
                     let inner = kinds[i].iter().chain(variant_kinds[i].iter().flatten());
-                    for j in inner.filter_map(|k| k.layout()) {
-                        deepest =
-                            deepest.max(depth(j, level + 1, kinds, variant_kinds, state)? + 1);
+                    for j in inner.filter_map(|k| k.layout(elems)) {
+                        deepest = deepest
+                            .max(depth(j, level + 1, kinds, variant_kinds, elems, state)? + 1);
                     }
                     state[i] = State::Done(deepest);
                     deepest
@@ -246,17 +350,37 @@ impl Layouts {
         }
         let mut state = vec![State::New; list.len()];
         for (i, l) in list.iter().enumerate() {
-            if depth(i, 0, &kinds, &variant_kinds, &mut state).is_none() {
+            if depth(i, 0, &kinds, &variant_kinds, &elems, &mut state).is_none() {
                 return Err(format!(
                     "`{}` contains itself, or nests more than {MAX_NESTING} deep",
                     l.name
                 ));
             }
         }
+        // Which hold a `String` or `Vec`: in depth order, so the layouts a
+        // layout holds are known first (no layout contains itself).
+        let mut order: Vec<usize> = (0..list.len()).collect();
+        order.sort_by_key(|&i| match state[i] {
+            State::Done(d) => d,
+            _ => 0,
+        });
+        let mut heap = vec![false; list.len()];
+        for i in order {
+            heap[i] = kinds[i]
+                .iter()
+                .chain(variant_kinds[i].iter().flatten())
+                .any(|k| match *k {
+                    Kind::String | Kind::Vec(_) => true,
+                    Kind::Struct(j) | Kind::Enum(j) => heap[j],
+                    Kind::Scalar(_) => false,
+                });
+        }
         Ok(Layouts(Arc::new(Checked {
             list,
             kinds,
             variant_kinds,
+            elems,
+            heap,
             by_name,
         })))
     }
@@ -340,6 +464,13 @@ impl<'a> LayoutRef<'a> {
     /// The field named `name`.
     pub fn field(self, name: &str) -> Option<Field<'a>> {
         self.fields().find(|f| f.name() == name)
+    }
+
+    /// Whether it holds a `String` or a `Vec` (in a field, a variant, or a
+    /// struct or enum it holds): values with contents elsewhere in the
+    /// mod's memory.
+    pub fn has_heap(self) -> bool {
+        self.set.0.heap[self.index]
     }
 
     /// Whether it's an enum's: a tag and variants, no fields of its own.
@@ -463,6 +594,82 @@ pub enum FieldType<'a> {
     Scalar(Scalar),
     Struct(LayoutRef<'a>),
     Enum(LayoutRef<'a>),
+    String,
+    /// A `Vec` of elements of this type.
+    Vec(Elem<'a>),
+}
+
+/// The type of a `Vec`'s elements.
+#[derive(Debug, Clone, Copy)]
+pub struct Elem<'a> {
+    set: &'a Layouts,
+    kind: Kind,
+}
+
+impl<'a> Elem<'a> {
+    pub fn ty(self) -> FieldType<'a> {
+        kind_type(self.set, self.kind)
+    }
+
+    /// Its name: `f32`, `Vec2`, `String`, `Vec<u8>`, ...
+    pub fn type_name(self) -> String {
+        match self.ty() {
+            FieldType::Scalar(s) => s.name().to_owned(),
+            FieldType::Struct(l) | FieldType::Enum(l) => l.name().to_owned(),
+            FieldType::String => "String".to_owned(),
+            FieldType::Vec(e) => format!("Vec<{}>", e.type_name()),
+        }
+    }
+
+    /// How far apart elements are: each one's size.
+    pub fn size(self) -> usize {
+        self.kind.size(&self.set.0.list) as usize
+    }
+
+    /// An element's bytes: the first [`size`](Self::size) of `bytes`.
+    /// `None` if there are fewer.
+    pub fn view<'b>(self, bytes: &'b [u8]) -> Option<FieldView<'a, 'b>> {
+        Some(field_view(self.ty(), bytes.get(..self.size())?))
+    }
+
+    /// An element's bytes, to write: as [`view`](Self::view).
+    pub fn view_mut<'b>(self, bytes: &'b mut [u8]) -> Option<FieldViewMut<'a, 'b>> {
+        let size = self.size();
+        Some(field_view_mut(self.ty(), bytes.get_mut(..size)?))
+    }
+}
+
+fn kind_type(set: &Layouts, kind: Kind) -> FieldType<'_> {
+    match kind {
+        Kind::Scalar(s) => FieldType::Scalar(s),
+        Kind::Struct(index) => FieldType::Struct(LayoutRef { set, index }),
+        Kind::Enum(index) => FieldType::Enum(LayoutRef { set, index }),
+        Kind::String => FieldType::String,
+        Kind::Vec(e) => FieldType::Vec(Elem {
+            set,
+            kind: set.0.elems[e],
+        }),
+    }
+}
+
+fn field_view<'a, 'b>(ty: FieldType<'a>, bytes: &'b [u8]) -> FieldView<'a, 'b> {
+    match ty {
+        FieldType::Scalar(s) => FieldView::Scalar(s, bytes),
+        FieldType::Struct(layout) => FieldView::Struct(View { layout, bytes }),
+        FieldType::Enum(layout) => FieldView::Enum(View { layout, bytes }),
+        FieldType::String => FieldView::String(HeapParts::read(bytes)),
+        FieldType::Vec(e) => FieldView::Vec(HeapParts::read(bytes), e),
+    }
+}
+
+fn field_view_mut<'a, 'b>(ty: FieldType<'a>, bytes: &'b mut [u8]) -> FieldViewMut<'a, 'b> {
+    match ty {
+        FieldType::Scalar(s) => FieldViewMut::Scalar(s, bytes),
+        FieldType::Struct(layout) => FieldViewMut::Struct(ViewMut { layout, bytes }),
+        FieldType::Enum(layout) => FieldViewMut::Enum(ViewMut { layout, bytes }),
+        FieldType::String => FieldViewMut::String(bytes),
+        FieldType::Vec(e) => FieldViewMut::Vec(bytes, e),
+    }
 }
 
 impl<'a> Field<'a> {
@@ -482,12 +689,7 @@ impl<'a> Field<'a> {
     }
 
     pub fn ty(self) -> FieldType<'a> {
-        let set = self.set;
-        match self.kind {
-            Kind::Scalar(s) => FieldType::Scalar(s),
-            Kind::Struct(index) => FieldType::Struct(LayoutRef { set, index }),
-            Kind::Enum(index) => FieldType::Enum(LayoutRef { set, index }),
-        }
+        kind_type(self.set, self.kind)
     }
 
     pub fn offset(self) -> usize {
@@ -495,10 +697,7 @@ impl<'a> Field<'a> {
     }
 
     pub fn size(self) -> usize {
-        match self.ty() {
-            FieldType::Scalar(s) => s.size(),
-            FieldType::Struct(l) | FieldType::Enum(l) => l.size(),
-        }
+        self.kind.size(&self.set.0.list) as usize
     }
 
     /// Where it is in its struct's bytes: within them, as the set checked.
@@ -521,6 +720,11 @@ pub enum FieldView<'a, 'b> {
     Scalar(Scalar, &'b [u8]),
     Struct(View<'a, 'b>),
     Enum(View<'a, 'b>),
+    /// A `String`'s address and length in the mod's memory.
+    String(HeapParts),
+    /// A `Vec`'s address and length in the mod's memory, and its elements'
+    /// type.
+    Vec(HeapParts, Elem<'a>),
 }
 
 impl<'a, 'b> View<'a, 'b> {
@@ -539,12 +743,7 @@ impl<'a, 'b> View<'a, 'b> {
     /// If `field` isn't one of this layout's.
     pub fn field(self, field: Field<'a>) -> FieldView<'a, 'b> {
         assert!(field.of(self.layout), "a field of another layout");
-        let bytes = &self.bytes[field.range()];
-        match field.ty() {
-            FieldType::Scalar(s) => FieldView::Scalar(s, bytes),
-            FieldType::Struct(layout) => FieldView::Struct(View { layout, bytes }),
-            FieldType::Enum(layout) => FieldView::Enum(View { layout, bytes }),
-        }
+        field_view(field.ty(), &self.bytes[field.range()])
     }
 
     /// Each field with its bytes (a struct's; an enum has none of its own).
@@ -589,6 +788,10 @@ pub enum FieldViewMut<'a, 'c> {
     Scalar(Scalar, &'c mut [u8]),
     Struct(ViewMut<'a, 'c>),
     Enum(ViewMut<'a, 'c>),
+    /// A `String`'s [`HEAP_PARTS`] bytes: see [`HeapParts::write`].
+    String(&'c mut [u8]),
+    /// A `Vec`'s [`HEAP_PARTS`] bytes, and its elements' type.
+    Vec(&'c mut [u8], Elem<'a>),
 }
 
 impl<'a, 'b> ViewMut<'a, 'b> {
@@ -614,12 +817,7 @@ impl<'a, 'b> ViewMut<'a, 'b> {
     /// If `field` isn't one of this layout's.
     pub fn field(&mut self, field: Field<'a>) -> FieldViewMut<'a, '_> {
         assert!(field.of(self.layout), "a field of another layout");
-        let bytes = &mut self.bytes[field.range()];
-        match field.ty() {
-            FieldType::Scalar(s) => FieldViewMut::Scalar(s, bytes),
-            FieldType::Struct(layout) => FieldViewMut::Struct(ViewMut { layout, bytes }),
-            FieldType::Enum(layout) => FieldViewMut::Enum(ViewMut { layout, bytes }),
-        }
+        field_view_mut(field.ty(), &mut self.bytes[field.range()])
     }
 
     /// Makes an enum `variant`, with its fields zero: its tag set, and the
@@ -803,6 +1001,98 @@ mod tests {
     }
 
     #[test]
+    fn strings_and_vecs_are_their_three_numbers() {
+        let set = Layouts::new([
+            layout("Vec2", 8, &[("x", "f32", 0), ("y", "f32", 4)]),
+            layout(
+                "Bag",
+                28,
+                &[
+                    ("name", "String", 0),
+                    ("at", "Vec<Vec<Vec2>>", 12),
+                    ("n", "u32", 24),
+                ],
+            ),
+            layout("Holder", 28, &[("bag", "Bag", 0)]),
+            layout("Plain", 8, &[("at", "Vec2", 0)]),
+        ])
+        .unwrap();
+        let bag = set.get("Bag").unwrap();
+        assert!(bag.has_heap());
+        assert!(set.get("Holder").unwrap().has_heap(), "through a field");
+        assert!(!set.get("Plain").unwrap().has_heap());
+        let mut bytes = vec![0u8; 28];
+        HeapParts {
+            ptr: 64,
+            len: 5,
+            cap: 8,
+        }
+        .write(&mut bytes[0..12]);
+        HeapParts {
+            ptr: 128,
+            len: 2,
+            cap: 2,
+        }
+        .write(&mut bytes[12..24]);
+        let view = bag.view(&bytes).unwrap();
+        let fields: Vec<_> = view.fields().collect();
+        let FieldView::String(name) = fields[0].1 else {
+            panic!("`name` is a `String`");
+        };
+        assert_eq!((name.ptr, name.len, name.cap), (64, 5, 8));
+        let (at, FieldView::Vec(parts, outer)) = fields[1] else {
+            panic!("`at` is a `Vec`");
+        };
+        assert_eq!(at.type_name(), "Vec<Vec<Vec2>>");
+        assert_eq!((parts.ptr, parts.len), (128, 2));
+        assert_eq!(
+            (outer.size(), outer.type_name()),
+            (12, "Vec<Vec2>".to_owned())
+        );
+        // An element's bytes: the inner `Vec`'s three numbers.
+        let mut elem = [0u8; 12];
+        HeapParts {
+            ptr: 256,
+            len: 1,
+            cap: 1,
+        }
+        .write(&mut elem);
+        let Some(FieldView::Vec(inner_parts, inner)) = outer.view(&elem) else {
+            panic!("a `Vec<Vec2>`");
+        };
+        assert_eq!(inner_parts.ptr, 256);
+        assert_eq!((inner.size(), inner.type_name()), (8, "Vec2".to_owned()));
+        let v2 = 1.5f32
+            .to_le_bytes()
+            .into_iter()
+            .chain(2.5f32.to_le_bytes())
+            .collect::<Vec<_>>();
+        let Some(FieldView::Struct(v)) = inner.view(&v2) else {
+            panic!("a `Vec2`");
+        };
+        let y = v.layout().field("y").unwrap();
+        let FieldView::Scalar(Scalar::F32, b) = v.field(y) else {
+            panic!("`y` is an f32");
+        };
+        assert_eq!(f32::from_le_bytes(b.try_into().unwrap()), 2.5);
+        assert!(inner.view(&v2[..7]).is_none(), "too few bytes");
+        // Writing through a view.
+        let mut out = vec![0u8; 28];
+        let mut view = bag.view_mut(&mut out).unwrap();
+        let name = view.layout().field("name").unwrap();
+        let FieldViewMut::String(b) = view.field(name) else {
+            panic!("`name` is a `String`");
+        };
+        HeapParts {
+            ptr: 8,
+            len: 1,
+            cap: 1,
+        }
+        .write(b);
+        assert_eq!(&out[0..12], &[8, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+    }
+
+    #[test]
     fn layouts_the_host_couldnt_walk_are_refused() {
         let refused = |layouts: Vec<Layout>, why: &str| {
             let err = Layouts::new(layouts).unwrap_err();
@@ -827,7 +1117,18 @@ mod tests {
             vec![layout("A", 4, &[("x", "u8", u32::MAX)])],
             "past its end",
         );
-        refused(vec![layout("A", 4, &[("x", "String", 0)])], "unknown type");
+        refused(
+            vec![layout("A", 4, &[("x", "Box<u32>", 0)])],
+            "unknown type",
+        );
+        refused(vec![layout("A", 4, &[("x", "Vec<B>", 0)])], "unknown type");
+        refused(vec![layout("A", 8, &[("x", "String", 0)])], "past its end");
+        let deep = format!(
+            "{}u8{}",
+            "Vec<".repeat(MAX_NESTING + 1),
+            ">".repeat(MAX_NESTING + 1)
+        );
+        refused(vec![layout("A", 12, &[("x", &deep, 0)])], "unknown type");
         refused(vec![layout("A", MAX_SIZE + 4, &[])], "larger than");
         let mut odd = layout("A", 4, &[]);
         odd.align = 3;

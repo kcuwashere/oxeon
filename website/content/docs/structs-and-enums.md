@@ -113,4 +113,4 @@ Structs and enums can be generic: `struct Pair<T> { a: T, b: T }`. `Option<T>` a
 
 ## In components
 
-Structs you declare can be ECS components and resources (see [ECS components](/docs/latest/ecs-components/)). Components' fields can be numbers, `bool`, `char`, structs and enums of those, and `Option`s of them; `String`s, `Vec`s and references in components are planned.
+Structs you declare can be ECS components and resources (see [ECS components](/docs/latest/ecs-components/)). Components' fields can be numbers, `bool`, `char`, structs and enums of those, and `Option`s of them. The game's components can hold `String`s and `Vec`s too; in a mod's own components they're planned, and references aren't allowed.

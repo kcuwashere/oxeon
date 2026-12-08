@@ -289,6 +289,8 @@ fn fields_saved<'a, 'b>(
         let value = match bytes {
             FieldView::Struct(inner) | FieldView::Enum(inner) => to_saved(inner),
             FieldView::Scalar(s, b) => scalar(s, b).unwrap_or(SavedValue::Int(0)),
+            // (A mod's own types can't hold them.)
+            FieldView::String(_) | FieldView::Vec(..) => continue,
         };
         saved.insert(f.name().to_owned(), value);
     }
@@ -455,6 +457,8 @@ fn fill<'a>(
                 Some(new) => slot.copy_from_slice(&new),
                 None => report.mismatched.push(field_path),
             },
+            // (A mod's own types can't hold them.)
+            FieldViewMut::String(_) | FieldViewMut::Vec(..) => report.mismatched.push(field_path),
         }
     }
 }

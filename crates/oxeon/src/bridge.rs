@@ -7,12 +7,17 @@ use std::sync::Mutex;
 
 use bevy_ecs::prelude::*;
 use bevy_reflect::enums::{DynamicEnum, DynamicVariant, VariantInfo};
+use bevy_reflect::list::DynamicList;
 use bevy_reflect::structs::DynamicStruct;
 use bevy_reflect::tuple::DynamicTuple;
 use bevy_reflect::tuple_struct::DynamicTupleStruct;
-use bevy_reflect::{PartialReflect, ReflectMut, ReflectRef, TypeInfo, TypeRegistry};
+use bevy_reflect::{
+    PartialReflect, Reflect, ReflectFromReflect, ReflectMut, ReflectRef, TypeInfo, TypeRegistry,
+};
 use oxeon_compiler::SystemInfo;
-use oxeon_compiler::layout::{Field, FieldView, FieldViewMut, LayoutRef, Layouts, View, ViewMut};
+use oxeon_compiler::layout::{
+    Field, FieldView, FieldViewMut, HeapParts, LayoutRef, Layouts, View, ViewMut,
+};
 use oxeon_runtime::{
     HostCall, LoadedModule, ModInstance, PROVISIONAL, Runtime, RuntimeError, Value,
 };
@@ -20,6 +25,7 @@ use oxeon_runtime::{
 use crate::ModLog;
 use crate::components::{ComponentRef, insert_bytes, set_mod_resource};
 use crate::failures::{CallFailure, ModFailureKind};
+use crate::heap::{Heap, Memory, NoMemory};
 use crate::messages::{MessageFns, ModMessages};
 
 /// A compiled, running mod, shared by its systems (which may run at the
@@ -212,11 +218,14 @@ pub(crate) fn align(buf: &mut Vec<u8>, to: usize) -> usize {
 }
 
 /// Checks that each of a system's commands can be carried out, without
-/// carrying any out: [`apply_commands`] then can't fail halfway.
+/// carrying any out: [`apply_commands`] then can't fail halfway. What the
+/// values they pass point to is read from `mem` (to be recorded for
+/// [`apply_commands`], which runs after the call gave its instance back).
 pub(crate) fn check_commands(
     registry: &TypeRegistry,
     m: &LoadedMod,
     calls: &[HostCall],
+    mem: &mut dyn Memory,
 ) -> Result<(), String> {
     // Entities the system spawns don't exist yet: a stand-in for each.
     let mut spawned: HashMap<u64, Entity> = HashMap::new();
@@ -240,7 +249,15 @@ pub(crate) fn check_commands(
                     let registration = registry
                         .get(*type_id)
                         .ok_or_else(|| format!("`{name}` isn't registered"))?;
-                    component_value(registration.type_info(), value.as_view())?;
+                    let value = component_value(registration.type_info(), value.as_view(), mem)?;
+                    // (Inserting one that can't be built would panic.)
+                    if registration
+                        .data::<ReflectFromReflect>()
+                        .and_then(|f| f.from_reflect(value.as_partial_reflect()))
+                        .is_none()
+                    {
+                        return Err(format!("couldn't build a `{name}`"));
+                    }
                 }
             }
             HostCall::Write { ty, bytes } => {
@@ -260,10 +277,12 @@ pub(crate) fn check_commands(
                         .get(type_id)
                         .ok_or_else(|| format!("`{name}` isn't registered"))?;
                     resolve_entities(&mut passed, &spawned);
-                    let value = component_value(registration.type_info(), passed.as_view())?;
+                    let value = component_value(registration.type_info(), passed.as_view(), mem)?;
                     if !(fns.check)(value.as_partial_reflect()) {
                         return Err(format!("couldn't build a `{name}` message"));
                     }
+                } else {
+                    crate::components::own_type(name, layout)?;
                 }
             }
             _ => {}
@@ -366,6 +385,7 @@ pub(crate) fn apply_commands(
     registry: &TypeRegistry,
     m: &LoadedMod,
     calls: Vec<HostCall>,
+    mem: &mut dyn Memory,
 ) -> Result<(), String> {
     let mut spawned: HashMap<u64, Entity> = HashMap::new();
     let resolve = |bits: u64, spawned: &HashMap<u64, Entity>, world: &World| -> Option<Entity> {
@@ -409,7 +429,8 @@ pub(crate) fn apply_commands(
                         let registration = registry
                             .get(type_id)
                             .ok_or_else(|| format!("`{name}` isn't registered"))?;
-                        let value = component_value(registration.type_info(), value.as_view())?;
+                        let value =
+                            component_value(registration.type_info(), value.as_view(), mem)?;
                         reflect.insert(
                             &mut world.entity_mut(e),
                             value.as_partial_reflect(),
@@ -436,7 +457,8 @@ pub(crate) fn apply_commands(
                         let registration = registry
                             .get(type_id)
                             .ok_or_else(|| format!("`{name}` isn't registered"))?;
-                        let value = component_value(registration.type_info(), value.as_view())?;
+                        let value =
+                            component_value(registration.type_info(), value.as_view(), mem)?;
                         if !(fns.write)(world, value.as_partial_reflect()) {
                             return Err(format!("couldn't build a `{name}` message"));
                         }
@@ -542,20 +564,26 @@ pub(crate) fn log_line(m: &LoadedMod, site: u32, args: &[(u32, u64)]) -> Option<
 /// Builds a component (or any of the game's values) from the bytes a mod
 /// wrote: a dynamic struct, tuple struct or enum of the type `info`
 /// describes, its fields that are structs or enums built the same way.
+///
+/// What its `String`s and `Vec`s hold is read from `mem`.
 pub(crate) fn component_value(
     info: &'static TypeInfo,
     value: View<'_, '_>,
+    mem: &mut dyn Memory,
 ) -> Result<Box<dyn PartialReflect>, String> {
     let layout = value.layout();
     if layout.is_enum() {
-        return enum_value(info, value);
+        return enum_value(info, value, mem);
     }
     match info {
         TypeInfo::Struct(s) => {
             let mut built = DynamicStruct::default();
             for (f, bytes) in value.fields() {
                 let nested = s.field(f.name()).and_then(|f| f.type_info());
-                built.insert_boxed(f.name().to_owned(), field_value(nested, layout, f, bytes)?);
+                built.insert_boxed(
+                    f.name().to_owned(),
+                    field_value(nested, layout, f.name(), bytes, mem)?,
+                );
             }
             built.set_represented_type(Some(info));
             Ok(Box::new(built))
@@ -569,7 +597,7 @@ pub(crate) fn component_value(
                     .ok()
                     .and_then(|i| s.field_at(i))
                     .and_then(|f| f.type_info());
-                built.insert_boxed(field_value(nested, layout, f, bytes)?);
+                built.insert_boxed(field_value(nested, layout, f.name(), bytes, mem)?);
             }
             built.set_represented_type(Some(info));
             Ok(Box::new(built))
@@ -583,6 +611,7 @@ pub(crate) fn component_value(
 fn enum_value(
     info: &'static TypeInfo,
     value: View<'_, '_>,
+    mem: &mut dyn Memory,
 ) -> Result<Box<dyn PartialReflect>, String> {
     let layout = value.layout();
     let TypeInfo::Enum(e) = info else {
@@ -604,7 +633,7 @@ fn enum_value(
             let mut tuple = DynamicTuple::default();
             for (i, (f, bytes)) in fields.enumerate() {
                 let nested = t.field_at(i).and_then(|f| f.type_info());
-                tuple.insert_boxed(field_value(nested, layout, f, bytes)?);
+                tuple.insert_boxed(field_value(nested, layout, f.name(), bytes, mem)?);
             }
             DynamicVariant::Tuple(tuple)
         }
@@ -612,7 +641,10 @@ fn enum_value(
             let mut built = DynamicStruct::default();
             for (f, bytes) in fields {
                 let nested = s.field(f.name()).and_then(|f| f.type_info());
-                built.insert_boxed(f.name().to_owned(), field_value(nested, layout, f, bytes)?);
+                built.insert_boxed(
+                    f.name().to_owned(),
+                    field_value(nested, layout, f.name(), bytes, mem)?,
+                );
             }
             DynamicVariant::Struct(built)
         }
@@ -622,21 +654,60 @@ fn enum_value(
     Ok(Box::new(built))
 }
 
+/// What each element of a `Vec` read from a mod counts against what may be
+/// read, besides its bytes: about what the host's value for it takes.
+const ELEMENT_COST: usize = 16;
+
 /// A field's value, as [`component_value`]; `info` is its type's, if the
-/// game's type has the field.
+/// game's type has the field (named `name` in `owner`).
 fn field_value(
     info: Option<&'static TypeInfo>,
     owner: LayoutRef<'_>,
-    f: Field<'_>,
+    name: &str,
     bytes: FieldView<'_, '_>,
+    mem: &mut dyn Memory,
 ) -> Result<Box<dyn PartialReflect>, String> {
+    let info = || info.ok_or_else(|| format!("`{}.{name}` has no type information", owner.name()));
     match bytes {
         FieldView::Scalar(s, b) => crate::values::read(s, b),
-        FieldView::Struct(inner) | FieldView::Enum(inner) => {
-            let info = info.ok_or_else(|| {
-                format!("`{}.{}` has no type information", owner.name(), f.name())
-            })?;
-            component_value(info, inner)
+        FieldView::Struct(inner) | FieldView::Enum(inner) => component_value(info()?, inner, mem),
+        FieldView::String(parts) => {
+            let bytes = if parts.len == 0 {
+                Vec::new()
+            } else {
+                mem.read(parts.ptr, parts.len as usize)?
+            };
+            let text = String::from_utf8(bytes)
+                .map_err(|_| format!("`{}.{name}` isn't UTF-8", owner.name()))?;
+            Ok(Box::new(text))
+        }
+        FieldView::Vec(parts, elem) => {
+            let info = info()?;
+            let TypeInfo::List(list) = info else {
+                return Err(format!(
+                    "`{}.{name}` isn't a `Vec` in the game",
+                    owner.name()
+                ));
+            };
+            let stride = elem.size();
+            let len = parts.len as usize;
+            // The host builds a value for each element: charged so, what
+            // the host makes stays within a few times the mod's memory.
+            mem.charge(len.saturating_mul(ELEMENT_COST))?;
+            let bytes = match len.checked_mul(stride) {
+                Some(0) => Vec::new(),
+                Some(n) => mem.read(parts.ptr, n)?,
+                None => return Err(format!("`{}.{name}` is longer than memory", owner.name())),
+            };
+            let item = list.item_info();
+            let mut built = DynamicList::default();
+            for i in 0..len {
+                let at = i * stride;
+                let view = elem.view(&bytes[at..]).expect("read for each element");
+                built.push_box(field_value(item, owner, name, view, mem)?);
+            }
+            built.set_represented_type(Some(info));
+            Ok(Box::new(built))
         }
     }
 }
@@ -672,10 +743,12 @@ fn variant_field<'a>(
 
 /// Serializes a value's fields into `out`, at the layout's offsets
 /// (struct and enum fields through their own layouts; an enum as its
-/// variant's tag and fields).
+/// variant's tag and fields). What its `String`s and `Vec`s hold goes into
+/// `heap`.
 pub(crate) fn write_fields(
     value: &dyn PartialReflect,
     out: &mut ViewMut<'_, '_>,
+    heap: &mut Heap<'_>,
 ) -> Result<(), String> {
     let layout = out.layout();
     if layout.is_enum() {
@@ -699,36 +772,75 @@ pub(crate) fn write_fields(
                     f.name()
                 )
             })?;
-            write_field(v, out, f)?;
+            write_view(v, out.field(f), heap, &|| {
+                format!("{}.{}", layout.name(), f.name())
+            })?;
         }
         return Ok(());
     }
     for f in layout.fields() {
         let v = field(value, f.name())
             .ok_or_else(|| format!("`{}` has no field `{}`", layout.name(), f.name()))?;
-        write_field(v, out, f)?;
+        write_view(v, out.field(f), heap, &|| {
+            format!("{}.{}", layout.name(), f.name())
+        })?;
     }
     Ok(())
 }
 
-fn write_field<'a>(
+/// Writes `v` into a field's (or a `Vec` element's) bytes; `what` names
+/// it, for errors.
+fn write_view(
     v: &dyn PartialReflect,
-    out: &mut ViewMut<'a, '_>,
-    f: Field<'a>,
+    out: FieldViewMut<'_, '_>,
+    heap: &mut Heap<'_>,
+    what: &dyn Fn() -> String,
 ) -> Result<(), String> {
-    let layout = out.layout();
-    match out.field(f) {
+    match out {
         FieldViewMut::Struct(mut inner) | FieldViewMut::Enum(mut inner) => {
-            write_fields(v, &mut inner)
+            write_fields(v, &mut inner, heap)
         }
-        FieldViewMut::Scalar(s, bytes) => crate::values::write(s, v, bytes).ok_or_else(|| {
-            format!(
-                "`{}.{}` isn't a `{}`",
-                layout.name(),
-                f.name(),
-                f.type_name()
-            )
-        }),
+        FieldViewMut::Scalar(s, bytes) => crate::values::write(s, v, bytes)
+            .ok_or_else(|| format!("`{}` isn't a `{}`", what(), s.name())),
+        FieldViewMut::String(bytes) => {
+            let text = v
+                .try_downcast_ref::<String>()
+                .ok_or_else(|| format!("`{}` isn't a `String`", what()))?;
+            let parts = if text.is_empty() {
+                HeapParts::default()
+            } else {
+                let (ptr, at) = heap.alloc(text.len(), 1)?;
+                heap.buf[at..at + text.len()].copy_from_slice(text.as_bytes());
+                let len = u32::try_from(text.len()).map_err(|_| "too long")?;
+                HeapParts { ptr, len, cap: len }
+            };
+            parts.write(bytes);
+            Ok(())
+        }
+        FieldViewMut::Vec(bytes, elem) => {
+            let ReflectRef::List(list) = v.reflect_ref() else {
+                return Err(format!("`{}` isn't a `Vec`", what()));
+            };
+            let len = list.len();
+            let stride = elem.size();
+            let parts = if len == 0 {
+                HeapParts::default()
+            } else {
+                let total = len.checked_mul(stride).ok_or("too long")?;
+                let (ptr, at) = heap.alloc(total, 8)?;
+                let mut one = vec![0u8; stride];
+                for (i, item) in list.iter().enumerate() {
+                    one.fill(0);
+                    let view = elem.view_mut(&mut one).expect("its size");
+                    write_view(item, view, heap, what)?;
+                    heap.buf[at + i * stride..at + (i + 1) * stride].copy_from_slice(&one);
+                }
+                let len = u32::try_from(len).map_err(|_| "too long")?;
+                HeapParts { ptr, len, cap: len }
+            };
+            parts.write(bytes);
+            Ok(())
+        }
     }
 }
 
@@ -752,6 +864,8 @@ pub(crate) fn check_values(info: &'static TypeInfo, value: View<'_, '_>) -> Resu
                 .ok_or_else(|| "invalid char".to_owned())
         }
         FieldView::Scalar(..) => Ok(()),
+        // (What they hold is checked when it's read.)
+        FieldView::String(_) | FieldView::Vec(..) => Ok(()),
     };
     if !layout.is_enum() {
         for (f, bytes) in value.fields() {
@@ -797,9 +911,12 @@ pub(crate) fn check_values(info: &'static TypeInfo, value: View<'_, '_>) -> Resu
 /// Updates a value's fields from the mod's memory. An enum the mod left
 /// in the same variant is updated field by field; one it changed to
 /// another variant is replaced, built as [`component_value`] builds one.
+/// A `String`, a `Vec`, and an enum holding one are replaced by the next
+/// of `patches`, made by [`patches`] from the same bytes.
 pub(crate) fn read_fields(
     value: &mut dyn PartialReflect,
     from: View<'_, '_>,
+    patches: &mut dyn Iterator<Item = Box<dyn Reflect>>,
 ) -> Result<(), String> {
     let layout = from.layout();
     if layout.is_enum() {
@@ -811,7 +928,7 @@ pub(crate) fn read_fields(
             let info = value
                 .get_represented_type_info()
                 .ok_or_else(|| format!("`{}` has no type information", layout.name()))?;
-            let new = component_value(info, from)?;
+            let new = component_value(info, from, &mut NoMemory)?;
             return value
                 .try_apply(new.as_ref())
                 .map_err(|e| format!("`{}`: {e}", layout.name()));
@@ -833,16 +950,25 @@ pub(crate) fn read_fields(
                     f.name()
                 )
             })?;
-            read_field(v, layout, f, bytes)?;
+            read_field(v, layout, f, bytes, patches)?;
         }
         return Ok(());
     }
     for (f, bytes) in from.fields() {
         let v = field_mut(value, f.name())
             .ok_or_else(|| format!("`{}` has no field `{}`", layout.name(), f.name()))?;
-        read_field(v, layout, f, bytes)?;
+        read_field(v, layout, f, bytes, patches)?;
     }
     Ok(())
+}
+
+/// Whether a field is replaced whole by a patch (see [`read_fields`]).
+fn patched(bytes: &FieldView<'_, '_>) -> bool {
+    match bytes {
+        FieldView::String(_) | FieldView::Vec(..) => true,
+        FieldView::Enum(inner) => inner.layout().has_heap(),
+        FieldView::Struct(_) | FieldView::Scalar(..) => false,
+    }
 }
 
 fn read_field(
@@ -850,9 +976,20 @@ fn read_field(
     layout: LayoutRef<'_>,
     f: Field<'_>,
     bytes: FieldView<'_, '_>,
+    patches: &mut dyn Iterator<Item = Box<dyn Reflect>>,
 ) -> Result<(), String> {
+    if patched(&bytes) {
+        let patch = patches
+            .next()
+            .ok_or_else(|| format!("no new value for `{}.{}`", layout.name(), f.name()))?;
+        return v
+            .try_as_reflect_mut()
+            .ok_or_else(|| format!("`{}.{}` isn't a Rust value", layout.name(), f.name()))?
+            .set(patch)
+            .map_err(|_| format!("`{}.{}` is of another type", layout.name(), f.name()));
+    }
     match bytes {
-        FieldView::Struct(inner) | FieldView::Enum(inner) => read_fields(v, inner),
+        FieldView::Struct(inner) | FieldView::Enum(inner) => read_fields(v, inner, patches),
         FieldView::Scalar(s, b) => crate::values::read_into(s, b, v).map_err(|e| {
             format!(
                 "`{}.{}` isn't a `{}`: {e}",
@@ -861,7 +998,53 @@ fn read_field(
                 f.type_name()
             )
         }),
+        FieldView::String(_) | FieldView::Vec(..) => unreachable!("patched"),
     }
+}
+
+/// The patches [`read_fields`] takes for `from`, whose value
+/// [`component_value`] built as `value`: each field it replaces whole, as
+/// the game's own type (`ReflectFromReflect`), in the order it meets them.
+/// Made before anything is written, so writing can't fail halfway.
+pub(crate) fn patches(
+    from: View<'_, '_>,
+    value: &dyn PartialReflect,
+    registry: &TypeRegistry,
+    out: &mut Vec<Box<dyn Reflect>>,
+) -> Result<(), String> {
+    let layout = from.layout();
+    // (A patched enum's whole value is one patch; one that isn't holds
+    // none.)
+    for (f, bytes) in from.fields() {
+        if !patched(&bytes)
+            && !matches!(bytes, FieldView::Struct(inner) if inner.layout().has_heap())
+        {
+            continue;
+        }
+        let v = field(value, f.name())
+            .ok_or_else(|| format!("`{}` has no field `{}`", layout.name(), f.name()))?;
+        match bytes {
+            FieldView::Struct(inner) => patches(inner, v, registry, out)?,
+            _ => {
+                let info = v.get_represented_type_info().ok_or_else(|| {
+                    format!("`{}.{}` has no type information", layout.name(), f.name())
+                })?;
+                let from_reflect = registry
+                    .get_type_data::<ReflectFromReflect>(info.type_id())
+                    .ok_or_else(|| {
+                        format!(
+                            "`{}` isn't registered with `ReflectFromReflect`",
+                            info.type_path()
+                        )
+                    })?;
+                let built = from_reflect
+                    .from_reflect(v)
+                    .ok_or_else(|| format!("couldn't build `{}.{}`", layout.name(), f.name()))?;
+                out.push(built);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -947,6 +1130,7 @@ fn spawn(mut commands: Commands) {
                 component,
                 bytes,
             }],
+            &mut NoMemory,
         );
         (world, entity, result)
     }
@@ -971,7 +1155,7 @@ fn spawn(mut commands: Commands) {
                 bytes: vec![0; 3],
             },
         ];
-        let checked = check_commands(&TypeRegistry::default(), &m, &calls);
+        let checked = check_commands(&TypeRegistry::default(), &m, &calls, &mut NoMemory);
         assert_eq!(
             checked,
             Err("the mod passed 3 bytes for `Pos`, which has 8".to_owned())
@@ -983,7 +1167,7 @@ fn spawn(mut commands: Commands) {
             component,
             bytes: vec![0; 8],
         };
-        let checked = check_commands(&TypeRegistry::default(), &m, &good);
+        let checked = check_commands(&TypeRegistry::default(), &m, &good, &mut NoMemory);
         assert_eq!(checked, Ok(()));
     }
 
@@ -1097,6 +1281,101 @@ fn spawn(mut commands: Commands) {
         let err = check(&bytes('x' as u32, 2, 0)).unwrap_err();
         assert!(err.contains("has no variant `Lost`"), "{err}");
         assert!(outer.view(&[0; 6]).is_none(), "cut short");
+    }
+
+    /// `String`s and `Vec`s are written as their contents in the call's
+    /// data, and read back from what they point to, checked: within the
+    /// mod's memory, no more in all than it holds, and UTF-8.
+    #[test]
+    fn strings_and_vecs_are_copied_and_read_checked() {
+        use bevy_reflect::{FromReflect, Reflect, Typed};
+        #[derive(Reflect, Debug, PartialEq, Clone)]
+        struct Bag {
+            name: String,
+            nums: Vec<u32>,
+            words: Vec<String>,
+        }
+        let field = |name: &str, ty: &str, offset| oxeon_compiler::FieldLayout {
+            name: name.to_owned(),
+            ty: ty.to_owned(),
+            offset,
+        };
+        let layouts = Layouts::new([Layout {
+            name: "Bag".to_owned(),
+            size: 36,
+            align: 4,
+            fields: vec![
+                field("name", "String", 0),
+                field("nums", "Vec<u32>", 12),
+                field("words", "Vec<String>", 24),
+            ],
+            ..Layout::default()
+        }])
+        .unwrap();
+        let bag = layouts.get("Bag").unwrap();
+        let value = Bag {
+            name: "hé".to_owned(),
+            nums: vec![1, 2, 3],
+            words: vec![String::new(), "ab".to_owned()],
+        };
+        // Into a call's data, at addresses from 1000.
+        let mut data = Vec::new();
+        let mut out = vec![0u8; 36];
+        let mut heap = Heap::new(&mut data, 1000, 1 << 20);
+        write_fields(&value, &mut bag.view_mut(&mut out).unwrap(), &mut heap).unwrap();
+        let parts = |at: usize| {
+            let w = |i: usize| u32::from_le_bytes(out[at + i..at + i + 4].try_into().unwrap());
+            (w(0), w(4), w(8))
+        };
+        let (name_ptr, name_len, _) = parts(0);
+        assert_eq!(name_len, 3);
+        assert_eq!(&data[name_ptr as usize - 1000..][..3], "hé".as_bytes());
+        let (nums_ptr, nums_len, nums_cap) = parts(12);
+        assert_eq!((nums_len, nums_cap, nums_ptr % 8), (3, 3, 0));
+        // And back.
+        let read = |out: &[u8], data: &[u8], left: usize| {
+            let mut mem = crate::heap::Bytes {
+                base: 1000,
+                bytes: data.to_vec(),
+                left,
+            };
+            component_value(Bag::type_info(), bag.view(out).unwrap(), &mut mem)
+                .map(|v| Bag::from_reflect(v.as_partial_reflect()).expect("a `Bag`"))
+        };
+        assert_eq!(read(&out, &data, usize::MAX), Ok(value.clone()));
+        // An empty one is `Vec::new()`'s: no address.
+        let mut empty = vec![0u8; 36];
+        let none = Bag {
+            name: String::new(),
+            nums: vec![],
+            words: vec![],
+        };
+        let mut no_data = Vec::new();
+        let mut heap = Heap::new(&mut no_data, 1000, 1 << 20);
+        write_fields(&none, &mut bag.view_mut(&mut empty).unwrap(), &mut heap).unwrap();
+        assert!(no_data.is_empty() && empty.iter().all(|b| *b == 0));
+        assert_eq!(read(&empty, &[], 0), Ok(none));
+        // Refused: not UTF-8, past the memory, more than it holds.
+        let mut bad = data.clone();
+        bad[name_ptr as usize - 1000] = 0xFF;
+        let err = read(&out, &bad, usize::MAX).unwrap_err();
+        assert!(err.contains("`Bag.name` isn't UTF-8"), "{err}");
+        let mut past = out.clone();
+        past[12..16].copy_from_slice(&5000u32.to_le_bytes());
+        let err = read(&past, &data, usize::MAX).unwrap_err();
+        assert!(err.contains("past the mod's memory"), "{err}");
+        let err = read(&out, &data, 8).unwrap_err();
+        assert!(err.contains("more than its memory holds"), "{err}");
+        let mut long = out.clone();
+        long[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        let err = read(&long, &data, 1 << 20).unwrap_err();
+        assert!(err.contains("more than its memory holds"), "{err}");
+        // A call's data no larger than the mod's memory.
+        let mut small = Vec::new();
+        let mut heap = Heap::new(&mut small, 1000, 1002);
+        let err =
+            write_fields(&value, &mut bag.view_mut(&mut out).unwrap(), &mut heap).unwrap_err();
+        assert!(err.contains("more than the mod's memory can hold"), "{err}");
     }
 
     #[test]

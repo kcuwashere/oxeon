@@ -59,6 +59,7 @@ mod bindings;
 mod bridge;
 mod components;
 mod failures;
+mod heap;
 mod messages;
 pub mod reflect;
 pub mod save;

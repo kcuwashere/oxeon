@@ -105,8 +105,8 @@ pub(crate) fn generate(
 }
 
 /// The Oxeon declaration of an exposed type: a struct whose fields are
-/// numbers, `bool`, `char`, structs and enums of those, and `Option`s of
-/// any of them, or an enum like that. The structs and enums its fields use
+/// numbers, `bool`, `char`, `String`s, structs and enums of those, and
+/// `Option`s and `Vec`s of any of them, or an enum like that. The structs and enums its fields use
 /// are declared in `nested` (each once).
 fn declare(
     info: &'static TypeInfo,
@@ -177,9 +177,21 @@ fn field_ty(
     }
     let unsupported = || {
         format!(
-            "its field of type `{type_path}` isn't a number, `bool`, `char`, or a struct, enum or `Option` of those"
+            "its field of type `{type_path}` isn't a number, `bool`, `char`, `String`, or a struct, enum, `Option` or `Vec` of those"
         )
     };
+    if type_path == "alloc::string::String" {
+        return Ok("String".to_owned());
+    }
+    // `Vec<T>`, of a type that crosses.
+    if let Some(TypeInfo::List(list)) = info
+        && list.type_path_table().module_path() == Some("alloc::vec")
+        && list.type_path_table().ident() == Some("Vec")
+    {
+        let item = list.item_ty();
+        let inner = field_ty(item.path(), list.item_info(), declared, nested)?;
+        return Ok(format!("Vec<{inner}>"));
+    }
     // `Option<T>`, of a type that crosses.
     if let Some(TypeInfo::Enum(e)) = info
         && e.type_path_table().module_path() == Some("core::option")
@@ -240,4 +252,64 @@ fn primitive(type_path: &str) -> Result<&str, String> {
         .find(|p| **p == type_path)
         .copied()
         .ok_or_else(|| format!("its field of type `{type_path}` isn't a number, `bool` or `char`"))
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy_ecs::prelude::*;
+    use bevy_reflect::{Reflect, TypeRegistry};
+
+    #[derive(Reflect)]
+    struct Line {
+        words: Vec<String>,
+    }
+
+    #[derive(Component, Reflect)]
+    #[reflect(Component)]
+    struct Book {
+        title: String,
+        lines: Vec<Line>,
+        pages: Vec<Vec<u8>>,
+        note: Option<String>,
+    }
+
+    #[derive(Component, Reflect)]
+    #[reflect(Component)]
+    struct Queue {
+        q: std::collections::VecDeque<u32>,
+    }
+
+    /// `String`s and `Vec`s are declared as they are; other collections
+    /// (a `VecDeque`, which Bevy reflects as a list too) can't be exposed.
+    #[test]
+    fn strings_and_vecs_are_declared() {
+        let mut registry = TypeRegistry::new();
+        registry.register::<Book>();
+        registry.register::<Queue>();
+        let ids = [
+            std::any::TypeId::of::<Book>(),
+            std::any::TypeId::of::<Queue>(),
+        ];
+        let (bindings, problems) = super::generate(&registry, &ids, &[]);
+        assert!(
+            bindings.declarations.contains(
+                "pub struct Book {\n    pub title: String,\n    pub lines: Vec<Line>,\n    pub pages: Vec<Vec<u8>>,\n    pub note: Option<String>,\n}"
+            ),
+            "{}",
+            bindings.declarations
+        );
+        assert!(
+            bindings
+                .declarations
+                .contains("pub struct Line {\n    pub words: Vec<String>,\n}"),
+            "{}",
+            bindings.declarations
+        );
+        assert!(!bindings.declarations.contains("Queue"));
+        assert!(
+            problems.len() == 1
+                && problems[0].starts_with("`Queue` can't be exposed to mods yet: its field of type `alloc::collections::VecDeque<u32>`"),
+            "{problems:?}"
+        );
+    }
 }

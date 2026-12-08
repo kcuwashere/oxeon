@@ -50,7 +50,7 @@ A failed call changes nothing, and what failed never runs again. By default, a m
 
 ## Problems in the game's bindings
 
-`error: in the host bindings: ...` is a problem with the types the game exposes, not with the mod: a name defined twice (a mod type with the same name as a game type), or a game type that can't be exposed. Warnings at startup say which types were left out and why: usually a missing `#[reflect(Component)]`, or a field whose type isn't a number, `bool`, `char`, or a struct, enum or `Option` of those.
+`error: in the host bindings: ...` is a problem with the types the game exposes, not with the mod: a name defined twice (a mod type with the same name as a game type), or a game type that can't be exposed. Warnings at startup say which types were left out and why: usually a missing `#[reflect(Component)]`, or a field whose type isn't a number, `bool`, `char`, `String`, or a struct, enum, `Option` or `Vec` of those. A mod whose own component, resource or message holds a `String` or a `Vec` fails when it uses it, saying so: only the game's types can (see [ECS components](/docs/latest/ecs-components/)).
 
 ## The editor doesn't know the game's types
 

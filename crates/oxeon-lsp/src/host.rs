@@ -180,9 +180,13 @@ fn field_type(ty: &syn::Type) -> String {
     };
     match &last.arguments {
         syn::PathArguments::None => last.ident.to_string(),
-        syn::PathArguments::AngleBracketed(args) if last.ident == "Option" => {
+        syn::PathArguments::AngleBracketed(args)
+            if last.ident == "Option" || last.ident == "Vec" =>
+        {
             match args.args.iter().collect::<Vec<_>>().as_slice() {
-                [syn::GenericArgument::Type(inner)] => format!("Option<{}>", field_type(inner)),
+                [syn::GenericArgument::Type(inner)] => {
+                    format!("{}<{}>", last.ident, field_type(inner))
+                }
                 _ => "?".to_owned(),
             }
         }
@@ -433,11 +437,20 @@ fn field_ty(
     declared: &mut HashSet<String>,
     nested: &mut String,
 ) -> Option<String> {
-    if let Some(inner) = ty.strip_prefix("Option<").and_then(|t| t.strip_suffix('>')) {
-        return Some(format!(
-            "Option<{}>",
-            field_ty(inner, scan, declared, nested)?
-        ));
+    for generic in ["Option", "Vec"] {
+        if let Some(inner) = ty
+            .strip_prefix(generic)
+            .and_then(|t| t.strip_prefix('<'))
+            .and_then(|t| t.strip_suffix('>'))
+        {
+            return Some(format!(
+                "{generic}<{}>",
+                field_ty(inner, scan, declared, nested)?
+            ));
+        }
+    }
+    if ty == "String" {
+        return Some(ty.to_owned());
     }
     if PRIMITIVES.contains(&ty) || PRELUDE_TYPES.contains(&ty) || declared.contains(ty) {
         return Some(ty.to_owned());
@@ -493,6 +506,9 @@ mod tests {
             #[derive(Component, Reflect)]
             #[reflect(Component)]
             struct Plan { mode: Mode, next: Option<Mode> }
+            #[derive(Component, Reflect)]
+            #[reflect(Component)]
+            struct Boxed { b: Box<u32> }
             #[derive(Message, Reflect, Clone)]
             struct Hit { damage: f32, at: Vec3 }
             fn main() {
@@ -501,6 +517,7 @@ mod tests {
                     .expose_to_mods::<Name>()
                     .expose_to_mods::<Unit>()
                     .expose_to_mods::<Plan>()
+                    .expose_to_mods::<Boxed>()
                     .expose_to_mods::<Mode>()
                     .expose_to_mods::<Transform>()
                     .expose_message_to_mods::<Hit>()
@@ -520,9 +537,17 @@ mod tests {
             text.contains("#[derive(Clone, Copy, Debug)]\npub struct Transform"),
             "{text}"
         );
-        // `String` can't be exposed: the game skips `Name`, and so do editors.
-        assert!(!text.contains("struct Name"), "{text}");
-        // Enums and `Option`s can, as fields; a `Vec` can't (`Unit`).
+        // `String`s, `Vec`s, enums and `Option`s can be fields; a `Box`
+        // can't: the game skips `Boxed`, and so do editors.
+        assert!(
+            text.contains("pub struct Name {\n    pub text: String,\n}"),
+            "{text}"
+        );
+        assert!(
+            text.contains("pub struct Unit {\n    pub mode: Mode,\n    pub target: Option<Vec3>,\n    pub tags: Vec<u32>,\n}"),
+            "{text}"
+        );
+        assert!(!text.contains("struct Boxed"), "{text}");
         assert!(
             text.contains("/// What a unit is doing.\n#[derive(Debug)]\npub enum Mode {\n    Idle,\n    Walk(f32),\n    Jump { height: f32, at: Option<Vec2> },\n}"),
             "{text}"
@@ -531,7 +556,6 @@ mod tests {
             text.contains("pub struct Plan {\n    pub mode: Mode,\n    pub next: Option<Mode>,\n}"),
             "{text}"
         );
-        assert!(!text.contains("struct Unit"), "{text}");
         assert_eq!(text.matches("pub enum Mode").count(), 1, "{text}");
         assert!(text.contains("pub fn low(&self)"), "{text}");
         assert!(text.contains("pub const LIVES: u32 = 3;"), "{text}");
