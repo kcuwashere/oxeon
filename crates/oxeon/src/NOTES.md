@@ -1,0 +1,20 @@
+# The Bevy plugin (`crates/oxeon/src`): a map
+
+Facts only; add a line when a PR learns something a later agent would need.
+
+## Files
+- `lib.rs`: `OxeonPlugin`, `OxeonAppExt` (`expose_to_mods`, `expose_message_to_mods`, `expose_method_to_mods`, `expose_bevy_to_mods`; trait ~l.261-324, impl ~l.379-460), loading mods as assets.
+- `bindings.rs`: Oxeon declarations for the game's types, generated at runtime from Bevy's type registry (after all plugins registered). `BUILTINS` (~l.527): Bevy types by type path with their derives and constructors/methods source.
+- `bridge.rs`: copies a system's data into the mod's memory and back, through reflection and the compiler's `Layout`s; checked reads. `values.rs`: scalars. `heap.rs`: `String`/`Vec` fields, copied into the call's heap after the rows. Enums and `Option` cross by variant name.
+- `systems.rs`: a mod's systems as Bevy systems built at runtime (access from the parameters, so Bevy parallelises them); fuel, time limit and host-call caps per call. `components.rs`/`reflect.rs`: a mod's own structs as dynamic components `{mod path}::{Name}`. `messages.rs`: game and mod messages. `save.rs`: saving what mods hold, by field name. `failures.rs`: `ModFailurePolicy`; a failed call changes nothing and never runs again.
+- `handles.rs`: `Handle<A>` as per-mod ids (`HandleTable`): `id_of`, `handle`, `loaded`; an id is checked to be one the mod was given and of the field's asset type. `asset.rs`: `AssetServer::load`, needs the `assets` capability, game asset folders only.
+- `methods.rs`: the game's methods on its resources (`expose_method_to_mods`): the bindings declare each in an `impl` whose body calls `HostTable.call`; they run on copies of the resources.
+
+## A newly exposed type
+- A game's own component/resource/message: `app.expose_to_mods::<T>()` (needs `Reflect`, registered); it derives `Debug` only (derives can't be read from the registry).
+- A Bevy built-in: add a `b(path, derives, methods)` row to `BUILTINS` in `bindings.rs`, its Oxeon constructors in `oxeon_compiler::bevy_builtins` (`library/bevy/*.ox`), register the type in `expose_bevy_to_mods`, then `scripts/gen-library.sh` rewrites `library/bevy/builtins.gen.ox` (`crates/oxeon/tests/builtins.rs` fails when stale). Types are named by path, so the crate needs no `bevy_sprite` dependency.
+- Methods on Bevy resources (`ButtonInput<KeyCode>::pressed`): an `expose_method_to_mods` call in `expose_bevy_to_mods`; a method the game gives again replaces Bevy's.
+
+## Tests and examples
+- `tests/{fields,handles,methods,builtins,plugin}.rs`; every mod in `examples/assets/mods/<name>.ox` needs `examples/<name>.rs` and is run by `tests/examples.rs`.
+- Mods are refused the OS layer (compiler, plugin, packages and LSP agree); see `docs/PROGRAMS.md` section 8 for the plan and decisions.

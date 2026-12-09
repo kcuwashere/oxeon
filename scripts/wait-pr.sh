@@ -14,25 +14,25 @@ pr=${1:?usage: scripts/wait-pr.sh <pr> [--merged]}
 merged=0
 [ "${2:-}" = "--merged" ] && merged=1
 
-gh pr view "$pr" --json number >/dev/null || exit 2
+scripts/gh-q pr view "$pr" --json number >/dev/null || exit 2
 # Right after a push, GitHub has no runs for the new commit yet, and a job
 # that waits for another isn't listed as a check until it starts: so wait
 # for the head commit's workflow runs to exist and complete, then read the
 # checks. A push while waiting starts again with the new commit.
 while :; do
-    sha=$(gh pr view "$pr" --json headRefOid -q .headRefOid 2>/dev/null) || { sleep 30; continue; }
+    sha=$(scripts/gh-q pr view "$pr" --json headRefOid -q .headRefOid 2>/dev/null) || { sleep 30; continue; }
     for _ in $(seq 60); do
-        n=$(gh run list --commit "$sha" --json status -q length 2>/dev/null || echo 0)
+        n=$(scripts/gh-q run list --commit "$sha" --json status -q length 2>/dev/null || echo 0)
         [ "${n:-0}" -gt 0 ] && break
         sleep 10
     done
     while :; do
-        runs=$(gh run list --commit "$sha" --json status -q '.[].status' 2>/dev/null) || { sleep 30; continue; }
+        runs=$(scripts/gh-q run list --commit "$sha" --json status -q '.[].status' 2>/dev/null) || { sleep 30; continue; }
         [ -n "$runs" ] && ! echo "$runs" | grep -qv '^completed$' && break
         sleep 30
     done
-    [ "$(gh pr view "$pr" --json headRefOid -q .headRefOid 2>/dev/null)" = "$sha" ] || continue
-    states=$(gh pr checks "$pr" --json name,state,link -q '.[] | "\(.state)\t\(.name)\t\(.link)"' 2>/dev/null)
+    [ "$(scripts/gh-q pr view "$pr" --json headRefOid -q .headRefOid 2>/dev/null)" = "$sha" ] || continue
+    states=$(scripts/gh-q pr checks "$pr" --json name,state,link -q '.[] | "\(.state)\t\(.name)\t\(.link)"' 2>/dev/null)
     pending=$(echo "$states" | grep -E '^(PENDING|QUEUED|IN_PROGRESS|EXPECTED|WAITING|REQUESTED)' || true)
     [ -n "$states" ] && [ -z "$pending" ] && break
     sleep 30
@@ -50,7 +50,7 @@ if [ -n "$failed" ]; then
 fi
 if [ "$merged" = 1 ]; then
     while :; do
-        state=$(gh pr view "$pr" --json state -q .state 2>/dev/null || echo OPEN)
+        state=$(scripts/gh-q pr view "$pr" --json state -q .state 2>/dev/null || echo OPEN)
         [ "$state" = OPEN ] || break
         sleep 30
     done
