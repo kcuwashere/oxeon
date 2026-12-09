@@ -43,7 +43,7 @@ Pages under `website/` are generated from `website/content/` (the home page is `
 
 ## Before a pull request
 
-- `scripts/check.sh` (formatting, clippy for native and wasm32, the tests, the website); `scripts/check.sh fast` while working. It prints only what fails.
+- `scripts/check.sh` (formatting, clippy for native and wasm32, the tests, the website); `scripts/check.sh fast` while working. It prints only what fails, and each step's time. For tests alone, `scripts/test.py` takes `cargo test`'s options (`scripts/test.py -p oxeon-compiler`, `-- <filter>`) and runs the test binaries several at once (CI does too); `cargo test` runs them one after another.
 - Bring a branch up to date with `scripts/update-branch.sh [branch] [--push]`.
 - Debugging: `OXEON_DEBUG_SKIPS=1` (why a function wasn't compiled, the library's included), `oxeon mir <file>`, `oxeon build <file> --wat`.
 - Commit `Cargo.lock` (and `playground/Cargo.lock`) when dependencies change.
@@ -55,4 +55,4 @@ Pages under `website/` are generated from `website/content/` (the home page is `
 - Scripts: `scripts/wt.sh <branch>` (a worktree in `~/oxeon-wt/`, its own `target/wt/<branch>`; never copy a build directory), `scripts/probe.sh` (a program through `rustc` and `oxeon`), `scripts/pr.sh` (squash, push, open), `scripts/merge.sh <pr>` (merges now or by auto-merge, then `scripts/tidy.sh` cleans up), `scripts/update-branch.sh` (never `git rebase`).
 - Skills: `feature-pr` before a pull request, `probe-gap` to find and fix what doesn't work like Rust, `merge-queue` for several open pull requests.
 - Hooks: `cargo fmt` runs after each edit of a crate's `.rs` file; a `gh pr merge` with a pending check, `git worktree prune` and a force push to main are refused.
-- At most three branches open at once. Find code with `grep -n` and read about 40 lines around it. Wait for CI and long runs in the background. Nothing goes in a changelog, doc or pull request description without a test or a run that shows it.
+- At most three branches in progress at once; a branch whose pull request is green and on auto-merge doesn't count. Find code with `grep -n` and read about 40 lines around it. Wait for CI and long runs in the background: `scripts/wait-pr.sh <pr>` returns when a pull request's checks finish (with the failed ones' logs), so run it with run_in_background instead of polling. Nothing goes in a changelog, doc or pull request description without a test or a run that shows it.

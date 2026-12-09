@@ -11,6 +11,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Caches are saved from `main` only: a pull request's cache is seen by
+  # that pull request alone, and saving it took up to 5 minutes (Windows).
+  SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
   # Incremental builds don't help in CI and make the cache bigger.
   CARGO_INCREMENTAL: 0
 
@@ -32,6 +35,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ env.SAVE_CACHE }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
@@ -47,7 +52,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+        with:
+          save-if: ${{ env.SAVE_CACHE }}
+      # `cargo test --workspace --locked`, with its test binaries run several
+      # at once (the job took 15 to 31 minutes, most of it one binary after
+      # another).
+      - run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/test.py --workspace --locked
 
   # Host extensions in `extensions/`: crates outside the workspace, each with
   # its own lock file, so the workspace's builds don't compile their native
@@ -70,6 +80,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: extensions/${{ matrix.extension }}
+          save-if: ${{ env.SAVE_CACHE }}
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
@@ -82,6 +93,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ env.SAVE_CACHE }}
       - run: scripts/check-standalone.sh size
 
   # The web: the runtime's browser backend and the compiler's tests run in a
@@ -95,6 +108,8 @@ jobs:
           targets: wasm32-unknown-unknown
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ env.SAVE_CACHE }}
       # The test runner must be the same version as the `wasm-bindgen` crate.
       - name: wasm-bindgen version
         id: wasm-bindgen

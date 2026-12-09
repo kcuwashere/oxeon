@@ -29,10 +29,11 @@ failed=0
 step() {
     local name=$1
     shift
+    local start=$SECONDS
     if "$@" >"$log" 2>&1; then
-        echo "ok    $name"
+        printf 'ok    %-40s %4ss\n' "$name" $((SECONDS - start))
     else
-        echo "FAIL  $name"
+        printf 'FAIL  %-40s %4ss\n' "$name" $((SECONDS - start))
         # The failures, without the compiler's own crash noise.
         grep -v -e 'librustc_driver' -e 'libc.so' "$log" | grep -E -A12 \
             -e '^(error|warning)(\[|:)' -e 'panicked at' -e '^test .* FAILED' \
@@ -44,7 +45,8 @@ step() {
 step "fmt" cargo fmt --all --check
 step "runner without the compiler" scripts/check-standalone.sh
 step "clippy" "${pin[@]}" cargo clippy --workspace --all-targets "${jobs[@]}" -- -D warnings
-step "tests" "${pin[@]}" cargo test --workspace "${jobs[@]}" "${threads[@]}"
+# `cargo test`'s binaries, several at once (scripts/test.py).
+step "tests" "${pin[@]}" python3 scripts/test.py --workspace "${jobs[@]}" "${threads[@]}"
 # The tests write the bindings an editor reads; they're checked in.
 git checkout -q crates/oxeon/examples/assets/oxeon-bindings.ox 2>/dev/null
 # Host extensions outside the workspace, each with its own lock file.
