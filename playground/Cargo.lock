@@ -4695,6 +4695,7 @@ dependencies = [
  "bevy_time",
  "oxeon-compiler",
  "oxeon-diagnostics",
+ "oxeon-host",
  "oxeon-runtime",
  "serde",
  "thiserror 2.0.21",
@@ -4705,6 +4706,7 @@ name = "oxeon-codegen"
 version = "0.0.14"
 dependencies = [
  "oxeon-diagnostics",
+ "oxeon-host",
  "oxeon-mir",
  "oxeon-syntax",
  "oxeon-types",
@@ -4717,6 +4719,7 @@ version = "0.0.14"
 dependencies = [
  "oxeon-codegen",
  "oxeon-diagnostics",
+ "oxeon-host",
  "oxeon-mir",
  "oxeon-syntax",
  "oxeon-types",
@@ -4725,6 +4728,10 @@ dependencies = [
 
 [[package]]
 name = "oxeon-diagnostics"
+version = "0.0.14"
+
+[[package]]
+name = "oxeon-host"
 version = "0.0.14"
 
 [[package]]
@@ -4804,6 +4811,7 @@ name = "oxeon-runtime"
 version = "0.0.14"
 dependencies = [
  "js-sys",
+ "oxeon-host",
  "oxeon-syntax",
  "target-lexicon",
  "thiserror 2.0.21",
@@ -4826,6 +4834,7 @@ version = "0.0.14"
 dependencies = [
  "foldhash 0.2.0",
  "oxeon-diagnostics",
+ "oxeon-host",
  "oxeon-syntax",
 ]
 
