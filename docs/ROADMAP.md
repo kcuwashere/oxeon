@@ -280,9 +280,10 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Fields of every kind across the bridge ([PROGRAMS.md](PROGRAMS.md) section 8, step 1): enums, `Option`, `String`, `Vec`
 - [x] Handles across the bridge (section 8, step 2): `Handle<A>` fields as ids the host keeps per mod (from a path: the same id for the same path), `Res<AssetServer>` and `load` (the `assets` capability, only from the game's asset folders)
 - [x] The game's methods on its resources (section 8, step 3, M10's host table for Bevy games): `expose_method_to_mods` gives mods a Rust function as a method of a resource (`keys.pressed(KeyCode::ArrowLeft)` on `Res<ButtonInput<KeyCode>>`), declared in the bindings and checked when a mod loads, run on a copy of the resource; and inherent impls for two instances of one type (`impl Input<Key>`, `impl Input<Mouse>`) dispatched by the receiver's type, as in Rust
-- [ ] Bevy's built-ins for games and mods ([PROGRAMS.md](PROGRAMS.md) section 8, step 4): their declarations (`Sprite`, `Color`, `Camera2d`, `Text2d`, `KeyCode`) generated from the types the runner registers, and their methods (`ButtonInput`'s `pressed`, `just_pressed` and `just_released`) given by the runner
+- [x] Bevy's built-ins for games and mods ([PROGRAMS.md](PROGRAMS.md) section 8, step 4): `expose_bevy_to_mods` gives `Transform`, `Sprite`, `Camera2d`, `Text2d`, `TextColor`, `Color` and `ButtonInput`'s `pressed`, `just_pressed` and `just_released` for `KeyCode` and `MouseButton`, with Bevy's derives and constructors (`Sprite::from_color`, `Color::srgb`); their declarations generated from Bevy's types (`library/bevy/builtins.gen.ox`), which the language server uses
 - [ ] Games as packages: `[game]` in `Oxeon.toml`, its root module's `plugin(app)` with the program's grants, and the `oxeon-game` runner (Bevy 2D and `OxeonPlugin`): `oxeon run` with hot reload, `oxeon build` with the assets bundled and the code compiled ahead of time, released for each platform beside `oxeon-standalone`
 - [ ] Program 8: `dodge`, a 2D game in Oxeon, run headless in CI with scripted keys and compared with its Rust build (`oxeon-shim`)
+- [ ] More of Bevy's built-ins: `Visibility` (enums as components), `TextFont`, conversions between color spaces (`to_srgba`), Bevy's CSS palettes
 - [ ] More of the game's methods: results that are structs, enums or `String`s, handles as arguments, `&mut self` methods (on `ResMut`), methods of components; and the language server reading `expose_method_to_mods` from the game's source (today only from the bindings file)
 - [ ] Host extensions a dependency names (a library over an extension), and extensions from crates.io with packages from a registry (after the editor)
 - [ ] Backtraces for caught panics (a joined thread's), as Rust's panic hook prints them, and DWARF for debugging (after the editor)
@@ -459,3 +460,19 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] An embedding crate without Bevy (compile, load, call, hot-reload, sandbox), with the Bevy plugin on top of it (after the editor)
 - [ ] A plain Rust host, as an example with a test (after the editor)
 - [ ] A macroquad host, as an example with a test (after the editor)
+
+## M11: The editor
+
+> A minimal editor for Bevy games, built with Bevy and extended by plugins written in Oxeon ([EDITOR.md](EDITOR.md)).
+
+- [ ] Packages depending on packages, with plugins calling each other's code (the editor's plugins build on one another)
+- [ ] Grants for editor plugins: what each plugin may read, write and run, asked for at install
+- [ ] Host events and callbacks: a mod reacts to what the host reports and the host calls back into the mod
+- [ ] Bevy UI components for mods (nodes, text, buttons, layout), enough to build panels
+- [ ] The editor's API spec for the first building blocks: small, documented and versioned
+- [ ] First thin step: attach to a headless game over BRP with the companion plugin; the command line; one command that reads an entity
+- [ ] Plugin installer with a lockfile, an API-level check and grants
+- [ ] Edit log: every live edit recorded, so it can be undone and made permanent
+- [ ] Scene writing to `.scn.ron`
+- [ ] Examples and theming: the panels it comes with as plugins to copy and change
+- [ ] The oxeon.dev/editor/ section
