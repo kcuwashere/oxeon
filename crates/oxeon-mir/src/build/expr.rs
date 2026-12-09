@@ -336,6 +336,26 @@ impl Builder<'_> {
         // A `Box<T>` becomes a `Box<dyn Trait>`; a reference a `&dyn Trait`.
         let dyn_ty = match self.ty_at(span)? {
             Ty::Box(_) => Ty::Box(Box::new(Ty::Dyn(trait_def, Vec::new(), Default::default()))),
+            // An `Rc<T>` an `Rc<dyn Trait>`, an `Rc<RefCell<T>>` an
+            // `Rc<RefCell<dyn Trait>>`: the same type with `T` (at the end
+            // of its last type arguments) the `dyn Trait`.
+            adt @ Ty::Adt(..) => {
+                fn unsize(t: &Ty, from: &Ty, dyn_ty: &Ty) -> Ty {
+                    match t {
+                        _ if t == from => dyn_ty.clone(),
+                        Ty::Adt(d, args) if !args.is_empty() => {
+                            let mut args = args.clone();
+                            let last = args.pop().expect("not empty");
+                            args.push(unsize(&last, from, dyn_ty));
+                            Ty::Adt(*d, args)
+                        }
+                        _ => t.clone(),
+                    }
+                }
+                let adt = self.types.normalize(&adt.subst(&self.subst));
+                let dyn_ty = Ty::Dyn(trait_def, Vec::new(), Default::default());
+                unsize(&adt, &ty, &dyn_ty)
+            }
             _ => Ty::Ref(
                 false,
                 Box::new(Ty::Dyn(trait_def, Vec::new(), Default::default())),
@@ -465,11 +485,13 @@ impl Builder<'_> {
                 self.assign_as(place, Rvalue::Use(combined), StatementKind::User);
                 Ok(Operand::unit())
             }
-            // `f as fn(..)`, `&p as &dyn Shape`: the operand is already the
-            // pointer (the coercion is the operand's).
+            // `f as fn(..)`, `&p as &dyn Shape`, `rc as Rc<dyn Shape>`: the
+            // operand is already the pointer (the coercion is the operand's).
             ExprKind::Cast { expr, .. }
                 if matches!(&ty, Ty::FnPtr(..))
-                    || matches!(&ty, Ty::Ref(_, inner) | Ty::Box(inner) if matches!(**inner, Ty::Dyn(..))) =>
+                    || matches!(&ty, Ty::Ref(_, inner) | Ty::Box(inner) if matches!(**inner, Ty::Dyn(..)))
+                    || (matches!(&ty, Ty::Adt(..))
+                        && self.types.dyn_coercions.contains_key(&expr.span)) =>
             {
                 self.expr(expr)
             }

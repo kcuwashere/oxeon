@@ -20,10 +20,13 @@ use std::process::ExitCode;
 
 use std::sync::Arc;
 
+pub mod game;
 pub mod harness;
 
 pub use oxeon_host;
+// For `oxeon-game`, whose games carry grants.
 use oxeon_host::Extension;
+pub use oxeon_runtime;
 use oxeon_runtime::{Capabilities, LoadedModule, OsGrants, Runtime, RuntimeConfig, RuntimeError};
 use oxeon_syntax::format::{Level, Piece, Site};
 
@@ -1441,24 +1444,7 @@ fn encode(p: &Payload) -> Vec<u8> {
     w.bytes(&p.wasm);
     w.bytes(&p.code);
     w.str(&p.name);
-    w.u64(p.config.fuel_per_instance);
-    w.u64(p.config.max_memory_bytes as u64);
-    match p.config.random_seed {
-        Some(seed) => {
-            w.u8(1);
-            w.u64(seed);
-        }
-        None => w.u8(0),
-    }
-    let mut caps = p.config.capabilities;
-    let allowed: Vec<&str> = Capabilities::NAMES
-        .into_iter()
-        .filter(|n| caps.get_mut(n).is_some_and(|v| *v))
-        .collect();
-    w.u32(allowed.len() as u32);
-    for name in allowed {
-        w.str(name);
-    }
+    write_config(&mut w, &p.config);
     w.u32(p.log_sites.len() as u32);
     for site in &p.log_sites {
         w.u8(level_code(site.level));
@@ -1563,20 +1549,7 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
         (Vec::new(), Vec::new())
     };
     let name = r.str()?;
-    let mut config = RuntimeConfig {
-        fuel_per_instance: r.u64()?,
-        max_memory_bytes: usize::try_from(r.u64()?).ok()?,
-        ..RuntimeConfig::default()
-    };
-    config.random_seed = match r.u8()? {
-        0 => None,
-        _ => Some(r.u64()?),
-    };
-    let mut caps = Capabilities::NONE;
-    for _ in 0..r.u32()? {
-        *caps.get_mut(&r.str()?)? = true;
-    }
-    config.capabilities = caps;
+    let config = read_config(&mut r)?;
     let mut log_sites = Vec::new();
     for _ in 0..r.u32()? {
         let level = level_of(r.u8()?)?;
@@ -1701,6 +1674,47 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
         },
         sizes,
     ))
+}
+
+/// The sandbox's settings: fuel, memory, the seed and the capabilities.
+fn write_config(w: &mut Writer, config: &RuntimeConfig) {
+    w.u64(config.fuel_per_instance);
+    w.u64(config.max_memory_bytes as u64);
+    match config.random_seed {
+        Some(seed) => {
+            w.u8(1);
+            w.u64(seed);
+        }
+        None => w.u8(0),
+    }
+    let mut caps = config.capabilities;
+    let allowed: Vec<&str> = Capabilities::NAMES
+        .into_iter()
+        .filter(|n| caps.get_mut(n).is_some_and(|v| *v))
+        .collect();
+    w.u32(allowed.len() as u32);
+    for name in allowed {
+        w.str(name);
+    }
+}
+
+/// What [`write_config`] wrote.
+fn read_config(r: &mut Reader) -> Option<RuntimeConfig> {
+    let mut config = RuntimeConfig {
+        fuel_per_instance: r.u64()?,
+        max_memory_bytes: usize::try_from(r.u64()?).ok()?,
+        ..RuntimeConfig::default()
+    };
+    config.random_seed = match r.u8()? {
+        0 => None,
+        _ => Some(r.u64()?),
+    };
+    let mut caps = Capabilities::NONE;
+    for _ in 0..r.u32()? {
+        *caps.get_mut(&r.str()?)? = true;
+    }
+    config.capabilities = caps;
+    Some(config)
 }
 
 fn write_pieces(w: &mut Writer, pieces: &[Piece]) {

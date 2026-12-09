@@ -1,0 +1,51 @@
+[package]
+name = "oxeon-game"
+description = "Runs games written in Oxeon: Bevy's 2D engine with the mods' plugin, for `oxeon run` on a package with `[game]`."
+# Oxeon's version: `oxeon` runs only the `oxeon-game` of its own version.
+version = "0.0.14"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/kcuwashere/oxeon"
+homepage = "https://oxeon.dev"
+authors = ["The Oxeon Project Developers"]
+
+# Outside the workspace (its `exclude`), with a lock file of its own: Bevy's
+# window and renderer are most of this crate's build, and the workspace's
+# builds and tests don't need them. CI's `game` job builds and tests it.
+[workspace]
+
+[dependencies]
+# The game's module reaches the operating system as its `[sandbox]` grants
+# (`os`); the mods it may load later, never.
+oxeon = { path = "../oxeon", version = "0.0.14", features = ["os"] }
+# The file `oxeon run` hands the game over in.
+oxeon-standalone = { path = "../oxeon-standalone", version = "0.0.14" }
+# Bevy 2D: a window, the renderer, sprites, text and input. Not audio,
+# gamepads, scenes, picking or the clipboard, which mods can't use yet.
+bevy = { version = "0.20", default-features = false, features = [
+    "default_app",
+    "2d_bevy_render",
+    "std",
+    "bevy_winit",
+    "x11",
+    "wayland",
+    "default_font",
+    "multi_threaded",
+] }
+
+[dev-dependencies]
+# Compiling test games, as `oxeon` does.
+oxeon-compiler = { path = "../oxeon-compiler", version = "0.0.14" }
+
+# As the workspace's: small runners (`cargo build --profile runner`).
+[profile.runner]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+[profile.dev.package."*"]
+# Bevy and Wasmtime are much faster when optimized; our own crates stay debuggable.
+opt-level = 2
+debug = false

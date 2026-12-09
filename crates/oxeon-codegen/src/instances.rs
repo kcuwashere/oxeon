@@ -7,6 +7,13 @@ use super::*;
 /// ordinary functions).
 pub(crate) type Key = (Callee, Vec<Ty>);
 
+/// How many slots a method table has before its methods: the drops, the
+/// size and the alignment (see [`Instances::dyn_header`]).
+pub(crate) const DYN_HEADER: usize = 4;
+/// Slots 2 and 3 of a method table: the value's size and alignment.
+pub(crate) const DYN_SIZE_SLOT: u32 = 2;
+pub(crate) const DYN_ALIGN_SLOT: u32 = 3;
+
 /// What a function instance is the body of.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Callee {
@@ -270,16 +277,17 @@ impl Instances<'_> {
                     ));
                 }
             };
-            let drop = self.dyn_drop(ty)?;
             let base = self.table.len() as u32;
-            self.table.push(drop);
+            let header = self.dyn_header(ty)?;
+            self.table.extend(header);
             self.table.push(slot);
             self.vtables.insert((trait_def, ty.clone()), base);
             return Ok(base);
         }
         let methods = self.traits.get(&trait_def).cloned().unwrap_or_default();
-        // Slot 0: what drops a boxed one (`DYN_DROP`); the methods follow.
-        let mut slots = vec![self.dyn_drop(ty)?];
+        // Slots 0 to 3: what drops a boxed one (`DYN_DROP`), what drops
+        // one where it is, its size and its alignment; the methods follow.
+        let mut slots = self.dyn_header(ty)?.to_vec();
         // `dyn Display` (`dyn Debug`) of a type the compiler formats (a
         // number, `Vec`'s `Debug`): no `fmt` to put in the table. Printing a
         // `dyn` goes through `__display` (`__debug`), which the table holds;
@@ -352,14 +360,24 @@ impl Instances<'_> {
         Ok(base)
     }
 
-    /// The function that drops a `ty` behind a `Box<dyn Trait>` and frees
-    /// its block (slot 0 of its method tables).
-    pub(crate) fn dyn_drop(&mut self, ty: &Ty) -> Result<u32> {
-        let f = self
-            .res
-            .lang(oxeon_types::LangItem::DynBoxDrop)
-            .ok_or("needs `__dyn_box_drop`, which is missing")?;
-        self.callee(f, std::slice::from_ref(ty), None)
+    /// The first slots of a `ty`'s method tables ([`DYN_HEADER`] of them):
+    /// what drops it behind a `Box<dyn Trait>` and frees its block, what
+    /// drops it where it is, its size and its alignment.
+    pub(crate) fn dyn_header(&mut self, ty: &Ty) -> Result<[u32; DYN_HEADER]> {
+        use oxeon_types::LangItem as L;
+        let mut slots = [0; DYN_HEADER];
+        for (slot, item) in slots.iter_mut().zip([
+            L::DynBoxDrop,
+            L::DynDropInPlace,
+            L::DynSizeOf,
+            L::DynAlignOf,
+        ]) {
+            let f = self.res.lang(item).ok_or_else(|| {
+                format!("needs the `{}` lang item, which is missing", item.name())
+            })?;
+            *slot = self.callee(f, std::slice::from_ref(ty), None)?;
+        }
+        Ok(slots)
     }
 
     /// The function table slot of a function (`Ty::FnDef`) or a closure

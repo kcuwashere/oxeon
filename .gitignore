@@ -34,3 +34,4 @@ examples/programs/pick/Oxeon.lock
 # Local rules for one machine or maintainer (CLAUDE.md has the shared ones)
 /CLAUDE.local.md
 __pycache__/
+/crates/oxeon-game/target

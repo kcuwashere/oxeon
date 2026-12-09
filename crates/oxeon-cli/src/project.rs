@@ -255,7 +255,7 @@ fn load(project: &Project, index: usize, target: Target) -> Result<Program, Exit
 
 /// Loads and compiles a target, to run in its sandbox with the options
 /// `sandbox`, printing its diagnostics.
-fn compile(
+pub(crate) fn compile(
     project: &Project,
     index: usize,
     target: Target,
@@ -313,7 +313,11 @@ fn compile_for(
     let options = oxeon_compiler::Options {
         target: compiler_target,
         root: Some(project.root.clone()),
-        free_list: target == Target::Bin && options.free_list,
+        // (A game's module is called as a mod's is, its memory per call
+        // made afresh.)
+        free_list: target == Target::Bin
+            && options.free_list
+            && compiler_target != oxeon_compiler::Target::Game,
         test,
         // `[profile] overflow-checks`: the package's, or its workspace's.
         overflow_wraps: !project.packages[index]
@@ -480,11 +484,11 @@ pub fn build(
     }
 }
 
-/// Why `oxeon <command>` stops at a game (after checking it): the runner
-/// that opens its window, `oxeon-game`, is still to come.
+/// Why `oxeon <command>` stops at a game (after checking it): games are
+/// run (`oxeon run`), not built yet.
 fn not_yet_for_games(p: &PackageInfo, command: &str) -> String {
     format!(
-        "`{}` is a game (`[game]` in its `Oxeon.toml`), which `oxeon {command}` doesn't {command} yet: `oxeon check` and `oxeon test` work on it",
+        "`{}` is a game (`[game]` in its `Oxeon.toml`), which `oxeon {command}` doesn't {command} yet: `oxeon run` runs it, and `oxeon check` and `oxeon test` work on it",
         p.name
     )
 }
@@ -673,7 +677,7 @@ fn bundle_of(project: &Project, index: usize) -> Result<oxeon_standalone::Bundle
 /// Package `index`'s bundled files, unpacked for a run and added to `os`
 /// as its executable will have them (read-only, by their folders): kept
 /// while the run lasts.
-fn bundled(
+pub(crate) fn bundled(
     project: &Project,
     index: usize,
     os: &mut oxeon_runtime::OsGrants,
@@ -727,11 +731,7 @@ pub fn run(
         return ExitCode::FAILURE;
     };
     if project.packages[index].game().is_some() {
-        eprintln!(
-            "error: {}",
-            not_yet_for_games(&project.packages[index], "run")
-        );
-        return ExitCode::FAILURE;
+        return crate::game::run(&project, index, compiled, sandbox, program_args);
     }
     if !project.packages[index].extensions.is_empty() {
         return match run_built(&project, index, &compiled, sandbox, frames, program_args) {
@@ -838,7 +838,7 @@ fn frames_of(
 
 /// Package `index`'s `[sandbox]`, or the workspace's if it has none, and
 /// the file it's in.
-fn sandbox_table(project: &Project, index: usize) -> (&oxeon_package::Sandbox, PathBuf) {
+pub(crate) fn sandbox_table(project: &Project, index: usize) -> (&oxeon_package::Sandbox, PathBuf) {
     let p = &project.packages[index];
     if p.manifest.sandbox != Default::default() {
         (&p.manifest.sandbox, p.manifest_path())
@@ -868,7 +868,7 @@ pub fn fmt(check: bool) -> ExitCode {
     crate::fmt(&files, check)
 }
 
-fn ox_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn ox_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };

@@ -1181,6 +1181,9 @@ struct AdtInfo {
     owner: Ty,
     /// The struct's or enum's generic parameters.
     generics: Vec<DefId>,
+    /// Whether the last of them is `?Sized` (`struct W<T: ?Sized>`), so
+    /// that a `W<dyn Trait>` can exist.
+    tail_maybe_unsized: bool,
 }
 
 /// A bound checked at the end of the function ([`FnCx::later_bounds`]).

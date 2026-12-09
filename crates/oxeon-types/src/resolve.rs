@@ -174,6 +174,14 @@ pub enum LangItem {
     DropInPlace,
     BoxFree,
     DynBoxDrop,
+    /// The method table's other slots: what drops a `dyn`'s value where
+    /// it is (an `Rc<dyn Trait>`'s), and its size and alignment.
+    DynDropInPlace,
+    DynSizeOf,
+    DynAlignOf,
+    /// The pointers whose pointee can become a `dyn Trait` (`Rc<T>` to
+    /// `Rc<dyn Trait>`), as Rust's `CoerceUnsized`.
+    CoerceUnsized,
     HostAlloc,
     SampleBetween,
     RandomRange,
@@ -244,6 +252,10 @@ impl LangItem {
         ("drop_in_place", LangItem::DropInPlace),
         ("box_free", LangItem::BoxFree),
         ("dyn_box_drop", LangItem::DynBoxDrop),
+        ("dyn_drop_in_place", LangItem::DynDropInPlace),
+        ("dyn_size_of", LangItem::DynSizeOf),
+        ("dyn_align_of", LangItem::DynAlignOf),
+        ("coerce_unsized", LangItem::CoerceUnsized),
         ("host_alloc", LangItem::HostAlloc),
         ("sample_between", LangItem::SampleBetween),
         ("random_range", LangItem::RandomRange),
@@ -317,6 +329,11 @@ pub enum IntrinsicFn {
     Exit,
     Abort,
     SizeOf,
+    /// `size_of_val` and `align_of_val`: the size of what a reference
+    /// points to, from its method table for a `dyn Trait` (or a struct
+    /// ending in one).
+    SizeOfVal,
+    AlignOfVal,
     NeedsDrop,
     IsCopy,
     OverflowChecks,
@@ -385,6 +402,8 @@ impl IntrinsicFn {
         ("exit", IntrinsicFn::Exit),
         ("abort", IntrinsicFn::Abort),
         ("size_of", IntrinsicFn::SizeOf),
+        ("size_of_val", IntrinsicFn::SizeOfVal),
+        ("align_of_val", IntrinsicFn::AlignOfVal),
         ("needs_drop", IntrinsicFn::NeedsDrop),
         ("is_copy", IntrinsicFn::IsCopy),
         ("overflow_checks", IntrinsicFn::OverflowChecks),
@@ -445,6 +464,9 @@ pub struct Resolution {
     /// Structs and enums with `#[derive(Copy)]`: their values are copied,
     /// not moved.
     pub copy_types: std::collections::HashSet<DefId>,
+    /// Of those, the ones copied whatever their type arguments are: an
+    /// `impl<T> Copy for Id<T> {}` without a `T: Copy` bound.
+    pub copy_any_args: std::collections::HashSet<DefId>,
     /// The structs and enums that derive `Debug`, so mods can log them.
     pub debug_types: std::collections::HashSet<DefId>,
     /// The structs that derive `Default`.
@@ -1004,7 +1026,9 @@ impl Resolution {
     /// type arguments are: raw pointers (`*const T` is `Copy` for any `T`,
     /// as in Rust), where a derived `Copy` needs the arguments to be.
     pub fn copy_whatever_args(&self, d: DefId) -> bool {
-        Some(d) == self.lang(LangItem::ConstPtr) || Some(d) == self.lang(LangItem::MutPtr)
+        Some(d) == self.lang(LangItem::ConstPtr)
+            || Some(d) == self.lang(LangItem::MutPtr)
+            || self.copy_any_args.contains(&d)
     }
 
     /// The library's lang item `item`, if the library has it.

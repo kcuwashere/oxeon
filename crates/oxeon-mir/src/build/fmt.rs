@@ -340,6 +340,16 @@ impl Builder<'_> {
                 let elem = (**elem).clone();
                 return self.log_vec(place, &elem, spec, indent, out);
             }
+            // A `dyn Display` itself (what an `Rc<dyn Display>` points to):
+            // through a reference to it.
+            Ty::Dyn(..) => {
+                let ref_ty = Ty::Ref(false, Box::new(ty.clone()));
+                let r = self.rvalue_temp(ref_ty.clone(), Rvalue::Ref(false, place));
+                let Operand::Copy(r) = r else {
+                    unreachable!("temps are places")
+                };
+                return self.log_value(r, &ref_ty, spec, indent, out);
+            }
             // `&dyn Error` or `Box<dyn Error>`: the text its method table's
             // `__display` (or `__debug`) gives.
             Ty::Ref(_, inner) | Ty::Box(inner) if matches!(**inner, Ty::Dyn(..)) => {

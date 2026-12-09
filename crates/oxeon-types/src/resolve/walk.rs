@@ -90,7 +90,13 @@ impl<'a> Resolver<'a> {
                     // `Self` names the impl's type whatever it is: a type
                     // that isn't an item here (`i64`, a tuple, a reference)
                     // is still one, which the checker knows.
-                    let self_ty = match &i.self_ty.kind {
+                    // (`Self::IntoIter` in an `impl IntoIterator for &S`
+                    // names `S`'s, as the impl's items belong to `S`.)
+                    let mut ty = &i.self_ty;
+                    while let TyKind::Ref { ty: inner, .. } = &ty.kind {
+                        ty = inner;
+                    }
+                    let self_ty = match &ty.kind {
                         TyKind::Path(p) => match r.lookup_path(p, Ns::Type) {
                             Res::NotFound => Res::External,
                             found => found,

@@ -56,7 +56,20 @@ impl Emitter<'_, '_> {
                 } => {
                     let vtable = self.calls.borrow_mut().vtable(*trait_def, ty)?;
                     self.emit(I::LocalGet(base));
-                    self.operand(value)?;
+                    // An `Rc<T>` becoming an `Rc<dyn Trait>`: the pointer
+                    // it holds (its only field).
+                    if let Operand::Copy(place) = value
+                        && let Access::Memory {
+                            base: from,
+                            offset: at,
+                            ..
+                        } = self.access(place)?
+                    {
+                        self.emit(I::LocalGet(from));
+                        self.load(POINTER, at);
+                    } else {
+                        self.operand(value)?;
+                    }
                     self.store(POINTER, offset);
                     self.emit(I::LocalGet(base));
                     self.emit(I::I32Const(vtable as i32));
@@ -73,7 +86,9 @@ impl Emitter<'_, '_> {
                     self.copy_operand_to(&Operand::Copy(prefix), base, offset)
                 }
                 // `&(*p).inner` for a `p: &Path`, a struct that only wraps
-                // an unsized value: the same address and length.
+                // an unsized value: the same address and length. Or
+                // `&(*b).value` for a `b: &RcBox<dyn Trait>`, a struct
+                // ending in one: the field's address, the same method table.
                 Rvalue::Ref(_, p)
                     if p.projection.len() >= 2
                         && matches!(
@@ -98,7 +113,33 @@ impl Emitter<'_, '_> {
                         local: p.local,
                         projection: p.projection[..p.projection.len() - 2].to_vec(),
                     };
-                    self.copy_operand_to(&Operand::Copy(prefix), base, offset)
+                    let (Ty::Ref(_, inner) | Ty::Box(inner)) = self.body.place_ty(&prefix) else {
+                        unreachable!("matched above")
+                    };
+                    let Some(Projection::Field { name, .. }) = p.projection.last() else {
+                        unreachable!("matched above")
+                    };
+                    // (A struct only wrapping a `str` holds it at 0.)
+                    let at = match self.lcx.adts.dyn_tail(&inner) {
+                        Some(_) => {
+                            self.lcx
+                                .layout(&inner)?
+                                .field(None, name)
+                                .ok_or("reads an unknown field")?
+                                .0
+                        }
+                        None => 0,
+                    };
+                    self.copy_operand_to(&Operand::Copy(prefix), base, offset)?;
+                    if at != 0 {
+                        self.emit(I::LocalGet(base));
+                        self.emit(I::LocalGet(base));
+                        self.load(POINTER, offset);
+                        self.emit(I::I32Const(at as i32));
+                        self.emit(I::I32Add);
+                        self.store(POINTER, offset);
+                    }
+                    Ok(())
                 }
                 _ => Err("computes a struct in a way it can't compile yet".to_owned()),
             },
