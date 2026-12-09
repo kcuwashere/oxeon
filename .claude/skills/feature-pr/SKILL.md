@@ -14,3 +14,16 @@ Work through these in order; skip a step only when it clearly doesn't apply. CLA
 5. **Docs and changelog.** User-visible changes go into `website/content/docs/` and the book (`website/content/book/`), with a changelog file as "Before a pull request" in CLAUDE.md says.
 6. **Generated files.** `scripts/gen-library.sh` if `crates/oxeon-types/src/prelude/generate.rs` changed, and commit what it writes.
 7. **Check.** `scripts/check.sh` as "Before a pull request" in CLAUDE.md says; `scripts/check.sh changed` or `fast` while iterating.
+
+## Self-review before the PR
+
+Bugs reviews found (2026-12-09); look for each in your diff:
+
+- Unsizing and coercions only where rustc allows them (a `?Sized` tail parameter); no user impls of internal lang traits.
+- Layouts agree between the sized and the unsized view of a type.
+- A written `impl Copy` checks its fields (E0204).
+- Every refusal rustc makes has a negative test with rustc's error code.
+- Spawned child processes are killed on every error path (a guard that kills on drop).
+- Exit codes that don't fit a `u8` become failures.
+- Files the host writes refuse symlinks (`create_new`).
+- Tests cover the `&T` and the `T` forms of an API.
