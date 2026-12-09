@@ -506,17 +506,15 @@ fn keep_score(mut score: ResMut<Score>, mut text: Query<&mut Text2d>) {
         "{err}"
     );
     write(&d.join("src/main.ox"), main);
-    // It isn't run or built yet.
-    for command in ["run", "build"] {
-        let (ok, _, err) = oxeon(&d, &[command]);
-        assert!(!ok);
-        assert!(
-            err.contains(&format!(
-                "`dodge` is a game (`[game]` in its `Oxeon.toml`), which `oxeon {command}` doesn't {command} yet"
-            )),
-            "{err}"
-        );
-    }
+    // It isn't built yet (`oxeon run`: tests/games.rs).
+    let (ok, _, err) = oxeon(&d, &["build"]);
+    assert!(!ok);
+    assert!(
+        err.contains(
+            "`dodge` is a game (`[game]` in its `Oxeon.toml`), which `oxeon build` doesn't build yet"
+        ),
+        "{err}"
+    );
     // What `[game]` can't have.
     let bad = [
         ("kind = \"mod\"\n", "", "is a game, not a mod"),

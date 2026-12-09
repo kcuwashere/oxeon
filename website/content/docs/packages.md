@@ -318,7 +318,13 @@ fn setup(mut commands: Commands) {
 }
 ```
 
-Unlike a mod, a game's code may reach the operating system (`std::fs` above) through what its `[sandbox]` grants, as a program's may; the mods a game loads stay mods, which never can. `oxeon check` checks a game, in the editor too: a root module without `plugin(app: &mut App)` is an error, and so are Bevy's names it gets wrong. `oxeon test` runs its tests. Its library, if it has one (`src/lib.ox`), sees Bevy's built-ins too. `[game]` can't be in a mod (`kind = "mod"`) or with `[run]`: a game runs frame after frame in Bevy's schedules. `oxeon run` and `oxeon build` don't run or build games yet.
+Unlike a mod, a game's code may reach the operating system (`std::fs` above) through what its `[sandbox]` grants, as a program's may; the mods a game loads stay mods, which never can. `oxeon check` checks a game, in the editor too: a root module without `plugin(app: &mut App)` is an error, and so are Bevy's names it gets wrong. `oxeon test` runs its tests. Its library, if it has one (`src/lib.ox`), sees Bevy's built-ins too. `[game]` can't be in a mod (`kind = "mod"`) or with `[run]`: a game runs frame after frame in Bevy's schedules.
+
+`oxeon run` opens the game's window, on `oxeon-game`: the runner with Bevy's 2D engine (the window, the renderer, sprites, text and input) and Oxeon's mod plugin, which runs the game's code as it runs a mod's, with Bevy's built-ins exposed, and with what its `[sandbox]` grants. `oxeon` compiles the game, and while it runs, compiles it again whenever a file of its source changes: the new version starts again in the same window (what it spawned is despawned, its resources removed, and its `Startup` systems run again), and one with errors is reported in the terminal while the game goes on. Its `println!` prints to the terminal, as a Rust game's does, and the game's exit status is `oxeon run`'s: 101 when it panics. A call that runs out of fuel or fails otherwise stops the game's systems, as it stops a mod's; a new version starts them again.
+
+`oxeon run` finds the runner as `OXEON_GAME_RUNNER` names it, or next to `oxeon`. It isn't released yet: build it from a checkout of Oxeon with `cargo install --locked --path crates/oxeon-game`, or set `OXEON_RUNNER_SOURCE` to the checkout, and `oxeon run` builds it once for its version into `~/.oxeon/game/<version>/` (with Cargo, in a few minutes). With `OXEON_GAME_HEADLESS=<frames>`, the runner opens no window and needs no graphics card: it runs that many frames of the game, each 1/60 s of its time, at 60 a second, then stops, for tests and CI.
+
+What a game can't do yet: start threads (`threads` in its `[sandbox]`), use host extensions, play sounds, or load mods of its own; `oxeon build` doesn't build games yet.
 
 ## Workspaces
 

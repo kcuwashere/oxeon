@@ -94,6 +94,8 @@ use bindings::ExposedTypes;
 use bridge::LoadedMod;
 
 pub mod prelude {
+    #[cfg(all(feature = "os", not(target_arch = "wasm32")))]
+    pub use crate::LoadGameModule;
     pub use crate::{
         FailureAction, LoadModSource, LogLevel, ModFailure, ModFailureKind, ModFailurePolicy,
         ModHealth, ModLog, ModPanic, ModReport, ModStatus, ModSystems, OxeonAppExt, OxeonMod,
@@ -202,6 +204,17 @@ impl Plugin for OxeonPlugin {
             .add_systems(
                 First,
                 (new_frame, apply_mod_sources, compile_mods, install_mods).chain(),
+            );
+        // (`GameGrants` is only there in a game run on `oxeon-game`: a world
+        // with one more resource iterates its queries in another order.)
+        #[cfg(all(feature = "os", not(target_arch = "wasm32")))]
+        app.init_resource::<GameGrants>()
+            .add_message::<LoadGameModule>()
+            .add_systems(
+                First,
+                apply_game_modules
+                    .after(apply_mod_sources)
+                    .before(compile_mods),
             );
     }
 
@@ -514,6 +527,8 @@ enum Pending {
         module: oxeon_runtime::LoadedModule,
         /// The game's methods it calls, checked.
         methods: Vec<methods::Resolved>,
+        /// Its grants, for the game's own module.
+        os: Option<Arc<oxeon_runtime::OsGrants>>,
     },
     /// A mod was removed.
     Remove(AssetId<OxeonSource>),
@@ -528,6 +543,25 @@ pub struct LoadModSource {
     pub name: String,
     pub source: String,
 }
+
+/// Loads a game's own module: the root module of a package with `[game]`,
+/// which `oxeon` compiled (with its metadata, for these bindings). It runs
+/// as a mod does, its systems on the game's schedules, and reaches the
+/// operating system as `os` allows, as a program does; mods never do. A
+/// module with the same name is replaced, as a hot reload replaces a mod.
+/// For `oxeon-game`, the runner games written in Oxeon run on.
+#[cfg(all(feature = "os", not(target_arch = "wasm32")))]
+#[derive(bevy_ecs::message::Message, Clone, Debug)]
+pub struct LoadGameModule {
+    pub name: String,
+    pub module: Vec<u8>,
+    pub os: oxeon_runtime::OsGrants,
+}
+
+/// The grants of the game's modules ([`LoadGameModule`]), by source: a
+/// source not listed is a mod, which reaches no operating system.
+#[derive(Resource, Default)]
+struct GameGrants(HashMap<AssetId<OxeonSource>, Arc<oxeon_runtime::OsGrants>>);
 
 /// Removes a mod added with [`LoadModSource`].
 #[derive(bevy_ecs::message::Message, Clone, Debug)]
@@ -650,6 +684,36 @@ fn apply_mod_sources(
     }
 }
 
+/// Applies [`LoadGameModule`]: adds the module as a source of its own, or
+/// replaces the one of that name, and keeps its grants.
+#[cfg(all(feature = "os", not(target_arch = "wasm32")))]
+fn apply_game_modules(
+    mut commands: Commands,
+    mut loads: MessageReader<LoadGameModule>,
+    mut sources: ResMut<Assets<OxeonSource>>,
+    mut mods: ResMut<SourceMods>,
+    mut grants: ResMut<GameGrants>,
+) {
+    for LoadGameModule { name, module, os } in loads.read() {
+        let os = Arc::new(os.clone());
+        if let Some((handle, _)) = mods.0.get(name)
+            && let Some(mut existing) = sources.get_mut(handle)
+        {
+            existing.module = Some(module.clone());
+            grants.0.insert(handle.id(), os);
+            continue;
+        }
+        let handle = sources.add(OxeonSource {
+            source: String::new(),
+            module: Some(module.clone()),
+            name: Some(name.clone()),
+        });
+        grants.0.insert(handle.id(), os);
+        let entity = commands.spawn(OxeonMod(handle.clone())).id();
+        mods.0.insert(name.clone(), (handle, entity));
+    }
+}
+
 /// Compiles mods when they load or change. Recompiling replaces the
 /// running module; game state lives in the ECS, so nothing is lost. A
 /// version that doesn't compile leaves the previous one running.
@@ -665,6 +729,7 @@ fn compile_mods(
     mut pending: ResMut<PendingMods>,
     mut reports: MessageWriter<ModReport>,
     overflow: Res<OverflowChecks>,
+    mut grants: Option<ResMut<GameGrants>>,
 ) {
     // A change can arrive as several events; handle each mod once.
     let mut changed = Vec::new();
@@ -689,6 +754,9 @@ fn compile_mods(
                     pending.0.push(Pending::Remove(*id));
                 }
                 changed.retain(|c| c != id);
+                if let Some(grants) = &mut grants {
+                    grants.0.remove(id);
+                }
             }
         }
     }
@@ -709,10 +777,15 @@ fn compile_mods(
             overflow_wraps: !overflow.0,
             ..Default::default()
         };
+        // The game's own module reaches the operating system, as its
+        // grants allow; a mod never does.
+        let os = grants.as_ref().and_then(|g| g.0.get(&id).cloned());
         // A module compiled ahead of time: its metadata, for this game's
         // bindings; otherwise, the source compiled.
         let result = match &source.module {
-            Some(module) => match oxeon_compiler::sandbox::refuse_os_imports(module) {
+            Some(module) => match oxeon_compiler::sandbox::refuse_os_imports(module)
+                .filter(|_| os.is_none())
+            {
                 Some(refused) => Err(vec![refused]),
                 None => oxeon_compiler::metadata::load(module, &bindings.prelude).map_err(|e| {
                     vec![oxeon_compiler::Diagnostic::error(
@@ -772,7 +845,14 @@ fn compile_mods(
                 );
             }
         }
-        let module = match runtime.0.load(&compiled.wasm) {
+        let loaded = match &os {
+            None => runtime.0.load(&compiled.wasm),
+            #[cfg(all(feature = "os", not(target_arch = "wasm32")))]
+            Some(os) => runtime.0.load_program(&compiled.wasm, os),
+            #[cfg(not(all(feature = "os", not(target_arch = "wasm32"))))]
+            Some(_) => unreachable!("only `LoadGameModule` gives grants"),
+        };
+        let module = match loaded {
             Ok(module) => module,
             Err(e) => {
                 bevy_log::error!("{path}: {e}");
@@ -855,6 +935,7 @@ fn compile_mods(
             layouts,
             module,
             methods: resolved,
+            os,
         });
     }
 }
@@ -892,6 +973,7 @@ fn install_mods(world: &mut World) {
                 layouts,
                 module,
                 methods,
+                os,
             } => {
                 // The handles it holds stay good across a reload.
                 let mut handles = Arc::default();
@@ -903,7 +985,14 @@ fn install_mods(world: &mut World) {
                         handles = old.m.handles.clone();
                     }
                 }
-                let installed = install(world, path, *compiled, layouts, module, handles, methods);
+                let loaded = Loaded {
+                    compiled: *compiled,
+                    layouts,
+                    module,
+                    methods,
+                    os,
+                };
+                let installed = install(world, path, loaded, handles);
                 world.resource_mut::<LoadedMods>().0.insert(id, installed);
             }
         }
@@ -923,15 +1012,28 @@ fn uninstall(world: &mut World, old: &Installed) {
     }
 }
 
-fn install(
-    world: &mut World,
-    path: String,
+/// A compiled mod, loaded and checked, for [`install`].
+struct Loaded {
     compiled: oxeon_compiler::Compiled,
     layouts: oxeon_compiler::layout::Layouts,
     module: oxeon_runtime::LoadedModule,
-    handles: Arc<handles::HandleTable>,
     methods: Vec<methods::Resolved>,
+    os: Option<Arc<oxeon_runtime::OsGrants>>,
+}
+
+fn install(
+    world: &mut World,
+    path: String,
+    loaded: Loaded,
+    handles: Arc<handles::HandleTable>,
 ) -> Installed {
+    let Loaded {
+        compiled,
+        layouts,
+        module,
+        methods,
+        os,
+    } = loaded;
     let runtime = world.resource::<OxeonRuntime>().0.clone();
     let bindings = world.resource::<OxeonBindings>().clone();
     let registry = world.resource::<AppTypeRegistry>().clone();
@@ -1006,6 +1108,7 @@ fn install(
         asset_types,
         handles,
         methods: methods.into(),
+        os,
     });
     m.publish(&bridge::Health::default());
     let mut installed = Installed {
