@@ -218,6 +218,62 @@ fn breakout_serves_and_breaks_bricks() {
     assert_ne!(numbers(&mut app), [0.0, 3.0], "no points");
 }
 
+/// The game lends mods `Hills::height`; the ball rolls downhill with it.
+#[test]
+fn hills_ball_rolls_downhill_with_the_games_method() {
+    let mut app = game();
+    run(&mut app, "hills.ox", 3);
+    let ball = |app: &mut App| {
+        draws(app)
+            .into_iter()
+            .find(|(_, d)| d.width == 22.0)
+            .expect("the ball")
+            .0
+            .translation
+    };
+    let hills = oxeon_playground::Hills::default();
+    // The land under the ball falls as it rolls.
+    let start = ball(&mut app);
+    step(&mut app, 120);
+    let end = ball(&mut app);
+    assert_ne!(start, end, "rolls");
+    assert!(hills.height(end.x, end.y) < hills.height(start.x, start.y));
+    // A click drops it at the mouse.
+    app.world_mut().resource_mut::<Mouse>().x = 200.0;
+    app.world_mut().resource_mut::<Mouse>().y = 100.0;
+    app.world_mut().resource_mut::<Mouse>().pressed = 1;
+    step(&mut app, 1);
+    let dropped = ball(&mut app);
+    assert!((dropped.x - 200.0).abs() < 5.0 && (dropped.y - 100.0).abs() < 5.0);
+}
+
+/// A `u8` charge panics on the sixth press: the mod stops, with the
+/// overflow as the reason.
+#[test]
+fn overflow_panics_on_the_sixth_press() {
+    let mut app = game();
+    run(&mut app, "overflow.ox", 3);
+    for _ in 0..5 {
+        press(&mut app, &["Space"]);
+        step(&mut app, 1);
+        hold(&mut app, &[]);
+        step(&mut app, 1);
+    }
+    assert_eq!(numbers(&mut app), [250.0]);
+    press(&mut app, &["Space"]);
+    app.update();
+    let reports: Vec<ModReport> = app
+        .world_mut()
+        .resource_mut::<bevy::ecs::message::Messages<ModReport>>()
+        .drain()
+        .collect();
+    let text = format!("{reports:?}");
+    assert!(
+        matches!(reports.as_slice(), [ModReport::Failed { .. }]) && text.contains("overflow"),
+        "{text}"
+    );
+}
+
 /// The general API: shapes and numbers, keyboard and mouse queries, the
 /// camera, outlines and sounds, through the game's Oxeon code.
 #[test]

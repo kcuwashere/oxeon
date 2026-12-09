@@ -1,0 +1,1 @@
+- The playground has two new templates: `hills.ox`, a ball rolling over land the game lends mods methods for (`Hills::height`, via `expose_method_to_mods`), and `overflow.ox`, a `u8` charge whose overflow panic shows in the console.

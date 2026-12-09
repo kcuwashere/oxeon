@@ -20,6 +20,7 @@ This is its own Cargo workspace, so the main one's builds and CI don't build Bev
 | `Arena { width, height }` | resource | The visible area, centered on (0, 0) |
 | `Hud { score, lives }` | resource | Shown at the top left when not 0 |
 | `Random { seed }` | resource | A new random number each frame |
+| `Hills` | resource | The land `hills.ox` reads: mods can't see inside it, but call its method `height(x, y)` (lent with `expose_method_to_mods`) |
 
 Bevy's `Vec2`, `Vec3` and `Quat`, `Time`, `Commands` and mod-defined components work as in any game.
 
