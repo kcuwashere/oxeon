@@ -60,9 +60,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # One cache for both parts (they build the same), under the name the
+      # job had before it was split, so renaming a job doesn't start every
+      # system from nothing. Saved by part 1 only: each saving job packs
+      # the target directory first (on Windows 5-6 minutes), and then only
+      # one may upload it ("Unable to reserve cache"): the others' minutes
+      # are lost.
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ env.SAVE_CACHE }}
+          shared-key: test
+          save-if: ${{ env.SAVE_CACHE == 'true' && matrix.part == '1/2' }}
       # The example games `oxeon/tests/examples.rs` runs with `cargo run`,
       # built with `oxeon`'s own features, before the tests.
       - run: cargo build -p oxeon --examples --locked
