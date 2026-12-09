@@ -374,7 +374,8 @@ pub fn check(package: Option<&str>) -> ExitCode {
 
 /// `oxeon build` in a project: each program becomes an executable,
 /// `target/<name>` (for another platform, `target/<triple>/<name>`; or
-/// with `wasm`, its module, `target/<name>.wasm`); libraries are checked.
+/// with `wasm`, its module, `target/<name>.wasm`), on `oxeon-standalone`;
+/// each game too, on `oxeon-game`; libraries are checked.
 pub fn build(
     package: Option<&str>,
     wasm: bool,
@@ -393,17 +394,9 @@ pub fn build(
         Err(code) => return code,
     };
     let given_runner = runner;
-    let runner = if wasm {
-        None
-    } else {
-        match crate::standalone::find_runner(runner, target) {
-            Ok(r) => Some(r),
-            Err(message) => {
-                eprintln!("error: {message}");
-                return ExitCode::FAILURE;
-            }
-        }
-    };
+    // Programs' runner, found for the first program: a project of games
+    // needs none.
+    let mut runner: Option<crate::standalone::Runner> = None;
     let mut noted = false;
     let selected = match selected(&project, package) {
         Ok(s) => s,
@@ -411,12 +404,10 @@ pub fn build(
     };
     let target_dir = project.target_dir();
     let ok = compile_all(&project, selected, "Compiling", false, |p, compiled| {
-        if p.game().is_some() {
-            eprintln!("error: {}", not_yet_for_games(p, "build"));
-            return false;
-        }
         let index = project.package(&p.name).expect("a package of the project");
-        let written = if wasm {
+        let written = if p.game().is_some() {
+            crate::game::build(&project, index, compiled, wasm, given_runner, target)
+        } else if wasm {
             let out = target_dir.join(format!("{}.wasm", p.name));
             std::fs::create_dir_all(&target_dir)
                 .and_then(|()| std::fs::write(&out, oxeon_compiler::metadata::embed(compiled, "")))
@@ -453,6 +444,15 @@ pub fn build(
                     target_dir.join(format!("{}{}", p.name, std::env::consts::EXE_SUFFIX)),
                 ),
             };
+            if with_extensions.is_none() && runner.is_none() {
+                match crate::standalone::find_runner(given_runner, target) {
+                    Ok(r) => runner = Some(r),
+                    Err(message) => {
+                        eprintln!("error: {message}");
+                        return false;
+                    }
+                }
+            }
             let runner = with_extensions
                 .as_ref()
                 .or(runner.as_ref())
@@ -484,19 +484,10 @@ pub fn build(
     }
 }
 
-/// Why `oxeon <command>` stops at a game (after checking it): games are
-/// run (`oxeon run`), not built yet.
-fn not_yet_for_games(p: &PackageInfo, command: &str) -> String {
-    format!(
-        "`{}` is a game (`[game]` in its `Oxeon.toml`), which `oxeon {command}` doesn't {command} yet: `oxeon run` runs it, and `oxeon check` and `oxeon test` work on it",
-        p.name
-    )
-}
-
 /// The executable's payload for package `index`'s program `compiled`, with
 /// its sandbox and the options `sandbox`, for `target` (or this platform);
 /// its code is compiled when it's written.
-fn payload_of(
+pub(crate) fn payload_of(
     project: &Project,
     index: usize,
     compiled: &oxeon_compiler::Compiled,
@@ -522,6 +513,7 @@ fn payload_of(
         bundle: bundle_of(project, index)?,
         extensions: crate::ext_runner::listed(&p.extensions),
         tests: None,
+        game: None,
     })
 }
 

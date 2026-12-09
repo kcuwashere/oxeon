@@ -324,7 +324,11 @@ Unlike a mod, a game's code may reach the operating system (`std::fs` above) thr
 
 `oxeon run` finds the runner as `OXEON_GAME_RUNNER` names it, or next to `oxeon`. It isn't released yet: build it from a checkout of Oxeon with `cargo install --locked --path crates/oxeon-game`, or set `OXEON_RUNNER_SOURCE` to the checkout, and `oxeon run` builds it once for its version into `~/.oxeon/game/<version>/` (with Cargo, in a few minutes). With `OXEON_GAME_HEADLESS=<frames>`, the runner opens no window and needs no graphics card: it runs that many frames of the game, each 1/60 s of its time, at 60 a second, then stops, for tests and CI.
 
-What a game can't do yet: start threads (`threads` in its `[sandbox]`), use host extensions, play sounds, or load mods of its own; `oxeon build` doesn't build games yet.
+`oxeon build` makes an executable of a game, `target/<name>` (`.exe` on Windows), as it makes one of a program: a copy of `oxeon-game` with the game at its end, its code compiled ahead of time to native code, its `[sandbox]`, the files it bundles (`include`) and every file of its assets folder, which `AssetServer::load` reads from the executable rather than from a folder (Bevy's in-memory asset source). It runs anywhere, with nothing beside it but the folders its `[sandbox]` grants, found from where it runs, as a built program's are; its arguments are its own command line's, if it's granted `args`. `OXEON_GAME_HEADLESS` runs it without a window too, and `oxeon inspect` shows what it carries (the game, its window, its assets and its sandbox). `oxeon build --target <triple>` builds a game for another platform on a runner for it, given with `--runner` until runners are released to download; `--wasm` writes the game's module, with its metadata, instead.
+
+The runner has no compiler, neither Oxeon's nor Wasmtime's: `oxeon run` and `oxeon build` give it the game's native code, which keeps it about 12 MB smaller (39.5 MB on Linux, stripped, against 51.7 MB with the compiler). A game that loads mods of its own will need the compiler, on a runner built with `oxeon-game`'s `compiler` feature. While `oxeon run` runs a game, the file it hands the runner (`target/game/<name>.run`) is signed with a key made for the run, which only the runner is given: the runner loads native code only from that file, so a game granted the folder can't write a version of its own.
+
+What a game can't do yet: start threads (`threads` in its `[sandbox]`), use host extensions, play sounds, or load mods of its own.
 
 ## Workspaces
 

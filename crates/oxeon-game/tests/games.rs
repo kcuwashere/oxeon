@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use oxeon_game::{GameRun, Mode};
-use oxeon_standalone::oxeon_runtime::{DirGrant, OsGrants, RuntimeConfig};
+use oxeon_game::{GameRun, Mode, RunKey};
+use oxeon_runtime::{DirGrant, OsGrants, Runtime, RuntimeConfig};
 
 /// `source`, a game's root module, compiled as `oxeon` compiles it, with
 /// its metadata.
@@ -30,6 +30,20 @@ fn module(source: &str) -> Vec<u8> {
         .unwrap()
         .join()
         .unwrap()
+}
+
+/// `module`'s native code, as `oxeon` compiles it ahead of time for the
+/// runner, which has no compiler.
+fn code(module: &[u8]) -> Vec<u8> {
+    Runtime::new(RuntimeConfig::default())
+        .unwrap()
+        .precompile(module)
+        .unwrap()
+}
+
+/// The key the tests sign games' files with, as `oxeon run` does.
+fn key() -> RunKey {
+    RunKey::from_hex(&"5a".repeat(32)).unwrap()
 }
 
 /// A folder of its own for a test, empty.
@@ -60,6 +74,7 @@ fn game(dir: &Path, source: &str) -> GameRun {
             }],
             ..OsGrants::default()
         },
+        code: code(&module(source)),
         module: module(source),
     }
 }
@@ -112,6 +127,7 @@ fn runner(file: &Path, frames: u64) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_oxeon-game"));
     command
         .arg(file)
+        .env("OXEON_GAME_KEY", key().to_hex())
         .env("OXEON_GAME_HEADLESS", frames.to_string())
         .env("NO_COLOR", "1");
     command
@@ -124,7 +140,7 @@ fn runner(file: &Path, frames: u64) -> Command {
 #[test]
 fn the_runner_has_the_builtins_games_are_compiled_with() {
     let dir = folder("builtins");
-    let mut app = oxeon_game::app(game(&dir, FALL), Mode::Headless { frames: 1 }, None);
+    let mut app = oxeon_game::app(game(&dir, FALL).into(), Mode::Headless { frames: 1 }, None);
     app.finish();
     app.cleanup();
     let code = |text: &str| -> Vec<String> {
@@ -147,7 +163,7 @@ fn the_runner_has_the_builtins_games_are_compiled_with() {
 fn a_game_runs_headless() {
     let dir = folder("runs");
     let file = dir.join("fall.run");
-    game(&dir, FALL).write(&file).unwrap();
+    game(&dir, FALL).write(&file, &key()).unwrap();
     let out = runner(&file, 30).output().unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -171,7 +187,7 @@ fn a_game_reaches_only_what_it_is_granted() {
     let file = dir.join("fall.run");
     let mut run = game(&dir, FALL);
     run.os.dirs.clear();
-    run.write(&file).unwrap();
+    run.write(&file, &key()).unwrap();
     let out = runner(&file, 30).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(101), "{stderr}");
@@ -186,7 +202,7 @@ fn a_new_version_reloads_the_game() {
     let dir = folder("reload");
     let file = dir.join("fall.run");
     let mut run = game(&dir, &FALL.replace("VERSION", "first"));
-    run.write(&file).unwrap();
+    run.write(&file, &key()).unwrap();
     let mut child = runner(&file, 600)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -201,7 +217,8 @@ fn a_new_version_reloads_the_game() {
             .replace("VERSION", "second")
             .replace("60.0 *", "120.0 *"),
     );
-    run.write(&file).unwrap();
+    run.code = code(&run.module);
+    run.write(&file, &key()).unwrap();
     let start = Instant::now();
     while next() != "second" {
         assert!(start.elapsed() < Duration::from_secs(20), "no reload");
@@ -235,7 +252,8 @@ fn a_game_that_does_not_load_stops() {
             .join()
             .unwrap()
     };
-    run.write(&file).unwrap();
+    run.code = code(&run.module);
+    run.write(&file, &key()).unwrap();
     let out = runner(&file, 30).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
@@ -258,7 +276,7 @@ fn what_the_runner_refuses() {
     let file = dir.join("fall.run");
     let mut run = game(&dir, FALL);
     run.built_by = "0.0.1".to_owned();
-    run.write(&file).unwrap();
+    run.write(&file, &key()).unwrap();
     let out = runner(&file, 1).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
@@ -275,9 +293,168 @@ fn a_game_out_of_fuel_stops_headless() {
     let dir = folder("fuel");
     let file = dir.join("spin.run");
     let spin = "pub fn plugin(app: &mut App) {\n    app.add_systems(Update, spin);\n}\n\nfn spin() {\n    let mut n: u64 = 0;\n    while n < u64::MAX {\n        n += 1;\n    }\n}\n";
-    game(&dir, spin).write(&file).unwrap();
+    game(&dir, spin).write(&file, &key()).unwrap();
     let out = runner(&file, 30).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("fuel"), "{stderr}");
+}
+
+/// A 2x2 picture, as a PNG.
+const SQUARE_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0,
+    0, 0, 114, 182, 13, 36, 0, 0, 0, 17, 73, 68, 65, 84, 120, 156, 99, 48, 158, 249, 255, 63, 8,
+    51, 192, 24, 0, 94, 230, 11, 41, 22, 232, 89, 138, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+    130,
+];
+
+/// [`FALL`], with a picture from its assets and one that isn't there.
+fn pictures() -> String {
+    FALL.replace(
+        "fn setup(mut commands: Commands) {",
+        "fn setup(mut commands: Commands, assets: Res<AssetServer>) {\n    commands.spawn(Sprite::from_image(assets.load(\"pictures/square.png\")));\n    commands.spawn(Sprite::from_image(assets.load(\"missing.png\")));",
+    )
+}
+
+/// `source` built as `oxeon build` builds a game, into `dir`: the runner,
+/// then the game, its native code and its assets.
+fn built(dir: &Path, source: &str, assets: oxeon_standalone::Bundle) -> PathBuf {
+    let module = module(source);
+    let payload = oxeon_standalone::Payload {
+        built_by: env!("CARGO_PKG_VERSION").to_owned(),
+        platform: oxeon_standalone::platform(),
+        name: "fall".to_owned(),
+        code: code(&module),
+        wasm: module,
+        config: RuntimeConfig::default(),
+        log_sites: Vec::new(),
+        grants: oxeon_standalone::ProgramGrants {
+            fs_write: vec!["data".to_owned()],
+            ..Default::default()
+        },
+        frames: None,
+        bundle: vec![("words/hello.txt".to_owned(), b"hello".to_vec())],
+        extensions: Vec::new(),
+        tests: None,
+        game: Some(oxeon_standalone::GameInfo {
+            title: "Fall".to_owned(),
+            width: 320,
+            height: 240,
+            assets,
+        }),
+    };
+    let out = dir.join(format!("fall{}", std::env::consts::EXE_SUFFIX));
+    oxeon_standalone::write(&out, Path::new(env!("CARGO_BIN_EXE_oxeon-game")), &payload).unwrap();
+    out
+}
+
+/// A built game runs from its own file: its module's native code, its
+/// assets from the file (not a folder), its bundled files, and the folders
+/// its `[sandbox]` grants found from where it runs.
+#[test]
+fn a_built_game_runs_with_its_assets() {
+    let dir = folder("built");
+    let source = pictures().replace(
+        "println!(\"VERSION\");",
+        "println!(\"{}\", std::fs::read_to_string(\"words/hello.txt\").unwrap());",
+    );
+    let exe = built(
+        &dir,
+        &source,
+        vec![("pictures/square.png".to_owned(), SQUARE_PNG.to_vec())],
+    );
+    // Nothing of it is in a folder: not its assets, not its module.
+    std::fs::remove_dir_all(dir.join("assets")).unwrap();
+    let out = Command::new(&exe)
+        .current_dir(&dir)
+        .env("OXEON_GAME_HEADLESS", "30")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert_eq!(
+        stdout, "hello\nframe 10: y = 90.0\nframe 20: y = 80.0\nframe 30: y = 70.0\n",
+        "{stderr}"
+    );
+    // The picture it has loads; the one it hasn't is reported, as Bevy
+    // reports it.
+    assert!(stderr.contains("Path not found: missing.png"), "{stderr}");
+    assert!(!stderr.contains("square.png"), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("data").join("frames.txt")).unwrap(),
+        "30"
+    );
+    // `oxeon inspect`'s view of it.
+    let out = Command::new(&exe)
+        .env("OXEON_INSPECT", "1")
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{shown}");
+    assert!(
+        shown.starts_with("game:     fall (`Fall`, 320x240)\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(&format!(
+            "runner:   oxeon-game {}, for {}\n",
+            env!("CARGO_PKG_VERSION"),
+            oxeon_standalone::platform()
+        )),
+        "{shown}"
+    );
+    assert!(shown.contains("assets:   1 file (74 bytes)\n"), "{shown}");
+}
+
+/// The runner runs `oxeon run`'s file only when it's signed with the key
+/// `oxeon run` gave it: a game granted the file's folder can't write
+/// native code of its own for the runner to load.
+#[test]
+fn the_runner_reads_only_files_signed_for_it() {
+    let dir = folder("signed");
+    let file = dir.join("fall.run");
+    game(&dir, FALL).write(&file, &key()).unwrap();
+    let out = runner(&file, 1)
+        .env_remove("OXEON_GAME_KEY")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("is a game `oxeon run` runs: run it with `oxeon run` in its package"),
+        "{stderr}"
+    );
+    let out = runner(&file, 1)
+        .env("OXEON_GAME_KEY", RunKey::random().unwrap().to_hex())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("the game's file isn't the one `oxeon run` wrote for this run"),
+        "{stderr}"
+    );
+}
+
+/// The game sees neither the key nor its variable.
+#[test]
+fn the_game_does_not_see_the_key() {
+    let dir = folder("key");
+    let file = dir.join("fall.run");
+    let mut run = game(
+        &dir,
+        &FALL.replace(
+            "println!(\"VERSION\");",
+            "println!(\"{:?}\", std::env::var(\"OXEON_GAME_KEY\"));",
+        ),
+    );
+    run.os.env = vec![("OXEON_GAME_KEY".to_owned(), key().to_hex())];
+    run.write(&file, &key()).unwrap();
+    let out = runner(&file, 1).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert_eq!(stdout, "Err(NotPresent)\n", "{stderr}");
 }

@@ -4130,6 +4130,7 @@ dependencies = [
  "bevy",
  "oxeon",
  "oxeon-compiler",
+ "oxeon-runtime",
  "oxeon-standalone",
 ]
 
@@ -4169,9 +4170,11 @@ name = "oxeon-standalone"
 version = "0.0.14"
 dependencies = [
  "ctrlc",
+ "getrandom 0.4.3",
  "oxeon-host",
  "oxeon-runtime",
  "oxeon-syntax",
+ "sha2",
 ]
 
 [[package]]

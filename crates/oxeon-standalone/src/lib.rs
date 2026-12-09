@@ -10,7 +10,7 @@
 //! payload: the oxeon that built it and the platform its code is for, the
 //!          module, its code compiled ahead of time, then the metadata
 //!          (name, sandbox, log sites, grants, frames), then the files
-//!          bundled with it
+//!          bundled with it; a game's, last, its window and assets
 //! trailer: payload length (u64 LE), format version (u32 LE), MAGIC (8 bytes)
 //! ```
 
@@ -37,8 +37,9 @@ const MAGIC: &[u8; 8] = b"OXEONRUN";
 /// directories. 7: where it can listen, after that. 8: how many threads it
 /// may start, after that. 9: last, the files bundled with it. 10: last,
 /// the host extensions it's granted, then those it was compiled with, then
-/// a test executable's tests.
-pub const VERSION: u32 = 10;
+/// a test executable's tests. 11: last, a game's window and assets (it
+/// runs on `oxeon-game`).
+pub const VERSION: u32 = 11;
 const TRAILER: u64 = 8 + 4 + 8;
 
 /// What a runner says it is, in its file: `oxeon build` reads it without
@@ -47,7 +48,7 @@ const TRAILER: u64 = 8 + 4 + 8;
 pub const MARKER: &str = concat!(
     "OXEON-STANDALONE-RUNNER v",
     env!("CARGO_PKG_VERSION"),
-    " format 10 for ",
+    " format 11 for ",
     env!("OXEON_RUNNER_PLATFORM"),
     "\n"
 );
@@ -67,7 +68,11 @@ pub struct RunnerMarker {
 /// What the runner whose file is `bytes` says it is, if it is one.
 pub fn runner_marker(bytes: &[u8]) -> Option<RunnerMarker> {
     // Made here, so that only a runner's file has the whole marker.
-    let needle = ["OXEON-STANDALONE", "-RUNNER v"].concat();
+    marker_in(bytes, &["OXEON-STANDALONE", "-RUNNER v"].concat())
+}
+
+/// The marker that starts with `needle` in `bytes`, if there's one.
+fn marker_in(bytes: &[u8], needle: &str) -> Option<RunnerMarker> {
     let at = bytes
         .windows(needle.len())
         .position(|w| w == needle.as_bytes())?
@@ -160,6 +165,21 @@ pub struct Payload {
     /// Its tests, for a test executable (as `cargo test` builds a test
     /// binary): it runs them instead of `main`, taking libtest's options.
     pub tests: Option<TestSuite>,
+    /// A game's window and assets: it runs on `oxeon-game`, and `wasm` is
+    /// its root module with its metadata.
+    pub game: Option<GameInfo>,
+}
+
+/// What a game (a package with `[game]`) carries besides a program's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GameInfo {
+    /// `[game]`'s: the window's title and size.
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    /// The files of its `assets` folder, by their paths in it, which
+    /// `AssetServer::load` reads.
+    pub assets: Bundle,
 }
 
 /// A test executable's tests: what they're from (`src/main.ox`), and each.
@@ -227,6 +247,55 @@ pub fn collect_bundle(root: &Path, include: &[String]) -> Result<Bundle, String>
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out.dedup_by(|a, b| a.0 == b.0);
+    Ok(out)
+}
+
+/// The files of a game's assets folder `folder` (`[game] assets`) in the
+/// package's folder `root`, by their paths in it (`player.png`,
+/// `sounds/hit.ogg`): none if there's no such folder. The folder is in the
+/// package, and so is each file (links are skipped, as `include` skips
+/// them).
+pub fn collect_assets(root: &Path, folder: &str) -> Result<Bundle, String> {
+    let rel = folder.trim_end_matches('/').trim_start_matches("./");
+    let parts: Vec<&str> = rel.split('/').collect();
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || *p == "." || *p == "..")
+        || rel.contains('\\')
+        || rel.contains(':')
+    {
+        return Err(format!(
+            "`[game] assets` is `{folder}`: give a folder inside the package, like `assets`"
+        ));
+    }
+    let path = root.join(rel);
+    if std::fs::symlink_metadata(&path).is_err() {
+        return Ok(Vec::new());
+    }
+    let real = |p: &Path| {
+        std::fs::canonicalize(p)
+            .map_err(|e| format!("could not read the assets folder `{}`: {e}", path.display()))
+    };
+    if !real(&path)?.starts_with(real(root)?) {
+        return Err(format!(
+            "`[game] assets` is `{folder}`, a link to outside the package: put the game's assets in it"
+        ));
+    }
+    if !std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+        return Err(format!(
+            "`[game] assets` is `{folder}`, which isn't a folder"
+        ));
+    }
+    let mut out = Vec::new();
+    walk(&path, rel, &mut out)?;
+    let prefix = format!("{rel}/");
+    let mut out: Bundle = out
+        .into_iter()
+        .map(|(p, bytes)| (p.strip_prefix(&prefix).unwrap_or(&p).to_owned(), bytes))
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }
 
@@ -578,6 +647,11 @@ fn read_payload(path: &Path) -> Option<Result<(u32, Vec<u8>), String>> {
     Some(Ok((version, bytes)))
 }
 
+/// The program (or game) embedded in this executable, if it carries one.
+pub fn embedded() -> Option<Result<Payload, String>> {
+    embedded_in(&std::env::current_exe().ok()?)
+}
+
 /// The program embedded in the file `path`, if it carries one.
 fn embedded_in(path: &Path) -> Option<Result<Payload, String>> {
     Some(read_payload(path)?.and_then(|(version, bytes)| {
@@ -659,22 +733,31 @@ pub fn start(load: Loader) -> Option<ExitCode> {
 
 /// [`start`], with host extensions.
 pub fn start_with(load: Loader, extensions: &[Arc<dyn Extension>]) -> Option<ExitCode> {
-    let exe = std::env::current_exe().ok()?;
-    if inspect_requested() {
-        // Only a built program: `oxeon` itself goes on.
-        read_payload(&exe)?.ok();
-        return Some(match inspect(&exe) {
-            Ok(inspection) => {
-                print!("{inspection}");
-                ExitCode::SUCCESS
-            }
-            Err(message) => {
-                eprintln!("error: {message}");
-                ExitCode::from(2)
-            }
-        });
+    if let Some(code) = inspect_self() {
+        return Some(code);
     }
-    Some(run_with(embedded_in(&exe)?, load, extensions))
+    Some(run_with(embedded()?, load, extensions))
+}
+
+/// With `OXEON_INSPECT=1`, what this executable carries, said
+/// ([`inspect`]): `None` if it isn't asked for, or if this executable
+/// carries no program (`oxeon` itself goes on).
+pub fn inspect_self() -> Option<ExitCode> {
+    if !inspect_requested() {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    read_payload(&exe)?.ok();
+    Some(match inspect(&exe) {
+        Ok(inspection) => {
+            print!("{inspection}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::from(2)
+        }
+    })
 }
 
 /// What an executable `oxeon build` made carries, read from its file
@@ -684,6 +767,8 @@ pub fn start_with(load: Loader, extensions: &[Arc<dyn Extension>]) -> Option<Exi
 pub struct Inspection {
     /// The `oxeon-standalone` it runs on, or `None` for a copy of `oxeon`.
     pub runner: Option<RunnerMarker>,
+    /// The `oxeon-game` it runs on, for a game.
+    pub game_runner: Option<RunnerMarker>,
     /// The host extensions its runner has, by name and version.
     pub runner_extensions: Vec<(String, String)>,
     /// Its program, without its module and code (`wasm` and `code` are
@@ -724,11 +809,12 @@ pub fn inspect(path: &Path) -> Result<Inspection, String> {
         bytes.truncate(bytes.len() - payload_bytes - TRAILER as usize);
     }
     let runner = runner_marker(&bytes);
-    if program.is_none() && runner.is_none() {
+    if program.is_none() && runner.is_none() && game::runner_marker(&bytes).is_none() {
         return Err(format!("`{shown}` isn't a program built by `oxeon build`"));
     }
     Ok(Inspection {
         runner_extensions: runner_extensions(&bytes).unwrap_or_default(),
+        game_runner: game::runner_marker(&bytes),
         runner,
         program,
         module_bytes: sizes.0,
@@ -739,14 +825,25 @@ pub fn inspect(path: &Path) -> Result<Inspection, String> {
 
 impl std::fmt::Display for Inspection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let runner = match &self.runner {
-            Some(RunnerMarker {
-                version,
-                platform: Some(platform),
-                ..
-            }) => format!("oxeon-standalone {}, for {}", text(version), text(platform)),
-            Some(m) => format!("oxeon-standalone {}", text(&m.version)),
-            None => "a copy of oxeon, with the compiler".to_owned(),
+        let runner = match (&self.game_runner, &self.runner) {
+            (
+                Some(RunnerMarker {
+                    version,
+                    platform: Some(platform),
+                    ..
+                }),
+                _,
+            ) => format!("oxeon-game {}, for {}", text(version), text(platform)),
+            (Some(m), _) => format!("oxeon-game {}", text(&m.version)),
+            (None, runner) => match runner {
+                Some(RunnerMarker {
+                    version,
+                    platform: Some(platform),
+                    ..
+                }) => format!("oxeon-standalone {}, for {}", text(version), text(platform)),
+                Some(m) => format!("oxeon-standalone {}", text(&m.version)),
+                None => "a copy of oxeon, with the compiler".to_owned(),
+            },
         };
         let with = |list: &[(String, String)]| {
             list.iter()
@@ -773,7 +870,17 @@ impl std::fmt::Display for Inspection {
             }
             Some(Ok(p)) => p,
         };
-        writeln!(f, "program:  {}", text(&p.name))?;
+        match &p.game {
+            Some(game) => writeln!(
+                f,
+                "game:     {} (`{}`, {}x{})",
+                text(&p.name),
+                text(&game.title),
+                game.width,
+                game.height
+            )?,
+            None => writeln!(f, "program:  {}", text(&p.name))?,
+        }
         writeln!(
             f,
             "built by: oxeon {}, for {}",
@@ -803,6 +910,16 @@ impl std::fmt::Display for Inspection {
             size(self.module_bytes),
             size(self.code_bytes)
         )?;
+        if let Some(game) = &p.game {
+            let bytes: u64 = game.assets.iter().map(|(_, b)| b.len() as u64).sum();
+            let n = game.assets.len();
+            writeln!(
+                f,
+                "assets:   {n} file{} ({})",
+                if n == 1 { "" } else { "s" },
+                size(bytes)
+            )?;
+        }
         if !p.bundle.is_empty() {
             let bytes: u64 = p.bundle.iter().map(|(_, b)| b.len() as u64).sum();
             let mut folders: Vec<&str> = p
@@ -1015,6 +1132,13 @@ pub fn run_with(
         }
     };
     let name = payload.name.clone();
+    if payload.game.is_some() {
+        return Stop::Failed(
+            "this is a game, which runs on oxeon-game, not on this runner: build it again with `oxeon build`"
+                .to_owned(),
+        )
+        .report(&format!("{name}: "), 2);
+    }
     if let Some(message) = missing_extension(&payload.extensions, extensions) {
         return Stop::Failed(message).report(&format!("{name}: "), 101);
     }
@@ -1532,6 +1656,20 @@ fn encode(p: &Payload) -> Vec<u8> {
             }
         }
     }
+    match &p.game {
+        None => w.u8(0),
+        Some(game) => {
+            w.u8(1);
+            w.str(&game.title);
+            w.u32(game.width);
+            w.u32(game.height);
+            w.u32(game.assets.len() as u32);
+            for (path, bytes) in &game.assets {
+                w.str(path);
+                w.bytes(bytes);
+            }
+        }
+    }
     w.0
 }
 
@@ -1644,6 +1782,27 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
         }
         _ => return None,
     };
+    let game = match r.u8()? {
+        0 => None,
+        1 => {
+            let title = r.str()?;
+            let width = r.u32()?;
+            let height = r.u32()?;
+            let mut assets = Vec::new();
+            for _ in 0..r.u32()? {
+                let path = r.str()?;
+                let bytes = r.bytes()?;
+                assets.push((path, bytes.to_vec()));
+            }
+            Some(GameInfo {
+                title,
+                width,
+                height,
+                assets,
+            })
+        }
+        _ => return None,
+    };
     r.0.is_empty().then_some((
         Payload {
             built_by,
@@ -1671,6 +1830,7 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
             bundle,
             extensions,
             tests,
+            game,
         },
         sizes,
     ))
@@ -1928,6 +2088,23 @@ mod tests {
             collect_bundle(&pkg, &["data".to_owned(), "data/same/a.txt".to_owned()]).unwrap();
         let paths: Vec<&str> = bundle.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(paths, ["data/real/a.txt", "data/same/a.txt"]);
+        // A game's assets the same way, by their paths in the folder; none
+        // if there's no folder; a path out of the package, refused.
+        let err = collect_assets(&pkg, "assets").unwrap_err();
+        assert!(err.contains("a link to outside the package"), "{err}");
+        let assets = collect_assets(&pkg, "data/").unwrap();
+        let paths: Vec<&str> = assets.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["real/a.txt"]);
+        assert_eq!(collect_assets(&pkg, "art"), Ok(Vec::new()));
+        for bad in ["../outside", "/tmp", "a\\b", ""] {
+            let err = collect_assets(&pkg, bad).unwrap_err();
+            assert!(
+                err.contains("give a folder inside the package"),
+                "{bad}: {err}"
+            );
+        }
+        let err = collect_assets(&pkg, "data/real/a.txt").unwrap_err();
+        assert!(err.contains("which isn't a folder"), "{err}");
 
         let grants = |read: &[&str]| ProgramGrants {
             fs_read: read.iter().map(|s| s.to_string()).collect(),
@@ -1962,6 +2139,7 @@ mod tests {
             bundle: Vec::new(),
             extensions: Vec::new(),
             tests: None,
+            game: None,
         };
         let (decoded, _) = decode(&encode(&payload), true).unwrap();
         assert_eq!(decoded.grants.fs_read, ["data", "here"]);
@@ -2059,6 +2237,12 @@ mod tests {
                 ],
                 span: None,
             }],
+            game: Some(GameInfo {
+                title: "Asteroids!".to_owned(),
+                width: 800,
+                height: 600,
+                assets: vec![("ship.png".to_owned(), vec![137, 80, 78, 71])],
+            }),
         };
         let encoded = encode(&payload);
         assert_eq!(decode(&encoded, true), Some((payload.clone(), (8, 3))));
@@ -2089,6 +2273,7 @@ mod tests {
             let p = Payload {
                 bundle: Vec::new(),
                 frames,
+                game: None,
                 ..whole.clone()
             };
             assert_eq!(decode(&encode(&p), true), Some((p, (8, 3))));
@@ -2170,6 +2355,7 @@ mod tests {
             bundle: Vec::new(),
             extensions: Vec::new(),
             tests: None,
+            game: None,
             built_by: "0.0.14".to_owned(),
             platform: "x86_64-linux".to_owned(),
             name: "evil\u{1b}[2J".to_owned(),

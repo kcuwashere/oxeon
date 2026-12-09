@@ -84,6 +84,8 @@ jobs:
       # The plugin as `oxeon-game` builds it (a game's own module reaching
       # the operating system), which no workspace crate turns on.
       - run: cargo clippy -p oxeon --features os --all-targets --locked -- -D warnings
+      # And as `oxeon-game` is released: without the compiler.
+      - run: cargo clippy -p oxeon --no-default-features --features os --lib --locked -- -D warnings
 
   # The tests, in two parts on two machines per system (each builds the
   # workspace, then runs half the test binaries: scripts/test.py --part).
@@ -182,6 +184,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             crates/oxeon-game
             .
@@ -191,10 +194,16 @@ jobs:
         working-directory: crates/oxeon-game
       - run: cargo test --locked
         working-directory: crates/oxeon-game
-      - name: oxeon run for games (Linux)
+      # As it's released, without the compiler (the tests' build has it,
+      # for their games), for `oxeon run` and `oxeon build` below.
+      - run: scripts/check-game-runner.sh
+        shell: bash
+      - run: cargo build --locked
+        working-directory: crates/oxeon-game
+      - name: oxeon run and build for games (Linux)
         if: runner.os != 'Windows'
         run: OXEON_GAME_RUNNER="$PWD/crates/oxeon-game/target/debug/oxeon-game" cargo test --locked -p oxeon-cli --test games
-      - name: oxeon run for games (Windows)
+      - name: oxeon run and build for games (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |

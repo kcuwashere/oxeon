@@ -64,16 +64,20 @@ out=crates/oxeon-cli/runners.toml
 {
     cat <<'EOF'
 # The SHA-256 of each runner (`oxeon-standalone`, built with the `runner`
-# profile) released with this version of oxeon, by target. `oxeon build
-# --target` refuses a downloaded runner whose digest differs: a release's
-# files can be replaced, but a published crate can't.
+# profile) released with this version of oxeon, by target; `[game-sha256]`,
+# those of `oxeon-game`, which games are put on. `oxeon build --target`
+# refuses a downloaded runner whose digest differs: a release's files can
+# be replaced, but a published crate can't.
 #
 # Written by scripts/runner-digests.sh from a run of the Runners workflow
 # (.github/workflows/release-runners.yml), in a release's pull request.
+# (The workflow doesn't build `oxeon-game` yet: its table stays empty.)
 EOF
     echo "version = \"$version\""
     echo
     echo "[sha256]"
     printf '%s' "$entries"
+    echo
+    echo "[game-sha256]"
 } >"$out"
 echo "wrote $out: the digests of oxeon-standalone $version's 5 runners"

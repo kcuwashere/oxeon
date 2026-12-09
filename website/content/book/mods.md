@@ -27,7 +27,7 @@ A mod can't see anything the game doesn't expose. `Transform` and `Time` are alw
 
 A game can also give mods Bevy's own 2D types at once, with `app.expose_bevy_to_mods()`: sprites, the 2D camera, text, colors, and the keyboard and mouse, with Bevy's names and constructors, so a mod spawns `Sprite::from_color(Color::srgb(0.2, 0.6, 1.0), Vec2::new(40.0, 20.0))` as a Bevy system would. [ECS components](/docs/latest/ecs-components/) lists them.
 
-The game itself can be written in Oxeon too: a package with a `[game]` table in its `Oxeon.toml`, whose `src/main.ox` has a `plugin` function like a mod's, sees Bevy's built-ins, and may use what its `[sandbox]` grants, as a program may (saving a best score with `std::fs`). `oxeon check` and the editor check one, `oxeon test` runs its tests, and `oxeon run` opens its window (on `oxeon-game`, a runner with Bevy) and reloads it as you edit its source, as a game reloads its mods. [Packages](/docs/latest/packages/#games) shows one.
+The game itself can be written in Oxeon too: a package with a `[game]` table in its `Oxeon.toml`, whose `src/main.ox` has a `plugin` function like a mod's, sees Bevy's built-ins, and may use what its `[sandbox]` grants, as a program may (saving a best score with `std::fs`). `oxeon check` and the editor check one, `oxeon test` runs its tests, and `oxeon run` opens its window (on `oxeon-game`, a runner with Bevy) and reloads it as you edit its source, as a game reloads its mods; `oxeon build` makes an executable of it, its assets inside. [Packages](/docs/latest/packages/#games) shows one.
 
 ## A first mod
 

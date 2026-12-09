@@ -65,6 +65,8 @@ fn add_mod(mut loads: MessageWriter<LoadModSource>) {
 
 Enable the `hot-reload` feature (`cargo add oxeon@0.0.14 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
 
+The `compiler` feature, on by default, is what compiles mods as they load (Oxeon's compiler and Wasmtime's). `oxeon-game`, the runner games written in Oxeon are built on, turns it off: its game's module comes compiled ahead of time (`LoadGameModule::with_code`), and it loads no mods.
+
 ## Give editors the game's types
 
 The language server reads the game's types from its Rust source: for a mod inside the game's crate (`assets/mods/` in it, say), it finds `expose_to_mods::<T>()`, `expose_message_to_mods::<M>()` and `add_mod_source(..)` and the definitions of those types, with their doc comments, and updates as the Rust code changes. A game that calls `expose_bevy_to_mods()`, or exposes one of Bevy's components itself (`Sprite`, `Text2d`, ...), gets Bevy's built-ins with their constructors and `ButtonInput`'s methods. Nothing to set up. The game's methods (`expose_method_to_mods`) aren't read from the source yet: for them, set `bindings_file` as below.

@@ -506,15 +506,13 @@ fn keep_score(mut score: ResMut<Score>, mut text: Query<&mut Text2d>) {
         "{err}"
     );
     write(&d.join("src/main.ox"), main);
-    // It isn't built yet (`oxeon run`: tests/games.rs).
-    let (ok, _, err) = oxeon(&d, &["build"]);
-    assert!(!ok);
-    assert!(
-        err.contains(
-            "`dodge` is a game (`[game]` in its `Oxeon.toml`), which `oxeon build` doesn't build yet"
-        ),
-        "{err}"
-    );
+    // `oxeon build --wasm` writes its module, with its metadata for the
+    // runner's bindings (`oxeon run` and executables: tests/games.rs).
+    let (ok, _, err) = oxeon(&d, &["build", "--wasm"]);
+    assert!(ok, "{err}");
+    let wasm = std::fs::read(d.join("target").join("dodge.wasm")).unwrap();
+    assert!(wasm.starts_with(b"\0asm"));
+    assert!(wasm.windows(5).any(|w| w == b"oxeon"));
     // What `[game]` can't have.
     let bad = [
         ("kind = \"mod\"\n", "", "is a game, not a mod"),

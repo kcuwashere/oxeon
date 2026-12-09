@@ -3146,10 +3146,12 @@ name = "oxeon-standalone"
 version = "0.0.14"
 dependencies = [
  "ctrlc",
+ "getrandom 0.4.3",
  "oxeon-compiler",
  "oxeon-host",
  "oxeon-runtime",
  "oxeon-syntax",
+ "sha2",
 ]
 
 [[package]]

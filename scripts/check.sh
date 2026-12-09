@@ -70,6 +70,8 @@ done
 # operating system (`os`), which no workspace crate turns on.
 step "clippy (plugin for games)" "${pin[@]}" cargo clippy -p oxeon --features os \
     --all-targets "${jobs[@]}" -- -D warnings
+step "clippy (plugin without the compiler)" "${pin[@]}" cargo clippy -p oxeon \
+    --no-default-features --features os --lib "${jobs[@]}" -- -D warnings
 # The game runner, outside the workspace (Bevy's window and renderer), with
 # a build folder of its own; then `oxeon run` on it, headless.
 game=crates/oxeon-game/Cargo.toml
@@ -79,7 +81,12 @@ step "game runner: clippy" "${pin[@]}" cargo clippy --manifest-path "$game" --ta
     --all-targets --locked "${jobs[@]}" -- -D warnings
 step "game runner: tests" "${pin[@]}" cargo test --manifest-path "$game" --target-dir "$game_dir" \
     --locked "${jobs[@]}" "${threads[@]}"
-step "oxeon run for games" env OXEON_GAME_RUNNER="$game_dir/debug/oxeon-game$(
+# As it's released, without the compiler (the tests' build has it, for
+# their games): what `oxeon run` and `oxeon build` use below.
+step "game runner without the compiler" scripts/check-game-runner.sh
+step "game runner: build" "${pin[@]}" cargo build --manifest-path "$game" --target-dir "$game_dir" \
+    --locked "${jobs[@]}"
+step "oxeon run and build for games" env OXEON_GAME_RUNNER="$game_dir/debug/oxeon-game$(
     [ "${OS:-}" = Windows_NT ] && echo .exe)" \
     "${pin[@]}" cargo test -p oxeon-cli --test games "${jobs[@]}" "${threads[@]}"
 

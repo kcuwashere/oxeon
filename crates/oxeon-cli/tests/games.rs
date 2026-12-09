@@ -1,6 +1,7 @@
 //! `oxeon run` for games (packages with `[game]`): compiled by `oxeon`,
 //! run by `oxeon-game`, and compiled again and reloaded when their source
-//! changes. The tests that run a game need the runner, which is built
+//! changes; and `oxeon build`, which makes an executable of a game on
+//! `oxeon-game`. The tests that run a game need the runner, which is built
 //! apart (`crates/oxeon-game`, outside the workspace): they run when
 //! `OXEON_GAME_RUNNER` names it, as CI's `game` job does, headless.
 
@@ -284,4 +285,223 @@ fn the_runner_is_of_this_version() {
             "crates/oxeon-game/Cargo.toml: `{line}` isn't on version {version}"
         );
     }
+}
+
+/// A 2x2 picture, as a PNG.
+const SQUARE_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0,
+    0, 0, 114, 182, 13, 36, 0, 0, 0, 17, 73, 68, 65, 84, 120, 156, 99, 48, 158, 249, 255, 63, 8,
+    51, 192, 24, 0, 94, 230, 11, 41, 22, 232, 89, 138, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+    130,
+];
+
+/// `oxeon build` makes an executable of a game: the runner with the game
+/// at its end, its module's native code, its assets and its bundled files.
+/// It runs anywhere, from no folder but the ones it's granted: copied
+/// elsewhere, without the package, it runs as `oxeon run` ran it.
+#[test]
+fn oxeon_build_makes_an_executable_of_a_game() {
+    let Some(runner) = runner() else { return };
+    let d = fresh("build");
+    game(&d);
+    let manifest = std::fs::read_to_string(d.join("Oxeon.toml")).unwrap();
+    write(
+        &d.join("Oxeon.toml"),
+        &manifest.replace(
+            "name = \"fall\"\n",
+            "name = \"fall\"\ninclude = [\"words\"]\n",
+        ),
+    );
+    write(&d.join("words").join("hello.txt"), "hello");
+    std::fs::create_dir_all(d.join("assets").join("pictures")).unwrap();
+    std::fs::write(
+        d.join("assets").join("pictures").join("square.png"),
+        SQUARE_PNG,
+    )
+    .unwrap();
+    let main = std::fs::read_to_string(d.join("src").join("main.ox")).unwrap();
+    write(
+        &d.join("src").join("main.ox"),
+        &main
+            .replace(
+                "fn setup(mut commands: Commands) {",
+                "fn setup(mut commands: Commands, assets: Res<AssetServer>) {\n    commands.spawn(Sprite::from_image(assets.load(\"pictures/square.png\")));\n    commands.spawn(Sprite::from_image(assets.load(\"missing.png\")));",
+            )
+            .replace(
+                "println!(\"speed {}\", speed::SPEED);",
+                "println!(\"{} {}\", std::fs::read_to_string(\"words/hello.txt\").unwrap(), speed::SPEED);",
+            ),
+    );
+    let out = oxeon(&d, &runner, 1).arg("build").output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let exe = format!("fall{}", std::env::consts::EXE_SUFFIX);
+    let built = d.join("target").join(&exe);
+    assert!(
+        stderr
+            .replace('\\', "/")
+            .contains(&format!("Wrote target/{exe}")),
+        "{stderr}"
+    );
+    // Elsewhere, with only the folder it writes.
+    let elsewhere = fresh("built-elsewhere");
+    std::fs::copy(&built, elsewhere.join(&exe)).unwrap();
+    std::fs::create_dir_all(elsewhere.join("data")).unwrap();
+    let out = Command::new(elsewhere.join(&exe))
+        .current_dir(&*elsewhere)
+        .env("NO_COLOR", "1")
+        .env("OXEON_GAME_HEADLESS", "30")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert_eq!(
+        stdout, "hello 60\nframe 10: y = 90.0\nframe 20: y = 80.0\nframe 30: y = 70.0\n",
+        "{stderr}"
+    );
+    assert!(stderr.contains("Path not found: missing.png"), "{stderr}");
+    assert!(!stderr.contains("square.png"), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(elsewhere.join("data").join("frames.txt")).unwrap(),
+        "30"
+    );
+    // What it is, without running it.
+    let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+        .arg("inspect")
+        .arg(&built)
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{shown}");
+    assert!(
+        shown.starts_with("game:     fall (`Fall`, 320x240)\n"),
+        "{shown}"
+    );
+    assert!(shown.contains("assets:   1 file (74 bytes)\n"), "{shown}");
+    assert!(
+        shown.contains("files:    1 file (5 bytes), read-only in words\n"),
+        "{shown}"
+    );
+    assert!(shown.contains("fs:     data (read and write)\n"), "{shown}");
+}
+
+/// A fake runner for `platform`: a file with `oxeon-game`'s marker, which
+/// is all `oxeon build` reads of a runner for another platform.
+fn fake_runner(dir: &Path, platform: &str) -> PathBuf {
+    let path = dir.join(format!("oxeon-game-{platform}"));
+    let marker = format!(
+        "{}-RUNNER v{} format 11 for {platform}\n",
+        "OXEON-GAME",
+        env!("CARGO_PKG_VERSION")
+    );
+    std::fs::write(&path, format!("runner\n{marker}")).unwrap();
+    path
+}
+
+/// `oxeon build --target` builds a game for another platform on a runner
+/// for it (`--runner`, until oxeon is released with them to download): its
+/// module compiled for that platform. A runner that isn't `oxeon-game`, or
+/// is for another platform, is refused, and a program isn't put on
+/// `oxeon-game`.
+#[test]
+fn games_are_built_for_other_platforms() {
+    let d = fresh("cross");
+    game(&d);
+    let (triple, platform) = if cfg!(target_arch = "aarch64") {
+        ("x86_64-unknown-linux-gnu", "x86_64-linux")
+    } else {
+        ("aarch64-unknown-linux-gnu", "aarch64-linux")
+    };
+    // None to download yet.
+    let out = oxeon(&d, "", 1)
+        .args(["build", "--target", triple])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains(&format!("there's no game runner for {platform} here, and oxeon {} wasn't released with one to download: give one with `--runner <path>`", env!("CARGO_PKG_VERSION"))),
+        "{stderr}"
+    );
+    let runner = fake_runner(&d, platform);
+    let out = oxeon(&d, "", 1)
+        .args(["build", "--target", triple, "--runner"])
+        .arg(&runner)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let built = d.join("target").join(triple).join("fall");
+    let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+        .arg("inspect")
+        .arg(&built)
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        shown.contains(&format!(
+            "built by: oxeon {}, for {platform}\nrunner:   oxeon-game {0}, for {platform}\n",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{shown}"
+    );
+    // Without `--target`, that runner is for another platform.
+    let out = oxeon(&d, "", 1)
+        .args(["build", "--runner"])
+        .arg(&runner)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains(&format!("is for {platform}, not ")),
+        "{stderr}"
+    );
+    // A runner for programs isn't one for games, nor a game's for programs.
+    let standalone = d.join("oxeon-standalone");
+    std::fs::write(
+        &standalone,
+        format!(
+            "{}-RUNNER v{} format 11 for {platform}\n",
+            "OXEON-STANDALONE",
+            env!("CARGO_PKG_VERSION")
+        ),
+    )
+    .unwrap();
+    let out = oxeon(&d, "", 1)
+        .args(["build", "--target", triple, "--runner"])
+        .arg(&standalone)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains("isn't an oxeon-game runner, which games are put on"),
+        "{stderr}"
+    );
+    let program = fresh("cross-program");
+    write(&program.join("Oxeon.toml"), "[package]\nname = \"hello\"\n");
+    write(
+        &program.join("src").join("main.ox"),
+        "fn main() {\n    println!(\"hello\");\n}\n",
+    );
+    let both = fake_runner(&program, platform);
+    let text = std::fs::read_to_string(&both).unwrap();
+    std::fs::write(
+        &both,
+        format!("{text}{}", std::fs::read_to_string(&standalone).unwrap()),
+    )
+    .unwrap();
+    let out = oxeon(&program, "", 1)
+        .args(["build", "--target", triple, "--runner"])
+        .arg(&both)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains("isn't an oxeon-standalone runner, which programs are put on"),
+        "{stderr}"
+    );
 }
