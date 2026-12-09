@@ -8,8 +8,11 @@ use std::time::Duration;
 
 use bevy_app::{App, TaskPoolPlugin};
 use bevy_asset::{AssetApp, AssetPlugin};
+use bevy_camera::Camera2d;
 use bevy_input::ButtonInput;
 use bevy_input::keyboard::KeyCode;
+use bevy_sprite::{Sprite, Text2d};
+use bevy_text::TextColor;
 use bevy_time::{TimePlugin, TimeUpdateStrategy};
 use bevy_transform::components::Transform;
 use oxeon::prelude::*;
@@ -50,6 +53,13 @@ fn game() -> App {
         &["input"],
         |keys: &ButtonInput<KeyCode>, input: KeyCode| keys.just_pressed(input),
     )
+    // Bevy's 2D built-ins, as the docs show a game giving them (with Bevy's
+    // plugins registering them).
+    .register_type::<Sprite>()
+    .register_type::<Camera2d>()
+    .register_type::<Text2d>()
+    .register_type::<TextColor>()
+    .expose_bevy_to_mods()
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
         16,
     )));

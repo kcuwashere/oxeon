@@ -190,6 +190,15 @@ pub mod std {
                 self.buf.push(c);
                 Ok(())
             }
+            /// One entry of a collection's `{:#?}` (`[`, `{` and the
+            /// closing one are the caller's): on a line of its own,
+            /// indented, with a comma after it.
+            pub fn __pretty_entry(&mut self, text: &str) -> Result {
+                self.buf.push_str("    ");
+                self.buf.push_str(text.replace("\n", "\n    ").as_str());
+                self.buf.push_str(",\n");
+                Ok(())
+            }
             /// What was written.
             pub fn into_text(self) -> crate::String {
                 self.buf
@@ -245,29 +254,39 @@ pub mod std {
             }
         }
 
+        /// `v` as `{:?}` prints it, or `{:#?}` when `f` is for `{:#?}`: for
+        /// a type that prints as the value it holds (`Rc`, `Cow`, ..).
+        pub fn __debug_as<T: ?Sized + Debug>(f: &mut Formatter, v: &T) -> Result {
+            if f.alternate() {
+                write!(f, "{:#?}", v)
+            } else {
+                write!(f, "{:?}", v)
+            }
+        }
+
         /// A box prints as its value. The compiler calls this for a box in
         /// a `#[derive(Debug)]` type that holds itself
         /// (`Add(Box<Expr>, Box<Expr>)`), so it's printed call by call.
         impl<T: Debug> Debug for crate::Box<T> {
             fn fmt(&self, f: &mut Formatter) -> Result {
                 let v: &T = &**self;
-                if f.alternate() {
-                    write!(f, "{:#?}", v)
-                } else {
-                    write!(f, "{:?}", v)
-                }
+                __debug_as(f, v)
             }
         }
 
         /// Ranges print as they're written: `2..5`, `0..=255`, `3..`.
         impl<Idx: Debug> Debug for crate::Range<Idx> {
             fn fmt(&self, f: &mut Formatter) -> Result {
-                write!(f, "{:?}..{:?}", self.start, self.end)
+                __debug_as(f, &self.start)?;
+                f.write_str("..")?;
+                __debug_as(f, &self.end)
             }
         }
         impl<Idx: Debug> Debug for crate::RangeInclusive<Idx> {
             fn fmt(&self, f: &mut Formatter) -> Result {
-                write!(f, "{:?}..={:?}", self.start, self.end)?;
+                __debug_as(f, &self.start)?;
+                f.write_str("..=")?;
+                __debug_as(f, &self.end)?;
                 if self.exhausted {
                     f.write_str(" (exhausted)")?;
                 }
@@ -276,17 +295,20 @@ pub mod std {
         }
         impl<Idx: Debug> Debug for crate::RangeFrom<Idx> {
             fn fmt(&self, f: &mut Formatter) -> Result {
-                write!(f, "{:?}..", self.start)
+                __debug_as(f, &self.start)?;
+                f.write_str("..")
             }
         }
         impl<Idx: Debug> Debug for crate::RangeTo<Idx> {
             fn fmt(&self, f: &mut Formatter) -> Result {
-                write!(f, "..{:?}", self.end)
+                f.write_str("..")?;
+                __debug_as(f, &self.end)
             }
         }
         impl<Idx: Debug> Debug for crate::RangeToInclusive<Idx> {
             fn fmt(&self, f: &mut Formatter) -> Result {
-                write!(f, "..={:?}", self.end)
+                f.write_str("..=")?;
+                __debug_as(f, &self.end)
             }
         }
         impl Debug for crate::RangeFull {
@@ -1030,6 +1052,13 @@ pub mod std {
 
         impl<K: super::fmt::Debug, V: super::fmt::Debug> super::fmt::Debug for HashMap<K, V> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                if f.alternate() {
+                    f.write_str(if self.is_empty() { "{" } else { "{\n" })?;
+                    for (k, v) in self.iter() {
+                        f.__pretty_entry(&format!("{:#?}: {:#?}", k, v))?;
+                    }
+                    return f.write_str("}");
+                }
                 f.write_str("{")?;
                 let mut first = true;
                 for (k, v) in self.iter() {
@@ -1213,6 +1242,13 @@ pub mod std {
 
         impl<T: super::fmt::Debug> super::fmt::Debug for HashSet<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                if f.alternate() {
+                    f.write_str(if self.is_empty() { "{" } else { "{\n" })?;
+                    for v in self.iter() {
+                        f.__pretty_entry(&format!("{:#?}", v))?;
+                    }
+                    return f.write_str("}");
+                }
                 f.write_str("{")?;
                 let mut first = true;
                 for v in self.iter() {
@@ -1385,7 +1421,7 @@ pub mod std {
 
         impl<T: super::fmt::Debug> super::fmt::Debug for VecDeque<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
-                write!(f, "{:?}", self.items)
+                super::fmt::__debug_as(f, &self.items)
             }
         }
 
@@ -1498,7 +1534,7 @@ pub mod std {
 
         impl<T: super::fmt::Debug> super::fmt::Debug for BinaryHeap<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
-                write!(f, "{:?}", self.items)
+                super::fmt::__debug_as(f, &self.items)
             }
         }
 
@@ -2069,6 +2105,13 @@ pub mod std {
 
         impl<K: Ord + super::fmt::Debug, V: super::fmt::Debug> super::fmt::Debug for BTreeMap<K, V> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                if f.alternate() {
+                    f.write_str(if self.is_empty() { "{" } else { "{\n" })?;
+                    for (k, v) in self.iter() {
+                        f.__pretty_entry(&format!("{:#?}: {:#?}", k, v))?;
+                    }
+                    return f.write_str("}");
+                }
                 f.write_str("{")?;
                 let mut first = true;
                 for (k, v) in self.iter() {
@@ -2212,6 +2255,13 @@ pub mod std {
 
         impl<T: Ord + super::fmt::Debug> super::fmt::Debug for BTreeSet<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                if f.alternate() {
+                    f.write_str(if self.is_empty() { "{" } else { "{\n" })?;
+                    for x in self.iter() {
+                        f.__pretty_entry(&format!("{:#?}", x))?;
+                    }
+                    return f.write_str("}");
+                }
                 f.write_str("{")?;
                 let mut first = true;
                 for x in self.iter() {
@@ -2560,7 +2610,7 @@ pub mod std {
         impl<'a, B: ?Sized + ToOwned + fmt::Debug> fmt::Debug for Cow<'a, B> {
             fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
                 let v: &B = &**self;
-                write!(f, "{:?}", v)
+                fmt::__debug_as(f, v)
             }
         }
 
@@ -3997,7 +4047,7 @@ pub mod std {
         impl<'b, T: super::fmt::Debug> super::fmt::Debug for Ref<'b, T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
-                write!(f, "{:?}", v)
+                super::fmt::__debug_as(f, v)
             }
         }
 
@@ -4011,7 +4061,7 @@ pub mod std {
         impl<'b, T: super::fmt::Debug> super::fmt::Debug for RefMut<'b, T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
-                write!(f, "{:?}", v)
+                super::fmt::__debug_as(f, v)
             }
         }
 
@@ -4151,7 +4201,7 @@ pub mod std {
         impl<T: super::fmt::Debug> super::fmt::Debug for Rc<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
-                write!(f, "{:?}", v)
+                super::fmt::__debug_as(f, v)
             }
         }
 
@@ -4392,7 +4442,7 @@ pub mod std {
         impl<T: super::fmt::Debug> super::fmt::Debug for Arc<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
-                write!(f, "{:?}", v)
+                super::fmt::__debug_as(f, v)
             }
         }
 
@@ -4666,17 +4716,26 @@ pub mod std {
         impl<T: super::fmt::Debug> super::fmt::Debug for Mutex<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let poisoned = self.is_poisoned();
-                match self.try_lock() {
+                let pretty = f.alternate();
+                let data = match self.try_lock() {
                     Ok(g) => {
                         let v: &T = &*g;
-                        write!(f, "Mutex {{ data: {:?}, poisoned: {}, .. }}", v, poisoned)
+                        if pretty { format!("{:#?}", v) } else { format!("{:?}", v) }
                     }
                     Err(TryLockError::Poisoned(e)) => {
                         let v: &T = &**e.get_ref();
-                        write!(f, "Mutex {{ data: {:?}, poisoned: {}, .. }}", v, poisoned)
+                        if pretty { format!("{:#?}", v) } else { format!("{:?}", v) }
                     }
-                    Err(TryLockError::WouldBlock) => write!(f, "Mutex {{ data: <locked>, poisoned: {}, .. }}", poisoned),
+                    // (Rust's `Mutex` quotes it, its `RwLock` doesn't.)
+                    Err(TryLockError::WouldBlock) => crate::String::from("\"<locked>\""),
+                };
+                if pretty {
+                    f.write_str("Mutex {\n")?;
+                    f.__pretty_entry(&format!("data: {}", data))?;
+                    f.__pretty_entry(&format!("poisoned: {}", poisoned))?;
+                    return f.write_str("    ..\n}");
                 }
+                write!(f, "Mutex {{ data: {}, poisoned: {}, .. }}", data, poisoned)
             }
         }
 
@@ -4715,7 +4774,7 @@ pub mod std {
         impl<'a, T: super::fmt::Debug> super::fmt::Debug for MutexGuard<'a, T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
-                write!(f, "{:?}", v)
+                super::fmt::__debug_as(f, v)
             }
         }
 
@@ -4848,17 +4907,25 @@ pub mod std {
         impl<T: super::fmt::Debug> super::fmt::Debug for RwLock<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let poisoned = self.is_poisoned();
-                match self.try_read() {
+                let pretty = f.alternate();
+                let data = match self.try_read() {
                     Ok(g) => {
                         let v: &T = &*g;
-                        write!(f, "RwLock {{ data: {:?}, poisoned: {}, .. }}", v, poisoned)
+                        if pretty { format!("{:#?}", v) } else { format!("{:?}", v) }
                     }
                     Err(TryLockError::Poisoned(e)) => {
                         let v: &T = &**e.get_ref();
-                        write!(f, "RwLock {{ data: {:?}, poisoned: {}, .. }}", v, poisoned)
+                        if pretty { format!("{:#?}", v) } else { format!("{:?}", v) }
                     }
-                    Err(TryLockError::WouldBlock) => write!(f, "RwLock {{ data: <locked>, poisoned: {}, .. }}", poisoned),
+                    Err(TryLockError::WouldBlock) => crate::String::from("<locked>"),
+                };
+                if pretty {
+                    f.write_str("RwLock {\n")?;
+                    f.__pretty_entry(&format!("data: {}", data))?;
+                    f.__pretty_entry(&format!("poisoned: {}", poisoned))?;
+                    return f.write_str("    ..\n}");
                 }
+                write!(f, "RwLock {{ data: {}, poisoned: {}, .. }}", data, poisoned)
             }
         }
 
@@ -4886,7 +4953,7 @@ pub mod std {
         impl<'a, T: super::fmt::Debug> super::fmt::Debug for RwLockReadGuard<'a, T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
-                write!(f, "{:?}", v)
+                super::fmt::__debug_as(f, v)
             }
         }
 
@@ -4930,7 +4997,7 @@ pub mod std {
         impl<'a, T: super::fmt::Debug> super::fmt::Debug for RwLockWriteGuard<'a, T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
-                write!(f, "{:?}", v)
+                super::fmt::__debug_as(f, v)
             }
         }
 

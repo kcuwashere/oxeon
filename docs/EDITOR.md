@@ -1,0 +1,144 @@
+# The editor: a design
+
+Status: the agreed design. There is no implementation plan yet.
+
+## In one paragraph
+
+A minimal editor for Bevy games, built with Bevy, that works with any Bevy game, whether or not the game uses Oxeon. It edits a game live while it runs, and can later make those edits permanent. Its core is a small scaffold: a command line, attaching to a game, and a plugin installer. Everything else is a plugin written in Oxeon, including the panels it comes with, which are working examples to copy and change rather than fixed features. The model is Neovim: a small, stable core, and users who extend it in any direction and build an ecosystem around it.
+
+## Principles
+
+1. **The API is the product.** Users build the editor they need from the core's API, so that API is small, documented, versioned and stable. Features are plugins.
+2. **Configuration is code.** A user's editor is an Oxeon package (`init.ox` and its plugins), kept in git like any other code.
+3. **The examples are the documentation.** The editor's own features (hierarchy, inspector, edit log, and the rest) are working examples, written against the same API a user's plugin gets. Nothing depends on them, and a user can replace or remove any of them. If they can be built with the API, so can anything like them.
+4. **Minimal interference.** Attaching the editor must not change how a game behaves, beyond the edits made on purpose. A bug seen with the editor attached also shows without it.
+5. **The user decides access.** What the editor may do to a game, and what each plugin may do on the user's machine, is visible and decided by the user.
+6. **One language.** Plugins are written in Oxeon. One package system, one set of docs, plugins that build on each other, and one sandbox for all of them.
+
+## The examples
+
+The examples are what an ecosystem starts from, so they are rich and varied, not minimal:
+
+- **Broad.** They cover the kinds of plugin people will write: panels (hierarchy, inspector, edit log), tools that edit the world (move, duplicate, align), commands and keymaps, gizmos, file and asset handling, and the scene writer's use. Between them they use every block of the API.
+- **Built to be taken apart.** Each is small enough to read in one sitting, documented, and written to be copied and changed; shared pieces are libraries other plugins can use.
+- **Not stable.** The examples are maintained with care (tested, reviewed, with a changelog), but they are outside the API's stability promise: any release may change them. Users copy and adapt them, or pin a version in their lockfile; plugins build on the API, not on the examples.
+- **Tested.** Each example has headless tests, and together they are the API's acceptance tests: an API feature is done when an example uses it and a test runs that example.
+
+## Theming
+
+Plugins from different authors have to look like one editor, so theming is part of the API, and every plugin, the examples included, follows its rules:
+
+- **Tokens, not colors.** The theme is a set of named tokens (surface, text, muted text, accent, selection, warning, error, borders; spacing steps; font sizes; line height). Plugins use tokens only; a hard-coded color or size is a bug.
+- **A theme is a plugin.** It defines the tokens' values. Changing theme changes every panel at once, the examples' and the user's.
+- **Contrast is a rule, not a taste.** Text against its surface meets a minimum contrast ratio (WCAG's 7:1 for body text in the default theme, 4.5:1 for any theme), and state never shows by color alone (selection, errors and warnings also have a shape, mark or text).
+- **The default theme** (itself an example) is dark and high-contrast, and puts productivity before looks: dense layouts, every action reachable from the keyboard and the command line, no animation that delays input, and no decoration that costs space.
+
+## The core
+
+Only what plugins can't do for themselves, and what an ecosystem needs to form:
+
+- **A command line**, for running commands and loading plugins. With nothing installed, the editor is still usable from it.
+- **Attaching** to a running game, and starting one.
+- **A plugin installer**, with:
+  - plugins from git, pinned in a lockfile to an exact commit and its hash, so a setup is reproducible and an update never changes under the user;
+  - a check of the editor API level each plugin needs, refusing one that won't work;
+  - each plugin's grants, shown at install for the user to approve.
+- **The API** plugins are written against (next section).
+
+## The API's building blocks
+
+| Block | What it covers |
+|---|---|
+| Sessions | Games the editor is attached to; attach, detach, start |
+| Queries and edits | Reading a game's world; changing it with edits that go through the edit log |
+| Events | Game attached, selection changed, edit applied, entity spawned, ... |
+| Commands and keymaps | Named commands, for the command line and for keys |
+| UI | Panels and layout. The UI is Bevy UI, as ECS entities in the editor's world, so plugins build it with the same bridge mods already use for a game's world |
+| Theme | The theme's tokens, which every plugin's UI uses (see "Theming") |
+| Storage | Scene files, the game's assets, and each plugin's own state |
+
+The API has a level, starting at 0. Until level 1, breaking changes are allowed, each with a migration note. From level 1, a change that breaks plugins needs a new level and a deprecation period. The API is made of plain, serializable calls and messages, so that it could be reached over RPC later without a redesign; nothing promises that yet.
+
+## Plugins
+
+- A plugin is an Oxeon package. Plugins can depend on other plugins as libraries.
+- A plugin declares the grants it needs in its `Oxeon.toml`, as Oxeon programs do (`[sandbox]`, `process = ["cargo"]`, file paths, network). The installer shows them; the user approves once and can widen or narrow them at any time. A plugin may declare `full` access: that is allowed, but always visible. No plugin gets access it hasn't declared.
+- Plugins follow the mod rules: a version that doesn't compile leaves the previous one running, and a system that crashes is disabled, with a report. A broken plugin can't break the editor you'd use to fix it.
+
+## Attaching to a game
+
+- The game adds Bevy's remote protocol (BRP, `bevy_remote`) and a small companion plugin of ours. BRP ships with each Bevy version, so it always matches the game's Bevy. In Bevy 0.20 it offers queries, getting, inserting, removing and mutating components and resources (down to a field), spawning, despawning, reparenting, the type registry's schema, and watches that stream changes. It speaks JSON over HTTP, on `127.0.0.1:15702` by default.
+- BRP sees only types registered for reflection (`#[reflect(Component)]`, `#[reflect(Resource)]`). That's Bevy's rule, and the editor's too: a type the game doesn't register can't be shown or edited.
+- The editor and the game are separate processes. The game's Bevy version can differ from the editor's, and an editor crash leaves the game running. The editor speaks each supported Bevy version's BRP and scene format through a small adapter per version.
+- **What the companion plugin adds**, because BRP lacks it:
+  - a token, so only the editor that started or was given the game can connect (BRP has no authentication);
+  - access limits: lists of components and resources to hide, and a read-only mode (BRP can only add or replace methods, not remove them, so the companion replaces the writing methods with ones that refuse);
+  - its own time per frame, reported to the editor;
+  - stable ids for entities (below).
+- **Access to the game:** full by default; the user restricts it with the companion's limits.
+- **Shipping:** both pieces are off in release builds by default, and listen only on localhost.
+- For an Oxeon game run by `oxeon-game`, the runner adds both, so the game's own code holds none.
+
+### Minimal interference, as rules
+
+1. **Edits land at one point per frame.** BRP handles requests in one exclusive system, in its own schedule after `Last`: after all of the game's systems, before the next frame. Nothing the editor does runs in the middle of the game's systems.
+2. **Copy only what's asked for.** BRP reads only the components a request names, and watches send only changes. Nothing copies the whole world each frame; the companion caps result sizes and the number of watches.
+3. **Nothing in the game's data.** The world changes only through edits the user made. The editor adds no components to the game's entities and nothing that shows up in the game's queries of its own types or in its saves. BRP's own machinery (a few resources, and an entity per request handler) is the exception, and the editor hides it from its own views.
+4. **The cost is shown.** The companion measures BRP's schedule each frame, and the editor shows it.
+5. **Detaching stops the work.** Detaching ends every watch. The server stays, idle: one system that finds no requests.
+
+## Identity
+
+An edit has to name the same entity tomorrow as today, but an `Entity` id changes from run to run. So:
+
+- entities that come from the editor's scene file carry a stable id, saved in the file. It's part of the game's data, present with or without the editor;
+- entities the game's code spawns are named for the session only (by `Entity`, shown with their `Name` where they have one).
+
+## Live editing and the edit log
+
+- **Data** (entities, component and resource values, assets) can be edited live in any game.
+- **Behaviour** is live through Oxeon mods, for games that use `OxeonPlugin`. For Rust code, live editing is up to the game's own build; Rust hot patching may be looked at later.
+- The edit log lives in the editor, not in the game. Before each write, the editor reads the old value, so every entry records what changed, from what, to what. The log can revert one edit or all of them ("revert all" is the game as built), replay them one at a time to find the one behind a bug, and keep them. Entries name entities by their stable id where they have one.
+- Pause and step set Bevy's virtual time. They're resource edits underneath, but they stay out of the log: "revert all" shouldn't unpause the game.
+
+## Phasing in
+
+- **Kept data edits** are written into the game's scene file: Bevy's `.scn.ron` (`bevy_world_serialization` in Bevy 0.20), which the game loads at startup with Bevy's own loader (`DynamicWorldRoot`), so the game needs nothing of the editor's to read it. The editor writes the file itself, on its side: entities by stable id, components and resources sorted by type path, so diffs stay small. (Bevy's newer scene format, BSN, has no file format yet in 0.20.)
+- **A kept edit to an entity the game's code spawns** can't go into the scene, because the code would still spawn the old one. The editor offers two ways: move the entity into the scene (the editor writes it there, and the user removes the spawning code, which the editor opens at its line), or keep the edit live only.
+- **Kept behaviour**, for an Oxeon mod, means its source moving into the game: into `src/` for an Oxeon game, or compiled as a plain Bevy plugin with `oxeon-shim` for a Rust one.
+- Code is written in the user's own editor. The editor opens a file at a line, and saving reloads it. The language server serves every editor that speaks LSP.
+
+## Where it lives
+
+In this repository, because it depends on Oxeon and on APIs that still change in most pull requests. Kept apart from the rest:
+
+- `editor/` is its own Cargo workspace with its own `Cargo.lock`, like `playground/`, so the main workspace doesn't build windowing and rendering;
+- its own CI job, run only when the editor or a crate it uses changes;
+- the protocol and companion plugin in the main workspace; the core in `editor/`; the examples in `editor/examples/`.
+
+It can move to its own repository once the API reaches level 1.
+
+On the website: until the editor's first working step, only its roadmap milestone. Then a section of oxeon.dev, `oxeon.dev/editor/`, with its own landing page and the plugin API's docs, built and deployed with the rest of the site and linked to the language docs. `editor.oxeon.dev` can redirect there, and becomes its own site only if the editor moves to its own repository.
+
+## What Oxeon needs first
+
+Language and package work, which becomes roadmap items before the editor's:
+
+- packages that depend on other packages, and plugins calling each other's code;
+- grants for editor plugins, reusing the programs' `[sandbox]`;
+- events and callbacks in a host API;
+- mods building UI through the bridge (Bevy UI components exposed to mods).
+
+## Not goals, for now
+
+- A code editor inside the app (a small one could come later, as a plugin).
+- A VS Code extension for the editor. The existing extension stays a language extension.
+- Plugins in other languages.
+- The browser.
+
+## Open questions
+
+- How stable BRP's schema output and the `.scn.ron` format are across Bevy versions, which decides how much each version's adapter must do.
+- How plugins find each other's events and commands (names, namespaces).
+- Rust hot patching for live behaviour edits in Rust games.
+- Whether BRP's queries include disabled entities (Bevy's `Disabled`), and how the editor shows them.

@@ -887,7 +887,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     .collect();
             candidates
                 .into_iter()
-                .filter(|i| cx.could_be(&ty, i))
+                .filter(|i| cx.could_be(&ty, bound_args, i))
                 .collect()
         };
         let fits: Vec<TraitImpl> = match &ty {
@@ -948,13 +948,24 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
     }
 
-    /// Whether `ty` could be `imp`'s type, its unsolved parts as they may
-    /// yet be decided: tried, then undone.
-    fn could_be(&mut self, ty: &Ty, imp: &TraitImpl) -> bool {
+    /// Whether `ty` could be `imp`'s type, and the bound's arguments its
+    /// trait's, their unsolved parts as they may yet be decided: tried,
+    /// then undone. (`(1..=5).product::<u64>()`: of `Product<u64>` and
+    /// `Product<&u64>` for `u64`, only the first takes an integer.)
+    fn could_be(&mut self, ty: &Ty, bound_args: &[Ty], imp: &TraitImpl) -> bool {
         let saved = self.vars.clone();
         let deferred = self.deferred.len();
         let fresh = self.instantiate(&imp.generics);
-        let fits = self.unify(&imp.self_ty.subst(&fresh), ty);
+        let mut fits = self.unify(&imp.self_ty.subst(&fresh), ty);
+        if fits && imp.trait_args.len() == bound_args.len() {
+            for (a, b) in imp.trait_args.iter().zip(bound_args) {
+                let b = self.deep(b);
+                if !self.unify(&a.subst(&fresh), &b) {
+                    fits = false;
+                    break;
+                }
+            }
+        }
         self.vars = saved;
         self.deferred.truncate(deferred);
         fits

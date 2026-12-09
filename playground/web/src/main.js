@@ -9,7 +9,7 @@ import initGame, {
 // Asset URLs, filled in by the build (their names have content hashes).
 const ASSETS = __ASSETS__;
 // The examples, in the order a new visitor sees them.
-const TEMPLATES = ["stack.ox", "breakout.ox", "ship.ox", "orbit.ox", "rain.ox", "hills.ox", "overflow.ox"];
+const TEMPLATES = ["stack.ox", "breakout.ox", "ship.ox", "orbit.ox", "rain.ox", "hills.ox", "overflow.ox", "wardrobe.ox"];
 const DESCRIPTIONS = {
   "breakout.ox": "Bricks, a paddle and a ball",
   "stack.ox": "3D: drop blocks to build a tower",
@@ -18,6 +18,7 @@ const DESCRIPTIONS = {
   "rain.ox": "Catch the rain with the mouse",
   "hills.ox": "Methods the game lends mods: a ball on its land",
   "overflow.ox": "A u8 that overflows: the panic, and how to avoid it",
+  "wardrobe.ox": "Handles: load assets and swap them between entities",
 };
 const STORAGE = "oxeon-play:v1:";
 // "Empty mod": nothing but the entry point.
