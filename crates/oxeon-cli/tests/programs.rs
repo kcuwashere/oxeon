@@ -103,6 +103,34 @@ ran at least 250 ticks' time: true
     // none, letters and an arrow key (`ESC [ D`) to turn. It eats three
     // times and hits the wall.
     Case {
+        program: "tally",
+        args: &[],
+        stdin: "100 20 30",
+        stdout: "total 150\n",
+        status: 0,
+    },
+    Case {
+        program: "tally",
+        args: &["--checked"],
+        stdin: "100 100 60",
+        stdout: "overflow after 200, adding 60\n",
+        status: 1,
+    },
+    Case {
+        program: "tally",
+        args: &["--wrapping"],
+        stdin: "200 100",
+        stdout: "total 44\n",
+        status: 0,
+    },
+    Case {
+        program: "tally",
+        args: &[],
+        stdin: "7 x",
+        stdout: "x: invalid digit found in string\n",
+        status: 1,
+    },
+    Case {
         program: "snake",
         args: &[],
         stdin: "............w....aas........\x1b[D.................",
