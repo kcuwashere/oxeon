@@ -66,6 +66,37 @@ The `loop` never exits. Each call into a mod gets a fuel budget, so this one run
 '''
 
 [[example]]
+slug = "programs"
+title = "Programs that run today"
+summary = "Standalone programs run with `oxeon run` or built with `oxeon build`: counting words, searching files, a game in the terminal, and integer overflow that panics as in Rust's debug builds."
+status = "works"
+works = "Every program here compiles and runs today, with the grants in its `Oxeon.toml`. Each is also valid Rust: Oxeon's tests build it with rustc and check that both print the same and exit the same way (`crates/oxeon-cli/tests/programs.rs`)."
+files = [
+  "examples/programs/wc/wc.ox",
+  "examples/programs/wc/Oxeon.toml",
+  "examples/programs/grep/grep.ox",
+  "examples/programs/tally/tally.ox",
+  "examples/programs/tally/Oxeon.toml",
+  "examples/programs/snake/snake.ox",
+  "examples/programs/snake/Oxeon.toml",
+]
+body = '''
+A program is a crate with a `main`, and an `Oxeon.toml` that lists what it may reach. Nothing is granted by default: `wc` may read standard input, its arguments and the files under `data`, and nothing else. `oxeon run wc.ox -- data/poem.txt` runs it, and `oxeon build` makes an executable.
+
+## wc.ox and grep.ox: files and arguments
+
+`wc` counts the lines, words and bytes of the files named on the command line, or of standard input. `grep` walks a directory tree and prints the lines that contain a word. Both use `std::env`, `std::fs` and `std::io` with Rust's paths, and exit with a status as Rust programs do.
+
+## tally.ox: integer overflow
+
+Adds numbers in a `u8`. A plain `+` that overflows panics with `attempt to add with overflow` and its place, as in a Rust debug build; `checked_add` returns `None` instead, and `wrapping_add` wraps. `[profile] overflow-checks = false` in `Oxeon.toml` makes `+` wrap, as a release build does.
+
+## snake.ox: a game in the terminal
+
+Raw mode (`crossterm::terminal`, behind the `terminal` grant) delivers keys as they're pressed, a thread reads them, and the clock paces the ticks. It runs for as long as it's played.
+'''
+
+[[example]]
 slug = "basics"
 title = "Basics"
 file = "examples/syntax/01_basics.ox"
