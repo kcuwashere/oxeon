@@ -25,7 +25,7 @@ pub fn drop<T>(_x: T) {}
 /// Drops the value `to_drop` points to: its `Drop::drop`, then its fields'.
 /// What a value going out of scope calls.
 #[lang = "drop_in_place"]
-pub fn drop_in_place<T>(to_drop: &mut T) { __drop_glue(to_drop); }
+pub fn drop_in_place<T: ?Sized>(to_drop: &mut T) { __drop_glue(to_drop); }
 /// Gives back the block a box holds, once what's in it is dropped (the
 /// compiler calls it after dropping a `Box<T>`'s value).
 /// Memory for the host to put `size` bytes in (text it formats, a caught
@@ -46,6 +46,28 @@ pub fn __dyn_box_drop<T>(ptr: usize) {
     drop_in_place(__mut::<T>(ptr));
     __free(ptr, __size_of::<T>(), __align_of::<T>());
 }
+/// Drops the `T` at `ptr` where it is: slot 1 of the method table, which
+/// dropping an `Rc<dyn Trait>`'s value calls.
+#[lang = "dyn_drop_in_place"]
+pub fn __dyn_drop_in_place<T>(ptr: usize) {
+    drop_in_place(__mut::<T>(ptr));
+}
+/// The size of a `T`: slot 2 of the method table (`size_of_val` of a
+/// `dyn Trait`). It takes the value's address, as every slot does.
+#[lang = "dyn_size_of"]
+pub fn __dyn_size_of<T>(_ptr: usize) -> usize {
+    __size_of::<T>()
+}
+/// The alignment of a `T`: slot 3 of the method table.
+#[lang = "dyn_align_of"]
+pub fn __dyn_align_of<T>(_ptr: usize) -> usize {
+    __align_of::<T>()
+}
+/// The pointers whose pointee can become unsized, Rust's
+/// `CoerceUnsized`: an `Rc<T>` (or `Rc<RefCell<T>>`) can become an
+/// `Rc<dyn Trait>` (`Rc<RefCell<dyn Trait>>`), as references and boxes can.
+#[lang = "coerce_unsized"]
+pub trait __CoerceUnsized {}
 /// `drop_in_place`'s body, made for each type by the compiler.
 #[intrinsic]
 pub fn __drop_glue<T>(to_drop: &mut T);
@@ -1784,6 +1806,13 @@ pub fn __exit(code: i32);
 pub fn __abort();
 #[intrinsic]
 pub fn __size_of<T>() -> usize;
+/// The size of what `r` points to: for a `dyn Trait`, or a struct ending
+/// in one, from its method table.
+#[intrinsic]
+pub fn __size_of_val<T: ?Sized>(r: &T) -> usize;
+/// The alignment of what `r` points to, the same way.
+#[intrinsic]
+pub fn __align_of_val<T: ?Sized>(r: &T) -> usize;
 /// Whether dropping a `T` does anything (it, or something in it, has an
 /// `impl Drop`), known when compiling.
 #[intrinsic]

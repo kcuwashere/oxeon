@@ -2650,8 +2650,10 @@ pub mod std {
         /// A type parameter a type uses without holding a value of it
         /// (`MappedRows<'stmt, F, T>` mapping rows to `T`s): no size, and
         /// no drop of its own.
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
         pub struct PhantomData<T: ?Sized>;
+        // `Copy` whatever `T` is, as in Rust.
+        impl<T: ?Sized> Copy for PhantomData<T> {}
     }
     /// Values' memory: `drop`, `forget`, `swap`, `replace` and `take`.
     pub mod mem {
@@ -2679,7 +2681,9 @@ pub mod std {
         /// The alignment a `T` needs, in bytes.
         pub fn align_of<T>() -> usize { crate::__align_of::<T>() }
         /// How many bytes `value` takes.
-        pub fn size_of_val<T>(value: &T) -> usize { crate::__size_of::<T>() }
+        pub fn size_of_val<T: ?Sized>(value: &T) -> usize { crate::__size_of_val::<T>(value) }
+        /// The alignment `value` needs.
+        pub fn align_of_val<T: ?Sized>(value: &T) -> usize { crate::__align_of_val::<T>(value) }
         /// Takes the value behind `dest`, leaving its default.
         pub fn take<T: crate::Default>(dest: &mut T) -> T {
             replace(dest, T::default())
@@ -3891,7 +3895,7 @@ pub mod std {
         /// A value borrowed through a shared reference, with the borrow
         /// rules checked as the program runs (Rust's `RefCell`): any number
         /// of `borrow()`s, or one `borrow_mut()`; anything else panics.
-        pub struct RefCell<T> {
+        pub struct RefCell<T: ?Sized> {
             /// Shared borrows (more than 0), a unique one (-1), or none.
             borrows: Cell<isize>,
             value: T,
@@ -3944,6 +3948,27 @@ pub mod std {
             pub fn new(value: T) -> RefCell<T> {
                 RefCell { borrows: Cell::new(0), value: value }
             }
+            /// Puts `value` in, and gives back the old one; panics if it's
+            /// borrowed.
+            #[track_caller]
+            pub fn replace(&self, value: T) -> T {
+                let mut r = self.borrow_mut();
+                let at: usize = crate::__reinterpret::<&mut T, usize>(&mut *r);
+                let old: T = crate::__read(at);
+                crate::__write(at, value);
+                old
+            }
+            /// Takes the value, leaving its default.
+            #[track_caller]
+            pub fn take(&self) -> T where T: crate::Default {
+                self.replace(T::default())
+            }
+            pub fn into_inner(self) -> T {
+                self.value
+            }
+        }
+
+        impl<T: ?Sized> RefCell<T> {
             /// The value, to read; panics if it's borrowed to change.
             #[track_caller]
             pub fn borrow(&self) -> Ref<'_, T> {
@@ -3977,95 +4002,76 @@ pub mod std {
                 self.borrows.set(-1);
                 Ok(RefMut { cell: self })
             }
-            /// Puts `value` in, and gives back the old one; panics if it's
-            /// borrowed.
-            #[track_caller]
-            pub fn replace(&self, value: T) -> T {
-                let mut r = self.borrow_mut();
-                let at: usize = crate::__reinterpret::<&mut T, usize>(&mut *r);
-                let old: T = crate::__read(at);
-                crate::__write(at, value);
-                old
-            }
-            /// Takes the value, leaving its default.
-            #[track_caller]
-            pub fn take(&self) -> T where T: crate::Default {
-                self.replace(T::default())
-            }
             /// The value, to change, through a unique reference.
             pub fn get_mut(&mut self) -> &mut T {
                 &mut self.value
             }
-            pub fn into_inner(self) -> T {
-                self.value
-            }
         }
 
         /// A shared borrow of a `RefCell`'s value.
-        pub struct Ref<'b, T> {
+        pub struct Ref<'b, T: ?Sized> {
             cell: &'b RefCell<T>,
         }
 
-        impl<'b, T> Deref for Ref<'b, T> {
+        impl<'b, T: ?Sized> Deref for Ref<'b, T> {
             type Target = T;
             fn deref(&self) -> &T {
                 &self.cell.value
             }
         }
 
-        impl<'b, T> Drop for Ref<'b, T> {
+        impl<'b, T: ?Sized> Drop for Ref<'b, T> {
             fn drop(&mut self) {
                 self.cell.borrows.set(self.cell.borrows.get() - 1);
             }
         }
 
         /// A unique borrow of a `RefCell`'s value, to change it.
-        pub struct RefMut<'b, T> {
+        pub struct RefMut<'b, T: ?Sized> {
             cell: &'b RefCell<T>,
         }
 
-        impl<'b, T> Deref for RefMut<'b, T> {
+        impl<'b, T: ?Sized> Deref for RefMut<'b, T> {
             type Target = T;
             fn deref(&self) -> &T {
                 &self.cell.value
             }
         }
 
-        impl<'b, T> DerefMut for RefMut<'b, T> {
+        impl<'b, T: ?Sized> DerefMut for RefMut<'b, T> {
             fn deref_mut(&mut self) -> &mut T {
-                let at: usize = crate::__reinterpret::<&T, usize>(&self.cell.value);
-                crate::__mut(at)
+                crate::__reinterpret::<&T, &mut T>(&self.cell.value)
             }
         }
 
-        impl<'b, T> Drop for RefMut<'b, T> {
+        impl<'b, T: ?Sized> Drop for RefMut<'b, T> {
             fn drop(&mut self) {
                 self.cell.borrows.set(0);
             }
         }
 
-        impl<'b, T: super::fmt::Debug> super::fmt::Debug for Ref<'b, T> {
+        impl<'b, T: ?Sized + super::fmt::Debug> super::fmt::Debug for Ref<'b, T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
                 super::fmt::__debug_as(f, v)
             }
         }
 
-        impl<'b, T: super::fmt::Display> super::fmt::Display for Ref<'b, T> {
+        impl<'b, T: ?Sized + super::fmt::Display> super::fmt::Display for Ref<'b, T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
                 write!(f, "{}", v)
             }
         }
 
-        impl<'b, T: super::fmt::Debug> super::fmt::Debug for RefMut<'b, T> {
+        impl<'b, T: ?Sized + super::fmt::Debug> super::fmt::Debug for RefMut<'b, T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
                 super::fmt::__debug_as(f, v)
             }
         }
 
-        impl<'b, T: super::fmt::Display> super::fmt::Display for RefMut<'b, T> {
+        impl<'b, T: ?Sized + super::fmt::Display> super::fmt::Display for RefMut<'b, T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
                 write!(f, "{}", v)
@@ -4073,7 +4079,7 @@ pub mod std {
         }
 
         impl<T> !Sync for Cell<T> {}
-        impl<T> !Sync for RefCell<T> {}
+        impl<T: ?Sized> !Sync for RefCell<T> {}
     }
 
     /// Shared ownership: `Rc` and `Weak`.
@@ -4084,26 +4090,34 @@ pub mod std {
         /// and the value. As in Rust, the `Rc`s together hold one weak
         /// reference, so the block is freed when the last `Rc` and the
         /// last `Weak` are gone.
-        struct RcBox<T> {
+        struct RcBox<T: ?Sized> {
             strong: usize,
             weak: usize,
             value: T,
         }
 
-        /// Gives back an `RcBox<T>`'s block when nothing points to it.
-        fn release_weak<T>(ptr: usize) {
-            let b: &mut RcBox<T> = crate::__mut(ptr);
+        /// Gives back an `RcBox<T>`'s block when nothing points to it (its
+        /// size from its method table, for an `RcBox<dyn Trait>`).
+        fn release_weak<T: ?Sized>(r: &RcBox<T>) {
+            let b = crate::__reinterpret::<&RcBox<T>, &mut RcBox<T>>(r);
             b.weak -= 1;
             if b.weak == 0 {
-                crate::__free(ptr, crate::__size_of::<RcBox<T>>(), crate::__align_of::<RcBox<T>>());
+                crate::__free(
+                    crate::__dyn_data::<RcBox<T>>(r),
+                    crate::__size_of_val::<RcBox<T>>(r),
+                    crate::__align_of_val::<RcBox<T>>(r),
+                );
             }
         }
 
         /// A value owned by every `Rc` that points to it (`Rc::clone`
         /// makes another), dropped when the last one is (Rust's `Rc`).
-        pub struct Rc<T> {
-            ptr: usize,
+        pub struct Rc<T: ?Sized> {
+            /// A wide pointer for an `Rc<dyn Trait>`, with the method table.
+            ptr: &'static RcBox<T>,
         }
+
+        impl<T: ?Sized> crate::__CoerceUnsized for Rc<T> {}
 
         impl<T> crate::From<T> for Rc<T> {
             /// `Rc::new(value)`.
@@ -4114,36 +4128,7 @@ pub mod std {
             pub fn new(value: T) -> Rc<T> {
                 let p = crate::__alloc(crate::__size_of::<RcBox<T>>(), crate::__align_of::<RcBox<T>>());
                 crate::__write(p, RcBox { strong: 1, weak: 1, value: value });
-                Rc { ptr: p }
-            }
-            fn inner(&self) -> &mut RcBox<T> {
-                crate::__mut(self.ptr)
-            }
-            /// How many `Rc`s point to the value.
-            pub fn strong_count(this: &Rc<T>) -> usize {
-                this.inner().strong
-            }
-            /// How many `Weak`s point to the value.
-            pub fn weak_count(this: &Rc<T>) -> usize {
-                this.inner().weak - 1
-            }
-            /// A `Weak` to the value, which doesn't keep it alive.
-            pub fn downgrade(this: &Rc<T>) -> Weak<T> {
-                this.inner().weak += 1;
-                Weak { ptr: this.ptr }
-            }
-            /// Whether two `Rc`s point to the same value.
-            pub fn ptr_eq(this: &Rc<T>, other: &Rc<T>) -> bool {
-                this.ptr == other.ptr
-            }
-            /// The value, to change, if this is the only `Rc` to it and no
-            /// `Weak` points to it.
-            pub fn get_mut(this: &mut Rc<T>) -> Option<&mut T> {
-                if this.inner().strong == 1 && this.inner().weak == 1 {
-                    Some(&mut this.inner().value)
-                } else {
-                    None
-                }
+                Rc { ptr: crate::__ref::<RcBox<T>>(p) }
             }
             /// The value, if this is the only `Rc` to it; else the `Rc` back.
             pub fn try_unwrap(this: Rc<T>) -> Result<T, Rc<T>> {
@@ -4162,6 +4147,38 @@ pub mod std {
             /// this `Rc` is dropped.
             pub fn into_inner(this: Rc<T>) -> Option<T> {
                 Rc::try_unwrap(this).ok()
+            }
+            /// A `Weak` to the value, which doesn't keep it alive.
+            pub fn downgrade(this: &Rc<T>) -> Weak<T> {
+                this.inner().weak += 1;
+                Weak { ptr: crate::__reinterpret::<&RcBox<T>, usize>(this.ptr) }
+            }
+        }
+
+        impl<T: ?Sized> Rc<T> {
+            fn inner(&self) -> &mut RcBox<T> {
+                crate::__reinterpret::<&RcBox<T>, &mut RcBox<T>>(self.ptr)
+            }
+            /// How many `Rc`s point to the value.
+            pub fn strong_count(this: &Rc<T>) -> usize {
+                this.inner().strong
+            }
+            /// How many `Weak`s point to the value.
+            pub fn weak_count(this: &Rc<T>) -> usize {
+                this.inner().weak - 1
+            }
+            /// Whether two `Rc`s point to the same value.
+            pub fn ptr_eq(this: &Rc<T>, other: &Rc<T>) -> bool {
+                crate::__dyn_data::<RcBox<T>>(this.ptr) == crate::__dyn_data::<RcBox<T>>(other.ptr)
+            }
+            /// The value, to change, if this is the only `Rc` to it and no
+            /// `Weak` points to it.
+            pub fn get_mut(this: &mut Rc<T>) -> Option<&mut T> {
+                if this.inner().strong == 1 && this.inner().weak == 1 {
+                    Some(&mut this.inner().value)
+                } else {
+                    None
+                }
             }
         }
 
@@ -4184,35 +4201,35 @@ pub mod std {
             }
         }
 
-        impl<T> Clone for Rc<T> {
+        impl<T: ?Sized> Clone for Rc<T> {
             fn clone(&self) -> Rc<T> {
                 self.inner().strong += 1;
                 Rc { ptr: self.ptr }
             }
         }
 
-        impl<T> Deref for Rc<T> {
+        impl<T: ?Sized> Deref for Rc<T> {
             type Target = T;
             fn deref(&self) -> &T {
                 &self.inner().value
             }
         }
 
-        impl<T: super::fmt::Debug> super::fmt::Debug for Rc<T> {
+        impl<T: ?Sized + super::fmt::Debug> super::fmt::Debug for Rc<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
                 super::fmt::__debug_as(f, v)
             }
         }
 
-        impl<T: super::fmt::Display> super::fmt::Display for Rc<T> {
+        impl<T: ?Sized + super::fmt::Display> super::fmt::Display for Rc<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
                 write!(f, "{}", v)
             }
         }
 
-        impl<T> Drop for Rc<T> {
+        impl<T: ?Sized> Drop for Rc<T> {
             fn drop(&mut self) {
                 let b = self.inner();
                 b.strong -= 1;
@@ -4244,7 +4261,7 @@ pub mod std {
                     return None;
                 }
                 self.inner().strong += 1;
-                Some(Rc { ptr: self.ptr })
+                Some(Rc { ptr: crate::__ref::<RcBox<T>>(self.ptr) })
             }
             /// How many `Rc`s point to the value.
             pub fn strong_count(&self) -> usize {
@@ -4284,13 +4301,13 @@ pub mod std {
         impl<T> Drop for Weak<T> {
             fn drop(&mut self) {
                 if self.ptr != 0 {
-                    release_weak::<T>(self.ptr);
+                    release_weak::<T>(crate::__ref::<RcBox<T>>(self.ptr));
                 }
             }
         }
 
-        impl<T> !Send for Rc<T> {}
-        impl<T> !Sync for Rc<T> {}
+        impl<T: ?Sized> !Send for Rc<T> {}
+        impl<T: ?Sized> !Sync for Rc<T> {}
         impl<T> !Send for Weak<T> {}
         impl<T> !Sync for Weak<T> {}
     }
@@ -4306,36 +4323,42 @@ pub mod std {
         /// reference, so the block is freed when the last `Arc` and the
         /// last `Weak` are gone. The counts change atomically, as threads
         /// share them.
-        struct ArcInner<T> {
+        struct ArcInner<T: ?Sized> {
             strong: usize,
             weak: usize,
             value: T,
         }
 
-        /// The address of the strong count of the `ArcInner<T>` at `ptr`.
-        fn strong_at<T>(ptr: usize) -> usize {
-            let b: &mut ArcInner<T> = crate::__mut(ptr);
+        /// The address of an `ArcInner`'s strong count.
+        fn strong_at<T: ?Sized>(b: &ArcInner<T>) -> usize {
             crate::__reinterpret::<&usize, usize>(&b.strong)
         }
 
         /// The address of its weak count.
-        fn weak_at<T>(ptr: usize) -> usize {
-            let b: &mut ArcInner<T> = crate::__mut(ptr);
+        fn weak_at<T: ?Sized>(b: &ArcInner<T>) -> usize {
             crate::__reinterpret::<&usize, usize>(&b.weak)
         }
 
-        /// Gives back an `ArcInner<T>`'s block when nothing points to it.
-        fn release_weak<T>(ptr: usize) {
-            if crate::__atomic_sub::<usize>(weak_at::<T>(ptr), 1) == 1 {
-                crate::__free(ptr, crate::__size_of::<ArcInner<T>>(), crate::__align_of::<ArcInner<T>>());
+        /// Gives back an `ArcInner<T>`'s block when nothing points to it
+        /// (its size from its method table, for an `ArcInner<dyn Trait>`).
+        fn release_weak<T: ?Sized>(b: &ArcInner<T>) {
+            if crate::__atomic_sub::<usize>(weak_at::<T>(b), 1) == 1 {
+                crate::__free(
+                    crate::__dyn_data::<ArcInner<T>>(b),
+                    crate::__size_of_val::<ArcInner<T>>(b),
+                    crate::__align_of_val::<ArcInner<T>>(b),
+                );
             }
         }
 
         /// A value owned by every `Arc` that points to it (`Arc::clone`
         /// makes another), dropped when the last one is (Rust's `Arc`).
-        pub struct Arc<T> {
-            ptr: usize,
+        pub struct Arc<T: ?Sized> {
+            /// A wide pointer for an `Arc<dyn Trait>`, with the method table.
+            ptr: &'static ArcInner<T>,
         }
+
+        impl<T: ?Sized> crate::__CoerceUnsized for Arc<T> {}
 
         impl<T> crate::From<T> for Arc<T> {
             /// `Arc::new(value)`.
@@ -4346,46 +4369,23 @@ pub mod std {
             pub fn new(value: T) -> Arc<T> {
                 let p = crate::__alloc(crate::__size_of::<ArcInner<T>>(), crate::__align_of::<ArcInner<T>>());
                 crate::__write(p, ArcInner { strong: 1, weak: 1, value: value });
-                Arc { ptr: p }
-            }
-            fn inner(&self) -> &mut ArcInner<T> {
-                crate::__mut(self.ptr)
-            }
-            /// How many `Arc`s point to the value.
-            pub fn strong_count(this: &Arc<T>) -> usize {
-                crate::__atomic_load::<usize>(strong_at::<T>(this.ptr))
-            }
-            /// How many `Weak`s point to the value.
-            pub fn weak_count(this: &Arc<T>) -> usize {
-                crate::__atomic_load::<usize>(weak_at::<T>(this.ptr)) - 1
+                Arc { ptr: crate::__ref::<ArcInner<T>>(p) }
             }
             /// A `Weak` to the value, which doesn't keep it alive.
             pub fn downgrade(this: &Arc<T>) -> Weak<T> {
                 crate::__atomic_add::<usize>(weak_at::<T>(this.ptr), 1);
-                Weak { ptr: this.ptr }
+                Weak { ptr: Arc::__block(this) }
             }
             /// The address of its block, for `std::thread` (each thread's
             /// `Thread`).
             pub fn __block(this: &Arc<T>) -> usize {
-                this.ptr
+                crate::__reinterpret::<&ArcInner<T>, usize>(this.ptr)
             }
             /// Another `Arc` to the block at `ptr` (from `__block`).
             pub fn __from_block(ptr: usize) -> Arc<T> {
-                crate::__atomic_add::<usize>(strong_at::<T>(ptr), 1);
-                Arc { ptr: ptr }
-            }
-            /// Whether two `Arc`s point to the same value.
-            pub fn ptr_eq(this: &Arc<T>, other: &Arc<T>) -> bool {
-                this.ptr == other.ptr
-            }
-            /// The value, to change, if this is the only `Arc` to it and no
-            /// `Weak` points to it.
-            pub fn get_mut(this: &mut Arc<T>) -> Option<&mut T> {
-                if Arc::strong_count(this) == 1 && Arc::weak_count(this) == 0 {
-                    Some(&mut this.inner().value)
-                } else {
-                    None
-                }
+                let b = crate::__ref::<ArcInner<T>>(ptr);
+                crate::__atomic_add::<usize>(strong_at::<T>(b), 1);
+                Arc { ptr: b }
             }
             /// The value, if this is the only `Arc` to it; else the `Arc` back.
             pub fn try_unwrap(this: Arc<T>) -> Result<T, Arc<T>> {
@@ -4403,6 +4403,33 @@ pub mod std {
             /// this `Arc` is dropped.
             pub fn into_inner(this: Arc<T>) -> Option<T> {
                 Arc::try_unwrap(this).ok()
+            }
+        }
+
+        impl<T: ?Sized> Arc<T> {
+            fn inner(&self) -> &mut ArcInner<T> {
+                crate::__reinterpret::<&ArcInner<T>, &mut ArcInner<T>>(self.ptr)
+            }
+            /// How many `Arc`s point to the value.
+            pub fn strong_count(this: &Arc<T>) -> usize {
+                crate::__atomic_load::<usize>(strong_at::<T>(this.ptr))
+            }
+            /// How many `Weak`s point to the value.
+            pub fn weak_count(this: &Arc<T>) -> usize {
+                crate::__atomic_load::<usize>(weak_at::<T>(this.ptr)) - 1
+            }
+            /// Whether two `Arc`s point to the same value.
+            pub fn ptr_eq(this: &Arc<T>, other: &Arc<T>) -> bool {
+                crate::__dyn_data::<ArcInner<T>>(this.ptr) == crate::__dyn_data::<ArcInner<T>>(other.ptr)
+            }
+            /// The value, to change, if this is the only `Arc` to it and no
+            /// `Weak` points to it.
+            pub fn get_mut(this: &mut Arc<T>) -> Option<&mut T> {
+                if Arc::strong_count(this) == 1 && Arc::weak_count(this) == 0 {
+                    Some(&mut this.inner().value)
+                } else {
+                    None
+                }
             }
         }
 
@@ -4425,35 +4452,35 @@ pub mod std {
             }
         }
 
-        impl<T> Clone for Arc<T> {
+        impl<T: ?Sized> Clone for Arc<T> {
             fn clone(&self) -> Arc<T> {
                 crate::__atomic_add::<usize>(strong_at::<T>(self.ptr), 1);
                 Arc { ptr: self.ptr }
             }
         }
 
-        impl<T> Deref for Arc<T> {
+        impl<T: ?Sized> Deref for Arc<T> {
             type Target = T;
             fn deref(&self) -> &T {
                 &self.inner().value
             }
         }
 
-        impl<T: super::fmt::Debug> super::fmt::Debug for Arc<T> {
+        impl<T: ?Sized + super::fmt::Debug> super::fmt::Debug for Arc<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
                 super::fmt::__debug_as(f, v)
             }
         }
 
-        impl<T: super::fmt::Display> super::fmt::Display for Arc<T> {
+        impl<T: ?Sized + super::fmt::Display> super::fmt::Display for Arc<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
                 write!(f, "{}", v)
             }
         }
 
-        impl<T> Drop for Arc<T> {
+        impl<T: ?Sized> Drop for Arc<T> {
             fn drop(&mut self) {
                 if crate::__atomic_sub::<usize>(strong_at::<T>(self.ptr), 1) == 1 {
                     crate::drop_in_place(&mut self.inner().value);
@@ -4474,8 +4501,8 @@ pub mod std {
             pub fn new() -> Weak<T> {
                 Weak { ptr: 0 }
             }
-            fn inner(&self) -> &mut ArcInner<T> {
-                crate::__mut(self.ptr)
+            fn block(&self) -> &ArcInner<T> {
+                crate::__ref::<ArcInner<T>>(self.ptr)
             }
             /// An `Arc` to the value, if it hasn't been dropped.
             pub fn upgrade(&self) -> Option<Arc<T>> {
@@ -4483,27 +4510,27 @@ pub mod std {
                     return None;
                 }
                 // One more `Arc`, unless the last one went meanwhile.
-                let at = strong_at::<T>(self.ptr);
+                let at = strong_at::<T>(self.block());
                 loop {
                     let n = crate::__atomic_load::<usize>(at);
                     if n == 0 {
                         return None;
                     }
                     if crate::__atomic_cmpxchg::<usize>(at, n, n + 1) == n {
-                        return Some(Arc { ptr: self.ptr });
+                        return Some(Arc { ptr: self.block() });
                     }
                 }
             }
             /// How many `Arc`s point to the value.
             pub fn strong_count(&self) -> usize {
-                if self.ptr == 0 { 0 } else { crate::__atomic_load::<usize>(strong_at::<T>(self.ptr)) }
+                if self.ptr == 0 { 0 } else { crate::__atomic_load::<usize>(strong_at::<T>(self.block())) }
             }
             /// How many `Weak`s point to the value (0 once it's dropped).
             pub fn weak_count(&self) -> usize {
                 if self.strong_count() == 0 {
                     0
                 } else {
-                    crate::__atomic_load::<usize>(weak_at::<T>(self.ptr)) - 1
+                    crate::__atomic_load::<usize>(weak_at::<T>(self.block())) - 1
                 }
             }
             /// Whether two `Weak`s point to the same value.
@@ -4515,7 +4542,7 @@ pub mod std {
         impl<T> Clone for Weak<T> {
             fn clone(&self) -> Weak<T> {
                 if self.ptr != 0 {
-                    crate::__atomic_add::<usize>(weak_at::<T>(self.ptr), 1);
+                    crate::__atomic_add::<usize>(weak_at::<T>(self.block()), 1);
                 }
                 Weak { ptr: self.ptr }
             }
@@ -4536,7 +4563,7 @@ pub mod std {
         impl<T> Drop for Weak<T> {
             fn drop(&mut self) {
                 if self.ptr != 0 {
-                    release_weak::<T>(self.ptr);
+                    release_weak::<T>(self.block());
                 }
             }
         }
@@ -4647,7 +4674,7 @@ pub mod std {
         /// which it's used, which gives the lock back when dropped. A
         /// thread that panics holding it poisons it: later `lock`s give
         /// `Err`, with the guard inside.
-        pub struct Mutex<T> {
+        pub struct Mutex<T: ?Sized> {
             state: atomic::AtomicU32,
             poisoned: atomic::AtomicBool,
             data: T,
@@ -4662,6 +4689,17 @@ pub mod std {
             pub const fn new(value: T) -> Mutex<T> {
                 Mutex { state: atomic::AtomicU32::new(0), poisoned: atomic::AtomicBool::new(false), data: value }
             }
+            /// The value, taken out of the lock.
+            pub fn into_inner(self) -> LockResult<T> {
+                let poisoned = self.is_poisoned();
+                let at: usize = crate::__reinterpret::<&T, usize>(&self.data);
+                let value: T = crate::__read(at);
+                crate::__forget(self);
+                if poisoned { Err(PoisonError::new(value)) } else { Ok(value) }
+            }
+        }
+
+        impl<T: ?Sized> Mutex<T> {
             fn guard(&self) -> LockResult<MutexGuard<T>> {
                 let guard = MutexGuard { lock: self, panicking: super::thread::panicking() };
                 if self.poisoned.load(atomic::Ordering::Relaxed) {
@@ -4691,14 +4729,6 @@ pub mod std {
             pub fn clear_poison(&self) {
                 self.poisoned.store(false, atomic::Ordering::Relaxed);
             }
-            /// The value, taken out of the lock.
-            pub fn into_inner(self) -> LockResult<T> {
-                let poisoned = self.is_poisoned();
-                let at: usize = crate::__reinterpret::<&T, usize>(&self.data);
-                let value: T = crate::__read(at);
-                crate::__forget(self);
-                if poisoned { Err(PoisonError::new(value)) } else { Ok(value) }
-            }
             /// The value, to change, through a unique reference (no lock needed).
             pub fn get_mut(&mut self) -> LockResult<&mut T> {
                 let poisoned = self.is_poisoned();
@@ -4713,7 +4743,7 @@ pub mod std {
             }
         }
 
-        impl<T: super::fmt::Debug> super::fmt::Debug for Mutex<T> {
+        impl<T: ?Sized + super::fmt::Debug> super::fmt::Debug for Mutex<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let poisoned = self.is_poisoned();
                 let pretty = f.alternate();
@@ -4741,28 +4771,27 @@ pub mod std {
 
         /// The lock on a `Mutex`, while it's held: the value, through
         /// `Deref` and `DerefMut`. Dropping it gives the lock back.
-        pub struct MutexGuard<'a, T> {
+        pub struct MutexGuard<'a, T: ?Sized> {
             lock: &'a Mutex<T>,
             /// Whether a panic was unwinding when it was taken: a panic
             /// that starts while it's held poisons the lock.
             panicking: bool,
         }
 
-        impl<'a, T> Deref for MutexGuard<'a, T> {
+        impl<'a, T: ?Sized> Deref for MutexGuard<'a, T> {
             type Target = T;
             fn deref(&self) -> &T {
                 &self.lock.data
             }
         }
 
-        impl<'a, T> crate::DerefMut for MutexGuard<'a, T> {
+        impl<'a, T: ?Sized> crate::DerefMut for MutexGuard<'a, T> {
             fn deref_mut(&mut self) -> &mut T {
-                let at: usize = crate::__reinterpret::<&T, usize>(&self.lock.data);
-                crate::__mut(at)
+                crate::__reinterpret::<&T, &mut T>(&self.lock.data)
             }
         }
 
-        impl<'a, T> Drop for MutexGuard<'a, T> {
+        impl<'a, T: ?Sized> Drop for MutexGuard<'a, T> {
             fn drop(&mut self) {
                 if !self.panicking && super::thread::panicking() {
                     self.lock.poisoned.store(true, atomic::Ordering::Relaxed);
@@ -4771,24 +4800,24 @@ pub mod std {
             }
         }
 
-        impl<'a, T: super::fmt::Debug> super::fmt::Debug for MutexGuard<'a, T> {
+        impl<'a, T: ?Sized + super::fmt::Debug> super::fmt::Debug for MutexGuard<'a, T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
                 super::fmt::__debug_as(f, v)
             }
         }
 
-        impl<'a, T: super::fmt::Display> super::fmt::Display for MutexGuard<'a, T> {
+        impl<'a, T: ?Sized + super::fmt::Display> super::fmt::Display for MutexGuard<'a, T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
                 write!(f, "{}", v)
             }
         }
 
-        unsafe impl<T: Send> Send for Mutex<T> {}
-        unsafe impl<T: Send> Sync for Mutex<T> {}
-        impl<'a, T> !Send for MutexGuard<'a, T> {}
-        unsafe impl<'a, T: Sync> Sync for MutexGuard<'a, T> {}
+        unsafe impl<T: ?Sized + Send> Send for Mutex<T> {}
+        unsafe impl<T: ?Sized + Send> Sync for Mutex<T> {}
+        impl<'a, T: ?Sized> !Send for MutexGuard<'a, T> {}
+        unsafe impl<'a, T: ?Sized + Sync> Sync for MutexGuard<'a, T> {}
 
         /// A wait's time limit in nanoseconds, for `__wait`.
         fn nanos(dur: super::time::Duration) -> i64 {
@@ -5649,8 +5678,8 @@ pub mod std {
             impl<T> !Sync for Receiver<T> {}
         }
 
-        unsafe impl<T: Send + Sync> Send for Arc<T> {}
-        unsafe impl<T: Send + Sync> Sync for Arc<T> {}
+        unsafe impl<T: ?Sized + Send + Sync> Send for Arc<T> {}
+        unsafe impl<T: ?Sized + Send + Sync> Sync for Arc<T> {}
         unsafe impl<T: Send + Sync> Send for Weak<T> {}
         unsafe impl<T: Send + Sync> Sync for Weak<T> {}
 

@@ -311,6 +311,9 @@ pub(super) fn check_used_prelude(
         LangItem::DropInPlace,
         LangItem::BoxFree,
         LangItem::DynBoxDrop,
+        LangItem::DynDropInPlace,
+        LangItem::DynSizeOf,
+        LangItem::DynAlignOf,
         // What the host puts things in a module's memory with, under the
         // free-list allocator.
         LangItem::HostAlloc,

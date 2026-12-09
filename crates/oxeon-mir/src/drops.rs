@@ -81,8 +81,9 @@ impl DropCx<'_> {
         }
         match ty {
             Ty::Param(_) => maybe,
-            // A box frees its block, whatever it holds.
-            Ty::Box(_) => true,
+            // A box frees its block, whatever it holds; a `dyn Trait` may
+            // be anything.
+            Ty::Box(_) | Ty::Dyn(..) => true,
             // A closure, by what it holds by value.
             Ty::Closure(id, generics) => closure_fields(self.types, *id, generics)
                 .iter()

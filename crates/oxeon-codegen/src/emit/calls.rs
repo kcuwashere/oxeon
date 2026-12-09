@@ -284,6 +284,21 @@ impl Emitter<'_, '_> {
                 self.emit(I::I32Const(v as i32));
                 self.store_result(dest, u32_s)
             }
+            Intrinsic::SizeOfVal(t) | Intrinsic::AlignOfVal(t) => {
+                let want_size = matches!(kind, Intrinsic::SizeOfVal(_));
+                if self.lcx.adts.dyn_tail(t).is_none() {
+                    let layout = self.lcx.layout(t)?;
+                    let v = if want_size {
+                        layout.size
+                    } else {
+                        layout.align.max(1)
+                    };
+                    self.emit(I::I32Const(v as i32));
+                    return self.store_result(dest, u32_s);
+                }
+                self.size_of_dyn(t, &args[0], want_size)?;
+                self.store_result(dest, u32_s)
+            }
             Intrinsic::Atomic(op, t) => self.atomic(*op, t, args, dest),
             Intrinsic::Op(op, t) => {
                 let s = self
@@ -677,11 +692,12 @@ impl Emitter<'_, '_> {
         // The slot: the table's start for this type, plus the method.
         self.emit(I::LocalGet(fat));
         self.load(POINTER, fat_offset + 4);
-        // (Slot 0 drops a boxed one; the methods follow.)
-        let slot = if method == oxeon_mir::DYN_DROP {
-            0
-        } else {
-            method + 1
+        // (Slot 0 drops a boxed one, slot 1 one where it is; the methods
+        // follow the table's header.)
+        let slot = match method {
+            oxeon_mir::DYN_DROP => 0,
+            oxeon_mir::DYN_DROP_IN_PLACE => 1,
+            _ => method + crate::instances::DYN_HEADER,
         };
         self.emit(I::I32Const(slot as i32));
         self.emit(I::I32Add);
@@ -693,6 +709,87 @@ impl Emitter<'_, '_> {
         if let Class::Scalar(s) = dest_class {
             self.store_result(dest, s)?;
         }
+        Ok(())
+    }
+
+    /// Pushes the size (or the alignment) of the `t` that `r`, a wide
+    /// reference, points to: a `dyn Trait`'s from its method table, then
+    /// the structs around it (`RcBox<RefCell<dyn Shape>>`) laid out as
+    /// they would be around that type.
+    fn size_of_dyn(&mut self, t: &Ty, r: &Operand, want_size: bool) -> Result<()> {
+        let u32_s = Scalar::I32 {
+            signed: false,
+            bits: 32,
+        };
+        // Each struct on the way: its last field's offset, and the
+        // alignment of the fields before it.
+        let mut levels = Vec::new();
+        let mut cur = t.clone();
+        while let Ty::Adt(..) = cur {
+            let layout = self.lcx.layout(&cur)?;
+            let crate::layout::Shape::Struct(fields) = &layout.shape else {
+                return Err("takes the size of an enum that isn't sized".to_owned());
+            };
+            let Some((last, rest)) = fields.split_last() else {
+                return Err("takes the size of an empty struct".to_owned());
+            };
+            let mut prefix_align = 1;
+            for f in rest {
+                prefix_align = prefix_align.max(self.lcx.layout(&f.ty)?.align);
+            }
+            levels.push((last.offset, prefix_align));
+            cur = last.ty.clone();
+        }
+        let Operand::Copy(place) = r else {
+            return Err("takes the size of a constant".to_owned());
+        };
+        let Access::Memory { base, offset, .. } = self.access(place)? else {
+            return Err("takes the size of something that isn't a wide reference".to_owned());
+        };
+        // The `dyn`'s size and alignment, from slots 2 and 3.
+        let slot = |e: &mut Self, n: u32| {
+            let w = e.new_local(u32_s);
+            e.emit(I::LocalGet(base));
+            e.load(POINTER, offset);
+            e.emit(I::LocalGet(base));
+            e.load(POINTER, offset + 4);
+            e.emit(I::I32Const(n as i32));
+            e.emit(I::I32Add);
+            let type_index = e
+                .calls
+                .borrow_mut()
+                .indirect_type(vec![ValType::I32], vec![ValType::I32]);
+            e.emit(I::CallIndirect {
+                type_index,
+                table_index: 0,
+            });
+            e.emit(I::LocalSet(w));
+            w
+        };
+        let size = slot(self, crate::instances::DYN_SIZE_SLOT);
+        let align = slot(self, crate::instances::DYN_ALIGN_SLOT);
+        for &(at, prefix_align) in levels.iter().rev() {
+            // align = max(align, prefix_align)
+            self.emit(I::LocalGet(align));
+            self.emit(I::I32Const(prefix_align as i32));
+            self.emit(I::LocalGet(align));
+            self.emit(I::I32Const(prefix_align as i32));
+            self.emit(I::I32GtU);
+            self.emit(I::Select);
+            self.emit(I::LocalSet(align));
+            // size = (at + size + align - 1) & -align
+            self.emit(I::LocalGet(size));
+            self.emit(I::I32Const(at as i32 - 1));
+            self.emit(I::I32Add);
+            self.emit(I::LocalGet(align));
+            self.emit(I::I32Add);
+            self.emit(I::I32Const(0));
+            self.emit(I::LocalGet(align));
+            self.emit(I::I32Sub);
+            self.emit(I::I32And);
+            self.emit(I::LocalSet(size));
+        }
+        self.emit(I::LocalGet(if want_size { size } else { align }));
         Ok(())
     }
 

@@ -430,6 +430,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `[CONST; N]` of a type that isn't `Copy` (the constant made again for each element), `Default` for arrays, and `cmp`/`partial_cmp` on arrays
 - [x] `std::array::from_fn` (its length from the type where the array goes), and arrays' own `map`, `each_ref` and `each_mut`
 - [x] `max`, `min` and `clamp` on types that derive or implement `Ord` (`p.max(q)`, `P::max(p, q)`), and on tuples, text, `Option`s and arrays
+- [x] `Rc<dyn Trait>`, `Arc<dyn Trait>`, `Rc<RefCell<dyn Trait>>` and `Arc<Mutex<dyn Trait>>` (Rust's `CoerceUnsized`: by `let`, `vec![]`, `as`, arguments and branches; counts shared with the concrete `Rc`, the value dropped and freed through its method table, `size_of_val` of a `dyn`, `Rc<dyn Display>` printed); and, found by probe programs (round 9): a supertrait met by a blanket impl or the compiler's formatting (`trait C: Any`, `trait C: Debug` for `Vec<T>`), a written `impl<T> Copy for Id<T> {}` (refused, as E0204, for a field that isn't `Copy`), and `for x in &s` over an `impl IntoIterator for &S`
+- [ ] Found by probe programs (round 9), still open: `len` of a user's `impl ExactSizeIterator for C {}` (a trait's default method calling `Iterator`'s `size_hint` on `self`), a default type parameter (`struct W<T = i32>` used as `W`), `Err("zero")?` into a `Box<dyn Error>`, and `Rc::downgrade` and `Weak` of an `Rc<dyn Trait>` (and `Arc`'s)
 
 ## M9: Modular compiler
 

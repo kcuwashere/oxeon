@@ -598,6 +598,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
         Some(item)
     }
 
+    /// Whether the struct `ty`'s `into_iter` is an `impl IntoIterator for
+    /// &S` (`&mut S` when `mutable`): it takes the reference as `self`.
+    pub(super) fn ref_into_iter(&self, ty: &Ty, mutable: bool) -> bool {
+        let Ty::Adt(d, _) = self.deep(ty) else {
+            return false;
+        };
+        self.t
+            .method(d, "into_iter")
+            .and_then(|m| self.t.signature(m))
+            .is_some_and(
+                |(params, ..)| matches!(params.first(), Some(Ty::Ref(m, _)) if *m == mutable),
+            )
+    }
+
     /// The items of a generic `I: IntoIterator` for a `for` loop over it:
     /// its `IntoIterator::into_iter` (recorded for the loop at `span`), whose
     /// `IntoIter` gives the bound's `Item`.
