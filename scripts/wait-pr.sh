@@ -14,19 +14,33 @@ pr=${1:?usage: scripts/wait-pr.sh <pr> [--merged]}
 merged=0
 [ "${2:-}" = "--merged" ] && merged=1
 
-scripts/gh-q pr view "$pr" --json number >/dev/null || exit 2
-# Right after a push, GitHub has no checks for the new commit yet; a push
-# while waiting starts them again.
+# gh now and then fails for a minute (HTTP 401): try again before giving up.
+for i in 1 2 3 4 5; do
+    scripts/gh-q pr view "$pr" --json number >/dev/null && break
+    [ "$i" = 5 ] && { echo "no pull request $pr (or gh can't reach GitHub)" >&2; exit 2; }
+    sleep $((i * 15))
+done
+# Right after a push, GitHub has no runs for the new commit yet, and a job
+# that waits for another isn't listed as a check until it starts: so wait
+# for the head commit's workflow runs to exist and complete, then read the
+# checks. A push while waiting starts again with the new commit.
 while :; do
+    sha=$(scripts/gh-q pr view "$pr" --json headRefOid -q .headRefOid 2>/dev/null) || { sleep 30; continue; }
     for _ in $(seq 60); do
-        n=$(scripts/gh-q pr checks "$pr" --json name -q length 2>/dev/null || echo 0)
+        n=$(scripts/gh-q run list --commit "$sha" --json status -q length 2>/dev/null || echo 0)
         [ "${n:-0}" -gt 0 ] && break
         sleep 10
     done
-    scripts/gh-q pr checks "$pr" --watch --interval 30 >/dev/null 2>&1
+    while :; do
+        runs=$(scripts/gh-q run list --commit "$sha" --json status -q '.[].status' 2>/dev/null) || { sleep 30; continue; }
+        [ -n "$runs" ] && ! echo "$runs" | grep -qv '^completed$' && break
+        sleep 30
+    done
+    [ "$(scripts/gh-q pr view "$pr" --json headRefOid -q .headRefOid 2>/dev/null)" = "$sha" ] || continue
     states=$(scripts/gh-q pr checks "$pr" --json name,state,link -q '.[] | "\(.state)\t\(.name)\t\(.link)"' 2>/dev/null)
     pending=$(echo "$states" | grep -E '^(PENDING|QUEUED|IN_PROGRESS|EXPECTED|WAITING|REQUESTED)' || true)
     [ -n "$states" ] && [ -z "$pending" ] && break
+    sleep 30
 done
 echo "$states" | cut -f1,2 | sort
 failed=$(echo "$states" | grep -E '^(FAILURE|ERROR|CANCELLED|TIMED_OUT|STARTUP_FAILURE|ACTION_REQUIRED)' || true)

@@ -24,7 +24,42 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether this is a pull request that changes only files no job here
+  # reads (scripts/docs-only.py, from the base branch, so a pull request
+  # can't change what decides it): then the jobs below are skipped, and
+  # report the checks pull requests require as passed. Pushes, and every
+  # other pull request, run everything; so does a failure here (the output
+  # is then empty).
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.files.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+      - id: files
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        # A renamed file counts by both names. The API lists at most 3000
+        # files: as many means there may be more, and everything runs.
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | {filename, previous_filename}' > "$RUNNER_TEMP/files.json"
+          jq -r '.filename, (.previous_filename // empty)' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/files"
+          cat "$RUNNER_TEMP/files"
+          if [ "$(wc -l < "$RUNNER_TEMP/files.json")" -ge 3000 ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=$(python3 scripts/docs-only.py < "$RUNNER_TEMP/files")" >> "$GITHUB_OUTPUT"
+          fi
+
   fmt:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +69,8 @@ jobs:
       - run: cargo fmt --all --check
 
   clippy:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -48,6 +85,8 @@ jobs:
   # The tests, in two parts on two machines per system (each builds the
   # workspace, then runs half the test binaries: scripts/test.py --part).
   test-part:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -60,9 +99,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # One cache for both parts (they build the same), under the name the
+      # job had before it was split, so renaming a job doesn't start every
+      # system from nothing. Saved by part 1 only: each saving job packs
+      # the target directory first (on Windows 5-6 minutes), and then only
+      # one may upload it ("Unable to reserve cache"): the others' minutes
+      # are lost.
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ env.SAVE_CACHE }}
+          shared-key: test
+          save-if: ${{ env.SAVE_CACHE == 'true' && matrix.part == '1/2' }}
       # The example games `oxeon/tests/examples.rs` runs with `cargo run`,
       # built with `oxeon`'s own features, before the tests.
       - run: cargo build -p oxeon --examples --locked
@@ -71,22 +117,25 @@ jobs:
       - run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/test.py --part ${{ matrix.part }} --workspace --locked
 
   # The checks pull requests require (`test (ubuntu-latest)`, ...): passed
-  # when both parts passed on every system. (A job skipped would count as
-  # passed, so this one always runs and looks.)
+  # when both parts passed on every system, or when the parts were skipped
+  # because the pull request changes docs only. (A job skipped would count
+  # as passed, so this one always runs and looks.)
   test:
-    needs: test-part
+    needs: [changes, test-part]
     if: always()
     strategy:
       matrix:
         os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest", "windows-latest"]') || fromJSON('["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.test-part.result }}" = success
+      - run: test "${{ needs.test-part.result }}" = success || { test "${{ needs.test-part.result }}" = skipped && test "${{ needs.changes.outputs.docs_only }}" = true; }
 
   # Host extensions in `extensions/`: crates outside the workspace, each with
   # its own lock file, so the workspace's builds don't compile their native
   # code (SQLite, bundled: C).
   extensions:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -112,6 +161,8 @@ jobs:
   # `oxeon-standalone`, the runner `oxeon build` puts programs on: without
   # the compiler, and small.
   standalone:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -124,6 +175,8 @@ jobs:
   # The web: the runtime's browser backend and the compiler's tests run in a
   # JavaScript engine (Node), through the browser's WebAssembly API.
   wasm:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

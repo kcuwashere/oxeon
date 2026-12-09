@@ -15,6 +15,32 @@ defaults:
     working-directory: editors/vscode
 
 jobs:
+  # Whether macOS machines take part. This repository gets one macOS
+  # machine at a time, and a job that waits ~15 minutes for one is cancelled
+  # ("not acquired by Runner ... capacity"), which holds up merges. So a
+  # pull request uses them only when it changes how the extension is
+  # packaged (not the language server, built on Linux, ARM and Windows too); pushes to `main`,
+  # releases and manual runs always do.
+  macos:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
+    steps:
+      - id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=true
+          if [ "${{ github.event_name }}" = pull_request ] &&
+              files=$(gh pr diff ${{ github.event.pull_request.number }} --name-only --repo ${{ github.repository }}) &&
+              ! echo "$files" | grep -qE '^(editors/vscode/(scripts/|package(-lock)?\.json$)|\.github/workflows/(vscode|release-vscode)\.yml$)'; then
+            run=false
+          fi
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+
   test:
     runs-on: ubuntu-latest
     steps:
@@ -33,17 +59,16 @@ jobs:
 
   # Builds a .vsix per platform, each with oxeon-lsp bundled. Nothing is published.
   package:
-    needs: test
+    needs: [macos, test]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
-          # Apple Silicon runners build both macOS targets.
-          - { os: macos-latest, target: x86_64-apple-darwin }
-          - { os: macos-latest, target: aarch64-apple-darwin }
+        # Apple Silicon runners build both macOS targets.
+        include: ${{ fromJSON(format('[{0}{1}]',
+          '{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},
+           {"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu"},
+           {"os":"windows-latest","target":"x86_64-pc-windows-msvc"}',
+          needs.macos.outputs.run == 'true' && ',{"os":"macos-latest","target":"x86_64-apple-darwin"},{"os":"macos-latest","target":"aarch64-apple-darwin"}' || '')) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
