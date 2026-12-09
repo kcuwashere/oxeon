@@ -68,6 +68,7 @@ Pages under `website/` are generated from `website/content/` (the home page is `
 - Hooks: `cargo fmt` runs after each edit of a crate's `.rs` file. A force push to main and `git worktree prune` are refused. A merge is refused unless every check passed, non-required ones included. A cancelled check counts as not passed: re-run it, don't work around the hook. A shell command that mentions the merge subcommand without a pull request number is refused too.
 - At most three branches in progress at once; a branch whose pull request is green and on auto-merge doesn't count.
 - One `scripts/check.sh` or `cargo test` per build directory at a time: overlapping runs share `CARGO_TARGET_TMPDIR` and give false failures.
+- `scripts/merge-chain.sh PR[:worktree]...` merges pull requests in order (updates the worktree's branch first, waits for CI, merges only when every check passed, stops at the first conflict, red check or failed merge); run it in the background.
 - Wait for CI and long runs in the background: `scripts/wait-pr.sh <pr>` returns when a pull request's checks finish (with the failed ones' logs), so run it with run_in_background instead of polling.
 - Nothing goes in a changelog, doc or pull request description without a test or a run that shows it.
 
