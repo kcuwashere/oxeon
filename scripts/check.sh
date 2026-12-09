@@ -7,6 +7,8 @@
 #
 #     scripts/check.sh            # all of it
 #     scripts/check.sh fast       # formatting, clippy and the tests, natively
+#     scripts/check.sh changed    # as fast, with the tests of the packages the
+#                                 # branch changed and of those depending on them
 #
 # OXEON_CPUS=2,3,5-23 runs the builds on those CPUs only (`taskset`), and
 # OXEON_JOBS=6 limits how many run at once.
@@ -49,7 +51,9 @@ step "clippy" "${pin[@]}" cargo clippy --workspace --all-targets "${jobs[@]}" --
 # `oxeon`'s own features): built first, not inside a test holding Cargo's lock.
 step "examples" "${pin[@]}" cargo build -p oxeon --examples "${jobs[@]}"
 # `cargo test`'s binaries, several at once (scripts/test.py).
-step "tests" "${pin[@]}" python3 scripts/test.py --workspace "${jobs[@]}" "${threads[@]}"
+only=()
+[ "${1:-}" = changed ] && only=(--changed)
+step "tests" "${pin[@]}" python3 scripts/test.py "${only[@]}" --workspace "${jobs[@]}" "${threads[@]}"
 # The tests write the bindings an editor reads; they're checked in.
 git checkout -q crates/oxeon/examples/assets/oxeon-bindings.ox 2>/dev/null
 # Host extensions outside the workspace, each with its own lock file.
@@ -79,7 +83,7 @@ step "oxeon run for games" env OXEON_GAME_RUNNER="$game_dir/debug/oxeon-game$(
     [ "${OS:-}" = Windows_NT ] && echo .exe)" \
     "${pin[@]}" cargo test -p oxeon-cli --test games "${jobs[@]}" "${threads[@]}"
 
-if [ "${1:-}" != "fast" ]; then
+if [ "${1:-}" != fast ] && [ "${1:-}" != changed ]; then
     step "clippy (wasm32)" "${pin[@]}" cargo clippy --target wasm32-unknown-unknown \
         -p oxeon-runtime -p oxeon -p oxeon-lsp --all-targets "${jobs[@]}" -- -D warnings
     if command -v wasm-bindgen-test-runner >/dev/null; then
