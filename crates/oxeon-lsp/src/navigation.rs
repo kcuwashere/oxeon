@@ -52,8 +52,8 @@ pub struct Analyzed {
     pub borrow: Vec<oxeon_diagnostics::Diagnostic>,
     /// Unknown experimental features, and uses of ones it doesn't enable.
     pub features: Vec<oxeon_diagnostics::Diagnostic>,
-    /// In a mod, its uses of the operating system (as the compiler
-    /// refuses them).
+    /// What its target refuses, as the compiler does: in a mod, its uses of
+    /// the operating system; in a game's root module, a missing `plugin`.
     pub os: Vec<oxeon_diagnostics::Diagnostic>,
     /// For a program that calls its own macros (`macro_rules!`): every
     /// diagnostic, from analyzing its expansion as the compiler compiles
@@ -109,11 +109,14 @@ impl Analyzed {
             own_len,
             experimental,
         );
-        let os = match target {
-            oxeon_compiler::Target::Mod => {
-                oxeon_compiler::sandbox::os_uses(&resolution, &types, own_len as usize)
-            }
-            oxeon_compiler::Target::Program => Vec::new(),
+        let os = if target.refuses_os() {
+            oxeon_compiler::sandbox::os_uses(&resolution, &types, own_len as usize)
+        } else if target == oxeon_compiler::Target::Game {
+            oxeon_compiler::game_entry(&parse.file.items, own_len as usize)
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
         };
         resolution
             .references

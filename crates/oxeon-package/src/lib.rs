@@ -108,6 +108,112 @@ pub struct Manifest {
     /// How its code is compiled.
     #[serde(default)]
     pub profile: Profile,
+    /// A Bevy game: its window and assets. Its program (`src/main.ox`) is
+    /// the game's root module.
+    pub game: Option<Game>,
+}
+
+/// `[game]`: the package is a Bevy game. Its root module, `src/main.ox`,
+/// adds the game's systems with `pub fn plugin(app: &mut App)`, as a mod
+/// does, with Bevy's built-ins (`Transform`, `Sprite`, `Camera2d`,
+/// `Text2d`, `ButtonInput<KeyCode>`, ...) bound; its `[sandbox]` grants
+/// it what it grants a program.
+#[derive(Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Game {
+    /// The window's title. Default: the package's name.
+    pub title: Option<String>,
+    /// The window's width, in logical pixels. Default: 1280, Bevy's.
+    pub width: Option<u32>,
+    /// The window's height, in logical pixels. Default: 720, Bevy's.
+    pub height: Option<u32>,
+    /// The folder `AssetServer::load` reads from, in the package. Default:
+    /// `assets`, Bevy's.
+    pub assets: Option<String>,
+}
+
+impl Game {
+    /// A window's size when `[game]` doesn't give one: Bevy's default
+    /// window's.
+    pub const DEFAULT_SIZE: (u32, u32) = (1280, 720);
+    /// The largest width or height a window may be given.
+    pub const MAX_SIZE: u32 = 16384;
+    /// The assets folder when `[game]` doesn't name one: Bevy's.
+    pub const DEFAULT_ASSETS: &str = "assets";
+
+    /// The window's title: `title`, or the package's name.
+    pub fn title<'a>(&'a self, package: &'a str) -> &'a str {
+        self.title.as_deref().unwrap_or(package)
+    }
+
+    /// The window's width and height.
+    pub fn size(&self) -> (u32, u32) {
+        (
+            self.width.unwrap_or(Self::DEFAULT_SIZE.0),
+            self.height.unwrap_or(Self::DEFAULT_SIZE.1),
+        )
+    }
+
+    /// The assets folder, relative to the package's.
+    pub fn assets(&self) -> &str {
+        self.assets.as_deref().unwrap_or(Self::DEFAULT_ASSETS)
+    }
+
+    /// Checks its values.
+    pub fn check(&self) -> Result<(), String> {
+        match self.problems().into_iter().next() {
+            Some((_, message)) => Err(message),
+            None => Ok(()),
+        }
+    }
+
+    /// What's wrong with its values, each with its key.
+    pub fn problems(&self) -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        for (key, value) in [("width", self.width), ("height", self.height)] {
+            if let Some(n) = value
+                && !(1..=Self::MAX_SIZE).contains(&n)
+            {
+                out.push((
+                    key,
+                    format!(
+                        "`[game] {key}` is the window's size in pixels, from 1 to {}, not {n}",
+                        Self::MAX_SIZE
+                    ),
+                ));
+            }
+        }
+        if let Some(title) = &self.title
+            && title.chars().any(char::is_control)
+        {
+            out.push((
+                "title",
+                "`[game] title` is one line of text, without control characters".to_owned(),
+            ));
+        }
+        if let Some(assets) = &self.assets
+            && !is_inner_path(assets)
+        {
+            out.push((
+                "assets",
+                format!(
+                    "`[game] assets` is a folder in the package, like \"assets\": `{assets}` isn't one"
+                ),
+            ));
+        }
+        out
+    }
+}
+
+/// Whether `path` names something inside a package's folder: relative,
+/// with `/` between its parts, none of them empty, `.` or `..`.
+fn is_inner_path(path: &str) -> bool {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    !path.is_empty()
+        && !path.contains(['\\', ':'])
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 /// `[profile]`: how a package's code is compiled. Oxeon has one profile,
@@ -586,6 +692,10 @@ impl Manifest {
             }
             run.check()?;
         }
+        if let Some(game) = &manifest.game {
+            game_problem(&manifest).map_or(Ok(()), Err)?;
+            game.check()?;
+        }
         Ok(manifest)
     }
 
@@ -595,6 +705,28 @@ impl Manifest {
             .map_err(|e| Error::at(path, format!("could not read it: {e}")))?;
         Manifest::parse(&text).map_err(|message| Error::at(path, message))
     }
+}
+
+/// Why a manifest with `[game]` can't have it: a game is a package's
+/// program, run by Bevy (not `[run]`'s frame loop), and not a mod.
+pub fn game_problem(manifest: &Manifest) -> Option<String> {
+    manifest.game.as_ref()?;
+    let Some(package) = &manifest.package else {
+        return Some("`[game]` is for a package's program: it needs a `[package]`".to_owned());
+    };
+    if package.kind == Kind::Mod {
+        return Some(
+            "a package with `[game]` is a game, not a mod: remove `kind = \"mod\"` (the game's root module may reach the operating system through its `[sandbox]`; the mods it loads may not)"
+                .to_owned(),
+        );
+    }
+    if manifest.run.is_some() {
+        return Some(
+            "a game runs frame after frame in Bevy's schedules (`app.add_systems(Update, ..)`): remove `[run]`"
+                .to_owned(),
+        );
+    }
+    None
 }
 
 /// Whether `name` can be a package's name.
@@ -722,6 +854,11 @@ impl PackageInfo {
     /// The name code uses for it: `my-lib` is `my_lib`.
     pub fn crate_name(&self) -> String {
         self.name.replace('-', "_")
+    }
+
+    /// Its `[game]`, if it's a game.
+    pub fn game(&self) -> Option<&Game> {
+        self.manifest.game.as_ref()
     }
 
     pub fn manifest_path(&self) -> PathBuf {
@@ -1001,6 +1138,12 @@ impl Project {
         let src = dir.join("src");
         let lib = Some(src.join("lib.ox")).filter(|p| p.is_file());
         let bin = Some(src.join("main.ox")).filter(|p| p.is_file());
+        if manifest.game.is_some() && bin.is_none() {
+            return Err(Error::at(
+                &path,
+                "the game has no `src/main.ox`, its root module, with `pub fn plugin(app: &mut App)`",
+            ));
+        }
         if lib.is_none() && bin.is_none() {
             return Err(Error::at(
                 &path,
@@ -1531,6 +1674,64 @@ mod tests {
                 .unwrap_err()
                 .contains("needs a `[package]`")
         );
+    }
+
+    /// `[game]`: the window and the assets, with Bevy's defaults, checked.
+    #[test]
+    fn game_tables() {
+        let game = |toml: &str| {
+            Manifest::parse(&format!("[package]\nname = \"dodge\"\n[game]\n{toml}"))
+                .map(|m| m.game.unwrap())
+        };
+        let g = game("title = \"Dodge\"\nwidth = 480\nheight = 640\nassets = \"art/\"\n").unwrap();
+        assert_eq!(
+            (g.title("dodge"), g.size(), g.assets()),
+            ("Dodge", (480, 640), "art/")
+        );
+        let g = game("").unwrap();
+        assert_eq!(
+            (g.title("dodge"), g.size(), g.assets()),
+            ("dodge", (1280, 720), "assets")
+        );
+        let err = |toml: &str| game(toml).unwrap_err();
+        assert!(err("width = 0\n").contains("from 1 to 16384, not 0"));
+        assert!(err("height = 20000\n").contains("from 1 to 16384, not 20000"));
+        assert!(err("height = -1\n").contains("invalid value"));
+        assert!(err("title = \"a\\nb\"\n").contains("one line of text"));
+        for assets in [
+            "", "/abs", "../up", "a/../b", "./a", "a\\\\b", "C:/a", "a//b",
+        ] {
+            assert!(
+                err(&format!("assets = \"{assets}\"\n")).contains("a folder in the package"),
+                "{assets}"
+            );
+        }
+        assert!(err("fullscreen = true\n").contains("unknown field `fullscreen`"));
+        let manifest = |toml: &str| Manifest::parse(toml).unwrap_err();
+        assert!(manifest("[game]\n").contains("needs a `[package]`"));
+        assert!(
+            manifest("[package]\nname = \"m\"\nkind = \"mod\"\n[game]\n")
+                .contains("is a game, not a mod")
+        );
+        assert!(manifest("[package]\nname = \"g\"\n[game]\n[run]\n").contains("remove `[run]`"));
+        // Its program is its root module.
+        let dir = tree(&[
+            ("Oxeon.toml", "[package]\nname = \"g\"\n[game]\n"),
+            ("src/lib.ox", "pub fn f() {}\n"),
+        ]);
+        let e = Project::find(&dir).unwrap_err();
+        assert!(
+            e.to_string().contains("the game has no `src/main.ox`"),
+            "{e}"
+        );
+        std::fs::write(
+            dir.join("src").join("main.ox"),
+            "pub fn plugin(app: &mut App) {}\n",
+        )
+        .unwrap();
+        let project = Project::find(&dir).unwrap();
+        assert!(project.packages[0].game().is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn tree(files: &[(&str, &str)]) -> PathBuf {

@@ -13,6 +13,8 @@ A type can be exposed when:
 - it derives `Reflect`, with `#[reflect(Component)]` or `#[reflect(Resource)]` (messages need only `Reflect`);
 - its fields are numbers, `bool`, `char`, `String`s, handles (`Handle<A>`), structs and enums of those, or `Option`s and `Vec`s of any of them (an enum crosses as a field's type, not as a component of its own; other collections, `Box`es and references can't cross).
 
+Bevy's own types (`Transform`, `Sprite`, `Color`, `KeyCode`, ...) are found by type path, and derive what they derive in Rust, with Bevy's constructors from Oxeon's library (`Sprite::from_color`, `Color::srgb`); the game's own types derive `Debug` only, as the registry doesn't say what they derive. `expose_bevy_to_mods` exposes Bevy's 2D components the registry has (see [ECS components](/docs/latest/ecs-components/)).
+
 A type that can't be exposed is left out, with a warning that says why. An error in the bindings is reported as a problem with the game, not with the mod.
 
 ## Values through reflection

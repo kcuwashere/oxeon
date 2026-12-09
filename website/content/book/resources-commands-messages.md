@@ -124,7 +124,7 @@ fn steer(keys: Res<ButtonInput<KeyCode>>, mut q: Query<&mut Transform, With<Heal
 }
 ```
 
-The method is the game's own Rust code. It runs on the resource as it was when the system started. The system has to take the resource (`Res<ButtonInput<KeyCode>>`) to call its methods.
+A game that calls `expose_bevy_to_mods()` gives these (`pressed`, `just_pressed` and `just_released`, for the keyboard and for the mouse's `ButtonInput<MouseButton>`) without writing them. The method is the game's own Rust code. It runs on the resource as it was when the system started. The system has to take the resource (`Res<ButtonInput<KeyCode>>`) to call its methods.
 
 ## Messages
 
