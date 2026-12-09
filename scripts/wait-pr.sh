@@ -15,14 +15,19 @@ merged=0
 [ "${2:-}" = "--merged" ] && merged=1
 
 gh pr view "$pr" --json number >/dev/null || exit 2
-# Right after a push, GitHub has no checks for the new commit yet.
-for _ in $(seq 60); do
-    n=$(gh pr checks "$pr" --json name -q length 2>/dev/null || echo 0)
-    [ "${n:-0}" -gt 0 ] && break
-    sleep 10
+# Right after a push, GitHub has no checks for the new commit yet; a push
+# while waiting starts them again.
+while :; do
+    for _ in $(seq 60); do
+        n=$(gh pr checks "$pr" --json name -q length 2>/dev/null || echo 0)
+        [ "${n:-0}" -gt 0 ] && break
+        sleep 10
+    done
+    gh pr checks "$pr" --watch --interval 30 >/dev/null 2>&1
+    states=$(gh pr checks "$pr" --json name,state,link -q '.[] | "\(.state)\t\(.name)\t\(.link)"' 2>/dev/null)
+    pending=$(echo "$states" | grep -E '^(PENDING|QUEUED|IN_PROGRESS|EXPECTED|WAITING|REQUESTED)' || true)
+    [ -n "$states" ] && [ -z "$pending" ] && break
 done
-gh pr checks "$pr" --watch --interval 30 >/dev/null 2>&1
-states=$(gh pr checks "$pr" --json name,state,link -q '.[] | "\(.state)\t\(.name)\t\(.link)"')
 echo "$states" | cut -f1,2 | sort
 failed=$(echo "$states" | grep -E '^(FAILURE|ERROR|CANCELLED|TIMED_OUT|STARTUP_FAILURE|ACTION_REQUIRED)' || true)
 if [ -n "$failed" ]; then

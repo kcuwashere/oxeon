@@ -45,6 +45,9 @@ step() {
 step "fmt" cargo fmt --all --check
 step "runner without the compiler" scripts/check-standalone.sh
 step "clippy" "${pin[@]}" cargo clippy --workspace --all-targets "${jobs[@]}" -- -D warnings
+# The example games `oxeon`'s tests run (`cargo run --example`, with
+# `oxeon`'s own features): built first, not inside a test holding Cargo's lock.
+step "examples" "${pin[@]}" cargo build -p oxeon --examples "${jobs[@]}"
 # `cargo test`'s binaries, several at once (scripts/test.py).
 step "tests" "${pin[@]}" python3 scripts/test.py --workspace "${jobs[@]}" "${threads[@]}"
 # The tests write the bindings an editor reads; they're checked in.

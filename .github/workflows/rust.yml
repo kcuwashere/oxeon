@@ -54,6 +54,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ env.SAVE_CACHE }}
+      # The example games `oxeon/tests/examples.rs` runs with `cargo run`,
+      # built with `oxeon`'s own features (not the workspace's): built inside
+      # the test, they held Cargo's lock for minutes on 4 CPUs, and the doc
+      # tests waited for it.
+      - run: cargo build -p oxeon --examples --locked
       # `cargo test --workspace --locked`, with its test binaries run several
       # at once (the job took 15 to 31 minutes, most of it one binary after
       # another).
