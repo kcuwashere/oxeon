@@ -6,7 +6,10 @@
 //! `expose_message_to_mods::<M>()` and `add_mod_source(..)`, and for the
 //! definitions of those types. From them come the same Oxeon declarations
 //! the game generates at startup (see `oxeon::bindings`), with the Rust
-//! doc comments added, so hover shows them.
+//! doc comments added, so hover shows them. A game that calls
+//! `expose_bevy_to_mods()`, or exposes one of Bevy's components itself
+//! (`expose_to_mods::<Sprite>()`), gets Bevy's built-ins' declarations
+//! (`oxeon_compiler::bevy_builtins::DECLARATIONS`) too.
 //!
 //! Results are cached per crate and rebuilt when a Rust file changes.
 
@@ -130,6 +133,8 @@ struct Scan {
     structs: HashMap<String, Struct>,
     enums: HashMap<String, Enum>,
     exposed: Vec<String>,
+    /// Whether the game calls `expose_bevy_to_mods`.
+    bevy: bool,
     sources: Vec<Source>,
     /// String constants (`const API: &str = include_str!(..)`), by name.
     consts: HashMap<String, String>,
@@ -249,6 +254,9 @@ impl<'ast> Visit<'ast> for Scan {
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let method = call.method.to_string();
+        if method == "expose_bevy_to_mods" {
+            self.bevy = true;
+        }
         if matches!(method.as_str(), "expose_to_mods" | "expose_message_to_mods")
             && let Some(turbofish) = &call.turbofish
             && let Some(syn::GenericArgument::Type(ty)) = turbofish.args.first()
@@ -311,12 +319,28 @@ fn generate(files: &[PathBuf]) -> Option<String> {
         scan.file = f.clone();
         scan.visit_file(&file);
     }
-    if scan.exposed.is_empty() && scan.sources.is_empty() {
+    if scan.exposed.is_empty() && scan.sources.is_empty() && !scan.bevy {
         return None;
     }
     let mut out =
         String::from("// The game's types, read from its Rust source by the language server.\n\n");
     let mut declared: HashSet<String> = HashSet::new();
+    // Bevy's built-ins, when the game gives them: all of them, as editors
+    // can't tell which ones Bevy's plugins register. A component the game
+    // exposes on its own (`Transform` alone gets its methods below) brings
+    // them in too, unless the game defines a type of that name.
+    let builtins = scan.bevy
+        || scan.exposed.iter().any(|name| {
+            name != "Transform"
+                && oxeon_compiler::bevy_builtins::COMPONENTS.contains(&name.as_str())
+                && !scan.structs.contains_key(name)
+        });
+    if builtins {
+        let text = oxeon_compiler::bevy_builtins::DECLARATIONS;
+        declared.extend(declared_names(text));
+        out.push_str(text);
+        out.push('\n');
+    }
     for name in &scan.exposed {
         // The game exposes structs; an enum is declared as a field's type.
         if !scan.structs.contains_key(name) && scan.enums.contains_key(name) {
@@ -342,6 +366,20 @@ fn generate(files: &[PathBuf]) -> Option<String> {
     Some(out)
 }
 
+/// The types, enums and traits `text` declares at its top level.
+fn declared_names(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.lines().filter_map(|line| {
+        let rest = line.strip_prefix("pub ")?;
+        let rest = ["struct ", "enum ", "trait "]
+            .iter()
+            .find_map(|kw| rest.strip_prefix(kw))?;
+        let end = rest
+            .find(|c: char| !c.is_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        Some(rest[..end].to_owned())
+    })
+}
+
 /// One exposed type's declaration (structs its fields use go to
 /// `nested`), or `None` if it can't be exposed, as the game would skip it.
 fn declare(
@@ -351,9 +389,11 @@ fn declare(
     nested: &mut String,
 ) -> Option<String> {
     if name == "Transform" {
-        declared.insert(name.to_owned());
+        if !declared.insert(name.to_owned()) {
+            return Some(String::new());
+        }
         return Some(format!(
-            "/// The game's `Transform`.\n#[derive(Clone, Copy, Debug)]\npub struct Transform {{\n    pub translation: Vec3,\n    pub rotation: Quat,\n    pub scale: Vec3,\n}}\n{}",
+            "/// The game's `Transform`.\n#[derive(Clone, Copy, Debug, PartialEq)]\npub struct Transform {{\n    pub translation: Vec3,\n    pub rotation: Quat,\n    pub scale: Vec3,\n}}\n{}",
             oxeon_types::prelude::TRANSFORM_METHODS
         ));
     }
@@ -552,7 +592,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("#[derive(Clone, Copy, Debug)]\npub struct Transform"),
+            text.contains("#[derive(Clone, Copy, Debug, PartialEq)]\npub struct Transform"),
             "{text}"
         );
         // `String`s, `Vec`s, enums and `Option`s can be fields; a `Box`
@@ -609,6 +649,112 @@ mod tests {
             .map(|d| d.message.as_str())
             .collect();
         assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// The errors checking `source` against the preludes and `bindings`.
+    fn check_errors(source: &str, bindings: &str) -> Vec<String> {
+        let full = format!(
+            "{source}\n{}{}{bindings}",
+            oxeon_types::prelude::core_prelude(),
+            oxeon_types::prelude::bevy_prelude()
+        );
+        let parse = oxeon_syntax::parse(&full);
+        let res = oxeon_types::resolve(&parse.file, &full);
+        let types = oxeon_types::check(&parse.file, &res);
+        parse
+            .diagnostics
+            .iter()
+            .chain(&res.diagnostics)
+            .chain(&types.diagnostics)
+            .filter(|d| d.severity == oxeon_diagnostics::Severity::Error)
+            .map(|d| format!("{}: {}", d.span.start, d.message))
+            .collect()
+    }
+
+    /// A game that calls `expose_bevy_to_mods`, or exposes one of Bevy's
+    /// components itself, gives editors Bevy's built-ins, declared once
+    /// beside the game's own types that use them.
+    #[test]
+    fn a_game_giving_bevy_builtins_gets_their_declarations() {
+        let declarations = oxeon_compiler::bevy_builtins::DECLARATIONS;
+        let mod_source = r#"
+use bevy::prelude::*;
+fn setup(mut commands: Commands) {
+    commands.spawn(Camera2d);
+    commands.spawn((
+        Sprite::from_color(Color::srgb(0.2, 0.6, 1.0), Vec2::new(40.0, 20.0)),
+        Transform::from_xyz(0.0, -200.0, 0.0),
+    ));
+    commands.spawn((Text2d::new("Score: 0"), TextColor(Srgba::RED.into())));
+}
+fn steer(keys: Res<ButtonInput<KeyCode>>, mut sprites: Query<(&mut Transform, &mut Sprite)>) {
+    for (mut transform, mut sprite) in &mut sprites {
+        if keys.pressed(KeyCode::ArrowLeft) {
+            transform.translation.x -= 10.0;
+            sprite.color = Color::WHITE.with_alpha(0.5);
+        }
+    }
+}
+"#;
+        // Through `expose_bevy_to_mods`, with a type of the game's whose
+        // fields are Bevy's.
+        let mod_path = game(
+            r#"
+            use bevy::prelude::*;
+            #[derive(Component, Reflect)]
+            #[reflect(Component)]
+            struct Paddle { tint: Color, picture: Handle<Image>, at: Transform }
+            fn main() {
+                App::new()
+                    .add_plugins(DefaultPlugins)
+                    .expose_bevy_to_mods()
+                    .expose_to_mods::<Paddle>()
+                    .expose_to_mods::<Transform>();
+            }
+            "#,
+        );
+        let text = bindings_for(&mod_path).expect("bindings");
+        assert!(text.contains(declarations), "{text}");
+        assert!(
+            text.contains("pub struct Paddle {\n    pub tint: Color,\n    pub picture: Handle<Image>,\n    pub at: Transform,\n}"),
+            "{text}"
+        );
+        for once in [
+            "pub struct Image ",
+            "pub struct Transform ",
+            "pub enum Color ",
+        ] {
+            assert_eq!(text.matches(once).count(), 1, "{once}: {text}");
+        }
+        let paddle =
+            "fn tint(paddles: Query<&Paddle>) { for p in &paddles { let _c: Color = p.tint; } }";
+        let errors = check_errors(&format!("{mod_source}{paddle}"), &text);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        // Through exposing `Sprite` alone.
+        let mod_path = game(
+            r#"
+            use bevy::prelude::*;
+            fn main() {
+                App::new().add_plugins(DefaultPlugins).expose_to_mods::<Sprite>();
+            }
+            "#,
+        );
+        let text = bindings_for(&mod_path).expect("bindings");
+        assert!(text.contains(declarations), "{text}");
+        let errors = check_errors(mod_source, &text);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        // A game exposing only `Transform` gets it, without the others.
+        let mod_path = game(
+            r#"
+            use bevy::prelude::*;
+            fn main() { App::new().expose_to_mods::<Transform>(); }
+            "#,
+        );
+        let text = bindings_for(&mod_path).expect("bindings");
+        assert!(text.contains("pub struct Transform {"), "{text}");
+        assert!(!text.contains("pub struct Sprite"), "{text}");
     }
 
     /// The playground's game, read from its source: every template checks

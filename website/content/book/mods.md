@@ -25,6 +25,8 @@ The game adds Oxeon, and **exposes** each type it wants mods to use:
 
 A mod can't see anything the game doesn't expose. `Transform` and `Time` are always there.
 
+A game can also give mods Bevy's own 2D types at once, with `app.expose_bevy_to_mods()`: sprites, the 2D camera, text, colors, and the keyboard and mouse, with Bevy's names and constructors, so a mod spawns `Sprite::from_color(Color::srgb(0.2, 0.6, 1.0), Vec2::new(40.0, 20.0))` as a Bevy system would. [ECS components](/docs/latest/ecs-components/) lists them.
+
 ## A first mod
 
 A mod is a file with a `plugin` function. The function has the same shape as a Bevy plugin function: it gets the `App` and registers the mod's systems.

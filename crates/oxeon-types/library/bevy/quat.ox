@@ -4,6 +4,11 @@
 #[lang = "quat"]
 pub struct Quat { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
 
+impl Default for Quat {
+    /// `Quat::IDENTITY`, as glam's `Default` gives.
+    fn default() -> Quat { Quat::IDENTITY }
+}
+
 impl Quat {
     /// No rotation.
     pub const IDENTITY: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
