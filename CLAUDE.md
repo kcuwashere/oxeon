@@ -18,7 +18,7 @@ The pipeline is `syntax → types (resolve, check) → mir (build, borrowck, dro
 - `oxeon-standalone`: the runner executables are built on, without the compiler (`scripts/check-standalone.sh` keeps it so), and the payload format and run path `oxeon` shares.
 - `oxeon`: the Bevy plugin (mods as systems). `oxeon-lsp`: the language server. `oxeon-package`: `Oxeon.toml`. `oxeon-shim`: mods compiled as plain Bevy plugins.
 
-Plans live in `docs/`: `PROGRAMS.md` (standalone programs, the current priority), `STD.md`, `THREADS.md`, `MEMORY.md`, `ARCHITECTURE.md`. `docs/ROADMAP.md` is long; for the open items only, read `grep -nE '^## |^> |- \[ \]' docs/ROADMAP.md`.
+Plans live in `docs/`: `PROGRAMS.md` (standalone programs, maintained; its section 8, Bevy games, is the current priority, with the editor), `STD.md`, `THREADS.md`, `MEMORY.md`, `ARCHITECTURE.md`. `docs/ROADMAP.md` is long; for the open items only, read `grep -nE '^## |^> |- \[ \]' docs/ROADMAP.md`.
 
 ## Keep the roadmap current
 
