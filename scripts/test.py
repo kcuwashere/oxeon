@@ -4,6 +4,8 @@
     scripts/test.py [cargo test options] [-- test binary options]
     scripts/test.py --workspace --locked
     scripts/test.py -p oxeon-compiler -- --test-threads=4
+    scripts/test.py --part 1/2 --workspace --locked
+    scripts/test.py --changed --workspace
 
 Builds as `cargo test --no-run` does with the same options, then runs every
 test binary as `cargo test` would (in its package's directory, with Cargo's
@@ -16,6 +18,19 @@ the slowest few.
 OXEON_TEST_JOBS sets how many binaries run at once (default: half the CPUs it
 may use, at least 4). How long each took last time is kept in the target
 directory (`test-times.json`), to start the slow ones first.
+
+`--part I/N` runs only the I-th of N parts, for CI's jobs to share the
+binaries: every binary is in exactly one part, split by the times in
+`scripts/test-weights.json` (the same on every machine; a binary not listed
+counts as 5 s). Refresh the file from a CI log's `ok` lines when the split
+gets uneven.
+
+`--changed` still builds everything the options say (so Cargo's features
+stay the workspace's), but runs only the binaries of the packages the branch
+changed (against where it left origin/main, or OXEON_CHANGED_BASE;
+uncommitted files included) and
+of the workspace packages that depend on them. A changed file outside a
+package (`Cargo.lock`, `docs/`, `scripts/`, ...) runs them all.
 """
 
 import json
@@ -27,6 +42,16 @@ import time
 from pathlib import Path
 
 args = sys.argv[1:]
+part = None
+if "--part" in args[: args.index("--") if "--" in args else len(args)]:
+    i = args.index("--part")
+    part = tuple(int(n) for n in args[i + 1].split("/"))
+    if not 1 <= part[0] <= part[1]:
+        sys.exit(f"--part {args[i + 1]}: expected I/N with 1 <= I <= N")
+    del args[i : i + 2]
+changed = "--changed" in args[: args.index("--") if "--" in args else len(args)]
+if changed:
+    args.remove("--changed")
 if "--" in args:
     i = args.index("--")
     cargo_args, bin_args = args[:i], args[i + 1 :]
@@ -92,6 +117,46 @@ try:
 except AttributeError:
     cpus = os.cpu_count() or 4
 jobs = int(os.environ.get("OXEON_TEST_JOBS", "0")) or max(4, cpus // 2)
+
+
+def affected():
+    """The manifests of the packages `--changed` tests, or None for all."""
+    git = lambda *a: subprocess.run(["git", *a], stdout=subprocess.PIPE, text=True).stdout.split("\n")
+    root = Path(git("rev-parse", "--show-toplevel")[0])
+    base = os.environ.get("OXEON_CHANGED_BASE") or git("merge-base", "HEAD", "origin/main")[0]
+    if not base:
+        return None
+    files = {
+        f
+        for f in git("diff", "--name-only", base) + git("ls-files", "--others", "--exclude-standard")
+        if f
+    }
+    dirs = {Path(m).parent: m for m in packages}
+    hit = set()
+    for f in files:
+        path = root / f
+        owner = max((d for d in dirs if d in path.parents), key=lambda d: len(d.parts), default=None)
+        if owner is None:
+            print(f"--changed: {f} isn't in a package: all of them", flush=True)
+            return None
+        hit.add(dirs[owner])
+    # And every workspace package depending on one of them, any kind.
+    by_name = {p["name"]: m for m, p in packages.items()}
+    grew = True
+    while grew:
+        grew = False
+        for m, p in packages.items():
+            if m not in hit and any(by_name.get(d["name"]) in hit for d in p["dependencies"]):
+                hit.add(m)
+                grew = True
+    print("--changed: " + (", ".join(sorted(packages[m]["name"] for m in hit)) or "nothing"), flush=True)
+    return hit
+
+
+if changed:
+    keep = affected()
+    if keep is not None:
+        binaries = [b for b in binaries if b["manifest"] in keep]
 queue = sorted(binaries, key=lambda b: -last.get(b["label"], 1e9))
 # The doc tests: one `cargo test --doc` for all of them (fast, and it
 # builds what it runs), started with the rest. As with `cargo test`, none
@@ -142,6 +207,19 @@ def worker():
 
 if has_lib:
     queue.insert(min(len(queue), jobs), "doc")
+if part:
+    # Longest first, each to the part with the least so far: the same
+    # split on every machine, from the committed weights only.
+    weights = json.loads((Path(__file__).parent / "test-weights.json").read_text())
+    label = lambda job: "doc tests" if job == "doc" else job["label"]
+    loads = [0.0] * part[1]
+    mine = set()
+    for job in sorted(queue, key=lambda j: (-weights.get(label(j), 5), label(j))):
+        k = loads.index(min(loads))
+        loads[k] += weights.get(label(job), 5)
+        if k == part[0] - 1:
+            mine.add(label(job))
+    queue = [j for j in queue if label(j) in mine]
 threads = [threading.Thread(target=worker) for _ in range(jobs)]
 for t in threads:
     t.start()
@@ -165,7 +243,8 @@ passed = sum(
 )
 slowest = ", ".join(f"{label} {took:.0f}s" for label, _, took, _ in sorted(results, key=lambda r: -r[2])[:5])
 print(
-    f"{len(results) - len(failed)} of {len(results)} test binaries passed ({passed} tests), "
+    (f"part {part[0]} of {part[1]}: " if part else "")
+    + f"{len(results) - len(failed)} of {len(results)} test binaries passed ({passed} tests), "
     f"{jobs} at once, in {time.monotonic() - started:.0f}s; slowest: {slowest}"
 )
 sys.exit(1 if failed else 0)

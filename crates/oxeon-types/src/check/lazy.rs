@@ -153,6 +153,9 @@ pub(super) const CALLED_BY_CODEGEN: &[&str] = &[
     "__indented",
     "__from_copy",
     "__from_moved",
+    // `#[derive(Default)]`'s field defaults, on a type of the game's
+    // (`Sprite`'s `Color`).
+    "default",
 ];
 
 /// A library function checked on its own, once ([`check_library_bodies`]):
@@ -333,6 +336,8 @@ pub(super) fn check_used_prelude(
     let mut called: HashSet<&str> = HashSet::default();
     let mut defs = uses.defs;
     let mut owners = uses.owners;
+    // Each enum's variants, when a derived impl's fields are looked at.
+    let variants: std::cell::OnceCell<HashMap<DefId, Vec<DefId>>> = std::cell::OnceCell::new();
     loop {
         for d in defs.drain(..) {
             if !seen_defs.insert(d) {
@@ -378,9 +383,43 @@ pub(super) fn check_used_prelude(
                 _ => {}
             }
         }
+        let mut field_owners = Vec::new();
         for o in owners.drain(..) {
             if !seen_owners.insert(o) {
                 continue;
+            }
+            // Derived impls (`#[derive(Default, Clone, ..)]`) call methods
+            // of their fields' types without naming them: a game's `Sprite`
+            // its `Color`'s `default`.
+            let derives = [
+                &res.default_types,
+                &res.clone_types,
+                &res.eq_types,
+                &res.ord_types,
+                &res.hash_types,
+                &res.debug_types,
+            ];
+            if derives.iter().any(|set| set.contains(&o)) {
+                let variants = variants.get_or_init(|| {
+                    let mut map: HashMap<DefId, Vec<DefId>> = HashMap::default();
+                    for (i, d) in res.defs.iter().enumerate() {
+                        if d.kind == DefKind::Variant
+                            && let Some(p) = d.parent
+                        {
+                            map.entry(p).or_default().push(DefId(i as u32));
+                        }
+                    }
+                    map
+                });
+                let holders = match res.def(o).kind {
+                    DefKind::Enum => variants.get(&o).cloned().unwrap_or_default(),
+                    _ => vec![o],
+                };
+                for h in holders {
+                    for t in tables.struct_fields(h, &[]).unwrap_or_default() {
+                        type_owners(&t, tables, &mut field_owners);
+                    }
+                }
             }
             // The type's methods code generation calls without the program
             // naming them, and its impls of trait methods the program calls.
@@ -403,7 +442,13 @@ pub(super) fn check_used_prelude(
                     }),
             );
         }
-        let Some(i) = queue.pop() else { break };
+        owners.extend(field_owners);
+        let Some(i) = queue.pop() else {
+            if owners.is_empty() {
+                break;
+            }
+            continue;
+        };
         if std::mem::replace(&mut done[i], true) {
             continue;
         }
@@ -447,5 +492,28 @@ pub(super) fn check_used_prelude(
         cx.finish(out);
         // What its body names.
         defs.extend(body_refs(&refs, body.span));
+    }
+}
+
+/// The structs, enums and primitives a field's type `t` is made of (`Option`
+/// and `Color` for `Option<Color>`).
+fn type_owners(t: &Ty, tables: &Tables, out: &mut Vec<DefId>) {
+    match t {
+        Ty::Adt(d, args) => {
+            out.push(*d);
+            for a in args {
+                type_owners(a, tables, out);
+            }
+        }
+        Ty::Box(t) => {
+            out.extend(tables.res.lang(LangItem::Box));
+            type_owners(t, tables, out);
+        }
+        Ty::Tuple(ts) => ts.iter().for_each(|t| type_owners(t, tables, out)),
+        Ty::Ref(_, t) | Ty::Array(t, _) | Ty::Slice(t) => type_owners(t, tables, out),
+        Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => {
+            out.extend(tables.primitive(t))
+        }
+        _ => {}
     }
 }

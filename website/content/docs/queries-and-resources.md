@@ -87,6 +87,7 @@ fn steer(keys: Res<ButtonInput<KeyCode>>, mut q: Query<&mut Transform, With<Heal
 - **Which systems may call one:** a system that takes `Res<R>` (or `ResMut<R>`), so Bevy schedules it as reading `R`. Called from another system, the call fails.
 - **What it sees:** a copy of `R` made when the system's call starts, kept while `R` doesn't change, so `R` must be `Clone`. A resource the game also exposes as data, taken by `ResMut`, could have been changed by the mod before the call, so calling its methods fails: take `Res`.
 - **Checked when the mod loads:** a method the game doesn't have, or one called with other arguments or another result (a mod compiled against another version of the game's bindings), fails the load.
+- **Bevy's keyboard and mouse:** a game that calls `expose_bevy_to_mods()` gives these three (`pressed`, `just_pressed`, `just_released`) on `ButtonInput<KeyCode>` and `ButtonInput<MouseButton>` without writing them (see [ECS components](/docs/latest/ecs-components/)). A method it gives again replaces Bevy's.
 - **The game's code runs inside the mod's call.** It isn't sandboxed (it's the game's, as in a Rust system), and its time isn't counted in the mod's fuel. Only the arguments' bytes come from the mod, read as fields are.
 
 ## Messages

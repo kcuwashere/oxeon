@@ -207,7 +207,7 @@ impl Plugin for OxeonPlugin {
 
     /// Bindings are generated once every plugin has exposed its types.
     fn finish(&self, app: &mut App) {
-        let exposed = app.world().resource::<ExposedTypes>().0.clone();
+        let mut exposed = app.world().resource::<ExposedTypes>().0.clone();
         let messages = app
             .world()
             .get_resource::<bindings::ExposedMessages>()
@@ -219,6 +219,9 @@ impl Plugin for OxeonPlugin {
             .get_resource::<methods::ExposedMethods>()
             .map(|m| m.0.clone())
             .unwrap_or_default();
+        if app.world().contains_resource::<bindings::ExposeBevy>() {
+            exposed = bindings::with_bevy_components(&registry.read(), exposed);
+        }
         let (mut bindings, problems) =
             bindings::generate(&registry.read(), &exposed, &messages, &methods);
         if let Some(source) = app.world().get_resource::<ModSource>() {
@@ -301,6 +304,25 @@ pub trait OxeonAppExt {
     where
         R: Resource + Clone + bevy_reflect::Typed + TypePath;
 
+    /// Gives mods Bevy's built-ins a 2D game uses, with Bevy's names and
+    /// constructors: the components `Transform`, `Sprite`, `Camera2d`,
+    /// `Text2d` and `TextColor` (those the game has: Bevy's plugins
+    /// register them), the types their fields use (`Color` and its color
+    /// spaces, `Handle<Image>`, ...), and `ButtonInput`'s `pressed`,
+    /// `just_pressed` and `just_released` for `KeyCode` and `MouseButton`.
+    /// A mod then writes what a Bevy system does:
+    ///
+    /// ```ignore
+    /// fn setup(mut commands: Commands) {
+    ///     commands.spawn(Camera2d);
+    ///     commands.spawn((Sprite::from_color(Color::srgb(0.2, 0.6, 1.0), Vec2::new(40.0, 40.0)), Transform::from_xyz(0.0, -200.0, 0.0)));
+    /// }
+    /// fn steer(keys: Res<ButtonInput<KeyCode>>, mut players: Query<&mut Transform, With<Sprite>>) {
+    ///     if keys.pressed(KeyCode::ArrowLeft) { .. }
+    /// }
+    /// ```
+    fn expose_bevy_to_mods(&mut self) -> &mut Self;
+
     /// Gives mods Oxeon code of the game's: methods on its exposed types,
     /// constants, enums and functions. Mods are compiled with it, and
     /// editors see it with the bindings. For example:
@@ -369,6 +391,51 @@ impl OxeonAppExt for App {
             .0
             .push(Arc::new(method));
         self
+    }
+
+    fn expose_bevy_to_mods(&mut self) -> &mut Self {
+        use bevy_input::ButtonInput;
+        use bevy_input::keyboard::KeyCode;
+        use bevy_input::mouse::MouseButton;
+        // The components are found by type path when bindings are made,
+        // once every plugin has registered its types.
+        self.world_mut().insert_resource(bindings::ExposeBevy);
+        self.register_type::<KeyCode>()
+            .register_type::<MouseButton>()
+            .expose_method_to_mods(
+                "pressed",
+                &["input"],
+                |keys: &ButtonInput<KeyCode>, input: KeyCode| keys.pressed(input),
+            )
+            .expose_method_to_mods(
+                "just_pressed",
+                &["input"],
+                |keys: &ButtonInput<KeyCode>, input: KeyCode| keys.just_pressed(input),
+            )
+            .expose_method_to_mods(
+                "just_released",
+                &["input"],
+                |keys: &ButtonInput<KeyCode>, input: KeyCode| keys.just_released(input),
+            )
+            .expose_method_to_mods(
+                "pressed",
+                &["input"],
+                |buttons: &ButtonInput<MouseButton>, input: MouseButton| buttons.pressed(input),
+            )
+            .expose_method_to_mods(
+                "just_pressed",
+                &["input"],
+                |buttons: &ButtonInput<MouseButton>, input: MouseButton| {
+                    buttons.just_pressed(input)
+                },
+            )
+            .expose_method_to_mods(
+                "just_released",
+                &["input"],
+                |buttons: &ButtonInput<MouseButton>, input: MouseButton| {
+                    buttons.just_released(input)
+                },
+            )
     }
 
     fn add_mod_source(&mut self, source: &str) -> &mut Self {

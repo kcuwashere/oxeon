@@ -340,7 +340,7 @@ fn transform_bindings_declare_its_field_types() {
     let app = game("tests");
     let bindings = app.world().resource::<oxeon::OxeonBindings>();
     let text = &bindings.declarations;
-    assert!(text.contains("#[derive(Clone, Copy, Debug)]\npub struct Transform {\n    pub translation: Vec3,\n    pub rotation: Quat,\n    pub scale: Vec3,\n}"), "{text}");
+    assert!(text.contains("#[derive(Clone, Copy, Debug, PartialEq)]\npub struct Transform {\n    pub translation: Vec3,\n    pub rotation: Quat,\n    pub scale: Vec3,\n}"), "{text}");
     assert!(
         text.contains("pub fn rotate_z(&mut self, angle: f32)"),
         "{text}"

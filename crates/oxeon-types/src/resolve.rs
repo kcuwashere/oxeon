@@ -1519,6 +1519,29 @@ const RUST_PRELUDE: &[&str] = &[
 /// Crates whose paths the type checker knows by name (`std::ops::Add`).
 const KNOWN_EXTERNAL: &[&str] = &["std", "core", "alloc"];
 
+/// Bevy's names the compiler knows without the game's items declaring
+/// them: system parameters, query filters and schedules (see
+/// `check::items::lower_bevy`). Known wherever the game's items are (a
+/// mod's, a game's), bare or under `bevy::`.
+const BEVY_KNOWN: &[&str] = &[
+    "Res",
+    "ResMut",
+    "Query",
+    "MessageReader",
+    "With",
+    "Without",
+    "Changed",
+    "Added",
+    "Startup",
+    "PreUpdate",
+    "Update",
+    "PostUpdate",
+    "FixedPreUpdate",
+    "FixedUpdate",
+    "FixedPostUpdate",
+    "Last",
+];
+
 /// Names in `std` the compiler knows without the prelude declaring them,
 /// besides Rust's prelude ([`RUST_PRELUDE`]): traits it derives or treats
 /// specially, and the modules Rust has them in.
