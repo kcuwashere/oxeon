@@ -6,6 +6,9 @@
   "scripts": {
     "build": "node build.mjs"
   },
+  "overrides": {
+    "dompurify": "^3.5.0"
+  },
   "devDependencies": {
     "esbuild": "0.28.2",
     "monaco-editor": "0.58.0"
