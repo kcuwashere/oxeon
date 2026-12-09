@@ -83,7 +83,7 @@ The `loop` never exits. Each call into a mod gets a fuel budget, so this one run
 [[example]]
 slug = "programs"
 title = "Programs that run today"
-summary = "Standalone programs run with `oxeon run` or built with `oxeon build`: counting words, searching files, a game in the terminal, running other programs, and integer overflow that panics as in Rust's debug builds."
+summary = "Standalone programs run with `oxeon run` or built with `oxeon build`: counting words, searching files, a to-do list kept in a JSON file, a game in the terminal, running other programs, and integer overflow that panics as in Rust's debug builds."
 status = "works"
 works = "Every program here compiles and runs today, with the grants in its `Oxeon.toml`. Each is also valid Rust: Oxeon's tests build it with rustc and check that both print the same and exit the same way (`crates/oxeon-cli/tests/programs.rs`)."
 files = [
@@ -92,6 +92,8 @@ files = [
   "examples/programs/grep/grep.ox",
   "examples/programs/census/census.ox",
   "examples/programs/census/Oxeon.toml",
+  "examples/programs/todo/todo.ox",
+  "examples/programs/todo/Oxeon.toml",
   "examples/programs/tally/tally.ox",
   "examples/programs/tally/Oxeon.toml",
   "examples/programs/runner/runner.ox",
@@ -109,6 +111,10 @@ A program is a crate with a `main`, and an `Oxeon.toml` that lists what it may r
 ## census.ox: threads and channels
 
 Counts the words in the files named on the command line with a thread for each file (`thread::spawn`). Each thread sends its file's counts over an `mpsc` channel and adds its words to one `Arc<Mutex<HashMap>>`; `main` joins the threads, sorts what it received and prints the totals, so the output is the same on every run. Threads are a grant: `threads = 8` in its `Oxeon.toml` caps them.
+
+## todo.ox: a JSON file between runs
+
+A to-do list kept in `data/todo.json`: `add`, `list`, `done`, `remove` and `tags` subcommands. It has a small JSON reader and writer of its own (an enum for a value, a parser that reports the byte where it failed), and `std::fs` to read and write the file. Its `Oxeon.toml` grants only `data` for reading and writing, so it can't touch anything else. A bad task number or subcommand exits with status 1, as the same source does built with rustc; the tests run one session of commands under both and compare each step's output and status.
 
 ## tally.ox: integer overflow
 
@@ -344,4 +350,22 @@ Oxeon reaches WebAssembly instructions the way Rust does, so the code stays vali
 Where Rust's method and the instruction disagree, Rust wins. `f32::min` ignores a NaN argument, while `f32.min` returns NaN, so `min` checks for NaN first. `round` rounds halves away from zero, while `f32.nearest` rounds them to even, which is `round_ties_even`. `mul_add` must round once, and WebAssembly has no instruction for that, so Oxeon's `mul_add` is software, and `multiply_add` here is a multiply and an add, rounded twice.
 
 The rest, such as SIMD, is planned through `core::arch::wasm32`, with Rust's names and signatures.
+'''
+
+[[example]]
+slug = "library"
+title = "A library with tests"
+summary = "A library package, not a program: semantic versions with parsing, ordering and requirements, and tests that `oxeon test` runs as `cargo test` does."
+status = "works"
+works = "The library compiles completely and its tests run with `oxeon test`. The same source is a Cargo library: `oxeon test` and `cargo test --lib` print the same for each way of choosing tests (`crates/oxeon-cli/tests/programs.rs`)."
+files = [
+  "examples/programs/semver/src/lib.ox",
+  "examples/programs/semver/Oxeon.toml",
+]
+body = '''
+A package with a `src/lib.ox` is a library. This one parses versions such as `1.4.2` and `2.0.0-beta.1`, orders them as semver does (a pre-release comes before its release), bumps them, and matches requirements such as `^1.2`, `~0.3.1` and `>=1.0.0`.
+
+Tests are `#[test]` functions in a `#[cfg(test)] mod tests`, as in Rust. `oxeon test` collects them and prints what `cargo test` prints, and takes the same filters: `oxeon test -- caret`, `-- tests::bumps --exact`, `-- --ignored`. Each test runs in the package's sandbox. The exhaustive test here is `#[ignore]`d unless asked for, and needs more fuel than the default, so `Oxeon.toml` sets `[sandbox] fuel`.
+
+Another package can depend on it from git, with `semver = { git = "https://github.com/kcuwashere/oxeon" }`, found by its name as Cargo finds a package in a repository; `examples/programs/pick` does.
 '''

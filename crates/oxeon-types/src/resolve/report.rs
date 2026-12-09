@@ -14,6 +14,7 @@ impl<'a> Resolver<'a> {
             || is_primitive(&name.name)
             || ns == Ns::Macro
             || RUST_PRELUDE.contains(&name.name.as_str())
+            || (self.host.is_some() && BEVY_KNOWN.contains(&name.name.as_str()))
         {
             return;
         }

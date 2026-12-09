@@ -170,6 +170,7 @@ impl<'a> Resolver<'a> {
                     Res::NotFound if Some(m) == self.host => {
                         let lower = name.starts_with(|c: char| c.is_ascii_lowercase());
                         match ns {
+                            _ if BEVY_KNOWN.contains(&name) => Res::External,
                             Ns::Type if lower => Res::Module(m),
                             _ if lower => Res::External,
                             _ => Res::NotFound,

@@ -120,14 +120,22 @@ fn in_package(path: &Path, files: &Overlay) -> Option<View> {
             .collect();
         let program = sources::load_with(&crates, files, Layout::Contiguous);
         if program.map.files.iter().any(|f| f.path == path) {
-            let prelude = oxeon_types::prelude::core_prelude().to_owned();
+            let mut prelude = oxeon_types::prelude::core_prelude().to_owned();
             let is_mod = package
                 .manifest
                 .package
                 .as_ref()
                 .is_some_and(|p| p.kind == oxeon_package::Kind::Mod);
+            // A game's code has Bevy's built-ins bound, and its program is
+            // the game's root module.
             let target = if is_mod {
                 oxeon_compiler::Target::Mod
+            } else if package.game().is_some() {
+                prelude.push_str(&oxeon_compiler::game_prelude());
+                match target {
+                    Target::Bin => oxeon_compiler::Target::Game,
+                    Target::Lib => oxeon_compiler::Target::Program,
+                }
             } else {
                 oxeon_compiler::Target::Program
             };
