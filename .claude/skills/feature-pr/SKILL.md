@@ -14,5 +14,5 @@ Work through these in order; skip a step only when it clearly doesn't apply. CLA
 5. **Docs.** User-visible changes go into `website/content/docs/` and the book (`website/content/book/`).
 6. **Changelog.** A new file `website/content/docs/changes/<topic>.md` with one or more `- ` lines (the website orders them by commit).
 7. **Generated files.** `scripts/gen-library.sh` if `crates/oxeon-types/src/prelude/generate.rs` changed, and commit what it writes. The website's pages aren't committed; `scripts/check.sh` builds them, which catches a broken roadmap or example.
-8. **Check.** `scripts/check.sh` (or `scripts/check.sh fast` while iterating) prints only failures. Commit `Cargo.lock` if dependencies changed.
+8. **Check.** `scripts/check.sh` (or `scripts/check.sh changed` / `fast` while iterating) prints only failures. Commit `Cargo.lock` if dependencies changed.
 

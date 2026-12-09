@@ -43,7 +43,7 @@ Pages under `website/` are generated from `website/content/` (the home page is `
 
 ## Before a pull request
 
-- `scripts/check.sh` (formatting, clippy for native and wasm32, the tests, the website); `scripts/check.sh fast` while working. It prints only what fails, and each step's time. For tests alone, `scripts/test.py` takes `cargo test`'s options (`scripts/test.py -p oxeon-compiler`, `-- <filter>`) and runs the test binaries several at once (CI does too); `cargo test` runs them one after another.
+- `scripts/check.sh` (formatting, clippy for native and wasm32, the tests, the website); `scripts/check.sh fast` while working, or `scripts/check.sh changed` (the same with only the tests of the packages the branch changed and of those depending on them). It prints only what fails, and each step's time. For tests alone, `scripts/test.py` takes `cargo test`'s options (`scripts/test.py -p oxeon-compiler`, `-- <filter>`) and runs the test binaries several at once (CI does too); `cargo test` runs them one after another.
 - Bring a branch up to date with `scripts/update-branch.sh [branch] [--push]`.
 - Debugging: `OXEON_DEBUG_SKIPS=1` (why a function wasn't compiled, the library's included), `oxeon mir <file>`, `oxeon build <file> --wat`.
 - Commit `Cargo.lock` (and `playground/Cargo.lock`) when dependencies change.
