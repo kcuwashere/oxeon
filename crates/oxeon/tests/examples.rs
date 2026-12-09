@@ -36,6 +36,7 @@ fn every_example_game_runs_its_mod() {
         ("poison", "frame 3: health [-1.0, 7.0]"),
         ("tiers", "frame 1: health [5.0, 40.0, 100.0]"),
         ("option", "frame 1: health [10.0, 12.0]"),
+        ("badges", "frame 3: pictures [\"silver.pic\"]"),
         (
             "terrain",
             "frame 1: readings [(0, 0, 3), (2, 1, 2), (9, 0, 0)]",
@@ -87,7 +88,7 @@ fn every_example_mod_has_its_game() {
 #[test]
 fn every_example_mod_runs_as_rust() {
     for name in [
-        "commands", "changes", "poison", "tiers", "option", "terrain", "sprites",
+        "commands", "changes", "poison", "tiers", "option", "terrain", "badges", "sprites",
     ] {
         let modded: String = run(name)
             .lines()

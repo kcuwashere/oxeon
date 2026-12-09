@@ -600,6 +600,35 @@ impl<'a> Resolver<'a> {
             let Some(owner) = owner else {
                 continue;
             };
+            // `impl<T> Copy for Id<T> {}`: as `#[derive(Copy)]` (the checker
+            // knows `Copy` without a definition).
+            if trait_.is_none()
+                && imp
+                    .item
+                    .trait_ref
+                    .as_ref()
+                    .and_then(|t| t.segments.last())
+                    .is_some_and(|s| s.ident.name == "Copy")
+            {
+                self.out.copy_types.insert(owner);
+                let copy_bound = |bounds: &[oxeon_syntax::ast::GenericBound]| {
+                    bounds.iter().any(|b| {
+                        matches!(b, oxeon_syntax::ast::GenericBound::Trait { path, .. }
+                            if path.segments.last().is_some_and(|s| s.ident.name == "Copy"))
+                    })
+                };
+                let generics = &imp.item.generics;
+                let bounded = generics.params.iter().any(|p| match p {
+                    oxeon_syntax::ast::GenericParam::Type { bounds, .. } => copy_bound(bounds),
+                    _ => false,
+                }) || generics.where_clause.iter().any(|w| match w {
+                    oxeon_syntax::ast::WherePredicate::Bound { bounds, .. } => copy_bound(bounds),
+                    _ => false,
+                });
+                if !bounded {
+                    self.out.copy_any_args.insert(owner);
+                }
+            }
             for (name, ns, def) in &imp.defs {
                 self.out.defs[def.0 as usize].parent = Some(owner);
                 let names = self.members.entry(owner).or_default();

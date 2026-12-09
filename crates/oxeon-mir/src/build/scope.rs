@@ -185,6 +185,20 @@ impl Builder<'_> {
                 });
                 self.current = target;
             }
+            // A `dyn Trait` where it is (an `Rc<dyn Trait>`'s value):
+            // through its method table too.
+            Ty::Dyn(trait_def, _, _) => {
+                let dest = self.temp(Ty::Unit);
+                let target = self.new_block();
+                self.terminate(Terminator::CallDyn {
+                    trait_def: *trait_def,
+                    method: crate::DYN_DROP_IN_PLACE,
+                    args: vec![Operand::Copy(ptr.clone())],
+                    dest: Place::local(dest),
+                    target,
+                });
+                self.current = target;
+            }
             Ty::Box(inner) => {
                 let mut boxed = value.clone();
                 boxed.projection.push(Projection::Deref);

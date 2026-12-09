@@ -1,0 +1,45 @@
+name: Retry jobs no machine took
+
+# A job GitHub cancels because no machine took it ("The job was not acquired
+# by Runner of type hosted even after multiple attempts", mostly macOS: this
+# repository gets one macOS machine at a time) runs again, up to two more
+# times. Only when every job that didn't pass is one of those, and the run
+# is still for its branch's latest commit (not one a new push replaced).
+on:
+  workflow_run:
+    workflows: [Rust, Runners, VS Code extension]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: >-
+      contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion)
+      && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          latest=$(gh api "repos/$REPO/branches/$BRANCH" -q .commit.sha 2>/dev/null || true)
+          if [ "$latest" != "$SHA" ]; then
+            echo "$BRANCH is at ${latest:-?} now, not $SHA: not retrying"
+            exit 0
+          fi
+          # The jobs that didn't pass: their conclusion, and the machine
+          # that ran them (none for a job no machine took).
+          bad=$(gh api --paginate "repos/$REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" \
+            -q '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.conclusion) \(.runner_name // "") \(.name)"')
+          echo "$bad"
+          if [ -z "$bad" ] || echo "$bad" | grep -qvE '^cancelled  '; then
+            echo "not retrying: a job failed or ran"
+            exit 0
+          fi
+          gh run rerun "$RUN" --failed --repo "$REPO"

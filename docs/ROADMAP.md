@@ -417,8 +417,10 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Found by probe programs (round 5): a derived `Clone` of an enum in a loop (`t.clone()` read as moved the second time round), `BTreeMap::iter_mut`, `values_mut` and `for (k, v) in &mut map`, and a closure changing what a `&mut` that isn't `mut` points at (`std::iter::from_fn(|| self.chars.next_if(..))`, `|| r.n += 1`), which takes it by a unique borrow as Rust's does
 - [x] Found by probe programs (round 6): `sum` and `product` of `Result`s and `Option`s (the values added up, or the first `Err` or `None`), `sort_unstable_by_key` with a key that owns something (`|w| w.to_lowercase()`), and a generic method returning a value of a type parameter (`-> Option<K>`, a key's clone) taken as borrowing `self`
 - [x] Found by probe programs (round 8): ranges printed with `{:?}` (`1..3`, `2..=4`, `..5`), a `dyn Trait` printed through its `Debug` or `Display` supertrait (`Box<dyn Shape>` with `trait Shape: Debug`), named functions as `dyn Fn` (`Box::new(f64::sqrt)`, `&shout`, a generic function's instance, as `FnMut` and `FnOnce` too), a generic function declared in a method of a generic impl (it took the impl's parameters, E0282), `Clone` for `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, `VecDeque` and `BinaryHeap`, `into_keys` and `into_values`, `.rev()` on a `BTreeMap`'s `iter()`, `keys()` and `values()`, `v.into()` from a `Vec` to a `VecDeque` or `BinaryHeap` (with `"b".into()` inside it told its target), `&[&[1.0], &[2.0, 3.0]]` as a `&[&[f64]]`, `i.to_string()` leaving the number's type to what comes later, `RefCell::try_borrow`/`try_borrow_mut` giving a `Result` (`BorrowError`, `BorrowMutError`, Rust's panic messages), and in a trait's default method a parameter bounded by `IntoIterator<Item = Self>` and a closure using `Self`
+- [x] Found by probe programs (round 9a), results that were silently wrong: `sum` and `product` of integer literals into a 64- or 128-bit total (`(1..=5).product::<u64>()` gave 0: the literals stayed `i32`s), and `{:#?}` of `HashMap`, `BTreeMap`, `HashSet`, `BTreeSet`, `VecDeque` and `BinaryHeap`, and through `Rc`, `Arc`, `Cow`, `Ref`, a lock and its guard, and a range's ends, on one line where Rust breaks it over lines
 - [ ] `Box<[T]>` from a `Vec` (`vec.into()`, `into_boxed_slice`), and `.rev()` refused while type checking (not only when compiling) on an iterator without `next_back`
 - [ ] `{:x?}` and `{:X?}`: `Debug` with integers in hexadecimal (`[a, ff]`)
+- [ ] `Debug` for `RefCell` and `Cell`, and `.into()` from an array to a `HashMap`, `BTreeMap`, `HashSet`, `BTreeSet` or `VecDeque` (`let h: HashMap<i32, i32> = [(1, 2)].into()`: an array's `into()` is always a `Vec` today)
 - [x] Borrows through a reference held in a field keep that reference's lifetime (an iterator's `next` returning `&'a str` from `self.bag`), and a method named as a field is what a path names (`map(Vec::len)`)
 - [x] `Option::as_deref`/`as_deref_mut`, `Deref` for `Box` in generic code (a trait's method on a boxed `Self` takes the box)
 - [x] Fields through a generic `Deref` bound (`t.v` for `t: &T`, `T: Deref<Target = N>`, with `T` a type of the program's, a reference, a `Box` or an `Rc`), `Deref` for references, and a bound fixing a supertrait's associated type (`T: DerefMut<Target = N>`)
@@ -430,6 +432,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `[CONST; N]` of a type that isn't `Copy` (the constant made again for each element), `Default` for arrays, and `cmp`/`partial_cmp` on arrays
 - [x] `std::array::from_fn` (its length from the type where the array goes), and arrays' own `map`, `each_ref` and `each_mut`
 - [x] `max`, `min` and `clamp` on types that derive or implement `Ord` (`p.max(q)`, `P::max(p, q)`), and on tuples, text, `Option`s and arrays
+- [x] `Rc<dyn Trait>`, `Arc<dyn Trait>`, `Rc<RefCell<dyn Trait>>` and `Arc<Mutex<dyn Trait>>` (Rust's `CoerceUnsized`: by `let`, `vec![]`, `as`, arguments and branches; counts shared with the concrete `Rc`, the value dropped and freed through its method table, `size_of_val` of a `dyn`, `Rc<dyn Display>` printed); and, found by probe programs (round 9): a supertrait met by a blanket impl or the compiler's formatting (`trait C: Any`, `trait C: Debug` for `Vec<T>`), a written `impl<T> Copy for Id<T> {}` (refused, as E0204, for a field that isn't `Copy`), and `for x in &s` over an `impl IntoIterator for &S`
+- [ ] Found by probe programs (round 9), still open: `len` of a user's `impl ExactSizeIterator for C {}` (a trait's default method calling `Iterator`'s `size_hint` on `self`), a default type parameter (`struct W<T = i32>` used as `W`), `Err("zero")?` into a `Box<dyn Error>`, and `Rc::downgrade` and `Weak` of an `Rc<dyn Trait>` (and `Arc`'s)
 
 ## M9: Modular compiler
 
@@ -470,10 +474,10 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 > A minimal editor for Bevy games, built with Bevy and extended by plugins written in Oxeon ([EDITOR.md](EDITOR.md)).
 
-- [ ] Packages depending on packages, with plugins calling each other's code (the editor's plugins build on one another)
-- [ ] Grants for editor plugins: what each plugin may read, write and run, asked for at install
 - [ ] Host events and callbacks: a mod reacts to what the host reports and the host calls back into the mod
 - [ ] Bevy UI components for mods (nodes, text, buttons, layout), enough to build panels
+- [ ] Packages depending on packages, with plugins calling each other's code (the editor's plugins build on one another)
+- [ ] Grants for editor plugins: what each plugin may read, write and run, asked for at install
 - [ ] The editor's API spec for the first building blocks: small, documented and versioned
 - [ ] First thin step: attach to a headless game over BRP with the companion plugin; the command line; one command that reads an entity
 - [ ] Plugin installer with a lockfile, an API-level check and grants

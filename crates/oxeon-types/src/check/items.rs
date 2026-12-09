@@ -1052,6 +1052,7 @@ impl Visitor for Collect<'_, '_> {
                             fields,
                             owner: Ty::Adt(def, generics.iter().map(|g| Ty::Param(*g)).collect()),
                             generics,
+                            tail_maybe_unsized: s.generics.last_type_param_maybe_unsized(),
                         },
                     );
                 }
@@ -1087,6 +1088,7 @@ impl Visitor for Collect<'_, '_> {
                                         generics.iter().map(|g| Ty::Param(*g)).collect(),
                                     ),
                                     generics: generics.clone(),
+                                    tail_maybe_unsized: false,
                                 },
                             );
                         }

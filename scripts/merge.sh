@@ -23,7 +23,7 @@ retry() {
     return 1
 }
 
-branch=$(retry gh pr view "$pr" --json headRefName -q .headRefName)
+branch=$(retry scripts/gh-q pr view "$pr" --json headRefName -q .headRefName)
 git fetch -q origin
 dupes=$(git show "origin/$branch:docs/ROADMAP.md" | grep -E '^\s*- \[.\] ' | sort | uniq -d || true)
 if [ -n "$dupes" ]; then
@@ -31,7 +31,7 @@ if [ -n "$dupes" ]; then
     echo "$dupes" >&2
     exit 1
 fi
-states=$(retry gh pr checks "$pr" --json name,state -q '.[] | "\(.state) \(.name)"' || true)
+states=$(retry scripts/gh-q pr checks "$pr" --json name,state -q '.[] | "\(.state) \(.name)"' || true)
 failed=$(echo "$states" | grep -E '^(FAILURE|ERROR|CANCELLED|TIMED_OUT|ACTION_REQUIRED|STARTUP_FAILURE)' || true)
 if [ -n "$failed" ]; then
     echo "not merging #$pr: a check failed:" >&2
@@ -39,13 +39,13 @@ if [ -n "$failed" ]; then
     exit 1
 fi
 if [ -n "$states" ] && ! echo "$states" | grep -qv '^SUCCESS\|^SKIPPED\|^NEUTRAL'; then
-    retry gh pr merge "$pr" --merge --delete-branch >/dev/null
+    retry scripts/gh-q pr merge "$pr" --merge --delete-branch >/dev/null
 else
-    retry gh pr merge "$pr" --auto --merge --delete-branch >/dev/null
+    retry scripts/gh-q pr merge "$pr" --auto --merge --delete-branch >/dev/null
     echo "#$pr merges when its checks pass"
     [ "$wait" = 1 ] || exit 0
     while :; do
-        state=$(retry gh pr view "$pr" --json state -q .state)
+        state=$(retry scripts/gh-q pr view "$pr" --json state -q .state)
         [ "$state" = OPEN ] || break
         sleep 60
     done
