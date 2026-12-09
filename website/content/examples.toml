@@ -23,6 +23,7 @@ files = [
   "crates/oxeon/examples/assets/mods/tiers.ox",
   "crates/oxeon/examples/assets/mods/option.ox",
   "crates/oxeon/examples/assets/mods/terrain.ox",
+  "crates/oxeon/examples/assets/mods/badges.ox",
   "crates/oxeon/examples/assets/mods/sprites.ox",
   "crates/oxeon/examples/assets/mods/spin.ox",
   "crates/oxeon/examples/assets/mods/broken.ox",
@@ -61,6 +62,10 @@ Heals every entity that has both `Health` and `Regen`, scaled by the frame time 
 ## terrain.ox: the game's methods
 
 `Terrain` is a resource of the game's that the mod can't look into. The game lends it two methods with `app.expose_method_to_mods("height", &["x", "y"], |t: &Terrain, x: u32, y: u32| ..)`, and the mod calls `terrain.width()` and `terrain.height(x, y)` on its `Res<Terrain>` as it would in Rust. The game's closure runs on a copy of the resource (so it must be `Clone`) that is made again only when the resource changes. Arguments and results are limited: up to four arguments, and a number, `bool`, `char` or nothing coming back. Methods that take `&mut self` aren't supported yet.
+
+## badges.ox: asset handles
+
+`Res<AssetServer>` and `assets.load("silver.pic")` give a `Handle<Picture>`, which a mod can store in a game component's field (`Badge.picture`) or compare with another. The same path gives an equal handle, so the one the mod loads is the game's own handle for that path. The game's side here has no asset loader: the example only shows handles and their paths. The `assets` capability (on by default) allows loading, and only asset types that the game's exposed types hold handles to can be loaded. Paths that escape the asset folder are refused.
 
 ## sprites.ox: Bevy's own types
 
