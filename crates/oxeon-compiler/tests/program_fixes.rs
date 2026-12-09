@@ -2794,3 +2794,78 @@ fn main() {
 "#);
     assert_eq!(out, "true false true false\nkeys 5\n");
 }
+
+/// `sum` and `product` of integer literals into a 64-bit (or 128-bit)
+/// total: the literals are that type, as the only `Sum`/`Product` impl
+/// for it that takes integers says (`u64: Product<u64>`, not
+/// `Product<&u64>`). They were left `i32`s and read as `u64`s: 0.
+#[test]
+fn sum_and_product_take_the_totals_integer_type() {
+    assert_eq!(
+        run(r#"
+fn main() {
+    println!("{:?}", (1..=5).product::<u64>());
+    let p: u64 = (1..=5).product();
+    let q: i32 = (1..=5).product();
+    println!("{} {}", p, q);
+    println!("{} {} {}", (1..=5).product::<i64>(), (1..=20).product::<u64>(), (1..6).product::<u128>());
+    println!("{} {} {}", (1..=5).sum::<u64>(), (1..=5).sum::<i64>(), (1..=5).sum::<i128>());
+    let x: u64 = (1..=5).map(|x| x * 2).sum();
+    let r = 1..=5;
+    let y: usize = r.product();
+    println!("{} {} {}", x, y, vec![1, 2, 3].into_iter().product::<u64>());
+}
+"#),
+        "120\n120 120\n120 2432902008176640000 120\n15 15 15\n30 120 6\n"
+    );
+}
+
+/// `{:#?}` of the collections and of what prints as the value it holds
+/// (`Rc`, `Cow`, a `Mutex`'s data, a range's ends), alone and in a
+/// `#[derive(Debug)]` type: broken over lines as Rust does.
+#[test]
+fn pretty_debug_of_collections_and_wrappers() {
+    assert_eq!(
+        run(r#"
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+use std::sync::{Mutex, RwLock};
+#[derive(Debug)]
+struct S {
+    m: BTreeMap<i32, Vec<i32>>,
+    h: HashMap<&'static str, (i32, bool)>,
+    e: BTreeSet<i32>,
+    q: VecDeque<i32>,
+    r: Rc<Vec<i32>>,
+    l: Mutex<Option<i32>>,
+    c: Cow<'static, str>,
+    g: std::ops::Range<i32>,
+}
+fn main() {
+    let s: BTreeSet<i32> = [2, 1].into_iter().collect();
+    println!("{:#?}", s);
+    println!("{:#?}", VecDeque::from(vec![1]));
+    println!("{:#?}", HashMap::from([(1, 2)]));
+    println!("{:#?}", HashSet::from([1]));
+    println!("{:#?}", BinaryHeap::from(vec![3]));
+    let empty: BTreeMap<i32, i32> = BTreeMap::new();
+    println!("{:#?} {:?}", empty, s);
+    let s = S {
+        m: BTreeMap::from([(1, vec![2, 3]), (4, vec![])]),
+        h: HashMap::from([("k", (1, true))]),
+        e: BTreeSet::new(),
+        q: VecDeque::from(vec![5]),
+        r: Rc::new(vec![6]),
+        l: Mutex::new(Some(7)),
+        c: Cow::Borrowed("c"),
+        g: 0..2,
+    };
+    println!("{:#?}", s);
+    println!("{:?}", s);
+    println!("{:#?}", vec![RwLock::new(1..=2)]);
+}
+"#),
+        "{\n    1,\n    2,\n}\n[\n    1,\n]\n{\n    1: 2,\n}\n{\n    1,\n}\n[\n    3,\n]\n{} {1, 2}\nS {\n    m: {\n        1: [\n            2,\n            3,\n        ],\n        4: [],\n    },\n    h: {\n        \"k\": (\n            1,\n            true,\n        ),\n    },\n    e: {},\n    q: [\n        5,\n    ],\n    r: [\n        6,\n    ],\n    l: Mutex {\n        data: Some(\n            7,\n        ),\n        poisoned: false,\n        ..\n    },\n    c: \"c\",\n    g: 0..2,\n}\nS { m: {1: [2, 3], 4: []}, h: {\"k\": (1, true)}, e: {}, q: [5], r: [6], l: Mutex { data: Some(7), poisoned: false, .. }, c: \"c\", g: 0..2 }\n[\n    RwLock {\n        data: 1..=2,\n        poisoned: false,\n        ..\n    },\n]\n"
+    );
+}
