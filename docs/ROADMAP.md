@@ -461,3 +461,19 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] A macroquad host, as an example with a test
 - [ ] `oxeon export`: a mod as a Rust module; "Move to Rust" in the language server
 - [ ] Reload and frame times measured against hot-patching (`subsecond`)
+
+## M11: The editor
+
+> A minimal editor for Bevy games, built with Bevy and extended by plugins written in Oxeon ([EDITOR.md](EDITOR.md)).
+
+- [ ] Packages depending on packages, with plugins calling each other's code (the editor's plugins build on one another)
+- [ ] Grants for editor plugins: what each plugin may read, write and run, asked for at install
+- [ ] Host events and callbacks: a mod reacts to what the host reports and the host calls back into the mod
+- [ ] Bevy UI components for mods (nodes, text, buttons, layout), enough to build panels
+- [ ] The editor's API spec for the first building blocks: small, documented and versioned
+- [ ] First thin step: attach to a headless game over BRP with the companion plugin; the command line; one command that reads an entity
+- [ ] Plugin installer with a lockfile, an API-level check and grants
+- [ ] Edit log: every live edit recorded, so it can be undone and made permanent
+- [ ] Scene writing to `.scn.ron`
+- [ ] Examples and theming: the panels it comes with as plugins to copy and change
+- [ ] The oxeon.dev/editor/ section
