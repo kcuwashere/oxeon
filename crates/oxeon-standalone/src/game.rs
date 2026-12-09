@@ -196,8 +196,19 @@ impl GameRun {
     pub fn write(&self, path: &Path) -> Result<(), String> {
         let bytes = self.encode()?;
         let part = path.with_extension("part");
-        std::fs::write(&part, &bytes)
-            .map_err(|e| format!("could not write `{}`: {e}", part.display()))?;
+        let failed = |e: std::io::Error| format!("could not write `{}`: {e}", part.display());
+        // A new file, never what's there: a game granted this folder could
+        // have left a link by that name, to a file of the user's.
+        match std::fs::remove_file(&part) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(e)),
+            _ => {}
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes))
+            .map_err(failed)?;
         // Windows refuses to replace a file while the runner reads it: a
         // moment later, it can.
         let mut tries = 0;
@@ -278,6 +289,24 @@ mod tests {
         let bytes = game.encode().unwrap();
         assert!(!bytes.windows(6).any(|w| w == b"secret"));
         assert!(GameRun::decode(&bytes).unwrap().os.env.is_empty());
+    }
+
+    /// A link left where the file is written first isn't followed: the
+    /// file it names stays as it was.
+    #[cfg(unix)]
+    #[test]
+    fn links_are_not_followed() {
+        let dir = std::env::temp_dir().join(format!("oxeon-game-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, "mine").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join("fall.part")).unwrap();
+        let file = dir.join("fall.run");
+        game().write(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "mine");
+        assert_eq!(GameRun::read(&file), Ok(game()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Another version's file, or another kind of file, is refused, saying
