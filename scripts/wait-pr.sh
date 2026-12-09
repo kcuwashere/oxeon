@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Waits for a pull request's checks to finish, then prints how each ended
+# and, for a failed one, the end of its log. Run it in the background
+# (an agent's run_in_background) instead of a loop of `gh pr checks`.
+#
+#     scripts/wait-pr.sh <pr> [--merged]
+#
+# Exits 0 when every check passed, 1 when one failed. --merged also waits
+# for the pull request to be merged (auto-merge), and exits 1 if it was
+# closed instead.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+pr=${1:?usage: scripts/wait-pr.sh <pr> [--merged]}
+merged=0
+[ "${2:-}" = "--merged" ] && merged=1
+
+gh pr view "$pr" --json number >/dev/null || exit 2
+# Right after a push, GitHub has no checks for the new commit yet; a push
+# while waiting starts them again.
+while :; do
+    for _ in $(seq 60); do
+        n=$(gh pr checks "$pr" --json name -q length 2>/dev/null || echo 0)
+        [ "${n:-0}" -gt 0 ] && break
+        sleep 10
+    done
+    gh pr checks "$pr" --watch --interval 30 >/dev/null 2>&1
+    states=$(gh pr checks "$pr" --json name,state,link -q '.[] | "\(.state)\t\(.name)\t\(.link)"' 2>/dev/null)
+    pending=$(echo "$states" | grep -E '^(PENDING|QUEUED|IN_PROGRESS|EXPECTED|WAITING|REQUESTED)' || true)
+    [ -n "$states" ] && [ -z "$pending" ] && break
+done
+echo "$states" | cut -f1,2 | sort
+failed=$(echo "$states" | grep -E '^(FAILURE|ERROR|CANCELLED|TIMED_OUT|STARTUP_FAILURE|ACTION_REQUIRED)' || true)
+if [ -n "$failed" ]; then
+    echo "$failed" | while IFS=$'\t' read -r _ name link; do
+        # .../actions/runs/<run>/job/<job>
+        job=${link##*/job/}
+        echo "--- $name: the end of its log ($link)"
+        gh run view --job "$job" --log-failed 2>/dev/null | cut -f3- | tail -40
+    done
+    exit 1
+fi
+if [ "$merged" = 1 ]; then
+    while :; do
+        state=$(gh pr view "$pr" --json state -q .state 2>/dev/null || echo OPEN)
+        [ "$state" = OPEN ] || break
+        sleep 30
+    done
+    echo "#$pr: $state"
+    [ "$state" = MERGED ] || exit 1
+fi
