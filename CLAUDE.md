@@ -80,6 +80,8 @@ Pages under `website/` are generated from `website/content/` (the home page is `
 - Find code with `grep -n` and read about 40 lines around it.
 - While working, run targeted tests (`scripts/test.py -p <crate>`, `-- <filter>`) and `scripts/check.sh fast`. Run the full `scripts/check.sh` once before the pull request; CI does the rest.
 - Wait in the background (`scripts/wait-pr.sh`) instead of polling.
+- Read the area's `NOTES.md` first where there is one (`crates/oxeon-types/src/check/`, `crates/oxeon/src/`), and add a line to it when a pull request learns something a later agent would need.
+- Use `scripts/gh-q` instead of `gh` for pull request commands: it drops gh's long "hint: ... gh event listen" block from stderr.
 - Keep reports short.
 
 Machine-specific rules (cores, build limits, approvals) go in `CLAUDE.local.md`, which isn't in git.

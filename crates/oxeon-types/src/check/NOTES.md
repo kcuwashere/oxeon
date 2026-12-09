@@ -1,0 +1,26 @@
+# The type checker (`check/`): a map
+
+Facts only; add a line when a PR learns something a later agent would need.
+
+## Files (`check.rs` declares them)
+- `body.rs`: walk over items, a function's context, what's left once a body is typed. `items.rs`: signature tables (structs, enums, fns, impls); `method(owner, name)`, `method_names`.
+- `expr.rs`: expressions, incl. `ExprKind::MethodCall` (~l.509) and `builtin_op`. `call.rs`: calls, paths to fns, `loop_item_by_method`. `pat.rs`, `structs.rs` (fields, literals, map indexing), `ops.rs` (operators; `method_for_receiver`), `array.rs`, `ord.rs` (`max`/`min`/`clamp`), `convert.rs` (`From`/`Into`/`TryFrom`, `?`), `coerce.rs`, `closure.rs`, `fmt.rs` (format macros), `exhaustive.rs` (E0004/E0005), `lifetimes.rs` (which params a result borrows), `infer.rs` (variables, unify).
+- `lazy.rs`: library bodies are checked only when used (`check_used_prelude`, `collect_pending`); a library fn nothing calls is never checked, so a bug there shows up only when a program uses it.
+- `traits.rs`: all bound/impl logic (below). `tests.rs`: unit tests; most language tests are `crates/oxeon-compiler/tests/*.rs`.
+
+## Traits and impls (`traits.rs`)
+- `record_self_bounds` / `record_fn_bounds`: bounds from generics; `normalize_bounds`, `projection_of` (`T::Item`).
+- `implements(ty, tr)` (~l.627): impl for the type, a bound, Debug/Display by what prints, or a blanket impl whose bounds are met (`meets_bounds`). `check_trait_bounds` checks calls; `check_later_bounds` those deferred.
+- `infer_from_impls` / `infer_impl` (~l.803): with something unsolved (`Ty::Infer`) in `Self` or the bound's args, picks the one impl that fits and unifies. `could_be` tries an impl's type and undoes the unification; it ignores the bound's args until PR #416 (open) adds them. Trap: impls for `T` and `&T` (`Product<u64>`, `Product<&u64>`) both match a `u64`; matching only `Self` leaves two, nothing is decided and literals default to `i32`. The bound's arguments must be compared too.
+- Methods not found on the type: `blanket_method`, `shaped_method` (slices/arrays), `method_through_deref`, `clone_through_deref`, `blanket_assoc_fn` (paths).
+- Auto traits `check_auto_traits`/`auto_walk`; `is_copy`, `cloneable`, `comparable`, `hashable`.
+
+## Adding a std item
+- Library source in `crates/oxeon-types/library/{core,alloc,std,bevy}`; most items need no checker change. `*.gen.ox` come from `src/prelude/generate.rs`: edit that, then `scripts/gen-library.sh` (`generated_library_is_current` fails otherwise).
+- Lang items: `#[lang = ".."]` collected in `resolve.rs` (`LangItem`, `collect_lang_items`, ~l.140/772). WASI imports: `__wasi_*` in `core/types.ox`, resolved in `resolve.rs` (~l.987). A new host function starts in `oxeon-host`.
+- A std item that works: flip its row in `crates/oxeon-compiler/tests/std_survey.tsv` (`missing` to `ok`) and check the roadmap.
+- Needs a checker rule the library can't say (const-generic lengths): see `array.rs`, `ord.rs` (the checker picks the callee via `call_overrides`).
+
+## Traps
+- A silent wrong result (not an error) usually means inference defaulted a literal to `i32`: check `infer_impl`.
+- Test expected output comes from `rustc`, not from what Oxeon prints.

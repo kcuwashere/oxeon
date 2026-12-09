@@ -309,3 +309,5 @@ result	ok	use std::error::Error;	let e: Box<dyn Error> = "x".parse::<i32>().unwr
 option	ok		let n = 3; let _ = (n > 2).then_some(n); let _ = (n > 5).then(|| n * 2);
 num	ok		let _ = 5usize.checked_add_signed(-2); let _ = 5u8.saturating_add_signed(-9); let _ = (-5i32).wrapping_add_unsigned(3); let _ = 120i8.checked_add_unsigned(10);
 ops	ok	use std::ops::Deref; struct N { v: i32 } struct W(N); impl Deref for W { type Target = N; fn deref(&self) -> &N { &self.0 } } fn get<T: Deref<Target = N>>(t: &T) -> i32 { t.v }	let _ = get(&W(N { v: 1 })) + get(&Box::new(N { v: 2 }));
+fmt	missing	use std::cell::{Cell, RefCell};	let _ = format!("{:?} {:?}", RefCell::new(1), Cell::new(2));
+coll	missing	use std::collections::{BTreeSet, HashMap};	let h: HashMap<i32, i32> = [(1, 2)].into(); let s: BTreeSet<i32> = [1].into(); let _ = (h, s);
