@@ -13,6 +13,9 @@ struct Case {
     args: &'static [&'static str],
     stdin: &'static str,
     stdout: &'static str,
+    /// Lines standard error must contain (a panic's place and message; the
+    /// text around them differs between rustc's and Oxeon's runtimes).
+    stderr: &'static [&'static str],
     status: i32,
 }
 
@@ -22,6 +25,7 @@ const CASES: &[Case] = &[
         args: &["data/poem.txt", "data/list.txt"],
         stdin: "",
         stdout: "      4      13      71 data/poem.txt\n      4       6      28 data/list.txt\n      8      19      99 total\n",
+        stderr: &[],
         status: 0,
     },
     Case {
@@ -29,6 +33,7 @@ const CASES: &[Case] = &[
         args: &[],
         stdin: "a b c\nd\n",
         stdout: "      2       4       8\n",
+        stderr: &[],
         status: 0,
     },
     Case {
@@ -36,6 +41,7 @@ const CASES: &[Case] = &[
         args: &["data/missing.txt"],
         stdin: "",
         stdout: "",
+        stderr: &[],
         status: 1,
     },
     Case {
@@ -43,6 +49,7 @@ const CASES: &[Case] = &[
         args: &["fox", "data"],
         stdin: "",
         stdout: "data/fox.txt:1:The quick brown fox\ndata/notes/old/archive.txt:2:foxes and hounds\ndata/notes/today.md:1:A fox, again.\n",
+        stderr: &[],
         status: 0,
     },
     Case {
@@ -50,6 +57,7 @@ const CASES: &[Case] = &[
         args: &["lazy", "data/fox.txt"],
         stdin: "",
         stdout: "data/fox.txt:3:the lazy dog.\n",
+        stderr: &[],
         status: 0,
     },
     Case {
@@ -57,6 +65,7 @@ const CASES: &[Case] = &[
         args: &["unicorn", "data"],
         stdin: "",
         stdout: "",
+        stderr: &[],
         status: 1,
     },
     // 3000 ticks without sleeping: 15 MB of jobs through its 4 MiB.
@@ -79,6 +88,7 @@ tick 3000: 0 queued, 8 clients, 5853 done (15156551 bytes), 288 closed
 done: 5853 jobs, 15156551 bytes, checksum b53a015b887e5d5f, 59 orphaned, 296 clients closed
 ran at least 3000 ticks' time: true
 ",
+        stderr: &[],
         status: 0,
     },
     // 250 ticks of 1 ms each.
@@ -90,6 +100,7 @@ ran at least 3000 ticks' time: true
 done: 470 jobs, 1218004 bytes, checksum a4c44c3a64d01c80, 4 orphaned, 26 clients closed
 ran at least 250 ticks' time: true
 ",
+        stderr: &[],
         status: 0,
     },
     Case {
@@ -97,11 +108,76 @@ ran at least 250 ticks' time: true
         args: &["x"],
         stdin: "",
         stdout: "",
+        stderr: &[],
         status: 2,
     },
     // A recorded game (its input isn't a terminal): a byte a tick, `.` for
     // none, letters and an arrow key (`ESC [ D`) to turn. It eats three
     // times and hits the wall.
+    Case {
+        program: "tally",
+        args: &[],
+        stdin: "100 20 30",
+        stdout: "total 150\n",
+        stderr: &[],
+        status: 0,
+    },
+    Case {
+        program: "tally",
+        args: &[],
+        stdin: "200 100",
+        stdout: "",
+        stderr: &["tally.ox:35:18:", "attempt to add with overflow"],
+        status: 101,
+    },
+    Case {
+        program: "tally",
+        args: &["--checked"],
+        stdin: "100 100 60",
+        stdout: "overflow after 200, adding 60\n",
+        stderr: &[],
+        status: 1,
+    },
+    Case {
+        program: "tally",
+        args: &["--wrapping"],
+        stdin: "200 100",
+        stdout: "total 44\n",
+        stderr: &[],
+        status: 0,
+    },
+    Case {
+        program: "tally",
+        args: &[],
+        stdin: "7 x",
+        stdout: "x: invalid digit found in string\n",
+        stderr: &[],
+        status: 1,
+    },
+    Case {
+        program: "runner",
+        args: &["rustc", "--version"],
+        stdin: "",
+        stdout: "rustc: exit status: 0\nstdout: 1 lines, first word rustc\nstderr: empty\n",
+        stderr: &[],
+        status: 0,
+    },
+    Case {
+        program: "runner",
+        args: &["rustc", "--no-such-flag"],
+        stdin: "",
+        stdout: "rustc: exit status: 1\nstdout: 0 lines, first word nothing\nstderr: not empty\n",
+        stderr: &[],
+        status: 1,
+    },
+    Case {
+        program: "runner",
+        args: &["no-such-tool"],
+        stdin: "",
+        stdout: "no-such-tool: could not start (NotFound)\n",
+        stderr: &[],
+        status: 127,
+    },
     Case {
         program: "snake",
         args: &[],
@@ -122,6 +198,7 @@ ran at least 250 ticks' time: true
 44 ticks, length 6
 game over: score 3
 ",
+        stderr: &[],
         status: 0,
     },
     Case {
@@ -144,6 +221,7 @@ game over: score 3
 3 ticks, length 3
 bye: score 0
 ",
+        stderr: &[],
         status: 0,
     },
 ];
@@ -170,6 +248,15 @@ fn run(mut cmd: Command, dir: &Path, case: &Case) -> (String, i32) {
         .write_all(case.stdin.as_bytes())
         .unwrap();
     let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for line in case.stderr {
+        assert!(
+            stderr.contains(line),
+            "`{}` {:?}: standard error lacks {line:?}:\n{stderr}",
+            case.program,
+            case.args
+        );
+    }
     (
         String::from_utf8_lossy(&out.stdout).into_owned(),
         out.status.code().unwrap_or(-1),
@@ -193,6 +280,24 @@ fn reference_programs_run() {
             case.args
         );
     }
+}
+
+/// A tool the manifest doesn't grant can't be started: `cargo` exists on
+/// the machine, but `process` in `runner`'s `Oxeon.toml` lists only `rustc`
+/// and `no-such-tool`. (Built by rustc the program has no grants and would run it.)
+#[test]
+fn a_tool_that_is_not_granted_is_refused() {
+    let dir = programs().join("runner");
+    let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+        .args(["run", "runner.ox", "--", "cargo", "--version"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "cargo: could not start (PermissionDenied)\n"
+    );
+    assert_eq!(out.status.code(), Some(127));
 }
 
 /// The same programs built by rustc give the same. (Unix only: Rust joins
@@ -281,6 +386,7 @@ fn session(dir: &Path, command: &dyn Fn() -> Command) -> Vec<(String, i32)> {
                 args,
                 stdin: "",
                 stdout: "",
+                stderr: &[],
                 status: 0,
             };
             run(command(), dir, &case)
