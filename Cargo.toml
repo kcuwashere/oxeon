@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Bevy's window and renderer: built apart, with its own lock file (see its
+# `Cargo.toml`).
+exclude = ["crates/oxeon-game"]
 
 [workspace.package]
 version = "0.0.14"
@@ -87,6 +90,8 @@ webpki-roots = "1"
 # (aws-lc-rs) and Mozilla roots, and checking their SHA-256.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 sha2 = "0.10"
+# The key `oxeon run` signs a game's file with for its runner
+getrandom = "0.4"
 
 # Language server
 lsp-server = "0.10"

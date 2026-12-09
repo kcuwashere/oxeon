@@ -1498,6 +1498,52 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A game's files are analyzed with Bevy's built-ins bound, its root
+    /// module reaching the system as a program does, and needing `plugin`.
+    #[test]
+    fn a_game_is_analyzed_with_bevys_builtins() {
+        let dir = std::env::temp_dir().join(format!("oxeon-lsp-game-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Oxeon.toml"),
+            "[package]\nname = \"dodge\"\n\n[game]\ntitle = \"Dodge\"\n",
+        )
+        .unwrap();
+        let text = "mod rules;\n\n#[derive(Component)]\nstruct Player;\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Startup, setup);\n}\n\nfn setup(mut commands: Commands) {\n    let best = std::fs::read_to_string(\"best.txt\").unwrap_or_default();\n    commands.spawn((Player, Sprite::from_color(Color::WHITE, Vec2::splat(rules::SIZE)), Text2d::new(best)));\n}\n";
+        std::fs::write(dir.join("src/main.ox"), text).unwrap();
+        std::fs::write(
+            dir.join("src/rules.ox"),
+            "pub const SIZE: f32 = 32.0;\n\npub fn start() -> Transform {\n    Transform::from_xyz(0.0, 0.0, 0.0)\n}\n",
+        )
+        .unwrap();
+        let dir = oxeon_package::canonical(&dir).unwrap();
+        let main = program::file_uri(&dir.join("src/main.ox"))
+            .unwrap()
+            .to_string();
+        let mut server = LanguageServer::new();
+        send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+        );
+        let out = open(&mut server, &main, text);
+        assert!(
+            diagnostics_by_file(&out).iter().all(|(_, m)| m.is_empty()),
+            "{:?}",
+            diagnostics_by_file(&out)
+        );
+        // Without `plugin`, the root module says so.
+        let renamed = text.replace("pub fn plugin(", "pub fn setup_game(");
+        let out = open(&mut server, &main, &renamed);
+        let by_file = diagnostics_by_file(&out);
+        assert!(
+            by_file.iter().any(|(f, m)| f == "main.ox"
+                && m.iter().any(|m| m.contains("`plugin` function not found"))),
+            "{by_file:?}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_package_is_analyzed_across_its_files() {
         let dir = package("across");

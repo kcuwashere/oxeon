@@ -791,8 +791,13 @@ fn released_runner_digests_are_well_formed() {
     let file: toml::Table = include_str!("../runners.toml").parse().unwrap();
     let mut keys: Vec<&String> = file.keys().collect();
     keys.sort();
-    assert_eq!(keys, ["sha256", "version"]);
-    let digests = file["sha256"].as_table().unwrap();
+    assert_eq!(keys, ["game-sha256", "sha256", "version"]);
+    let digests: Vec<(&String, &toml::Value)> = file["sha256"]
+        .as_table()
+        .unwrap()
+        .iter()
+        .chain(file["game-sha256"].as_table().unwrap())
+        .collect();
     if !digests.is_empty() {
         assert_eq!(
             file["version"].as_str(),

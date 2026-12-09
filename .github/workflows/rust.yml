@@ -38,6 +38,11 @@ jobs:
         with:
           save-if: ${{ env.SAVE_CACHE }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The plugin as `oxeon-game` builds it (a game's own module reaching
+      # the operating system), which no workspace crate turns on.
+      - run: cargo clippy -p oxeon --features os --all-targets --locked -- -D warnings
+      # And as `oxeon-game` is released: without the compiler.
+      - run: cargo clippy -p oxeon --no-default-features --features os --lib --locked -- -D warnings
 
   test:
     strategy:
@@ -89,6 +94,52 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+
+  # `oxeon-game`, the runner games written in Oxeon run on: outside the
+  # workspace (Bevy's window and renderer), with its own lock file. Its
+  # tests and `oxeon run`'s run games headless: there's no display or
+  # graphics card here.
+  game:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      # Bevy's window on Wayland links its client library.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/oxeon-game
+            .
+      - run: cargo fmt --check
+        working-directory: crates/oxeon-game
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: crates/oxeon-game
+      - run: cargo test --locked
+        working-directory: crates/oxeon-game
+      # As it's released, without the compiler (the tests' build has it,
+      # for their games), for `oxeon run` and `oxeon build` below.
+      - run: scripts/check-game-runner.sh
+        shell: bash
+      - run: cargo build --locked
+        working-directory: crates/oxeon-game
+      - name: oxeon run and build for games (Linux)
+        if: runner.os != 'Windows'
+        run: OXEON_GAME_RUNNER="$PWD/crates/oxeon-game/target/debug/oxeon-game" cargo test --locked -p oxeon-cli --test games
+      - name: oxeon run and build for games (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:OXEON_GAME_RUNNER = "$PWD\crates\oxeon-game\target\debug\oxeon-game.exe"
+          cargo test --locked -p oxeon-cli --test games
 
   # `oxeon-standalone`, the runner `oxeon build` puts programs on: without
   # the compiler, and small.

@@ -1,7 +1,8 @@
 # The SHA-256 of each runner (`oxeon-standalone`, built with the `runner`
-# profile) released with this version of oxeon, by target. `oxeon build
-# --target` refuses a downloaded runner whose digest differs: a release's
-# files can be replaced, but a published crate can't.
+# profile) released with this version of oxeon, by target; `[game-sha256]`,
+# those of `oxeon-game`, which games are put on. `oxeon build --target`
+# refuses a downloaded runner whose digest differs: a release's files can
+# be replaced, but a published crate can't.
 #
 # Written by scripts/runner-digests.sh from a run of the Runners workflow
 # (.github/workflows/release-runners.yml), in a release's pull request.
@@ -9,3 +10,5 @@
 version = "0.0.14"
 
 [sha256]
+
+[game-sha256]

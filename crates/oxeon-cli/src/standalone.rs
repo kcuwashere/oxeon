@@ -105,9 +105,13 @@ pub fn find_runner(given: Option<&Path>, target: Option<Target>) -> Result<Runne
     let bytes = std::fs::read(&path)
         .map_err(|e| format!("could not read the runner `{}`: {e}", path.display()))?;
     let ours = (env!("CARGO_PKG_VERSION"), oxeon_standalone::VERSION);
-    let Some(marker) = oxeon_standalone::runner_marker(&bytes) else {
+    // (`oxeon-game` may hold `oxeon-standalone`'s marker too: it's built
+    // on its library.)
+    let marker = oxeon_standalone::runner_marker(&bytes)
+        .filter(|_| oxeon_standalone::game::runner_marker(&bytes).is_none());
+    let Some(marker) = marker else {
         return Err(format!(
-            "`{}` isn't an oxeon-standalone runner",
+            "`{}` isn't an oxeon-standalone runner, which programs are put on",
             path.display()
         ));
     };
@@ -143,6 +147,17 @@ pub const NO_RUNNER: &str = "note: oxeon-standalone isn't installed next to oxeo
 pub fn write(
     out: &Path,
     runner: &Runner,
+    payload: Payload,
+    target: Option<Target>,
+) -> Result<(), String> {
+    write_on(out, runner.path(), payload, target)
+}
+
+/// [`write`], on the runner (`oxeon-standalone` or `oxeon-game`) at
+/// `runner`.
+pub fn write_on(
+    out: &Path,
+    runner: &Path,
     mut payload: Payload,
     target: Option<Target>,
 ) -> Result<(), String> {
@@ -152,7 +167,7 @@ pub fn write(
         None => rt.precompile(&payload.wasm),
     }
     .map_err(|e| e.to_string())?;
-    oxeon_standalone::write(out, runner.path(), &payload)
+    oxeon_standalone::write(out, runner, &payload)
         .map_err(|e| format!("could not write `{}`: {e}", out.display()))
 }
 

@@ -12,6 +12,7 @@ use oxeon_compiler::{Diagnostic, Severity};
 use oxeon_diagnostics::RenderOptions;
 
 mod ext_runner;
+mod game;
 mod project;
 mod runners;
 mod standalone;
@@ -424,7 +425,25 @@ fn oxeon() -> ExitCode {
         }
         Command::Check { .. } => {
             let program = load(file);
-            match oxeon_compiler::check_program_with(&program, "", &options(&[])) {
+            // A game's file has Bevy's built-ins bound; its root module,
+            // `src/main.ox`, is the game's `plugin`.
+            let (prelude, target) = match game_root(file) {
+                Some(root) => {
+                    let is_root = oxeon_package::canonical(file).is_ok_and(|f| f == root);
+                    let target = if is_root {
+                        oxeon_compiler::Target::Game
+                    } else {
+                        oxeon_compiler::Target::Program
+                    };
+                    (oxeon_compiler::game_prelude(), target)
+                }
+                None => (String::new(), oxeon_compiler::Target::Program),
+            };
+            let options = oxeon_compiler::Options {
+                target,
+                ..options(&[])
+            };
+            match oxeon_compiler::check_program_with(&program, &prelude, &options) {
                 Ok(compiled) => report_program(&program, &compiled.warnings),
                 Err(errors) => report_program(&program, &errors),
             }
@@ -1009,6 +1028,23 @@ fn overflow_wraps(file: &std::path::Path) -> bool {
         }
     }
     false
+}
+
+/// If `file` is in a game (its package's `Oxeon.toml` has `[game]`), the
+/// game's root module: its package's `src/main.ox`.
+fn game_root(file: &std::path::Path) -> Option<PathBuf> {
+    let start = oxeon_package::canonical(file).ok()?;
+    let dir = start
+        .ancestors()
+        .skip(1)
+        .find(|d| oxeon_package::manifest_in(d).ok().flatten().is_some())?;
+    let path = oxeon_package::manifest_in(dir).ok().flatten()?;
+    if !same_owner(&path, &start) {
+        return None;
+    }
+    let manifest = oxeon_package::Manifest::read(&path).ok()?;
+    manifest.game.as_ref()?;
+    Some(dir.join("src").join("main.ox"))
 }
 
 /// Loads and compiles `file`, a program to run in the sandbox `config`.

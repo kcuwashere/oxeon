@@ -16,6 +16,9 @@ oxeon-syntax.workspace = true
 oxeon-host.workspace = true
 # Ctrl-C between frames, for programs with `[run]`.
 ctrlc.workspace = true
+# The game's file `oxeon run` hands `oxeon-game`, signed (`game::RunKey`).
+sha2.workspace = true
+getrandom.workspace = true
 
 [dev-dependencies]
 oxeon-compiler.workspace = true
