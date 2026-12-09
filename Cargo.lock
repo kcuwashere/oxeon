@@ -641,6 +641,7 @@ dependencies = [
  "bevy_a11y",
  "bevy_android",
  "bevy_app",
+ "bevy_asset",
  "bevy_color",
  "bevy_curve",
  "bevy_derive",

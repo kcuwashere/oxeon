@@ -28,7 +28,7 @@ serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
 # The example mods, compiled by rustc into their games (`--native`).
-bevy = { workspace = true, features = ["std", "bevy_log"] }
+bevy = { workspace = true, features = ["std", "bevy_log", "bevy_asset"] }
 rand.workspace = true
 bevy_input = { workspace = true, features = ["keyboard", "mouse"] }
 bevy_math.workspace = true

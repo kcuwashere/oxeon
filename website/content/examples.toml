@@ -22,6 +22,7 @@ files = [
   "crates/oxeon/examples/assets/mods/poison.ox",
   "crates/oxeon/examples/assets/mods/tiers.ox",
   "crates/oxeon/examples/assets/mods/option.ox",
+  "crates/oxeon/examples/assets/mods/badges.ox",
   "crates/oxeon/examples/assets/mods/spin.ox",
   "crates/oxeon/examples/assets/mods/broken.ox",
 ]
@@ -55,6 +56,10 @@ Heals every entity that has both `Health` and `Regen`, scaled by the frame time 
 ## option.ox: Option and a closure
 
 `Option` and its methods, such as `map` and `unwrap_or`, come with the language. They're written in Oxeon in a small prelude that's compiled with every mod. The closure passed to `map` captures `scale` by value.
+
+## badges.ox: asset handles
+
+`Res<AssetServer>` and `assets.load("silver.pic")` give a `Handle<Picture>`, which a mod can store in a game component's field (`Badge.picture`) or compare with another. The same path gives an equal handle, so the one the mod loads is the game's own handle for that path. The game's side here has no asset loader: the example only shows handles and their paths. The `assets` capability (on by default) allows loading, and only asset types that the game's exposed types hold handles to can be loaded. Paths that escape the asset folder are refused.
 
 ## spin.ox: a mod that never returns
 

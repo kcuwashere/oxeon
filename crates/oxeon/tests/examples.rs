@@ -36,6 +36,7 @@ fn every_example_game_runs_its_mod() {
         ("poison", "frame 3: health [-1.0, 7.0]"),
         ("tiers", "frame 1: health [5.0, 40.0, 100.0]"),
         ("option", "frame 1: health [10.0, 12.0]"),
+        ("badges", "frame 3: pictures [\"silver.pic\"]"),
         ("ecs", "healed "),
     ] {
         let out = run(name);
@@ -78,7 +79,7 @@ fn every_example_mod_has_its_game() {
 /// the `.ox` file. The two print the same.
 #[test]
 fn every_example_mod_runs_as_rust() {
-    for name in ["commands", "changes", "poison", "tiers", "option"] {
+    for name in ["commands", "changes", "poison", "tiers", "option", "badges"] {
         let modded: String = run(name)
             .lines()
             .filter(|l| !l.starts_with("Loaded "))
