@@ -1,0 +1,30 @@
+# The same game as a Rust Bevy app, for Cargo: crates/oxeon-cli/tests/games.rs
+# runs this build and `oxeon run`'s headless, with the same keys, and
+# compares them.
+[package]
+name = "dodge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "dodge"
+path = "src/main.ox"
+
+[dependencies]
+# Bevy with the features `oxeon-game` gives it (its 2D engine).
+bevy = { version = "0.20", default-features = false }
+# `main` runs the game as `oxeon-game` does (its harness: the window, or
+# headless with keys from a script), without the runner.
+oxeon-game = { path = "../../../crates/oxeon-game", default-features = false }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(oxeon)"] }
+
+# As `oxeon-game`'s, so the two builds share Bevy's in one target folder.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+# Not a member of Oxeon's own workspace.
+[workspace]

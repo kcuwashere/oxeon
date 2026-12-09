@@ -66,6 +66,38 @@ for manifest in extensions/*/Cargo.toml; do
         "${jobs[@]}" "${threads[@]}"
 done
 
+# The plugin as `oxeon-game` builds it: a game's own module reaching the
+# operating system (`os`), which no workspace crate turns on.
+step "clippy (plugin for games)" "${pin[@]}" cargo clippy -p oxeon --features os \
+    --all-targets "${jobs[@]}" -- -D warnings
+step "clippy (plugin without the compiler)" "${pin[@]}" cargo clippy -p oxeon \
+    --no-default-features --features os --lib "${jobs[@]}" -- -D warnings
+# The game runner, outside the workspace (Bevy's window and renderer), with
+# a build folder of its own; then `oxeon run` on it, headless.
+game=crates/oxeon-game/Cargo.toml
+game_dir="${CARGO_TARGET_DIR:-$PWD/target}/game"
+step "game runner: fmt" cargo fmt --manifest-path "$game" --check
+step "game runner: clippy" "${pin[@]}" cargo clippy --manifest-path "$game" --target-dir "$game_dir" \
+    --all-targets --locked "${jobs[@]}" -- -D warnings
+# Its harness alone, as a game's Rust build has it; and that build of
+# `dodge`, in the same build folder (its Bevy the runner's).
+step "game harness: clippy" "${pin[@]}" cargo clippy --manifest-path "$game" --target-dir "$game_dir" \
+    --no-default-features --all-targets --locked "${jobs[@]}" -- -D warnings
+dodge=examples/programs/dodge/Cargo.toml
+step "dodge (Rust build): fmt" cargo fmt --manifest-path "$dodge" --check
+step "dodge (Rust build): clippy" "${pin[@]}" cargo clippy --manifest-path "$dodge" --target-dir "$game_dir" \
+    --locked "${jobs[@]}" -- -D warnings
+step "game runner: tests" "${pin[@]}" cargo test --manifest-path "$game" --target-dir "$game_dir" \
+    --locked "${jobs[@]}" "${threads[@]}"
+# As it's released, without the compiler (the tests' build has it, for
+# their games): what `oxeon run` and `oxeon build` use below.
+step "game runner without the compiler" scripts/check-game-runner.sh
+step "game runner: build" "${pin[@]}" cargo build --manifest-path "$game" --target-dir "$game_dir" \
+    --locked "${jobs[@]}"
+step "oxeon run and build for games" env OXEON_GAME_RUNNER="$game_dir/debug/oxeon-game$(
+    [ "${OS:-}" = Windows_NT ] && echo .exe)" \
+    "${pin[@]}" cargo test -p oxeon-cli --test games "${jobs[@]}" "${threads[@]}"
+
 if [ "${1:-}" != fast ] && [ "${1:-}" != changed ]; then
     step "clippy (wasm32)" "${pin[@]}" cargo clippy --target wasm32-unknown-unknown \
         -p oxeon-runtime -p oxeon -p oxeon-lsp --all-targets "${jobs[@]}" -- -D warnings

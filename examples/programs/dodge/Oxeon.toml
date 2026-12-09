@@ -1,0 +1,17 @@
+# Reference program 8: a 2D game written in Oxeon, on Bevy (docs/PROGRAMS.md,
+# section 8). The same source builds with Cargo as a Rust Bevy app
+# (Cargo.toml); crates/oxeon-cli/tests/games.rs runs both headless with the
+# same keys and compares them.
+[package]
+name = "dodge"
+version = "0.1.0"
+
+[game]
+title = "Dodge"
+width = 480
+height = 640
+
+[sandbox]
+allow = ["log", "clock", "commands", "resources"]
+env = ["DODGE_SEED"]
+fs = { read = ["data"], write = ["data"] }

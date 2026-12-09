@@ -13,7 +13,9 @@ categories = ["game-development", "compilers", "wasm"]
 
 [dependencies]
 oxeon-compiler.workspace = true
-oxeon-runtime.workspace = true
+# Cranelift only with `compiler`: a game run on code compiled ahead of time
+# needs none.
+oxeon-runtime = { workspace = true, default-features = false }
 oxeon-host.workspace = true
 thiserror.workspace = true
 bevy_app.workspace = true
@@ -47,8 +49,19 @@ bevy_text.workspace = true
 getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [features]
+default = ["compiler"]
+# Compiling mods as they load: their `.ox` sources, and modules compiled
+# ahead of time without their native code. Without it, the plugin loads
+# only a game's own module with its native code (`LoadGameModule`), as a
+# built game (`oxeon build` on a `[game]`) does on `oxeon-game`: Wasmtime's
+# compiler (Cranelift) is left out, and Oxeon's compiler isn't called.
+compiler = ["oxeon-runtime/compiler"]
 # Recompile mods when their files change (Bevy's asset file watcher).
 hot-reload = ["bevy_asset/file_watcher"]
+# A game's own module reaching the operating system as its grants allow
+# (`LoadGameModule`): for `oxeon-game`, which runs games written in Oxeon.
+# Mods never do, with it or without it.
+os = ["oxeon-runtime/wasi"]
 
 [package.metadata.docs.rs]
 all-features = true

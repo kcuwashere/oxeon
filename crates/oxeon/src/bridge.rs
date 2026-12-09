@@ -72,6 +72,9 @@ pub(crate) struct LoadedMod {
     pub handles: std::sync::Arc<crate::handles::HandleTable>,
     /// The game's methods it calls, by the index it calls them with.
     pub methods: std::sync::Arc<[crate::methods::Resolved]>,
+    /// What it may reach of the operating system: only a game's own
+    /// module (`crate::LoadGameModule`) has any; a mod, never.
+    pub os: Option<std::sync::Arc<oxeon_runtime::OsGrants>>,
 }
 
 /// A mod's instances: those free, and how many there are in all.
@@ -144,7 +147,7 @@ impl LoadedMod {
             if pool.made < self.max_instances.max(1) {
                 pool.made += 1;
                 drop(pool);
-                let made = self.runtime.instantiate(&self.module);
+                let made = self.instantiate();
                 if made.is_err() {
                     self.pool.lock().expect("not poisoned").made -= 1;
                     self.pool_free.notify_one();
@@ -152,6 +155,19 @@ impl LoadedMod {
                 return made.map_err(|e| e.to_string());
             }
             pool = self.pool_free.wait(pool).expect("not poisoned");
+        }
+    }
+
+    /// A new instance: a mod's, or a game's module's with its grants.
+    fn instantiate(&self) -> Result<ModInstance, RuntimeError> {
+        match &self.os {
+            None => self.runtime.instantiate(&self.module),
+            #[cfg(all(feature = "os", not(target_arch = "wasm32")))]
+            Some(os) => self.runtime.instantiate_program(&self.module, os),
+            #[cfg(not(all(feature = "os", not(target_arch = "wasm32"))))]
+            Some(_) => Err(RuntimeError::Instantiate(
+                "this build of the plugin can't give a module the operating system".to_owned(),
+            )),
         }
     }
 
@@ -541,11 +557,23 @@ pub(crate) fn log_line(m: &LoadedMod, site: u32, args: &[(u32, u64)]) -> Option<
     let site = m.log_sites.get(site as usize)?;
     // A log line each: `println!`'s newline is the line's end.
     let mut text = render(&site.pieces, args);
+    // A game's own `println!` and `eprintln!` print, as a Rust game's do.
+    let game_prints = m.os.is_some() && matches!(site.level, Level::Print | Level::EPrint);
+    if game_prints {
+        use std::io::Write;
+        let _ = if site.level == Level::Print {
+            let mut out = std::io::stdout().lock();
+            out.write_all(text.as_bytes()).and_then(|_| out.flush())
+        } else {
+            std::io::stderr().lock().write_all(text.as_bytes())
+        };
+    }
     if text.ends_with('\n') {
         text.pop();
     }
     let name = &m.path;
     match site.level {
+        _ if game_prints => {}
         Level::Trace => bevy_log::trace!("[{name}] {text}"),
         Level::Debug => bevy_log::debug!("[{name}] {text}"),
         Level::Info | Level::Print => bevy_log::info!("[{name}] {text}"),
@@ -1158,6 +1186,7 @@ fn spawn(mut commands: Commands) {
             asset_types: HashMap::new(),
             handles: std::sync::Arc::default(),
             methods: Vec::new().into(),
+            os: None,
         };
         (m, world)
     }
