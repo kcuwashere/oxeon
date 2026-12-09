@@ -14,7 +14,12 @@ pr=${1:?usage: scripts/wait-pr.sh <pr> [--merged]}
 merged=0
 [ "${2:-}" = "--merged" ] && merged=1
 
-gh pr view "$pr" --json number >/dev/null || exit 2
+# gh now and then fails for a minute (HTTP 401): try again before giving up.
+for i in 1 2 3 4 5; do
+    gh pr view "$pr" --json number >/dev/null && break
+    [ "$i" = 5 ] && { echo "no pull request $pr (or gh can't reach GitHub)" >&2; exit 2; }
+    sleep $((i * 15))
+done
 # Right after a push, GitHub has no checks for the new commit yet; a push
 # while waiting starts them again.
 while :; do
