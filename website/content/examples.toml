@@ -22,6 +22,7 @@ files = [
   "crates/oxeon/examples/assets/mods/poison.ox",
   "crates/oxeon/examples/assets/mods/tiers.ox",
   "crates/oxeon/examples/assets/mods/option.ox",
+  "crates/oxeon/examples/assets/mods/terrain.ox",
   "crates/oxeon/examples/assets/mods/spin.ox",
   "crates/oxeon/examples/assets/mods/broken.ox",
 ]
@@ -55,6 +56,10 @@ Heals every entity that has both `Health` and `Regen`, scaled by the frame time 
 ## option.ox: Option and a closure
 
 `Option` and its methods, such as `map` and `unwrap_or`, come with the language. They're written in Oxeon in a small prelude that's compiled with every mod. The closure passed to `map` captures `scale` by value.
+
+## terrain.ox: the game's methods
+
+`Terrain` is a resource of the game's that the mod can't look into. The game lends it two methods with `app.expose_method_to_mods("height", &["x", "y"], |t: &Terrain, x: u32, y: u32| ..)`, and the mod calls `terrain.width()` and `terrain.height(x, y)` on its `Res<Terrain>` as it would in Rust. The game's closure runs on a copy of the resource (so it must be `Clone`) that is made again only when the resource changes. Arguments and results are limited: up to four arguments, and a number, `bool`, `char` or nothing coming back. Methods that take `&mut self` aren't supported yet.
 
 ## spin.ox: a mod that never returns
 
