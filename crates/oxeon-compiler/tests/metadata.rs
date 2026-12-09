@@ -194,3 +194,24 @@ fn enum_layouts_round_trip() {
     let loaded = load(&embed(&compiled, ""), "").unwrap();
     assert_eq!(loaded.layouts, compiled.layouts);
 }
+
+/// A module whose metadata format isn't this one's says so.
+#[test]
+fn another_metadata_format_is_refused() {
+    let compiled = oxeon_compiler::compile("fn main() {}\n").unwrap();
+    let mut module = embed(&compiled, "");
+    // The section's data starts with the format, a little-endian u32,
+    // right after the section's name.
+    let name = oxeon_compiler::metadata::SECTION.as_bytes();
+    let at = module
+        .windows(name.len())
+        .rposition(|w| w == name)
+        .expect("the section")
+        + name.len();
+    module[at..at + 4].copy_from_slice(&3u32.to_le_bytes());
+    let err = load(&module, "").err().unwrap();
+    assert_eq!(
+        err,
+        "the module was compiled by another version of Oxeon (metadata format 3, this one reads 4): compile it again"
+    );
+}

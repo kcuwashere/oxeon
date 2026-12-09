@@ -374,3 +374,91 @@ pub fn plugin(app: &mut App) {
     assert_eq!(health(&mut app), (7.0, 0));
     assert!(failures(&mut app).is_empty());
 }
+
+/// A function added with both `add_observer` and `add_systems` would lose
+/// one registration: the mod doesn't compile.
+#[test]
+fn a_function_added_as_observer_and_system_is_refused() {
+    let mut app = game();
+    let seen = load(
+        &mut app,
+        r#"
+fn on_damage(damage: On<Damage>) {}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(on_damage);
+    app.add_systems(Update, on_damage);
+}
+"#,
+    );
+    let message = format!("{seen:?}");
+    assert!(
+        message.contains("`on_damage` is added both as an observer and to a schedule"),
+        "{message}"
+    );
+}
+
+/// With one instance per mod, a mod's system and its observer share it:
+/// the game triggers the event while the system is scheduled (from a
+/// system running at the same time), and both run without a deadlock.
+#[test]
+fn a_system_and_an_observer_of_one_mod_share_a_single_instance() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            TimePlugin,
+            bevy_asset::AssetPlugin::default(),
+            OxeonPlugin {
+                instances_per_mod: 1,
+                ..Default::default()
+            },
+        ))
+        .init_resource::<SeenAfter>()
+        .init_resource::<Deal>()
+        .init_resource::<Tally>()
+        .expose_to_mods::<Health>()
+        .expose_to_mods::<Tally>()
+        .expose_event_to_mods::<Damage>()
+        // Not ordered with the mod's system: they may run together.
+        .add_systems(Update, deal)
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )));
+        app.finish();
+        app.cleanup();
+        app.world_mut().spawn(Health::default());
+        load(
+            &mut app,
+            r#"
+fn on_damage(damage: On<Damage>, mut tally: ResMut<Tally>) {
+    tally.n += 100;
+}
+
+fn tick(mut q: Query<&mut Health>) {
+    for mut h in &mut q {
+        h.hits += 1;
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(on_damage);
+    app.add_systems(Update, tick);
+}
+"#,
+        );
+        for _ in 0..5 {
+            frame(&mut app, &[1.0]);
+        }
+        let tally = app.world().resource::<Tally>().n;
+        let (_, hits) = health(&mut app);
+        tx.send((tally, hits, failures(&mut app).len())).unwrap();
+    });
+    let (tally, hits, failed) = rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the frames finished without a deadlock");
+    assert_eq!(failed, 0);
+    assert_eq!(tally, 500, "the observer ran for each trigger");
+    assert!(hits >= 5, "the system ran each frame: {hits}");
+}

@@ -6,12 +6,26 @@ use super::*;
 /// calls like `app.add_systems(Update, (a, b).chain())`. `None` if there's
 /// no `plugin` function.
 pub(crate) fn schedules(items: &[ast::Item], _res: &Resolution) -> Option<HashMap<String, String>> {
+    scan(items).map(|(map, _)| map)
+}
+
+/// Functions `plugin` adds both as an observer and to a schedule (or as an
+/// observer twice over with a schedule): one registration would replace
+/// the other, so the mod is refused. Each with the span of the second
+/// `add_*` call.
+pub fn double_registrations(items: &[ast::Item]) -> Vec<(String, oxeon_diagnostics::Span)> {
+    scan(items).map(|(_, c)| c).unwrap_or_default()
+}
+
+type Scan = (HashMap<String, String>, Vec<(String, oxeon_diagnostics::Span)>);
+
+fn scan(items: &[ast::Item]) -> Option<Scan> {
     use oxeon_syntax::visit::{self, Visitor};
     let plugin = items.iter().find_map(|i| match &i.kind {
         ast::ItemKind::Fn(f) if f.sig.name.name == "plugin" => f.body.as_ref(),
         _ => None,
     })?;
-    struct AddSystems(HashMap<String, String>);
+    struct AddSystems(HashMap<String, String>, Vec<(String, oxeon_diagnostics::Span)>);
     fn names(e: &ast::Expr, out: &mut Vec<String>) {
         match &e.kind {
             ExprKind::Path(p) => out.extend(p.segments.last().map(|s| s.ident.name.clone())),
@@ -33,6 +47,9 @@ pub(crate) fn schedules(items: &[ast::Item], _res: &Resolution) -> Option<HashMa
                 let mut found = Vec::new();
                 names(systems, &mut found);
                 for name in found {
+                    if self.0.get(&name).is_some_and(|s| s == OBSERVER) {
+                        self.1.push((name.clone(), e.span));
+                    }
                     self.0.insert(name, schedule.ident.name.clone());
                 }
             }
@@ -43,14 +60,17 @@ pub(crate) fn schedules(items: &[ast::Item], _res: &Resolution) -> Option<HashMa
                 && let ExprKind::Path(p) = &observer.kind
                 && let Some(name) = p.segments.last()
             {
+                if self.0.get(&name.ident.name).is_some_and(|s| s != OBSERVER) {
+                    self.1.push((name.ident.name.clone(), e.span));
+                }
                 self.0.insert(name.ident.name.clone(), OBSERVER.to_owned());
             }
             visit::walk_expr(self, e);
         }
     }
-    let mut v = AddSystems(HashMap::default());
+    let mut v = AddSystems(HashMap::default(), Vec::new());
     v.visit_block(plugin);
-    Some(v.0)
+    Some((v.0, v.1))
 }
 
 /// How a mod's `plugin` function orders its systems, as Bevy orders them:

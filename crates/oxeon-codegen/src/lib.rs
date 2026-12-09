@@ -56,6 +56,7 @@ mod threads;
 use candidates::*;
 use instances::*;
 use schedule::*;
+pub use schedule::double_registrations;
 
 use layout::{Class, LayoutCx};
 use oxeon_diagnostics::Diagnostic;
