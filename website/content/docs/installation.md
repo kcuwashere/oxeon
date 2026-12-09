@@ -67,7 +67,7 @@ Enable the `hot-reload` feature (`cargo add oxeon@0.0.14 --features hot-reload`)
 
 ## Give editors the game's types
 
-The language server reads the game's types from its Rust source: for a mod inside the game's crate (`assets/mods/` in it, say), it finds `expose_to_mods::<T>()`, `expose_message_to_mods::<M>()` and `add_mod_source(..)` and the definitions of those types, with their doc comments, and updates as the Rust code changes. Nothing to set up. The game's methods (`expose_method_to_mods`) aren't read from the source yet: for them, set `bindings_file` as below.
+The language server reads the game's types from its Rust source: for a mod inside the game's crate (`assets/mods/` in it, say), it finds `expose_to_mods::<T>()`, `expose_message_to_mods::<M>()` and `add_mod_source(..)` and the definitions of those types, with their doc comments, and updates as the Rust code changes. A game that calls `expose_bevy_to_mods()`, or exposes one of Bevy's components itself (`Sprite`, `Text2d`, ...), gets Bevy's built-ins with their constructors and `ButtonInput`'s methods. Nothing to set up. The game's methods (`expose_method_to_mods`) aren't read from the source yet: for them, set `bindings_file` as below.
 
 For mods outside the game's crate, set `bindings_file`: the plugin writes the game's bindings next to the mods, where the language server finds them (when both exist, the newer one is used):
 
