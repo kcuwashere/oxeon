@@ -17,6 +17,12 @@ env:
   # Incremental builds don't help in CI and make the cache bigger.
   CARGO_INCREMENTAL: 0
 
+# A new push to a pull request cancels its run still going (runners are
+# shared by every pull request); `main`'s runs all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   fmt:
     runs-on: ubuntu-latest
@@ -39,13 +45,16 @@ jobs:
           save-if: ${{ env.SAVE_CACHE }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-  test:
+  # The tests, in two parts on two machines per system (each builds the
+  # workspace, then runs half the test binaries: scripts/test.py --part).
+  test-part:
     strategy:
       fail-fast: false
       matrix:
         # macOS runners are scarce: pull requests test on Linux and Windows,
         # and pushes to `main` on macOS too.
         os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest", "windows-latest"]') || fromJSON('["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+        part: ["1/2", "2/2"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -55,14 +64,24 @@ jobs:
         with:
           save-if: ${{ env.SAVE_CACHE }}
       # The example games `oxeon/tests/examples.rs` runs with `cargo run`,
-      # built with `oxeon`'s own features (not the workspace's): built inside
-      # the test, they held Cargo's lock for minutes on 4 CPUs, and the doc
-      # tests waited for it.
+      # built with `oxeon`'s own features, before the tests.
       - run: cargo build -p oxeon --examples --locked
-      # `cargo test --workspace --locked`, with its test binaries run several
-      # at once (the job took 15 to 31 minutes, most of it one binary after
-      # another).
-      - run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/test.py --workspace --locked
+      # `cargo test --workspace --locked`, its test binaries run several at
+      # once (one after another, the job took 15 to 31 minutes).
+      - run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/test.py --part ${{ matrix.part }} --workspace --locked
+
+  # The checks pull requests require (`test (ubuntu-latest)`, ...): passed
+  # when both parts passed on every system. (A job skipped would count as
+  # passed, so this one always runs and looks.)
+  test:
+    needs: test-part
+    if: always()
+    strategy:
+      matrix:
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest", "windows-latest"]') || fromJSON('["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.test-part.result }}" = success
 
   # Host extensions in `extensions/`: crates outside the workspace, each with
   # its own lock file, so the workspace's builds don't compile their native
