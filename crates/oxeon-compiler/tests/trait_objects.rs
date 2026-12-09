@@ -277,3 +277,90 @@ fn main() { let s = S { v: vec![1, 2] }; for x in &s { print!("{x} "); } println
 "#;
     assert_eq!(run(src), "1 2 \n");
 }
+
+/// A struct whose last parameter is `Sized` (`struct W<T>`) can't end in a
+/// `dyn Trait`: rustc's E0277, not an `Rc<W<dyn Tr>>` laid out as `W<Foo>`.
+#[test]
+fn unsizing_needs_a_maybe_unsized_parameter() {
+    let src = r#"
+use std::rc::Rc;
+trait Tr { fn n(&self) -> u8; }
+struct Foo(u8);
+impl Tr for Foo { fn n(&self) -> u8 { self.0 } }
+struct W<T> { a: u8, v: T }
+fn main() { let r: Rc<W<dyn Tr>> = Rc::new(W { a: 1, v: Foo(2) }); println!("{}", r.v.n() + r.a); }
+"#;
+    let errs = errors(src);
+    assert!(
+        errs.iter().any(
+            |e| e == "the size for values of type `dyn Tr` cannot be known at compilation time"
+        ),
+        "{errs:?}"
+    );
+}
+
+/// The same struct with `T: ?Sized` (by a bound, or a `where` clause)
+/// unsizes, reading the value after the `u8` where it is.
+#[test]
+fn unsizing_through_a_maybe_unsized_parameter() {
+    let src = r#"
+use std::rc::Rc;
+trait Tr { fn n(&self) -> u64; }
+struct Foo(u64);
+impl Tr for Foo { fn n(&self) -> u64 { self.0 } }
+struct W<T: ?Sized> { a: u8, v: T }
+struct V<T> where T: ?Sized { a: u8, v: T }
+fn main() {
+    let r: Rc<W<dyn Tr>> = Rc::new(W { a: 1, v: Foo(41) });
+    let s: Rc<V<dyn Tr>> = Rc::new(V { a: 2, v: Foo(40) });
+    println!("{} {}", r.v.n() + r.a as u64, s.v.n() + s.a as u64);
+}
+"#;
+    assert_eq!(run(src), "42 42\n");
+}
+
+/// `__CoerceUnsized` is the library's own (code generation copies only a
+/// pointer's first field).
+#[test]
+fn coerce_unsized_impl_outside_the_library() {
+    let src = r#"
+struct P<T: ?Sized> { n: u32, p: Box<T> }
+impl<T: ?Sized> __CoerceUnsized for P<T> {}
+fn main() {}
+"#;
+    let errs = errors(src);
+    assert!(
+        errs.iter()
+            .any(|e| e == "use of unstable library feature `coerce_unsized`"),
+        "{errs:?}"
+    );
+}
+
+/// `impl Copy for S {}` with a `String` field: rustc's E0204.
+#[test]
+fn copy_impl_with_a_field_that_isnt_copy() {
+    let src = r#"
+#[derive(Clone)]
+struct S { n: u8, v: String }
+impl Copy for S {}
+fn main() { let s = S { n: 1, v: String::new() }; let t = s; println!("{} {}", s.n, t.v); }
+"#;
+    let errs = errors(src);
+    assert!(
+        errs.iter()
+            .any(|e| e == "the trait `Copy` cannot be implemented for this type"),
+        "{errs:?}"
+    );
+}
+
+/// `impl<T: Copy> Copy for P<T> {}`: its `T` field is `Copy`.
+#[test]
+fn copy_impl_with_a_bounded_parameter() {
+    let src = r#"
+#[derive(Clone)]
+struct P<T> { a: T, b: T }
+impl<T: Copy> Copy for P<T> {}
+fn main() { let p = P { a: 1, b: 2 }; let q = p; println!("{} {}", p.a, q.b); }
+"#;
+    assert_eq!(run(src), "1 2\n");
+}

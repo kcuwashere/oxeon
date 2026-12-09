@@ -2600,8 +2600,10 @@ pub mod std {
         /// A type parameter a type uses without holding a value of it
         /// (`MappedRows<'stmt, F, T>` mapping rows to `T`s): no size, and
         /// no drop of its own.
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
         pub struct PhantomData<T: ?Sized>;
+        // `Copy` whatever `T` is, as in Rust.
+        impl<T: ?Sized> Copy for PhantomData<T> {}
     }
     /// Values' memory: `drop`, `forget`, `swap`, `replace` and `take`.
     pub mod mem {

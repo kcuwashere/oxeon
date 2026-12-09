@@ -206,6 +206,48 @@ pub struct Generics {
     pub span: Span,
 }
 
+impl Generics {
+    /// Whether any type parameter is `?Sized` (`struct Rc<T: ?Sized>`): a
+    /// struct that may end in an unsized value.
+    pub fn any_maybe_unsized(&self) -> bool {
+        self.params.iter().any(|p| match p {
+            GenericParam::Type { bounds, .. } => has_maybe(bounds),
+            _ => false,
+        }) || self.where_clause.iter().any(|w| match w {
+            WherePredicate::Bound { bounds, .. } => has_maybe(bounds),
+            _ => false,
+        })
+    }
+
+    /// Whether the last type parameter is `?Sized`, by its bounds or a
+    /// `where` clause: what lets `W<dyn Trait>` exist when `W`'s last field
+    /// is that parameter.
+    pub fn last_type_param_maybe_unsized(&self) -> bool {
+        let Some((name, bounds)) = self.params.iter().rev().find_map(|p| match p {
+            GenericParam::Type { name, bounds, .. } => Some((name, bounds)),
+            _ => None,
+        }) else {
+            return false;
+        };
+        has_maybe(bounds)
+            || self.where_clause.iter().any(|w| match w {
+                WherePredicate::Bound { ty, bounds, .. } => {
+                    matches!(&ty.kind, TyKind::Path(p)
+                        if p.segments.len() == 1 && p.segments[0].ident.name == name.name)
+                        && has_maybe(bounds)
+                }
+                _ => false,
+            })
+    }
+}
+
+/// Whether `bounds` has a `?Trait` (`?Sized`).
+fn has_maybe(bounds: &[GenericBound]) -> bool {
+    bounds
+        .iter()
+        .any(|b| matches!(b, GenericBound::Trait { maybe: true, .. }))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum GenericParam {
     Lifetime {

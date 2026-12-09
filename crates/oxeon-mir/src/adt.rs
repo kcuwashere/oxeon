@@ -77,7 +77,7 @@ impl AdtTable {
                     if let Some(def) = def_named(res, &s.name) {
                         self.structs.insert(def, fields(&s.fields, res));
                         self.generics.insert(def, type_params(&s.generics, res));
-                        if maybe_unsized(&s.generics) {
+                        if s.generics.any_maybe_unsized() {
                             self.maybe_unsized.insert(def);
                         }
                     }
@@ -172,22 +172,6 @@ impl AdtTable {
         let (enum_def, index) = self.variants.get(&def)?;
         Some(&self.enums[enum_def][*index].1)
     }
-}
-
-/// Whether a type parameter is `?Sized`.
-fn maybe_unsized(generics: &ast::Generics) -> bool {
-    let maybe = |bounds: &[ast::GenericBound]| {
-        bounds
-            .iter()
-            .any(|b| matches!(b, ast::GenericBound::Trait { maybe: true, .. }))
-    };
-    generics.params.iter().any(|p| match p {
-        ast::GenericParam::Type { bounds, .. } => maybe(bounds),
-        _ => false,
-    }) || generics.where_clause.iter().any(|w| match w {
-        ast::WherePredicate::Bound { bounds, .. } => maybe(bounds),
-        _ => false,
-    })
 }
 
 fn type_params(generics: &ast::Generics, res: &Resolution) -> Vec<DefId> {

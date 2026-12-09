@@ -248,6 +248,33 @@ impl<'t, 'a> FnCx<'t, 'a> {
             _ => self.unify(&e, &a),
         };
         if !ok {
+            // `Rc<W<dyn Trait>>` for a `struct W<T>`: the type is what's
+            // wrong (rustc's E0277).
+            if let Some((d, dyn_ty)) = self.sized_dyn_pointee(&e) {
+                let res = self.t.res;
+                let (name, param) = (
+                    &res.def(d).name,
+                    self.t.adts[&d]
+                        .generics
+                        .last()
+                        .map_or("T", |g| &res.def(*g).name),
+                );
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!(
+                            "the size for values of type `{}` cannot be known at compilation time",
+                            dyn_ty.display(res)
+                        ),
+                        span,
+                    )
+                    .with_code("E0277")
+                    .with_note(format!("`{name}`'s `{param}` must be `Sized`"))
+                    .with_help(format!(
+                        "write `{param}: ?Sized` in `struct {name}` to allow it"
+                    )),
+                );
+                return;
+            }
             self.mismatch(&e, &a, span);
         }
     }
@@ -329,8 +356,22 @@ impl<'t, 'a> FnCx<'t, 'a> {
     }
 
     /// Whether a struct's last field is its last type parameter
-    /// (`RefCell<T>`'s `value: T`), so that it can end in a `dyn Trait`.
+    /// (`RefCell<T>`'s `value: T`), and that parameter `?Sized`, so that it
+    /// can end in a `dyn Trait`. (Code generation lays out only the
+    /// structs with a `?Sized` parameter for that: a `struct W<T>` can't
+    /// be one, as in Rust.)
     fn unsized_tail_param(&self, d: DefId) -> bool {
+        self.tail_param(d)
+            && self
+                .t
+                .adts
+                .get(&d)
+                .is_some_and(|info| info.tail_maybe_unsized)
+    }
+
+    /// Whether a struct's last field is its last type parameter, `?Sized`
+    /// or not.
+    fn tail_param(&self, d: DefId) -> bool {
         let Some(info) = self.t.adts.get(&d) else {
             return false;
         };
@@ -356,6 +397,45 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.unsized_tail_param(d) && args.last().is_some_and(|t| self.dyn_tailed(t))
             }
             _ => false,
+        }
+    }
+
+    /// In a type written as a struct ending in a `dyn Trait` (`W<dyn
+    /// Trait>`), the first struct whose last parameter is `Sized` (`struct
+    /// W<T>`), and the `dyn Trait`: a type that can't exist (E0277).
+    fn sized_dyn_tail(&self, ty: &Ty) -> Option<(DefId, Ty)> {
+        let Ty::Adt(d, args) = self.shallow(ty) else {
+            return None;
+        };
+        if !self.tail_param(d) {
+            return None;
+        }
+        let last = args.last()?;
+        if self.unsized_tail_param(d) {
+            self.sized_dyn_tail(last)
+        } else {
+            self.dyn_tail_of(last).map(|t| (d, t))
+        }
+    }
+
+    /// The `dyn Trait` that `ty` is, or ends in through structs' last
+    /// fields, `?Sized` or not.
+    fn dyn_tail_of(&self, ty: &Ty) -> Option<Ty> {
+        match self.shallow(ty) {
+            Ty::Dyn(..) => Some(ty.clone()),
+            Ty::Adt(d, args) if self.tail_param(d) => self.dyn_tail_of(args.last()?),
+            _ => None,
+        }
+    }
+
+    /// The pointer's pointee in `ty` (`Rc<W<dyn Trait>>`'s `W<dyn
+    /// Trait>`), if it is one that can't exist: see
+    /// [`Self::sized_dyn_tail`].
+    fn sized_dyn_pointee(&self, ty: &Ty) -> Option<(DefId, Ty)> {
+        match self.shallow(ty) {
+            Ty::Adt(d, args) if self.coerce_unsized(d) => self.sized_dyn_tail(args.last()?),
+            Ty::Box(t) | Ty::Ref(_, t) => self.sized_dyn_tail(&t),
+            _ => None,
         }
     }
 
@@ -402,7 +482,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             (r @ Ty::Infer(v), x)
                 if self.vars[v as usize].0 == VarKind::General
                     && self.deep(&x).is_known()
-                    && !self.dyn_tailed(&x) =>
+                    && self.dyn_tail_of(&x).is_none() =>
             {
                 self.unify(&r, &x);
             }

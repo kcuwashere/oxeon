@@ -9,6 +9,8 @@ impl Visitor for Bodies<'_, '_> {
                 let self_ty = impl_self(self.tables, i);
                 self.check_supertraits(i, &self_ty);
                 self.check_drop_impl(i, &self_ty);
+                self.check_copy_impl(i, &self_ty);
+                self.check_coerce_unsized_impl(i);
                 self.ctx.push(Ctx {
                     self_ty,
                     generics: self.tables.generics(&i.generics),
@@ -169,6 +171,78 @@ impl Bodies<'_, '_> {
                 );
             }
         }
+    }
+
+    /// `impl Copy for S {}` needs each of `S`'s fields to be `Copy`
+    /// (E0204), as `#[derive(Copy)]` does: a copy of a `String` would
+    /// free it twice.
+    fn check_copy_impl(&mut self, i: &ast::ImplItem, self_ty: &Ty) {
+        let Ty::Adt(d, args) = self_ty else { return };
+        let is_copy = i.trait_ref.as_ref().is_some_and(|t| {
+            t.segments.last().is_some_and(|s| s.ident.name == "Copy")
+                && self.tables.path_def(t).is_none()
+        });
+        if !is_copy {
+            return;
+        }
+        let tables = self.tables;
+        let cx = FnCx::new(tables, self_ty.clone(), HashSet::default());
+        // The struct, or each of the enum's variants.
+        let mut owners: Vec<DefId> = tables
+            .adts
+            .iter()
+            .filter(|(v, info)| {
+                **v == *d || matches!(&info.owner, Ty::Adt(o, _) if o == d && **v != *d)
+            })
+            .map(|(v, _)| *v)
+            .collect();
+        owners.sort_unstable();
+        for owner in owners {
+            let Some(tys) = tables.struct_fields(owner, args) else {
+                continue;
+            };
+            let spans: Vec<Span> = match &tables.adts[&owner].fields {
+                Fields::Named(fields) => fields.iter().map(|f| f.2.span).collect(),
+                Fields::Tuple(tys) => tys.iter().map(|t| t.span).collect(),
+                Fields::Unit => Vec::new(),
+            };
+            for (ty, field_span) in tys.iter().zip(spans) {
+                if !cx.is_copy(ty) {
+                    self.out.diagnostics.push(
+                        Diagnostic::error(
+                            "the trait `Copy` cannot be implemented for this type",
+                            i.self_ty.span,
+                        )
+                        .with_code("E0204")
+                        .with_label(field_span, "this field does not implement `Copy`"),
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
+    /// `__CoerceUnsized` (Rust's `CoerceUnsized`) is the library's own:
+    /// code generation copies only a pointer's first field when it
+    /// unsizes one, which holds for `Rc` and `Arc` and nothing else.
+    fn check_coerce_unsized_impl(&mut self, i: &ast::ImplItem) {
+        let res = self.tables.res;
+        let Some(tr) = i.trait_ref.as_ref().and_then(|t| self.tables.path_def(t)) else {
+            return;
+        };
+        if res.lang(LangItem::CoerceUnsized) != Some(tr)
+            || !self.own_len.is_some_and(|n| i.self_ty.span.start < n)
+        {
+            return;
+        }
+        self.out.diagnostics.push(
+            Diagnostic::error(
+                "use of unstable library feature `coerce_unsized`",
+                i.trait_ref.as_ref().map_or(i.self_ty.span, |t| t.span),
+            )
+            .with_code("E0658")
+            .with_note("only the standard library's `Rc` and `Arc` implement it"),
+        );
     }
 
     /// `impl Greeter for P` needs `P: Named` when `trait Greeter: Named`
