@@ -183,9 +183,17 @@ fn a_change_reloads_the_game() {
         &d.join("src").join("speed.ox"),
         "pub const SPEED: f32 = 60.0 + oops;\n",
     );
-    assert!(next().starts_with("frame 20"));
+    assert_eq!(next(), "frame 20: y = 80.0");
     std::thread::sleep(Duration::from_millis(600));
-    assert!(next().starts_with("frame "));
+    // Still the old version, at its old speed, without starting again.
+    let line = next();
+    let (frame, y) = line
+        .strip_prefix("frame ")
+        .and_then(|l| l.split_once(": y = "))
+        .unwrap_or_else(|| panic!("{line}"));
+    let frame: u32 = frame.parse().unwrap();
+    assert!(frame > 20, "{line}");
+    assert_eq!(y, format!("{:.1}", 100.0 - frame as f32), "{line}");
     // Fixed: the new version runs, from the start.
     write(
         &d.join("src").join("speed.ox"),
@@ -203,7 +211,15 @@ fn a_change_reloads_the_game() {
         errors.contains("error[E0425]: cannot find value `oops` in this scope"),
         "{errors}"
     );
-    assert!(errors.contains("Reloading `fall`"), "{errors}");
+    let note = "note: `fall` keeps running its previous version until the errors are fixed";
+    let (Some(error), Some(kept), Some(reloaded)) = (
+        errors.find("cannot find value `oops`"),
+        errors.find(note),
+        errors.find("Reloading `fall`"),
+    ) else {
+        panic!("{errors}");
+    };
+    assert!(error < kept && kept < reloaded, "{errors}");
 }
 
 /// What `oxeon run` refuses before it runs a game.
