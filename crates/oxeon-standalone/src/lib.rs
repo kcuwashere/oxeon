@@ -1161,6 +1161,10 @@ pub fn on_thread_failure(
     }));
 }
 
+/// The status a panic ends a program with, as Rust's: 101. Executables and
+/// `oxeon run` share it.
+pub const PANIC_STATUS: u8 = 101;
+
 /// How a program's run ended, other than by returning.
 pub enum Stop {
     /// It failed (running out of fuel, ...), or couldn't run.
@@ -1187,7 +1191,7 @@ impl From<String> for Stop {
 
 impl Stop {
     /// Says how it ended, as Rust's runtime does, and the status to exit
-    /// with: `failed` for a failure (`prefix` before its message), 1 for
+    /// with: [`PANIC_STATUS`] for a panic, `failed` for a failure (`prefix` before its message), 1 for
     /// `main`'s `Err`, and the program's own for `exit`.
     pub fn report(self, prefix: &str, failed: u8) -> ExitCode {
         use std::io::Write;
@@ -1207,13 +1211,13 @@ impl Stop {
                         "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
                     );
                 }
-                ExitCode::from(failed)
+                ExitCode::from(PANIC_STATUS)
             }
             Stop::Error(message) => {
                 eprintln!("Error: {message}");
                 ExitCode::from(1)
             }
-            Stop::Hooked(_) => ExitCode::from(failed),
+            Stop::Hooked(_) => ExitCode::from(PANIC_STATUS),
             Stop::Exit(code) => std::process::exit(code),
             // As a Rust program aborts: `SIGABRT` (status 3 on Windows),
             // nothing printed.

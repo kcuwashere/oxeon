@@ -96,22 +96,49 @@ fn works(runtime: &Runtime, u: &Use) -> Result<(), String> {
 
 #[test]
 fn the_survey_says_what_works() {
-    let runtime = Runtime::new(RuntimeConfig::default()).unwrap();
     let survey = survey();
-    let mut wrong = Vec::new();
-    for u in &survey {
-        match (u.ok, works(&runtime, u)) {
-            (true, Err(why)) => wrong.push(format!(
-                "std_survey.tsv:{} ({}) is marked ok but fails: {why}\n    {}",
-                u.line, u.area, u.body
-            )),
-            (false, Ok(())) => wrong.push(format!(
-                "std_survey.tsv:{} ({}) works now: mark it `ok`\n    {}",
-                u.line, u.area, u.body
-            )),
-            _ => {}
-        }
-    }
+    // The uses several at once, each thread with a runtime of its own.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let mut wrong: Vec<(usize, String)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let runtime = Runtime::new(RuntimeConfig::default()).unwrap();
+                    let mut wrong = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(u) = survey.get(i) else {
+                            return wrong;
+                        };
+                        match (u.ok, works(&runtime, u)) {
+                            (true, Err(why)) => wrong.push((
+                                i,
+                                format!(
+                                    "std_survey.tsv:{} ({}) is marked ok but fails: {why}\n    {}",
+                                    u.line, u.area, u.body
+                                ),
+                            )),
+                            (false, Ok(())) => wrong.push((
+                                i,
+                                format!(
+                                    "std_survey.tsv:{} ({}) works now: mark it `ok`\n    {}",
+                                    u.line, u.area, u.body
+                                ),
+                            )),
+                            _ => {}
+                        }
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
+    });
+    wrong.sort_by_key(|(i, _)| *i);
+    let wrong: Vec<String> = wrong.into_iter().map(|(_, w)| w).collect();
     assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
     let ok = survey.iter().filter(|u| u.ok).count();
     eprintln!("std coverage: {ok} of {} uses work", survey.len());
