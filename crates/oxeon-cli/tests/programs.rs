@@ -155,6 +155,27 @@ ran at least 250 ticks' time: true
         status: 1,
     },
     Case {
+        program: "runner",
+        args: &["rustc", "--version"],
+        stdin: "",
+        stdout: "rustc: exit status: 0\nstdout: 1 lines, first word rustc\nstderr: empty\n",
+        status: 0,
+    },
+    Case {
+        program: "runner",
+        args: &["rustc", "--no-such-flag"],
+        stdin: "",
+        stdout: "rustc: exit status: 1\nstdout: 0 lines, first word nothing\nstderr: not empty\n",
+        status: 1,
+    },
+    Case {
+        program: "runner",
+        args: &["no-such-tool"],
+        stdin: "",
+        stdout: "no-such-tool: could not start (NotFound)\n",
+        status: 127,
+    },
+    Case {
         program: "snake",
         args: &[],
         stdin: "............w....aas........\x1b[D.................",
@@ -256,6 +277,24 @@ fn reference_programs_run() {
             case.args
         );
     }
+}
+
+/// A tool the manifest doesn't grant can't be started: `cargo` exists on
+/// the machine, but `process` in `runner`'s `Oxeon.toml` lists only `rustc`
+/// and `no-such-tool`. (Built by rustc the program has no grants and would run it.)
+#[test]
+fn a_tool_that_is_not_granted_is_refused() {
+    let dir = programs().join("runner");
+    let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+        .args(["run", "runner.ox", "--", "cargo", "--version"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "cargo: could not start (PermissionDenied)\n"
+    );
+    assert_eq!(out.status.code(), Some(127));
 }
 
 /// The same programs built by rustc give the same. (Unix only: Rust joins

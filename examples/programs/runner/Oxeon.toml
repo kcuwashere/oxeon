@@ -1,0 +1,6 @@
+# Runs the programs named below and nothing else: `process` is granted by
+# exact name, found on the host's PATH. A program that isn't listed can't be
+# started.
+[sandbox]
+allow = ["log", "args"]
+process = ["rustc", "no-such-tool"]
