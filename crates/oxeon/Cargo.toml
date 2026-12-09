@@ -23,6 +23,8 @@ bevy_log.workspace = true
 bevy_reflect.workspace = true
 bevy_tasks.workspace = true
 bevy_time.workspace = true
+# `ButtonInput`'s methods for mods (`expose_bevy_to_mods`).
+bevy_input = { workspace = true, features = ["keyboard", "mouse"] }
 oxeon-diagnostics.workspace = true
 serde = { workspace = true, features = ["derive"] }
 
@@ -30,10 +32,15 @@ serde = { workspace = true, features = ["derive"] }
 # The example mods, compiled by rustc into their games (`--native`).
 bevy = { workspace = true, features = ["std", "bevy_log"] }
 rand.workspace = true
-bevy_input = { workspace = true, features = ["keyboard", "mouse"] }
 bevy_math.workspace = true
 serde_json.workspace = true
 bevy_transform.workspace = true
+# Bevy's 2D built-ins, which mods get when the game exposes them.
+bevy_camera.workspace = true
+bevy_color.workspace = true
+bevy_image.workspace = true
+bevy_sprite.workspace = true
+bevy_text.workspace = true
 
 # `rand`'s randomness in the browser, where clippy checks the examples too.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
@@ -42,6 +49,10 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 [features]
 # Recompile mods when their files change (Bevy's asset file watcher).
 hot-reload = ["bevy_asset/file_watcher"]
+# A game's own module reaching the operating system as its grants allow
+# (`LoadGameModule`): for `oxeon-game`, which runs games written in Oxeon.
+# Mods never do, with it or without it.
+os = ["oxeon-runtime/wasi"]
 
 [package.metadata.docs.rs]
 all-features = true

@@ -383,6 +383,171 @@ fn a_mod_package_is_refused_the_operating_system() {
     assert!(err.contains("plugin"), "{err}");
 }
 
+/// `[game]`: the package is a Bevy game. `oxeon check` checks its root
+/// module, `src/main.ox`, as a mod with Bevy's built-ins bound, which may
+/// reach the operating system as a program does, and needs `plugin`;
+/// `oxeon test` runs its tests.
+#[test]
+fn a_game_package_is_checked_with_bevys_builtins() {
+    let d = fresh("game");
+    let manifest = "[package]\nname = \"dodge\"\n\n[game]\ntitle = \"Dodge\"\nwidth = 480\nheight = 640\n\n[sandbox]\nfs = { read = [\"data\"], write = [\"data\"] }\n";
+    write(&d.join("Oxeon.toml"), manifest);
+    let main = r#"use bevy::prelude::*;
+use bevy::prelude::{Query, Res, Update, With};
+use std::fs;
+
+mod rules;
+
+#[derive(Component)]
+struct Player;
+
+#[derive(Resource, Default)]
+struct Score {
+    now: u32,
+    best: u32,
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Score>()
+        .add_systems(Startup, setup)
+        .add_systems(Update, (steer, keep_score).chain());
+}
+
+fn setup(mut commands: Commands, mut score: ResMut<Score>) {
+    commands.spawn(Camera2d);
+    commands.spawn((
+        Player,
+        Sprite::from_color(Color::srgb(0.2, 0.7, 0.9), Vec2::splat(rules::SIZE)),
+        Transform::from_xyz(0.0, -280.0, 0.0),
+    ));
+    commands.spawn((Text2d::new("0"), TextColor(Color::WHITE)));
+    score.best = fs::read_to_string("data/best.txt")
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(0);
+}
+
+fn steer(keys: Res<ButtonInput<KeyCode>>, time: Res<Time>, mut q: Query<&mut Transform, With<Player>>) {
+    for mut t in &mut q {
+        if keys.pressed(KeyCode::ArrowLeft) {
+            t.translation.x -= rules::SPEED * time.delta_secs();
+        }
+        t.translation.x = rules::clamp(t.translation.x);
+    }
+}
+
+fn keep_score(mut score: ResMut<Score>, mut text: Query<&mut Text2d>) {
+    score.now += 1;
+    if score.now > score.best {
+        score.best = score.now;
+        let _ = fs::write("data/best.txt", score.best.to_string());
+    }
+    for mut t in &mut text {
+        t.0 = format!("{} (best {})", score.now, score.best);
+    }
+}
+"#;
+    write(&d.join("src/main.ox"), main);
+    std::fs::create_dir_all(d.join("data")).unwrap();
+    write(
+        &d.join("src/rules.ox"),
+        "use bevy::prelude::*;\n\npub const SIZE: f32 = 32.0;\npub const SPEED: f32 = 300.0;\n\npub fn clamp(x: f32) -> f32 {\n    x.clamp(-224.0, 224.0)\n}\n\npub fn start() -> Transform {\n    Transform::from_xyz(0.0, -280.0, 0.0)\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn clamps() {\n        assert_eq!(clamp(500.0), 224.0);\n        assert_eq!(start().translation.y, -280.0);\n    }\n}\n",
+    );
+    let (ok, _, err) = oxeon(&d, &["check"]);
+    assert!(ok, "{err}");
+    // A file of it alone too.
+    let (ok, _, err) = oxeon(
+        &d,
+        &["check", &d.join("src").join("main.ox").to_string_lossy()],
+    );
+    assert!(ok && !err.contains("isn't compiled"), "{err}");
+    let (ok, out, err) = oxeon(&d, &["test"]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("test rules::tests::clamps ... ok"), "{out}");
+    // Without `[game]`, it's a program, which has no Bevy.
+    write(&d.join("Oxeon.toml"), "[package]\nname = \"dodge\"\n");
+    let (ok, _, err) = oxeon(&d, &["check"]);
+    assert!(!ok);
+    assert!(err.contains("cannot find type `Commands`"), "{err}");
+    write(&d.join("Oxeon.toml"), manifest);
+    // Errors in it, with Bevy's names checked.
+    write(
+        &d.join("src/main.ox"),
+        &main.replace("Sprite::from_color", "Sprite::from_colour"),
+    );
+    let (ok, _, err) = oxeon(&d, &["check"]);
+    assert!(!ok);
+    assert!(
+        err.contains("no function or associated item named `from_colour` found for `Sprite`"),
+        "{err}"
+    );
+    // Its root module adds its systems with `plugin`.
+    write(
+        &d.join("src/main.ox"),
+        &main.replace(
+            "pub fn plugin(app: &mut App)",
+            "pub fn build(app: &mut App)",
+        ),
+    );
+    let (ok, _, err) = oxeon(&d, &["check"]);
+    assert!(!ok);
+    assert!(
+        err.contains("`plugin` function not found in the game's root module"),
+        "{err}"
+    );
+    write(
+        &d.join("src/main.ox"),
+        &main.replace("pub fn plugin(app: &mut App)", "pub fn plugin(app: &App)"),
+    );
+    let (ok, _, err) = oxeon(&d, &["check"]);
+    assert!(!ok);
+    assert!(
+        err.contains("the game's `plugin` function takes the app, `&mut App`, and returns nothing"),
+        "{err}"
+    );
+    write(&d.join("src/main.ox"), main);
+    // It isn't built yet (`oxeon run`: tests/games.rs).
+    let (ok, _, err) = oxeon(&d, &["build"]);
+    assert!(!ok);
+    assert!(
+        err.contains(
+            "`dodge` is a game (`[game]` in its `Oxeon.toml`), which `oxeon build` doesn't build yet"
+        ),
+        "{err}"
+    );
+    // What `[game]` can't have.
+    let bad = [
+        ("kind = \"mod\"\n", "", "is a game, not a mod"),
+        ("", "[run]\nfps = 30\n", "remove `[run]`"),
+        (
+            "",
+            "",
+            "`[game] width` is the window's size in pixels, from 1 to 16384, not 0",
+        ),
+        ("", "", "`[game] assets` is a folder in the package"),
+    ];
+    for (i, (package, table, message)) in bad.into_iter().enumerate() {
+        let game = match i {
+            2 => "[game]\nwidth = 0\n",
+            3 => "[game]\nassets = \"../art\"\n",
+            _ => "[game]\n",
+        };
+        write(
+            &d.join("Oxeon.toml"),
+            &format!("[package]\nname = \"dodge\"\n{package}\n{game}{table}"),
+        );
+        let (ok, _, err) = oxeon(&d, &["check"]);
+        assert!(!ok);
+        assert!(err.contains(message), "{err}");
+    }
+    write(&d.join("Oxeon.toml"), manifest);
+    std::fs::remove_file(d.join("src").join("main.ox")).unwrap();
+    write(&d.join("src").join("lib.ox"), "pub fn f() {}\n");
+    let (ok, _, err) = oxeon(&d, &["check"]);
+    assert!(!ok);
+    assert!(err.contains("the game has no `src/main.ox`"), "{err}");
+}
+
 /// A program ends as a Rust program does: `main` returning `Err` prints
 /// `Error: ` and its `Debug` text with status 1, and
 /// `std::process::exit(code)` exits with that code, with `oxeon run` and

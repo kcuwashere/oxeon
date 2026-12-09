@@ -255,13 +255,38 @@ fn load(project: &Project, index: usize, target: Target) -> Result<Program, Exit
 
 /// Loads and compiles a target, to run in its sandbox with the options
 /// `sandbox`, printing its diagnostics.
-fn compile(
+pub(crate) fn compile(
     project: &Project,
     index: usize,
     target: Target,
     sandbox: &crate::SandboxArgs,
 ) -> Result<(Program, oxeon_compiler::Compiled), ExitCode> {
     compile_for(project, index, target, sandbox, false, false)
+}
+
+/// What a package's `target` is compiled as, and with what besides the
+/// language's prelude: a mod's (`[package] kind = "mod"`) reaches the
+/// game, not the system; a game's (`[game]`) has Bevy's types and
+/// built-ins bound, and reaches the system through its `[sandbox]`, and
+/// its program is the game's root module, with `plugin(app)`.
+fn compiler_target(package: &PackageInfo, target: Target) -> (oxeon_compiler::Target, String) {
+    let is_mod = package
+        .manifest
+        .package
+        .as_ref()
+        .is_some_and(|p| p.kind == oxeon_package::Kind::Mod);
+    if is_mod {
+        (oxeon_compiler::Target::Mod, String::new())
+    } else if package.game().is_some() {
+        // (Its library too has Bevy's types, for the game's code it holds.)
+        let compiler_target = match target {
+            Target::Bin => oxeon_compiler::Target::Game,
+            Target::Lib => oxeon_compiler::Target::Program,
+        };
+        (compiler_target, oxeon_compiler::game_prelude())
+    } else {
+        (oxeon_compiler::Target::Program, String::new())
+    }
 }
 
 /// [`compile`], for tests with `test`, or for `oxeon check` with `check`
@@ -284,20 +309,15 @@ fn compile_for(
         .map(|(c, _)| c)
         .unwrap_or_default();
     let options = crate::program_options(&config, &project.experimental(index));
-    // `[package] kind = "mod"`: it reaches the game, not the system.
-    let is_mod = project.packages[index]
-        .manifest
-        .package
-        .as_ref()
-        .is_some_and(|p| p.kind == oxeon_package::Kind::Mod);
+    let (compiler_target, prelude) = compiler_target(&project.packages[index], target);
     let options = oxeon_compiler::Options {
-        target: if is_mod {
-            oxeon_compiler::Target::Mod
-        } else {
-            oxeon_compiler::Target::Program
-        },
+        target: compiler_target,
         root: Some(project.root.clone()),
-        free_list: target == Target::Bin && options.free_list,
+        // (A game's module is called as a mod's is, its memory per call
+        // made afresh.)
+        free_list: target == Target::Bin
+            && options.free_list
+            && compiler_target != oxeon_compiler::Target::Game,
         test,
         // `[profile] overflow-checks`: the package's, or its workspace's.
         overflow_wraps: !project.packages[index]
@@ -309,9 +329,9 @@ fn compile_for(
         ..options
     };
     let compiled = if check {
-        oxeon_compiler::check_program_with(&program, "", &options)
+        oxeon_compiler::check_program_with(&program, &prelude, &options)
     } else {
-        oxeon_compiler::compile_program_with(&program, "", &options)
+        oxeon_compiler::compile_program_with(&program, &prelude, &options)
     };
     // What Cargo's summary calls it: `` `app` (bin "app") ``, `` `app`
     // (lib test) ``.
@@ -391,6 +411,10 @@ pub fn build(
     };
     let target_dir = project.target_dir();
     let ok = compile_all(&project, selected, "Compiling", false, |p, compiled| {
+        if p.game().is_some() {
+            eprintln!("error: {}", not_yet_for_games(p, "build"));
+            return false;
+        }
         let index = project.package(&p.name).expect("a package of the project");
         let written = if wasm {
             let out = target_dir.join(format!("{}.wasm", p.name));
@@ -458,6 +482,15 @@ pub fn build(
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// Why `oxeon <command>` stops at a game (after checking it): games are
+/// run (`oxeon run`), not built yet.
+fn not_yet_for_games(p: &PackageInfo, command: &str) -> String {
+    format!(
+        "`{}` is a game (`[game]` in its `Oxeon.toml`), which `oxeon {command}` doesn't {command} yet: `oxeon run` runs it, and `oxeon check` and `oxeon test` work on it",
+        p.name
+    )
 }
 
 /// The executable's payload for package `index`'s program `compiled`, with
@@ -644,7 +677,7 @@ fn bundle_of(project: &Project, index: usize) -> Result<oxeon_standalone::Bundle
 /// Package `index`'s bundled files, unpacked for a run and added to `os`
 /// as its executable will have them (read-only, by their folders): kept
 /// while the run lasts.
-fn bundled(
+pub(crate) fn bundled(
     project: &Project,
     index: usize,
     os: &mut oxeon_runtime::OsGrants,
@@ -697,6 +730,9 @@ pub fn run(
     let Ok((_, compiled)) = compile(&project, index, Target::Bin, sandbox) else {
         return ExitCode::FAILURE;
     };
+    if project.packages[index].game().is_some() {
+        return crate::game::run(&project, index, compiled, sandbox, program_args);
+    }
     if !project.packages[index].extensions.is_empty() {
         return match run_built(&project, index, &compiled, sandbox, frames, program_args) {
             Ok(code) => code,
@@ -802,7 +838,7 @@ fn frames_of(
 
 /// Package `index`'s `[sandbox]`, or the workspace's if it has none, and
 /// the file it's in.
-fn sandbox_table(project: &Project, index: usize) -> (&oxeon_package::Sandbox, PathBuf) {
+pub(crate) fn sandbox_table(project: &Project, index: usize) -> (&oxeon_package::Sandbox, PathBuf) {
     let p = &project.packages[index];
     if p.manifest.sandbox != Default::default() {
         (&p.manifest.sandbox, p.manifest_path())
@@ -832,7 +868,7 @@ pub fn fmt(check: bool) -> ExitCode {
     crate::fmt(&files, check)
 }
 
-fn ox_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn ox_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };

@@ -31,3 +31,4 @@ examples/programs/pick/Oxeon.lock
 # An agent's queue of branches and next steps (.claude/hooks/session-start.sh)
 /.claude/queue.md
 __pycache__/
+/crates/oxeon-game/target

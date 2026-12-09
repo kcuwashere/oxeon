@@ -836,7 +836,7 @@ fn vector(name: &str, fields: &[&str], what: &str) -> String {
     // Its lang item: `vec2`, `vec3`, `vec4`.
     let lang = name.to_lowercase();
     let mut t = format!(
-        "\n/// Bevy's `{name}` (glam's): {what}.\n#[derive(Clone, Copy, Debug, PartialEq)]\n#[lang = \"{lang}\"]\npub struct {name} {{ {} }}\n\nimpl {name} {{\n",
+        "\n/// Bevy's `{name}` (glam's): {what}.\n#[derive(Clone, Copy, Debug, Default, PartialEq)]\n#[lang = \"{lang}\"]\npub struct {name} {{ {} }}\n\nimpl {name} {{\n",
         each(&|c| format!("pub {c}: f32"), ", ")
     );
     t += &format!(

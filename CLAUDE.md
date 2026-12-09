@@ -16,6 +16,7 @@ The pipeline is `syntax → types (resolve, check) → mir (build, borrowck, dro
 - `oxeon-cli`: the `oxeon` command (`main.rs`), packages (`project.rs`), executables (`standalone.rs`: finding the runner, compiling ahead of time), `oxeon test` (`test.rs`; `#[cfg(test)]` and collecting tests are `oxeon-compiler`'s `testing.rs`). `tests/programs.rs` compares `examples/programs/` with `rustc`'s builds.
 - `oxeon-host`: the host interface as one table (every import's module, name, signature, and what allows it), read by codegen, the sandbox check and both runtimes. A new host function goes here first.
 - `oxeon-standalone`: the runner executables are built on, without the compiler (`scripts/check-standalone.sh` keeps it so), and the payload format and run path `oxeon` shares.
+- `oxeon-game`: the runner games written in Oxeon (`[game]` packages) run on, Bevy 2D with the plugin; outside the workspace with its own lock file (`scripts/check.sh` and CI's `game` job build it). `oxeon run` hands it the game (`oxeon-cli`'s `game.rs`); `OXEON_GAME_HEADLESS=<frames>` runs it without a window.
 - `oxeon`: the Bevy plugin (mods as systems). `oxeon-lsp`: the language server. `oxeon-package`: `Oxeon.toml`. `oxeon-shim`: mods compiled as plain Bevy plugins.
 
 Plans live in `docs/`: `PROGRAMS.md` (standalone programs, the current priority), `STD.md`, `THREADS.md`, `MEMORY.md`, `ARCHITECTURE.md`. `docs/ROADMAP.md` is long; for the open items only, read `grep -nE '^## |^> |- \[ \]' docs/ROADMAP.md`.

@@ -176,7 +176,58 @@ fn declared_types(
 /// Lexes, parses, resolves names, type-checks and generates code. Functions
 /// that code generation doesn't support yet are left out, with a note.
 pub use oxeon_syntax::format;
-pub use oxeon_types::prelude::{TRANSFORM_METHODS, bevy_prelude, core_prelude};
+pub use oxeon_types::prelude::{TRANSFORM_METHODS, bevy_builtins, bevy_prelude, core_prelude};
+
+/// What a game's root module (a package with `[game]`) is compiled with
+/// besides the language's prelude: Bevy's types, as a mod is, and Bevy's
+/// built-ins (`Transform`, `Sprite`, `Camera2d`, `Text2d`,
+/// `ButtonInput<KeyCode>`, ...) as `expose_bevy_to_mods` gives them.
+pub fn game_prelude() -> String {
+    format!("{}{}", bevy_prelude(), bevy_builtins::DECLARATIONS)
+}
+
+/// A game's entry: its root module's `plugin(app: &mut App)`, as Bevy's
+/// `App::add_plugins` takes a function. The error when it has none, or
+/// one that takes something else, as rustc's when a program has no
+/// `main`. `items` are the program's (its root module's first, within
+/// `own_len`).
+pub fn game_entry(items: &[ast::Item], own_len: usize) -> Option<Diagnostic> {
+    const HELP: &str = "a game's root module adds its systems as a mod's does: `pub fn plugin(app: &mut App) { app.add_systems(Update, ..); }`";
+    let plugin = items.iter().find_map(|i| match &i.kind {
+        ast::ItemKind::Fn(f)
+            if (i.span.start as usize) < own_len && f.sig.name.name == "plugin" =>
+        {
+            Some(f)
+        }
+        _ => None,
+    });
+    let Some(plugin) = plugin else {
+        return Some(
+            Diagnostic::error(
+                "`plugin` function not found in the game's root module",
+                oxeon_diagnostics::Span::new(0, 0),
+            )
+            .with_help(HELP),
+        );
+    };
+    let takes_app = |ty: &ast::Ty| {
+        matches!(&ty.kind, ast::TyKind::Ref { mutability: ast::Mutability::Mut, ty, .. }
+            if matches!(&ty.kind, ast::TyKind::Path(p)
+                if p.segments.last().is_some_and(|s| s.ident.name == "App")))
+    };
+    let sig = &plugin.sig;
+    let fits = sig.self_param.is_none()
+        && sig.generics.params.is_empty()
+        && sig.ret.is_none()
+        && matches!(sig.params.as_slice(), [p] if takes_app(&p.ty));
+    (!fits).then(|| {
+        Diagnostic::error(
+            "the game's `plugin` function takes the app, `&mut App`, and returns nothing",
+            sig.span,
+        )
+        .with_help(HELP)
+    })
+}
 
 pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
     compile_with_prelude(source, "")
@@ -873,6 +924,10 @@ fn compile_file(
     // A mod reaches the game, not the operating system.
     if options.target == Target::Mod {
         diagnostics.extend(sandbox::os_uses(&resolution, &types, own_len));
+    }
+    // A game's root module is its `plugin`.
+    if options.target == Target::Game {
+        diagnostics.extend(game_entry(&file.items, own_len));
     }
     let (mut errors, mut warnings): (Vec<_>, Vec<_>) = diagnostics
         .into_iter()

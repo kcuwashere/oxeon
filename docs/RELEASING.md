@@ -6,8 +6,9 @@ Every release updates **three things together**: the version, the changelog, and
 
 1. Bump `version` under `[workspace.package]` in `Cargo.toml`, and the matching `version = "…"` of each internal crate under `[workspace.dependencies]`.
    Then update the playground's lock file, which has its own: `(cd playground && cargo update --offline -w)` (`scripts/build-playground.sh` builds with `--locked`).
+   `crates/oxeon-game` (the game runner, outside the workspace) has its own version and lock file too: bump its `version` and its path dependencies' `version`s to the same (a test in `crates/oxeon-cli/tests/games.rs` checks them), then `(cd crates/oxeon-game && cargo update --offline -w)`.
 2. Update the website (see below).
-3. Merge, then publish from a clean checkout of `main`: `cargo publish --workspace`. New crate names are rate-limited by crates.io, about one per ten minutes. `oxeon-standalone` (the runner `oxeon build` uses) is published with the rest; `oxeon build` needs the runner of its own version.
+3. Merge, then publish from a clean checkout of `main`: `cargo publish --workspace`. New crate names are rate-limited by crates.io, about one per ten minutes. `oxeon-standalone` (the runner `oxeon build` uses) is published with the rest; `oxeon build` needs the runner of its own version. Then `cargo publish --manifest-path crates/oxeon-game/Cargo.toml`: `oxeon run` needs `oxeon-game` of its own version for games (it doesn't fetch it from crates.io yet: the first release that publishes it can turn that on).
 
 ## Runners for other platforms
 
