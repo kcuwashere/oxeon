@@ -1,0 +1,2 @@
+- `sum` and `product` of integer literals into a 64- or 128-bit total give the right result: `(1..=5).product::<u64>()` and `let p: u64 = (1..=5).product()` gave 0, the literals left as `i32`s.
+- `{:#?}` breaks `HashMap`, `BTreeMap`, `HashSet`, `BTreeSet`, `VecDeque` and `BinaryHeap` over lines as Rust does, alone or inside a `#[derive(Debug)]` type, and so does what prints as the value it holds (`Rc`, `Arc`, `Cow`, `Ref`, `RefMut`, a `Mutex`'s or `RwLock`'s data and their guards) and a range's ends. A locked `Mutex` prints its data as `"<locked>"`, as Rust's does.
