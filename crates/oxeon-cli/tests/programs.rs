@@ -159,6 +159,7 @@ ran at least 250 ticks' time: true
         args: &["rustc", "--version"],
         stdin: "",
         stdout: "rustc: exit status: 0\nstdout: 1 lines, first word rustc\nstderr: empty\n",
+        stderr: &[],
         status: 0,
     },
     Case {
@@ -166,6 +167,7 @@ ran at least 250 ticks' time: true
         args: &["rustc", "--no-such-flag"],
         stdin: "",
         stdout: "rustc: exit status: 1\nstdout: 0 lines, first word nothing\nstderr: not empty\n",
+        stderr: &[],
         status: 1,
     },
     Case {
@@ -173,6 +175,7 @@ ran at least 250 ticks' time: true
         args: &["no-such-tool"],
         stdin: "",
         stdout: "no-such-tool: could not start (NotFound)\n",
+        stderr: &[],
         status: 127,
     },
     Case {
