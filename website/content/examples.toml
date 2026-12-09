@@ -78,7 +78,7 @@ The `loop` never exits. Each call into a mod gets a fuel budget, so this one run
 [[example]]
 slug = "programs"
 title = "Programs that run today"
-summary = "Standalone programs run with `oxeon run` or built with `oxeon build`: counting words, searching files, a game in the terminal, and integer overflow that panics as in Rust's debug builds."
+summary = "Standalone programs run with `oxeon run` or built with `oxeon build`: counting words, searching files, a game in the terminal, running other programs, and integer overflow that panics as in Rust's debug builds."
 status = "works"
 works = "Every program here compiles and runs today, with the grants in its `Oxeon.toml`. Each is also valid Rust: Oxeon's tests build it with rustc and check that both print the same and exit the same way (`crates/oxeon-cli/tests/programs.rs`)."
 files = [
@@ -87,6 +87,8 @@ files = [
   "examples/programs/grep/grep.ox",
   "examples/programs/tally/tally.ox",
   "examples/programs/tally/Oxeon.toml",
+  "examples/programs/runner/runner.ox",
+  "examples/programs/runner/Oxeon.toml",
   "examples/programs/snake/snake.ox",
   "examples/programs/snake/Oxeon.toml",
 ]
@@ -100,6 +102,10 @@ A program is a crate with a `main`, and an `Oxeon.toml` that lists what it may r
 ## tally.ox: integer overflow
 
 Adds numbers in a `u8`. A plain `+` that overflows panics with `attempt to add with overflow` and its place, as in a Rust debug build; `checked_add` returns `None` instead, and `wrapping_add` wraps. `[profile] overflow-checks = false` in `Oxeon.toml` makes `+` wrap, as a release build does.
+
+## runner.ox: running another program
+
+`std::process::Command` starts a child, here `rustc --version`, and `output()` collects its exit status and both streams. The program reports the status, how much the child printed and its first word. A tool that doesn't exist is `NotFound`. Nothing may be run by default: `process = ["rustc", "no-such-tool"]` in `Oxeon.toml` names each program that may be started, found on the host's `PATH`, and asking for anything else (`cargo`, say) fails with `PermissionDenied`. There is no shell, so arguments reach the child as given.
 
 ## snake.ox: a game in the terminal
 

@@ -80,8 +80,10 @@ fn every_code_is_explained_and_its_examples_say_so() {
     );
     let dir = std::env::temp_dir().join(format!("oxeon-explain-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut problems = Vec::new();
-    for (code, text) in oxeon_diagnostics::EXPLANATIONS {
+    // Each code's problems, the codes checked several at once (each check
+    // is an `oxeon` process).
+    let check = |code: &str, text: &str| {
+        let mut problems = Vec::new();
         let examples = blocks(text);
         let kinds: Vec<&str> = examples.iter().map(|(k, _)| k.as_str()).collect();
         if !matches!(
@@ -89,7 +91,7 @@ fn every_code_is_explained_and_its_examples_say_so() {
             ["oxeon,fail", "oxeon,program"] | ["oxeon,ignore", "oxeon,ignore"]
         ) {
             problems.push(format!("{code}: its examples are {kinds:?}"));
-            continue;
+            return problems;
         }
         for (i, (kind, source)) in examples.iter().enumerate() {
             if kind == "oxeon,ignore" {
@@ -115,7 +117,32 @@ fn every_code_is_explained_and_its_examples_say_so() {
                 problems.push(format!("{code}: the fixed example doesn't check:\n{err}"));
             }
         }
-    }
+        problems
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let mut found: Vec<(usize, Vec<String>)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut out = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((code, text)) = oxeon_diagnostics::EXPLANATIONS.get(i) else {
+                            return out;
+                        };
+                        out.push((i, check(code, text)));
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
+    });
+    found.sort_by_key(|(i, _)| *i);
+    let problems: Vec<String> = found.into_iter().flat_map(|(_, p)| p).collect();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(problems.is_empty(), "\n{}", problems.join("\n\n"));
 }

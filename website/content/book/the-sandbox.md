@@ -95,7 +95,7 @@ stack backtrace:
              at src/main.ox:8:20
 ```
 
-- With `oxeon run`, the error is printed and the command exits with status 1.
+- With `oxeon run`, the error is printed and the command exits with status 101 for a panic and 1 for any other failure.
 - A standalone executable from `oxeon build` prints the error and exits with status 101, as a Rust program that panics does.
 - In a game, the system call that failed changes nothing, and the game decides what happens next. By default, a panic panics the game too, with the mod's message, as a panic in the game's own Rust code would; any other failure stops the mod, and the game gets a report saying why.
 

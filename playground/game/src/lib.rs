@@ -77,6 +77,30 @@ pub struct Random {
     pub seed: u32,
 }
 
+/// The land the `hills.ox` template reads. Mods can't see inside it: they
+/// call the methods the game lends them (`expose_method_to_mods`), which run
+/// on a copy of it.
+#[derive(Resource, Reflect, Clone, Debug)]
+pub struct Hills {
+    /// How far apart the hills are, in world units.
+    pub spread: f32,
+}
+
+impl Default for Hills {
+    fn default() -> Self {
+        Hills { spread: 90.0 }
+    }
+}
+
+impl Hills {
+    /// The height at (x, y), between 0 and 1.
+    pub fn height(&self, x: f32, y: f32) -> f32 {
+        let (u, v) = (x / self.spread, y / self.spread);
+        let h = (u * 1.3).sin() + (v * 1.1 + 1.0).cos() + ((u + v) * 0.7).sin() * 0.8;
+        (h / 5.2 + 0.5).clamp(0.0, 1.0)
+    }
+}
+
 /// The game, ready to run. `canvas` is the CSS selector of the canvas to
 /// draw in, on the web.
 pub fn app(canvas: Option<String>) -> App {
@@ -136,6 +160,10 @@ impl Plugin for ModApi {
         .init_resource::<Hud>()
         .init_resource::<Random>()
         .init_resource::<Paused>()
+        .init_resource::<Hills>()
+        .expose_method_to_mods("height", &["x", "y"], |h: &Hills, x: f32, y: f32| {
+            h.height(x, y)
+        })
         .add_plugins(api::GameApi)
         .add_systems(PreUpdate, reseed);
     }
