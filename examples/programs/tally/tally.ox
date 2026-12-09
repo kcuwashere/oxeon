@@ -1,6 +1,6 @@
 // Adds up the numbers on standard input in a `u8`, to show integer overflow.
-// As in a Rust debug build, a plain `+` that overflows panics (an executable
-// exits with 101). With `--checked` the program asks `checked_add` instead and says
+// As in a Rust debug build, a plain `+` that overflows panics (exit status
+// 101). With `--checked` the program asks `checked_add` instead and says
 // where it stopped; with `--wrapping` it wraps around, as a release build
 // does.
 //

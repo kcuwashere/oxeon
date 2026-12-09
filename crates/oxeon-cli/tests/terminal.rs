@@ -117,7 +117,7 @@ fn raw_mode_and_back() {
     );
     // The keys weren't echoed.
     assert!(!out.contains("a^C") && !out.contains("ab"), "{out}");
-    for (keys, status) in [(b"xyp", 1), (b"xye", 4)] {
+    for (keys, status) in [(b"xyp", 101), (b"xye", 4)] {
         let out = in_terminal(&dir, &run, "raw true", keys);
         assert!(
             out.contains(&format!("status {status}\n icanon")),
