@@ -1,0 +1,6 @@
+# Counts words in several files at once: a thread for each file, results
+# over a channel, totals in a shared map. Threads are limited to 8.
+[sandbox]
+allow = ["log", "args"]
+fs = { read = ["data"] }
+threads = 8

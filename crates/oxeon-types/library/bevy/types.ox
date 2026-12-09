@@ -8,6 +8,9 @@ impl Time {
     pub fn elapsed_secs(&self) -> f32 { self.elapsed }
 }
 
+/// `Default::default()`, shorter (Bevy's `default`): `Sprite { flip_x: true, ..default() }`.
+pub fn default<T: Default>() -> T { T::default() }
+
 /// An entity (Bevy's `Entity`). Query it like a component, by value:
 /// `Query<(Entity, &Health)>`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
