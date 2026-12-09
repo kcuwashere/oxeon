@@ -24,6 +24,10 @@ The examples are what an ecosystem starts from, so they are rich and varied, not
 - **Not stable.** The examples are maintained with care (tested, reviewed, with a changelog), but they are outside the API's stability promise: any release may change them. Users copy and adapt them, or pin a version in their lockfile; plugins build on the API, not on the examples.
 - **Tested.** Each example has headless tests, and together they are the API's acceptance tests: an API feature is done when an example uses it and a test runs that example.
 
+## The reference game
+
+The dodge game (`examples/programs/dodge`) is the reference target. It runs headless, is deterministic, and is tested in CI on Linux and Windows. Each editor step is done when a headless test performs it against dodge.
+
 ## Theming
 
 Plugins from different authors have to look like one editor, so theming is part of the API, and every plugin, the examples included, follows its rules:
@@ -53,7 +57,7 @@ Only what plugins can't do for themselves, and what an ecosystem needs to form:
 | Queries and edits | Reading a game's world; changing it with edits that go through the edit log |
 | Events | Game attached, selection changed, edit applied, entity spawned, ... |
 | Commands and keymaps | Named commands, for the command line and for keys |
-| UI | Panels and layout. The UI is Bevy UI, as ECS entities in the editor's world, so plugins build it with the same bridge mods already use for a game's world |
+| UI | Panels and layout. The UI is Bevy UI, as ECS entities in the editor's world, so plugins build it with the same bridge mods already use for a game's world. The UI API is retained and batched from its first version, with virtualized lists |
 | Theme | The theme's tokens, which every plugin's UI uses (see "Theming") |
 | Storage | Scene files, the game's assets, and each plugin's own state |
 
@@ -63,6 +67,7 @@ The API has a level, starting at 0. Until level 1, breaking changes are allowed,
 
 - A plugin is an Oxeon package. Plugins can depend on other plugins as libraries.
 - A plugin declares the grants it needs in its `Oxeon.toml`, as Oxeon programs do (`[sandbox]`, `process = ["cargo"]`, file paths, network). The installer shows them; the user approves once and can widen or narrow them at any time. A plugin may declare `full` access: that is allowed, but always visible. No plugin gets access it hasn't declared.
+- Editor plugins get their own fuel and memory limits, separate from a game's mods'.
 - Plugins follow the mod rules: a version that doesn't compile leaves the previous one running, and a system that crashes is disabled, with a report. A broken plugin can't break the editor you'd use to fix it.
 
 ## Attaching to a game
@@ -71,10 +76,11 @@ The API has a level, starting at 0. Until level 1, breaking changes are allowed,
 - BRP sees only types registered for reflection (`#[reflect(Component)]`, `#[reflect(Resource)]`). That's Bevy's rule, and the editor's too: a type the game doesn't register can't be shown or edited.
 - The editor and the game are separate processes. The game's Bevy version can differ from the editor's, and an editor crash leaves the game running. The editor speaks each supported Bevy version's BRP and scene format through a small adapter per version.
 - **What the companion plugin adds**, because BRP lacks it:
-  - a token, so only the editor that started or was given the game can connect (BRP has no authentication);
+  - a token, so only the editor that started or was given the game can connect (BRP has no authentication). BRP is plain HTTP on 127.0.0.1, which web pages in the user's browser can reach, so the token is mandatory, requests with a foreign `Host` or `Origin` header are rejected, and there is no fallback to BRP without the token;
   - access limits: lists of components and resources to hide, and a read-only mode (BRP can only add or replace methods, not remove them, so the companion replaces the writing methods with ones that refuse);
   - its own time per frame, reported to the editor;
   - stable ids for entities (below).
+- **The companion stays tiny**: the token, stable ids and timing. Everything else is editor-side, so each Bevy version costs one small crate.
 - **Access to the game:** full by default; the user restricts it with the companion's limits.
 - **Shipping:** both pieces are off in release builds by default, and listen only on localhost.
 - For an Oxeon game run by `oxeon-game`, the runner adds both, so the game's own code holds none.
@@ -92,13 +98,14 @@ The API has a level, starting at 0. Until level 1, breaking changes are allowed,
 An edit has to name the same entity tomorrow as today, but an `Entity` id changes from run to run. So:
 
 - entities that come from the editor's scene file carry a stable id, saved in the file. It's part of the game's data, present with or without the editor;
-- entities the game's code spawns are named for the session only (by `Entity`, shown with their `Name` where they have one).
+- entities the game's code spawns are live-only unless the code names them: they are known for the session only (by `Entity`, shown with their `Name` where they have one). For these, an edit can't be kept in the scene and can't be replayed across restarts, because nothing tells the editor which entity the next run means.
 
 ## Live editing and the edit log
 
 - **Data** (entities, component and resource values, assets) can be edited live in any game.
 - **Behaviour** is live through Oxeon mods, for games that use `OxeonPlugin`. For Rust code, live editing is up to the game's own build; Rust hot patching may be looked at later.
 - The edit log lives in the editor, not in the game. Before each write, the editor reads the old value, so every entry records what changed, from what, to what. The log can revert one edit or all of them ("revert all" is the game as built), replay them one at a time to find the one behind a bug, and keep them. Entries name entities by their stable id where they have one.
+- Some edits the game overwrites (physics, animation, its own systems). After the next frame the editor reads the value back and, if it differs, marks the edit "overwritten by the game" and offers to pause or disable the writing system. Such an entry is never shown as applied.
 - Pause and step set Bevy's virtual time. They're resource edits underneath, but they stay out of the log: "revert all" shouldn't unpause the game.
 
 ## Phasing in
@@ -122,12 +129,14 @@ On the website: until the editor's first working step, only its roadmap mileston
 
 ## What Oxeon needs first
 
-Language and package work, which becomes roadmap items before the editor's:
+Language and package work, which becomes roadmap items, in this order:
 
-- packages that depend on other packages, and plugins calling each other's code;
-- grants for editor plugins, reusing the programs' `[sandbox]`;
 - events and callbacks in a host API;
-- mods building UI through the bridge (Bevy UI components exposed to mods).
+- mods building UI through the bridge (Bevy UI components exposed to mods);
+- packages that depend on other packages, and plugins calling each other's code;
+- grants for editor plugins, reusing the programs' `[sandbox]`.
+
+The first thin step needs none of them: its core is Rust. The first plugin needs only events and callbacks, and commands. So the editor and language tracks unblock each other step by step, and neither waits for the other to finish.
 
 ## Not goals, for now
 
