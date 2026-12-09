@@ -179,3 +179,4 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
     - the browser shim (done).
 
 Done since the first version of this plan: the `core` traits (`Display`, `PartialEq`/`PartialOrd`/`Ord` by hand, `Ordering`, `From`/`Into`, `Hash` through derive), `HashMap` and `HashSet`, `std::panic::catch_unwind` and `std::process::exit`.
+
