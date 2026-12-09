@@ -27,6 +27,8 @@ The pipeline is `syntax → types (resolve, check) → mir (build, borrowck, dro
 - `oxeon-game`: the runner games written in Oxeon (`[game]` packages) run on, Bevy 2D with the plugin; outside the workspace with its own lock file (`scripts/check.sh` and CI's `game` job build it). `oxeon run` hands it the game (`oxeon-cli`'s `game.rs`); `OXEON_GAME_HEADLESS=<frames>` runs it without a window.
 - `oxeon`: the Bevy plugin (mods as systems). `oxeon-lsp`: the language server. `oxeon-package`: `Oxeon.toml`. `oxeon-shim`: mods compiled as plain Bevy plugins.
 
+A `NOTES.md` beside the code (`git ls-files '*NOTES.md'`) maps an area: what lives where, entry points, change recipes. A pull request that changes an area keeps its `NOTES.md` current.
+
 Plans live in `docs/`: `PROGRAMS.md` (standalone programs, maintained; its section 8, Bevy games, is the current priority, with the editor), `EDITOR.md` (the editor, a design), `STD.md`, `THREADS.md`, `MEMORY.md`, `ARCHITECTURE.md`. `docs/ROADMAP.md` is long; for the open items only, read `grep -nE '^## |^> |- \[ \]' docs/ROADMAP.md`.
 
 ## Keep the roadmap current

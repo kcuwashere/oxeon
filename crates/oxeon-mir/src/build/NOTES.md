@@ -1,0 +1,20 @@
+# MIR lowering (`build/`): a map
+
+Facts only; a PR that changes this area keeps this file current. Line numbers are approximate.
+
+## Files (`build.rs` declares them)
+- `build.rs`: `Builder`, entry points `build_fn` (~l.294) and `build_closure` (~l.237), `return_type`.
+- `expr.rs`: blocks, statements, `let`, expressions, `coerced` (~l.243, unsizing and other coercions), constants. The biggest file; start here for a construct nothing else owns.
+- `place.rs`: fields, indexing, slices, derefs, `Index` trait places. `pat.rs`: patterns in two passes (`test`, then bindings). `control.rs`: `?`, `&&`/`||`, `if`, loops, `match`. `for_loop.rs`: `for` over arrays, `Vec`s, ranges, iterators.
+- `call.rs`: calls and methods. `intrinsics.rs`: `#[intrinsic]` functions become MIR here (see below). `fmt.rs`: `format!`, logging, `panic!`.
+- `derive.rs`: field-by-field compare, clone, hash. `array.rs`: `map`, `each_ref`, `from_fn`. `boxed.rs`: `Box::new` built in the heap. `wide.rs`: `u128`/`i128` as library calls. `overflow.rs`: debug overflow checks. `ecs.rs`: Bevy commands, host calls (`host_call`), queries. `scope.rs`: drop scopes.
+- Outside this directory: `borrowck.rs`, `drops.rs`; the MIR types (`Op`, `Intrinsic`, `Rvalue`, `Terminator`) are in `crates/oxeon-mir/src/lib.rs`.
+
+## Recipes
+- Add an intrinsic: declare it in `library/*/*.ox` as `#[intrinsic] pub fn __x(..);`; add a variant and a `("x", ..)` row to `IntrinsicFn` / `IntrinsicFn::ALL` (`oxeon-types/src/resolve.rs` ~l.309/382); lower it in `intrinsics.rs` (`I::X => Intrinsic::X` or inline MIR); add `Intrinsic::X` in `oxeon-mir/src/lib.rs` (~l.760); emit it in `oxeon-codegen/src/emit/calls.rs` (~l.158). The checker leaves intrinsics bodyless (`check/lazy.rs`), so nothing else changes.
+- Add a construct: the checker types it first (`oxeon-types/src/check/`); then give `expr.rs` (or a new file declared in `build.rs`) an arm; scopes and drops follow from `scope.rs`.
+- Add a host call (Bevy): `HostFn` variant, `host_call` in `ecs.rs`, the table in `oxeon-host` first.
+
+## Traps
+- A new place or temp that holds a value needing drop must be registered with the scope, or `drops.rs` leaks or double-drops it.
+- Unit tests for MIR output live in `oxeon-mir`; language behaviour tests are `crates/oxeon-compiler/tests/*.rs`. Inspect with `oxeon mir <file>`.

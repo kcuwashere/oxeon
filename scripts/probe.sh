@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs a Rust program with rustc and with oxeon and compares what they print.
-# Prints "SAME", or the diff (and exits 1).
+# Prints "SAME", or the diff (and exits 1). The exit status of each is compared too.
 #
 #     scripts/probe.sh <program.rs> [oxeon binary] [-- args...]
 #
@@ -22,8 +22,10 @@ if ! rustc --edition 2024 -O "$src" -o "$base.rustc" 2> "$base.rustc.err"; then
     exit 2
 fi
 "$base.rustc" "$@" > "$base.want" 2>&1
+echo "[exit status: $?]" >> "$base.want"
 cp "$src" "$base.ox"
 "${pin[@]}" "$oxeon" run "$base.ox" -- "$@" > "$base.got" 2>&1
+echo "[exit status: $?]" >> "$base.got"
 if diff "$base.want" "$base.got" > "$base.diff"; then
     echo SAME
 else
