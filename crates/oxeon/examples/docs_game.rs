@@ -1,5 +1,6 @@
 //! The game the Oxeon documentation (oxeon.dev/docs/) uses in its examples:
-//! units with `Health` and `Regen`, a `Score` resource and `Hit` messages,
+//! units with `Health` and `Regen`, a `Score` resource, `Hit` messages and
+//! `Defeated` events,
 //! and the mods from the docs' practical examples
 //! (`examples/assets/mods/docs/`). It runs headless for a few seconds of
 //! game time and prints what the mods did.
@@ -48,6 +49,12 @@ pub struct Score {
 pub struct Hit {
     pub damage: f32,
 }
+
+/// A unit was defeated: an event, which mods' observers get.
+#[derive(Event, Reflect, Clone)]
+pub struct Defeated {
+    pub points: u32,
+}
 // ANCHOR_END: types
 
 /// A picture, an asset of the game's (for the docs' examples of handles).
@@ -62,7 +69,8 @@ pub struct Badge {
 }
 
 // ANCHOR: plugin
-/// Oxeon, and what mods may see: two components, a resource and a message.
+/// Oxeon, and what mods may see: two components, a resource, a message and
+/// an event.
 pub struct ModApi;
 
 impl Plugin for ModApi {
@@ -73,7 +81,8 @@ impl Plugin for ModApi {
             .expose_to_mods::<Score>()
             .init_resource::<Score>()
             .add_message::<Hit>()
-            .expose_message_to_mods::<Hit>();
+            .expose_message_to_mods::<Hit>()
+            .expose_event_to_mods::<Defeated>();
     }
 }
 // ANCHOR_END: plugin

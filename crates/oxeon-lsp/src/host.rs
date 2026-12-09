@@ -3,8 +3,8 @@
 //!
 //! The game's crate is the nearest folder above a mod with a `Cargo.toml`.
 //! Its Rust files are parsed (with `syn`) for `expose_to_mods::<T>()`,
-//! `expose_message_to_mods::<M>()` and `add_mod_source(..)`, and for the
-//! definitions of those types. From them come the same Oxeon declarations
+//! `expose_message_to_mods::<M>()`, `expose_event_to_mods::<E>()` and
+//! `add_mod_source(..)`, and for the definitions of those types. From them come the same Oxeon declarations
 //! the game generates at startup (see `oxeon::bindings`), with the Rust
 //! doc comments added, so hover shows them. A game that calls
 //! `expose_bevy_to_mods()`, or exposes one of Bevy's components itself
@@ -257,8 +257,10 @@ impl<'ast> Visit<'ast> for Scan {
         if method == "expose_bevy_to_mods" {
             self.bevy = true;
         }
-        if matches!(method.as_str(), "expose_to_mods" | "expose_message_to_mods")
-            && let Some(turbofish) = &call.turbofish
+        if matches!(
+            method.as_str(),
+            "expose_to_mods" | "expose_message_to_mods" | "expose_event_to_mods"
+        ) && let Some(turbofish) = &call.turbofish
             && let Some(syn::GenericArgument::Type(ty)) = turbofish.args.first()
             && let Some((name, _)) = type_name(ty)
             && !self.exposed.contains(&name)

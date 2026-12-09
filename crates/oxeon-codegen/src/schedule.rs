@@ -36,6 +36,15 @@ pub(crate) fn schedules(items: &[ast::Item], _res: &Resolution) -> Option<HashMa
                     self.0.insert(name, schedule.ident.name.clone());
                 }
             }
+            // `app.add_observer(on_hit)`: run when its event is triggered.
+            if let ExprKind::MethodCall { method, args, .. } = &e.kind
+                && method.name == "add_observer"
+                && let [observer] = args.as_slice()
+                && let ExprKind::Path(p) = &observer.kind
+                && let Some(name) = p.segments.last()
+            {
+                self.0.insert(name.ident.name.clone(), OBSERVER.to_owned());
+            }
             visit::walk_expr(self, e);
         }
     }
@@ -231,7 +240,7 @@ pub(crate) fn uses(s: &SystemInfo) -> Vec<Use<'_>> {
                 with: Vec::new(),
                 without: Vec::new(),
             }),
-            SystemParam::Commands => {}
+            SystemParam::Commands | SystemParam::On { .. } => {}
         }
     }
     out
@@ -271,7 +280,12 @@ pub(crate) fn ambiguities(
             let (Some(sa), Some(sb)) = (&a.schedule, &b.schedule) else {
                 continue;
             };
-            if sa != sb || sa == "Startup" || after(&a.name, &b.name) || after(&b.name, &a.name) {
+            if sa != sb
+                || sa == "Startup"
+                || sa == OBSERVER
+                || after(&a.name, &b.name)
+                || after(&b.name, &a.name)
+            {
                 continue;
             }
             let (ua, ub) = (uses(a), uses(b));

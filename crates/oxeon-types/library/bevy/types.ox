@@ -128,6 +128,25 @@ impl App {
     pub fn insert_resource<R>(&mut self, resource: R) -> &mut App { self }
     /// Adds a message type (mods' message types need nothing else).
     pub fn add_message<M>(&mut self) -> &mut App { self }
+    /// Runs `observer`, a function whose first parameter is `On<E>`,
+    /// each time the game triggers an `E` (`commands.trigger(..)`), when
+    /// Bevy runs observers. The game's event types need
+    /// `expose_event_to_mods`.
+    pub fn add_observer<S>(&mut self, observer: S) -> &mut App { self }
+}
+
+/// The event an observer runs for (Bevy's `On`): it derefs to the event,
+/// so `damage.amount` reads its field, as `damage.event().amount` does.
+pub struct On<E> { event: E }
+
+impl<E> On<E> {
+    /// The event that was triggered.
+    pub fn event(&self) -> &E { &self.event }
+}
+
+impl<E> std::ops::Deref for On<E> {
+    type Target = E;
+    fn deref(&self) -> &E { &self.event }
 }
 
 /// Any error, as a system returns it (Bevy's `BevyError`): `?` converts

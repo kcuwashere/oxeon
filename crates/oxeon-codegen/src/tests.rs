@@ -814,6 +814,35 @@ fn message_readers_and_writers() {
     assert_eq!(imports, ["write"]);
 }
 
+/// A function taking `On<E>` first, which `plugin` adds with
+/// `app.add_observer`, is an observer: its event is passed as a pointer,
+/// and it's in no schedule (nor in the ambiguity check).
+#[test]
+fn observers() {
+    let src = "struct Hit { damage: f32 }\n\
+         struct Health { hp: f32 }\n\
+         struct App { unused: u8 }\n\
+         impl App { fn add_observer<S>(&mut self, s: S) -> &mut App { self } }\n\
+         struct On<E> { event: E }\n\
+         impl<E> On<E> { fn event(&self) -> &E { &self.event } }\n\
+         fn on_hit(hit: On<Hit>, mut q: Query<&mut Health>) {\n\
+             for mut h in &mut q { h.hp -= hit.event().damage; }\n\
+         }\n\
+         fn also(hit: On<Hit>, mut q: Query<&mut Health>) {\n\
+             for mut h in &mut q { h.hp += hit.event().damage; }\n\
+         }\n\
+         pub fn plugin(app: &mut App) { app.add_observer(on_hit); app.add_observer(also); }";
+    let out = build(src);
+    assert!(
+        out.notes.is_empty(),
+        "{:?}",
+        out.notes.iter().map(|n| &n.message).collect::<Vec<_>>()
+    );
+    let on_hit = out.systems.iter().find(|s| s.name == "on_hit").unwrap();
+    assert_eq!(on_hit.schedule.as_deref(), Some(OBSERVER));
+    assert_eq!(on_hit.params[0], SystemParam::On { ty: "Hit".into() });
+}
+
 /// Numbers whose address is taken live in the stack frame, so `&x` works
 /// for them too, including parameters.
 #[test]

@@ -109,3 +109,34 @@ fn count_hits(mut hits: MessageReader<Hit>, mut score: ResMut<Score>) {
     }
 }
 ```
+
+## Events and observers
+
+A mod reacts to what the game reports with an observer, as in Bevy: a function whose first parameter is `On<E>`, added with `app.add_observer`. The game gives mods its event types with `expose_event_to_mods`, and triggers them as usual:
+
+```rust
+#[derive(Event, Reflect, Clone)]
+pub struct Defeated {
+    pub points: u32,
+}
+
+app.expose_event_to_mods::<Defeated>();
+// In one of the game's systems:
+commands.trigger(Defeated { points: 10 });
+```
+
+```oxeon
+fn on_defeated(defeated: On<Defeated>, mut score: ResMut<Score>) {
+    score.points += defeated.points;
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(on_defeated);
+}
+```
+
+- **When it runs:** each time the game triggers an `E`, when Bevy runs observers (at once for `world.trigger`, when the commands are applied for `commands.trigger`), so the game's systems after that see what it changed, in the same frame. What it changes through its queries and resources is written at once; its commands are applied at the next flush, as a Rust observer's are.
+- **What it gets:** `On<E>` derefs to the event (`defeated.points`), and `event()` gives it. The event's fields cross as a message's do (numbers, `bool`, `char`, `String`, structs and enums of those, `Option`s and `Vec`s), as a copy, which the observer only reads (there's no `event_mut` yet). After `On<E>` come any system parameters.
+- **Limits and failures:** each call has a system's fuel and time limits, and a failure is reported with the observer's name and handled by the `ModFailurePolicy`, as a system's is. A new version of the mod replaces its observers; unloading it removes them.
+- **What's refused:** `On<E>` anywhere but first, a function taking it added with `add_systems`, and an event type the game hasn't exposed. Each fails with a report saying so.
+- **Not yet:** observing one entity (`commands.entity(e).observe(..)`), Bevy's lifecycle events (`On<Add, Health>`), events holding an `Entity`, mods triggering events, and mods declaring their own.

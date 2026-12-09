@@ -8,6 +8,7 @@ Facts only; add a line when a PR learns something a later agent would need.
 - `bridge.rs`: copies a system's data into the mod's memory and back, through reflection and the compiler's `Layout`s; checked reads. `values.rs`: scalars. `heap.rs`: `String`/`Vec` fields, copied into the call's heap after the rows. Enums and `Option` cross by variant name.
 - `systems.rs`: a mod's systems as Bevy systems built at runtime (access from the parameters, so Bevy parallelises them); fuel, time limit and host-call caps per call. `components.rs`/`reflect.rs`: a mod's own structs as dynamic components `{mod path}::{Name}`. `messages.rs`: game and mod messages. `save.rs`: saving what mods hold, by field name. `failures.rs`: `ModFailurePolicy`; a failed call changes nothing and never runs again.
 - `handles.rs`: `Handle<A>` as per-mod ids (`HandleTable`): `id_of`, `handle`, `loaded`; an id is checked to be one the mod was given and of the field's asset type. `asset.rs`: `AssetServer::load`, needs the `assets` capability, game asset folders only.
+- `events.rs`: the game's events for mods' observers (`expose_event_to_mods`, `EventFns` per type); `systems::observer::<E>` builds a mod observer (`On<E>` first, `schedule == OBSERVER`) on the same `Runner` as systems; `Installed.observers` are despawned on unload/reload.
 - `methods.rs`: the game's methods on its resources (`expose_method_to_mods`): the bindings declare each in an `impl` whose body calls `HostTable.call`; they run on copies of the resources.
 
 ## A newly exposed type
@@ -16,5 +17,5 @@ Facts only; add a line when a PR learns something a later agent would need.
 - Methods on Bevy resources (`ButtonInput<KeyCode>::pressed`): an `expose_method_to_mods` call in `expose_bevy_to_mods`; a method the game gives again replaces Bevy's.
 
 ## Tests and examples
-- `tests/{fields,handles,methods,builtins,plugin}.rs`; every mod in `examples/assets/mods/<name>.ox` needs `examples/<name>.rs` and is run by `tests/examples.rs`.
+- `tests/{fields,handles,methods,builtins,plugin,events}.rs`; every mod in `examples/assets/mods/<name>.ox` needs `examples/<name>.rs` and is run by `tests/examples.rs`.
 - Mods are refused the OS layer (compiler, plugin, packages and LSP agree); see `docs/PROGRAMS.md` section 8 for the plan and decisions.

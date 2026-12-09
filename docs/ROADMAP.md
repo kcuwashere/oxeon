@@ -473,7 +473,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 > A minimal editor for Bevy games, built with Bevy and extended by plugins written in Oxeon ([EDITOR.md](EDITOR.md)).
 
-- [ ] Host events and callbacks: a mod reacts to what the host reports and the host calls back into the mod
+- [x] Host events and callbacks: a mod's observer (`app.add_observer` with a function taking `On<E>`) runs when the game triggers an event it gives mods (`expose_event_to_mods`), the host calling back into the mod with the event's fields
+- [ ] Host events and callbacks, the rest: observing one entity (`commands.entity(e).observe(..)`), Bevy's lifecycle events (`On<Add, T>`), events holding an `Entity`, and mods triggering events and declaring their own
 - [ ] Bevy UI components for mods (nodes, text, buttons, layout), enough to build panels
 - [ ] Packages depending on packages, with plugins calling each other's code (the editor's plugins build on one another)
 - [ ] Grants for editor plugins: what each plugin may read, write and run, asked for at install

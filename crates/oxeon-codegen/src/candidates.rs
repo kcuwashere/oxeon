@@ -328,7 +328,7 @@ pub(crate) fn bevy_param_kind(ty: &ast::Ty) -> Option<&str> {
     let name = path.segments.last()?.ident.name.as_str();
     matches!(
         name,
-        "Res" | "ResMut" | "Query" | "Commands" | "MessageReader" | "MessageWriter"
+        "Res" | "ResMut" | "Query" | "Commands" | "MessageReader" | "MessageWriter" | "On"
     )
     .then_some(name)
 }
@@ -498,6 +498,9 @@ pub(crate) fn candidate<'a>(
                     });
                 }
                 (Some("Commands"), Ty::Adt(..)) => system.push(SystemParam::Commands),
+                (Some("On"), Ty::Adt(_, args)) if args.len() == 1 => system.push(SystemParam::On {
+                    ty: args[0].display(res),
+                }),
                 (Some("MessageWriter"), Ty::Adt(_, args)) => {
                     system.push(SystemParam::MessageWriter {
                         ty: args.first().map_or_else(String::new, |t| t.display(res)),
