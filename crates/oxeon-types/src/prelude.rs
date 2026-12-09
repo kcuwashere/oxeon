@@ -51,3 +51,26 @@ pub fn bevy_prelude() -> &'static str {
 /// it: in the bindings the game generates, and in those editors generate
 /// from the game's source.
 pub const TRANSFORM_METHODS: &str = include_str!("../library/bevy/transform.ox");
+
+/// Bevy's constructors and methods for its built-ins, when the game
+/// exposes them (`OxeonAppExt::expose_bevy_to_mods`): `Color`'s and its
+/// color spaces' (`Color::srgb`, `Srgba::RED`, `Alpha`), `Sprite`'s
+/// (`Sprite::from_color`) and its enums' defaults, `Text2d`'s and
+/// `TextColor`'s.
+pub mod bevy_builtins {
+    /// `Color` and its color spaces.
+    pub const COLOR: &str = include_str!("../library/bevy/color.ox");
+    /// `Sprite`, and the defaults of the enums its fields use.
+    pub const SPRITE: &str = include_str!("../library/bevy/sprite.ox");
+    /// `Text2d`.
+    pub const TEXT2D: &str = include_str!("../library/bevy/text2d.ox");
+    /// `TextColor`.
+    pub const TEXT_COLOR: &str = include_str!("../library/bevy/text_color.ox");
+    /// Every built-in's declaration as a game that calls
+    /// `expose_bevy_to_mods` gives them, for editors and `oxeon check`,
+    /// which don't run the game. The `oxeon` crate's tests generate it from
+    /// Bevy's types (`scripts/gen-library.sh` rewrites it).
+    pub const DECLARATIONS: &str = include_str!("../library/bevy/builtins.gen.ox");
+    /// The components `expose_bevy_to_mods` exposes, by name.
+    pub const COMPONENTS: &[&str] = &["Transform", "Sprite", "Camera2d", "Text2d", "TextColor"];
+}

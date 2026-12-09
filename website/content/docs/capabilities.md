@@ -12,6 +12,7 @@
 | Its own components, resources and messages | `#[derive(..)]` in the mod | Visible only to that mod (messages: to mods that declare them the same way) |
 | Time | `Res<Time>` | The game's `Time` |
 | Call the game's methods on its resources | `keys.pressed(KeyCode::ArrowLeft)` on a `Res<ButtonInput<KeyCode>>` | Only methods exposed with `expose_method_to_mods`, from a system that takes the resource; they run on a copy of it |
+| Bevy's 2D built-ins | `Sprite`, `Camera2d`, `Text2d`, `TextColor`, `Transform`, `Color`, `ButtonInput<KeyCode>` and `<MouseButton>` | Only with `expose_bevy_to_mods` (or each component exposed with `expose_to_mods`) |
 | Handles to the game's assets | `Handle<A>` fields, `Res<AssetServer>` and its `load` | Only asset types the exposed types hold handles to; only from the game's asset folders (no `..`, no absolute path, no other asset source), whatever the game's `AssetPlugin` allows |
 | Random numbers | `rand::random` | Seeded by the host (`RuntimeConfig::random_seed`) |
 | Logging | `info!` and friends | Formatted by the host, as `ModLog` messages and Bevy logs |

@@ -13,4 +13,4 @@ Work through these in order; skip a step only when it clearly doesn't apply. CLA
 4. **Roadmap.** Update `docs/ROADMAP.md` as "Keep the roadmap current" in CLAUDE.md says. Also update the "Where things stand" section of the plan the work belongs to (`docs/PROGRAMS.md`, `STD.md`, `THREADS.md`, `MEMORY.md`, `ARCHITECTURE.md`).
 5. **Docs and changelog.** User-visible changes go into `website/content/docs/` and the book (`website/content/book/`), with a changelog file as "Before a pull request" in CLAUDE.md says.
 6. **Generated files.** `scripts/gen-library.sh` if `crates/oxeon-types/src/prelude/generate.rs` changed, and commit what it writes.
-7. **Check.** `scripts/check.sh` as "Before a pull request" in CLAUDE.md says; `scripts/check.sh fast` while iterating.
+7. **Check.** `scripts/check.sh` as "Before a pull request" in CLAUDE.md says; `scripts/check.sh changed` or `fast` while iterating.

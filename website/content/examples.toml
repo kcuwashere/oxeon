@@ -80,6 +80,8 @@ files = [
   "examples/programs/wc/wc.ox",
   "examples/programs/wc/Oxeon.toml",
   "examples/programs/grep/grep.ox",
+  "examples/programs/census/census.ox",
+  "examples/programs/census/Oxeon.toml",
   "examples/programs/tally/tally.ox",
   "examples/programs/tally/Oxeon.toml",
   "examples/programs/runner/runner.ox",
@@ -93,6 +95,10 @@ A program is a crate with a `main`, and an `Oxeon.toml` that lists what it may r
 ## wc.ox and grep.ox: files and arguments
 
 `wc` counts the lines, words and bytes of the files named on the command line, or of standard input. `grep` walks a directory tree and prints the lines that contain a word. Both use `std::env`, `std::fs` and `std::io` with Rust's paths, and exit with a status as Rust programs do.
+
+## census.ox: threads and channels
+
+Counts the words in the files named on the command line with a thread for each file (`thread::spawn`). Each thread sends its file's counts over an `mpsc` channel and adds its words to one `Arc<Mutex<HashMap>>`; `main` joins the threads, sorts what it received and prints the totals, so the output is the same on every run. Threads are a grant: `threads = 8` in its `Oxeon.toml` caps them.
 
 ## tally.ox: integer overflow
 

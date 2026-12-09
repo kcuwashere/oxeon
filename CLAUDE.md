@@ -26,7 +26,7 @@ The pipeline is `syntax → types (resolve, check) → mir (build, borrowck, dro
 - `oxeon-standalone`: the runner executables are built on, without the compiler (`scripts/check-standalone.sh` keeps it so), and the payload format and run path `oxeon` shares.
 - `oxeon`: the Bevy plugin (mods as systems). `oxeon-lsp`: the language server. `oxeon-package`: `Oxeon.toml`. `oxeon-shim`: mods compiled as plain Bevy plugins.
 
-Plans live in `docs/`: `PROGRAMS.md` (standalone programs, the current priority), `STD.md`, `THREADS.md`, `MEMORY.md`, `ARCHITECTURE.md`. `docs/ROADMAP.md` is long; for the open items only, read `grep -nE '^## |^> |- \[ \]' docs/ROADMAP.md`.
+Plans live in `docs/`: `PROGRAMS.md` (standalone programs, the current priority), `STD.md`, `THREADS.md`, `MEMORY.md`, `ARCHITECTURE.md`, `EDITOR.md` (the editor, a design). `docs/ROADMAP.md` is long; for the open items only, read `grep -nE '^## |^> |- \[ \]' docs/ROADMAP.md`.
 
 ## Keep the roadmap current
 
@@ -51,7 +51,7 @@ Pages under `website/` are generated from `website/content/` (the home page is `
 
 ## Before a pull request
 
-- `scripts/check.sh` (formatting, clippy for native and wasm32, the tests, the website); `scripts/check.sh fast` while working. It prints only what fails, and each step's time. For tests alone, `scripts/test.py` takes `cargo test`'s options (`scripts/test.py -p oxeon-compiler`, `-- <filter>`) and runs the test binaries several at once (CI does too); `cargo test` runs them one after another.
+- `scripts/check.sh` (formatting, clippy for native and wasm32, the tests, the website); `scripts/check.sh fast` while working, or `scripts/check.sh changed` (the same with only the tests of the packages the branch changed and of those depending on them). It prints only what fails, and each step's time. For tests alone, `scripts/test.py` takes `cargo test`'s options (`scripts/test.py -p oxeon-compiler`, `-- <filter>`) and runs the test binaries several at once (CI does too); `cargo test` runs them one after another.
 - Bring a branch up to date with `scripts/update-branch.sh [branch] [--push]`.
 - Debugging: `OXEON_DEBUG_SKIPS=1` (why a function wasn't compiled, the library's included), `oxeon mir <file>`, `oxeon build <file> --wat`.
 - Commit `Cargo.lock` (and `playground/Cargo.lock`) when dependencies change.
