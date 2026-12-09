@@ -45,6 +45,22 @@ const CASES: &[Case] = &[
         status: 1,
     },
     Case {
+        program: "census",
+        args: &["data/fox.txt", "data/dog.txt", "data/zoo.txt"],
+        stdin: "",
+        stdout: "     2 lines      9 words  data/dog.txt\n     2 lines      9 words  data/fox.txt\n     1 lines      6 words  data/zoo.txt\n14 distinct words; most common:\n     5 the\n     3 a\n     3 dog\n",
+        stderr: &[],
+        status: 0,
+    },
+    Case {
+        program: "census",
+        args: &["data/zoo.txt", "data/nope.txt"],
+        stdin: "",
+        stdout: "     1 lines      6 words  data/zoo.txt\n4 distinct words; most common:\n     3 a\n     1 bird\n     1 dog\n",
+        stderr: &["census: data/nope.txt"],
+        status: 1,
+    },
+    Case {
         program: "grep",
         args: &["fox", "data"],
         stdin: "",
@@ -159,6 +175,7 @@ ran at least 250 ticks' time: true
         args: &["rustc", "--version"],
         stdin: "",
         stdout: "rustc: exit status: 0\nstdout: 1 lines, first word rustc\nstderr: empty\n",
+        stderr: &[],
         status: 0,
     },
     Case {
@@ -166,6 +183,7 @@ ran at least 250 ticks' time: true
         args: &["rustc", "--no-such-flag"],
         stdin: "",
         stdout: "rustc: exit status: 1\nstdout: 0 lines, first word nothing\nstderr: not empty\n",
+        stderr: &[],
         status: 1,
     },
     Case {
@@ -173,6 +191,7 @@ ran at least 250 ticks' time: true
         args: &["no-such-tool"],
         stdin: "",
         stdout: "no-such-tool: could not start (NotFound)\n",
+        stderr: &[],
         status: 127,
     },
     Case {
