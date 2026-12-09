@@ -2,6 +2,14 @@
 // `app.expose_bevy_to_mods()`, and the mod uses them with Bevy's names:
 // `Sprite::from_color`, `Camera2d`, `Text2d`, `ButtonInput<KeyCode>`.
 use bevy::prelude::*;
+// Bevy's 2D types, by their crates (the game's `bevy` has no renderer).
+use bevy_camera::Camera2d;
+use bevy_color::Color;
+use bevy_input::ButtonInput;
+use bevy_input::keyboard::KeyCode;
+use bevy_sprite::{Sprite, Text2d};
+use bevy_text::TextColor;
+use bevy_transform::components::Transform;
 
 #[derive(Component)]
 struct Player;
@@ -51,10 +59,7 @@ fn fire(
     }
 }
 
-fn fly(
-    mut commands: Commands,
-    mut shots: Query<(Entity, &mut Transform), With<Shot>>,
-) {
+fn fly(mut commands: Commands, mut shots: Query<(Entity, &mut Transform), With<Shot>>) {
     for (entity, mut transform) in &mut shots {
         transform.translation.y += 12.0;
         if transform.translation.y > 300.0 {

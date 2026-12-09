@@ -4,7 +4,11 @@
 //!
 //! ```sh
 //! cargo run -p oxeon --example sprites
+//! cargo run -p oxeon --example sprites -- --native
 //! ```
+//!
+//! The mod is Rust too: with `--native` the game runs it compiled by rustc,
+//! in place of the `.ox` file.
 //!
 //! This game has no window: with `DefaultPlugins` (and Bevy's `2d`
 //! feature) the sprites are drawn and the keys are the player's.
@@ -25,6 +29,10 @@ use bevy_text::TextColor;
 use bevy_time::TimePlugin;
 use bevy_transform::components::Transform;
 use oxeon::prelude::*;
+
+/// The mod, compiled by rustc as part of the game.
+#[path = "assets/mods/sprites.ox"]
+mod sprites_mod;
 
 /// Frames since the mod started; `None` until it has.
 #[derive(Resource)]
@@ -88,6 +96,7 @@ fn report(
 }
 
 fn main() -> AppExit {
+    let native = std::env::args().any(|a| a == "--native");
     let mut app = App::new();
     app.add_plugins((
         TaskPoolPlugin::default(),
@@ -109,9 +118,13 @@ fn main() -> AppExit {
     .init_resource::<ButtonInput<MouseButton>>()
     // The grant: Bevy's built-ins, for mods.
     .expose_bevy_to_mods()
-    .insert_resource(Frame(None))
-    .add_systems(Startup, load_mod)
+    .insert_resource(Frame(native.then_some(0)))
     .add_systems(PreUpdate, play)
     .add_systems(PostUpdate, report);
+    if native {
+        app.add_plugins(sprites_mod::plugin);
+    } else {
+        app.add_systems(Startup, load_mod);
+    }
     app.run()
 }

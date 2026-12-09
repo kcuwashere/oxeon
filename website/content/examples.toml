@@ -64,7 +64,7 @@ Heals every entity that has both `Health` and `Regen`, scaled by the frame time 
 
 ## sprites.ox: Bevy's own types
 
-The game gives mods Bevy's 2D built-ins with one call, `app.expose_bevy_to_mods()`: `Transform`, `Sprite`, `Camera2d`, `Text2d`, `TextColor`, the types their fields use (`Color`, `Handle<Image>`), and `pressed`, `just_pressed` and `just_released` on `ButtonInput<KeyCode>` and `ButtonInput<MouseButton>`. The mod uses them with Bevy's names and constructors: it spawns a `Camera2d`, a `Sprite::from_color(..)` for the player and a `Text2d`, moves the player with the arrow keys (`keys.pressed(KeyCode::ArrowLeft)`) and fires a shot sprite on `keys.just_pressed(KeyCode::Space)`. The game here has no window, so a system in it plays the keys; with `DefaultPlugins` the sprites are drawn and the keys are the player's. Unlike the other mods here, this one isn't compiled by rustc as a module of its game (the examples' `bevy` doesn't build Bevy's 2D types).
+The game gives mods Bevy's 2D built-ins with one call, `app.expose_bevy_to_mods()`: `Transform`, `Sprite`, `Camera2d`, `Text2d`, `TextColor`, the types their fields use (`Color`, `Handle<Image>`), and `pressed`, `just_pressed` and `just_released` on `ButtonInput<KeyCode>` and `ButtonInput<MouseButton>`. The mod uses them with Bevy's names and constructors: it spawns a `Camera2d`, a `Sprite::from_color(..)` for the player and a `Text2d`, moves the player with the arrow keys (`keys.pressed(KeyCode::ArrowLeft)`) and fires a shot sprite on `keys.just_pressed(KeyCode::Space)`. The game here has no window, so a system in it plays the keys; with `DefaultPlugins` the sprites are drawn and the keys are the player's.
 
 ## spin.ox: a mod that never returns
 
