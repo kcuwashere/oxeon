@@ -141,3 +141,63 @@ pub fn main() {
         "Pair { a: 0, b: 0 } Pair { a: \"\", b: \"\" } Pair { a: 1, b: 0 } true\ntri with 3 sides tritri\n"
     );
 }
+
+/// A game's type deriving `Default` (in the bindings mods are compiled
+/// with), built by a constructor of the game's with `..Default::default()`,
+/// whose fields' types have their own `impl Default`: those are compiled
+/// too, though only the derived impl calls them (as Bevy's
+/// `Sprite::from_color` needs `SpriteImageMode`'s and `Color`'s).
+#[test]
+fn a_game_types_derived_default_uses_its_fields_own_defaults() {
+    let bindings = r#"
+#[derive(Debug)]
+pub enum Tint { Red, Blue(u32) }
+impl Default for Tint { fn default() -> Tint { Tint::Blue(7) } }
+#[derive(Debug)]
+pub struct Coat { pub layers: u32 }
+impl Default for Coat { fn default() -> Coat { Coat { layers: 2 } } }
+#[derive(Debug)]
+pub enum Finish { Matte(Coat), Gloss }
+impl Default for Finish { fn default() -> Finish { Finish::Matte(Coat::default()) } }
+#[derive(Debug, Default)]
+pub struct Paint { pub tint: Tint, pub finish: Finish, pub spare: Option<Tint>, pub n: u32 }
+impl Paint {
+    pub fn with(n: u32) -> Paint { Paint { n, ..Default::default() } }
+}
+"#;
+    let prelude = format!("{}{bindings}", oxeon_compiler::bevy_prelude());
+    let source = "use bevy::prelude::*;\n\
+                  pub fn f() -> i32 { let p = Paint::with(100); info!(\"{p:?}\"); p.n as i32 }\n";
+    let options = oxeon_compiler::Options {
+        target: oxeon_compiler::Target::Mod,
+        ..Default::default()
+    };
+    let compiled = match oxeon_compiler::compile_with_options(source, &prelude, &options) {
+        Ok(c) => c,
+        Err(e) => panic!("{e:#?}"),
+    };
+    let notes: Vec<&str> = compiled
+        .warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .collect();
+    assert!(notes.is_empty(), "{notes:#?}");
+    let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+    let module = rt.load(&compiled.wasm).unwrap();
+    let mut instance = rt.instantiate(&module).unwrap();
+    assert_eq!(instance.call_i32("f").unwrap(), 100);
+    let logs: Vec<String> = instance
+        .take_host_calls()
+        .iter()
+        .filter_map(|call| match call {
+            HostCall::Log { site, args } => {
+                Some(render(&compiled.log_sites[*site as usize].pieces, args))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        logs,
+        ["Paint { tint: Blue(7), finish: Matte(Coat { layers: 2 }), spare: None, n: 100 }"]
+    );
+}

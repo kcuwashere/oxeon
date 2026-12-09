@@ -176,9 +176,22 @@ fn declare_methods(
     bindings: &mut OxeonBindings,
     problems: &mut Vec<String>,
 ) {
+    // A method given twice (by `expose_bevy_to_mods` and by the game):
+    // the later one is used.
+    let mut given: Vec<&Arc<ModMethod>> = Vec::new();
+    for m in methods {
+        if let Some(i) = given.iter().position(|g| g.full_name() == m.full_name()) {
+            problems.push(format!(
+                "`{}` is given to mods twice; they call the one given last",
+                m.full_name()
+            ));
+            given.remove(i);
+        }
+        given.push(m);
+    }
     // By resource, in the order the game gave them.
     let mut receivers: Vec<(&str, Vec<&Arc<ModMethod>>)> = Vec::new();
-    for m in methods {
+    for m in given {
         match receivers.iter_mut().find(|(r, _)| *r == m.receiver) {
             Some((_, ms)) => ms.push(m),
             None => receivers.push((&m.receiver, vec![m])),
@@ -353,13 +366,12 @@ fn declare(
     let mut field_ty = |type_path: &str, info: Option<&'static TypeInfo>| {
         field_ty(type_path, info, declared, nested)
     };
-    // Mods can log every type the game gives them.
-    let derive = if COPY_TYPES.contains(&info.type_path()) {
-        "#[derive(Clone, Copy, Debug)]\n"
-    } else {
-        "#[derive(Debug)]\n"
+    // Bevy's types derive what they do in Rust; mods can log every type of
+    // the game's.
+    let (derive, extras) = match builtin(info.type_path()) {
+        Some(b) => (format!("#[derive({})]\n", b.derives), b.methods),
+        None => ("#[derive(Debug)]\n".to_owned(), ""),
     };
-    let extras = extras(info.type_path());
     let declaration = match info {
         TypeInfo::Struct(s) if s.field_len() == 0 => Ok(format!("pub struct {name};\n")),
         TypeInfo::Struct(s) => s
@@ -501,15 +513,153 @@ fn field_ty(
 /// Bevy's math types, which the prelude declares with glam's methods.
 const PRELUDE_TYPES: &[&str] = &["glam::Vec2", "glam::Vec3", "glam::Vec4", "glam::Quat"];
 
-/// Game types that are `Copy` in Rust, so they are in mods too.
-const COPY_TYPES: &[&str] = &["bevy_transform::components::transform::Transform"];
+/// One of Bevy's types, as mods see it: the traits it derives in Rust, and
+/// its constructors and methods (Oxeon source in the library).
+struct Builtin {
+    path: &'static str,
+    derives: &'static str,
+    methods: &'static str,
+}
 
-/// Methods a type has in Rust that mods get too, for the types they need.
-fn extras(type_path: &str) -> &'static str {
-    match type_path {
-        "bevy_transform::components::transform::Transform" => oxeon_compiler::TRANSFORM_METHODS,
-        _ => "",
+/// Bevy's types mods use (what `expose_bevy_to_mods` exposes, and the
+/// types their fields and methods use), by type path. The game's own types
+/// derive `Debug` only: their derives can't be read from the registry.
+const BUILTINS: &[Builtin] = {
+    use oxeon_compiler::bevy_builtins as lib;
+    const fn b(path: &'static str, derives: &'static str, methods: &'static str) -> Builtin {
+        Builtin {
+            path,
+            derives,
+            methods,
+        }
     }
+    const COLOR: &str = "Clone, Copy, Debug, PartialEq";
+    &[
+        b(
+            "bevy_transform::components::transform::Transform",
+            "Clone, Copy, Debug, PartialEq",
+            oxeon_compiler::TRANSFORM_METHODS,
+        ),
+        b("bevy_color::color::Color", COLOR, lib::COLOR),
+        b("bevy_color::srgba::Srgba", COLOR, ""),
+        b("bevy_color::linear_rgba::LinearRgba", COLOR, ""),
+        b("bevy_color::hsla::Hsla", COLOR, ""),
+        b("bevy_color::hsva::Hsva", COLOR, ""),
+        b("bevy_color::hwba::Hwba", COLOR, ""),
+        b("bevy_color::laba::Laba", COLOR, ""),
+        b("bevy_color::lcha::Lcha", COLOR, ""),
+        b("bevy_color::oklaba::Oklaba", COLOR, ""),
+        b("bevy_color::oklcha::Oklcha", COLOR, ""),
+        b("bevy_color::xyza::Xyza", COLOR, ""),
+        b("bevy_color::okhsla::Okhsla", COLOR, ""),
+        b("bevy_color::okhsva::Okhsva", COLOR, ""),
+        b("bevy_color::okhwba::Okhwba", COLOR, ""),
+        b(
+            "bevy_sprite::sprite::Sprite",
+            "Clone, Debug, Default, PartialEq",
+            lib::SPRITE,
+        ),
+        b(
+            "bevy_sprite::sprite::SpriteImageMode",
+            "Clone, Debug, PartialEq",
+            "",
+        ),
+        b(
+            "bevy_sprite::sprite::SpriteAlphaMode",
+            "Clone, Copy, Debug, PartialEq",
+            "",
+        ),
+        b(
+            "bevy_sprite::sprite::SpriteScalingMode",
+            "Clone, Copy, Debug, PartialEq",
+            "",
+        ),
+        b(
+            "bevy_sprite::texture_slice::slicer::TextureSlicer",
+            "Clone, Debug, PartialEq",
+            "",
+        ),
+        b(
+            "bevy_sprite::texture_slice::slicer::SliceScaleMode",
+            "Clone, Copy, Debug, PartialEq",
+            "",
+        ),
+        b(
+            "bevy_sprite::texture_slice::border_rect::BorderRect",
+            "Clone, Copy, Debug, Default, PartialEq",
+            "",
+        ),
+        b(
+            "bevy_image::texture_atlas::TextureAtlas",
+            "Clone, Debug, Default, PartialEq, Eq",
+            "",
+        ),
+        b(
+            "bevy_math::rects::rect::Rect",
+            "Clone, Copy, Debug, Default, PartialEq",
+            "",
+        ),
+        b(
+            "bevy_sprite::text2d::Text2d",
+            "Clone, Debug, Default",
+            lib::TEXT2D,
+        ),
+        b(
+            "bevy_text::text::TextColor",
+            "Clone, Copy, Debug, PartialEq",
+            lib::TEXT_COLOR,
+        ),
+        b("bevy_camera::components::Camera2d", "Clone, Default", ""),
+        b(
+            "bevy_input::keyboard::KeyCode",
+            "Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash",
+            "",
+        ),
+        b(
+            "bevy_input::keyboard::NativeKeyCode",
+            "Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash",
+            "",
+        ),
+        b(
+            "bevy_input::mouse::MouseButton",
+            "Clone, Copy, Debug, PartialEq, Eq, Hash",
+            "",
+        ),
+    ]
+};
+
+/// The components `expose_bevy_to_mods` exposes, when the game has them
+/// (Bevy's plugins register them), in this order.
+pub(crate) const BEVY_COMPONENTS: &[&str] = &[
+    "bevy_transform::components::transform::Transform",
+    "bevy_sprite::sprite::Sprite",
+    "bevy_camera::components::Camera2d",
+    "bevy_sprite::text2d::Text2d",
+    "bevy_text::text::TextColor",
+];
+
+/// Set by [`crate::OxeonAppExt::expose_bevy_to_mods`].
+#[derive(Resource)]
+pub(crate) struct ExposeBevy;
+
+/// `exposed` with Bevy's components the registry has put first (each
+/// once), as `expose_bevy_to_mods` exposes them.
+pub(crate) fn with_bevy_components(registry: &TypeRegistry, exposed: Vec<TypeId>) -> Vec<TypeId> {
+    let mut out: Vec<TypeId> = BEVY_COMPONENTS
+        .iter()
+        .filter_map(|path| registry.get_with_type_path(path))
+        .map(|r| r.type_id())
+        .collect();
+    for id in exposed {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+fn builtin(type_path: &str) -> Option<&'static Builtin> {
+    BUILTINS.iter().find(|b| b.path == type_path)
 }
 
 fn primitive(type_path: &str) -> Result<&str, String> {

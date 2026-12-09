@@ -5,6 +5,7 @@
     scripts/test.py --workspace --locked
     scripts/test.py -p oxeon-compiler -- --test-threads=4
     scripts/test.py --part 1/2 --workspace --locked
+    scripts/test.py --changed --workspace
 
 Builds as `cargo test --no-run` does with the same options, then runs every
 test binary as `cargo test` would (in its package's directory, with Cargo's
@@ -23,6 +24,13 @@ binaries: every binary is in exactly one part, split by the times in
 `scripts/test-weights.json` (the same on every machine; a binary not listed
 counts as 5 s). Refresh the file from a CI log's `ok` lines when the split
 gets uneven.
+
+`--changed` still builds everything the options say (so Cargo's features
+stay the workspace's), but runs only the binaries of the packages the branch
+changed (against where it left origin/main, or OXEON_CHANGED_BASE;
+uncommitted files included) and
+of the workspace packages that depend on them. A changed file outside a
+package (`Cargo.lock`, `docs/`, `scripts/`, ...) runs them all.
 """
 
 import json
@@ -41,6 +49,9 @@ if "--part" in args[: args.index("--") if "--" in args else len(args)]:
     if not 1 <= part[0] <= part[1]:
         sys.exit(f"--part {args[i + 1]}: expected I/N with 1 <= I <= N")
     del args[i : i + 2]
+changed = "--changed" in args[: args.index("--") if "--" in args else len(args)]
+if changed:
+    args.remove("--changed")
 if "--" in args:
     i = args.index("--")
     cargo_args, bin_args = args[:i], args[i + 1 :]
@@ -106,6 +117,46 @@ try:
 except AttributeError:
     cpus = os.cpu_count() or 4
 jobs = int(os.environ.get("OXEON_TEST_JOBS", "0")) or max(4, cpus // 2)
+
+
+def affected():
+    """The manifests of the packages `--changed` tests, or None for all."""
+    git = lambda *a: subprocess.run(["git", *a], stdout=subprocess.PIPE, text=True).stdout.split("\n")
+    root = Path(git("rev-parse", "--show-toplevel")[0])
+    base = os.environ.get("OXEON_CHANGED_BASE") or git("merge-base", "HEAD", "origin/main")[0]
+    if not base:
+        return None
+    files = {
+        f
+        for f in git("diff", "--name-only", base) + git("ls-files", "--others", "--exclude-standard")
+        if f
+    }
+    dirs = {Path(m).parent: m for m in packages}
+    hit = set()
+    for f in files:
+        path = root / f
+        owner = max((d for d in dirs if d in path.parents), key=lambda d: len(d.parts), default=None)
+        if owner is None:
+            print(f"--changed: {f} isn't in a package: all of them", flush=True)
+            return None
+        hit.add(dirs[owner])
+    # And every workspace package depending on one of them, any kind.
+    by_name = {p["name"]: m for m, p in packages.items()}
+    grew = True
+    while grew:
+        grew = False
+        for m, p in packages.items():
+            if m not in hit and any(by_name.get(d["name"]) in hit for d in p["dependencies"]):
+                hit.add(m)
+                grew = True
+    print("--changed: " + (", ".join(sorted(packages[m]["name"] for m in hit)) or "nothing"), flush=True)
+    return hit
+
+
+if changed:
+    keep = affected()
+    if keep is not None:
+        binaries = [b for b in binaries if b["manifest"] in keep]
 queue = sorted(binaries, key=lambda b: -last.get(b["label"], 1e9))
 # The doc tests: one `cargo test --doc` for all of them (fast, and it
 # builds what it runs), started with the rest. As with `cargo test`, none
