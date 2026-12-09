@@ -1,0 +1,4 @@
+# Integer overflow panics as in a Rust debug build; `[profile]` can turn the
+# checks off with `overflow-checks = false`.
+[sandbox]
+allow = ["log", "args", "stdin"]
