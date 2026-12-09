@@ -17,4 +17,13 @@ For each branch, in the queue's order:
 
 Pull requests don't conflict over generated pages, so more than one can wait for CI at once. Two that edit the same lines of the roadmap still do: the second gets `update-branch.sh` after the first merges.
 
+## Before merging
+
+Two pull requests that pass alone can break main together. For each pull request about to merge:
+
+- List what merged to main since its CI ran: `git log --name-only origin/main ^<pr head>` or `gh pr list --state merged`.
+- If any of it touches the same test files or shared types the branch uses (for example `programs.rs`'s `Case`), run `scripts/update-branch.sh --push` and wait for CI again (`scripts/wait-pr.sh <pr>`).
+- Merge pull requests that touch shared hand-written files (roadmap, `examples.toml`, `programs.rs`) in a fixed order. Run `scripts/update-branch.sh` on the next one right after each merge.
+- A cancelled job (the macOS queue cancels some) counts as not passed, and the merge hook refuses it. Re-run it: `gh run rerun <id> --failed`. Once the retry workflow from #405 is on main, cancelled jobs re-run themselves.
+
 Not without the user: releases and version bumps, publishing, anything `docs/` or memory says waits on them.

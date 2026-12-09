@@ -11,6 +11,7 @@ use oxeon_playground::api::{Draw, KEYS, Keyboard, Mouse, Number};
 
 fn game() -> App {
     let mut app = App::new();
+    oxeon_playground::skins::add_assets(&mut app);
     app.add_plugins((MinimalPlugins, AssetPlugin::default(), ModApi))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             16,
@@ -204,10 +205,16 @@ fn breakout_serves_and_breaks_bricks() {
     let start = paddle_x(&mut app);
     hold(&mut app, &["Right"]);
     step(&mut app, 10);
-    assert!(paddle_x(&mut app) > start + 10.0, "the paddle didn't move right");
+    assert!(
+        paddle_x(&mut app) > start + 10.0,
+        "the paddle didn't move right"
+    );
     hold(&mut app, &["Left"]);
     step(&mut app, 20);
-    assert!(paddle_x(&mut app) < start - 10.0, "the paddle didn't move left");
+    assert!(
+        paddle_x(&mut app) < start - 10.0,
+        "the paddle didn't move left"
+    );
     hold(&mut app, &[]);
     // Serve straight up from the middle: the ball reaches the wall.
     press(&mut app, &["Space"]);
@@ -427,4 +434,63 @@ fn keys_ox_matches_the_games_keys() {
         generated,
         "run with OXEON_WRITE_KEYS=1"
     );
+}
+
+/// The wardrobe loads the game's tints by name, the game paints the squares
+/// with them, and Space passes the handles along.
+#[test]
+fn wardrobe_loads_tints_and_swaps_handles() {
+    use oxeon_playground::skins::{TINTS, Tint};
+    let mut app = game();
+    run(&mut app, "wardrobe.ox", 5);
+    // The tints load off the main thread: give them frames.
+    let colors = |app: &mut App| -> Vec<(f32, [f32; 3])> {
+        let mut q = app.world_mut().query::<(&Transform, &Draw)>();
+        let mut v: Vec<_> = q
+            .iter(app.world())
+            .map(|(t, d)| (t.translation.x, [d.r, d.g, d.b]))
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v
+    };
+    let tint = |name: &str| -> [f32; 3] {
+        let text = TINTS.iter().find(|t| t.0 == name).unwrap().1;
+        let n: Vec<f32> = text.split(' ').map(|x| x.parse().unwrap()).collect();
+        [n[0], n[1], n[2]]
+    };
+    let names = [
+        "red.tint",
+        "gold.tint",
+        "green.tint",
+        "blue.tint",
+        "violet.tint",
+    ];
+    let mut loaded = false;
+    for _ in 0..200 {
+        step(&mut app, 1);
+        if colors(&mut app)
+            .iter()
+            .map(|c| c.1)
+            .eq(names.iter().map(|n| tint(n)))
+        {
+            loaded = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        loaded,
+        "the squares take the tints' colors: {:?}",
+        colors(&mut app)
+    );
+    assert_eq!(app.world().resource::<Assets<Tint>>().len(), 5);
+    // Space: each square takes its neighbor's handle (the same asset).
+    press(&mut app, &["Space"]);
+    step(&mut app, 1);
+    hold(&mut app, &[]);
+    step(&mut app, 3);
+    let swapped: Vec<[f32; 3]> = colors(&mut app).into_iter().map(|c| c.1).collect();
+    let want: Vec<[f32; 3]> = (0..5).map(|i| tint(names[(i + 1) % 5])).collect();
+    assert_eq!(swapped, want);
+    assert_eq!(app.world().resource::<Assets<Tint>>().len(), 5);
 }

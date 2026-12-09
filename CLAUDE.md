@@ -2,6 +2,14 @@
 
 Rules for changes to this repository, for people and coding agents alike.
 
+## Principles
+
+- Follow Rust: syntax, `std`, error messages, exit statuses. When in doubt, do what `rustc` does.
+- Mods stay sandboxed: no processes, files, sockets, threads or native code of their own. A new host function goes into `oxeon-host` first.
+- State each design choice and its reason in the pull request.
+- A change that adds host functions or native code gets a security review (the `security-review` skill).
+- Wasmtime stays pinned (`=51.0.0` in `Cargo.toml`), with `wasmtime` and `wasmtime-wasi` moving together.
+
 ## Where things are
 
 The pipeline is `syntax → types (resolve, check) → mir (build, borrowck, drops) → codegen → runtime`, one crate per stage under `crates/`:
@@ -19,7 +27,7 @@ The pipeline is `syntax → types (resolve, check) → mir (build, borrowck, dro
 - `oxeon-game`: the runner games written in Oxeon (`[game]` packages) run on, Bevy 2D with the plugin; outside the workspace with its own lock file (`scripts/check.sh` and CI's `game` job build it). `oxeon run` hands it the game (`oxeon-cli`'s `game.rs`); `OXEON_GAME_HEADLESS=<frames>` runs it without a window.
 - `oxeon`: the Bevy plugin (mods as systems). `oxeon-lsp`: the language server. `oxeon-package`: `Oxeon.toml`. `oxeon-shim`: mods compiled as plain Bevy plugins.
 
-Plans live in `docs/`: `PROGRAMS.md` (standalone programs, the current priority), `STD.md`, `THREADS.md`, `MEMORY.md`, `ARCHITECTURE.md`, `EDITOR.md` (the editor, a design). `docs/ROADMAP.md` is long; for the open items only, read `grep -nE '^## |^> |- \[ \]' docs/ROADMAP.md`.
+Plans live in `docs/`: `PROGRAMS.md` (standalone programs, maintained; its section 8, Bevy games, is the current priority, with the editor), `EDITOR.md` (the editor, a design), `STD.md`, `THREADS.md`, `MEMORY.md`, `ARCHITECTURE.md`. `docs/ROADMAP.md` is long; for the open items only, read `grep -nE '^## |^> |- \[ \]' docs/ROADMAP.md`.
 
 ## Keep the roadmap current
 
@@ -53,7 +61,28 @@ Pages under `website/` are generated from `website/content/` (the home page is `
 ## Working as an agent
 
 - `.claude/queue.md` (not in git) is the queue of branches and next steps; a new session is shown it. Keep it current, one line per branch.
-- Scripts: `scripts/wt.sh <branch>` (a worktree in `~/oxeon-wt/`, its own `target/wt/<branch>`; never copy a build directory), `scripts/probe.sh` (a program through `rustc` and `oxeon`), `scripts/pr.sh` (squash, push, open), `scripts/merge.sh <pr>` (merges now or by auto-merge, then `scripts/tidy.sh` cleans up), `scripts/update-branch.sh` (never `git rebase`).
-- Skills: `feature-pr` before a pull request, `probe-gap` to find and fix what doesn't work like Rust, `merge-queue` for several open pull requests.
-- Hooks: `cargo fmt` runs after each edit of a crate's `.rs` file; a `gh pr merge` with a pending check, `git worktree prune` and a force push to main are refused.
-- At most three branches in progress at once; a branch whose pull request is green and on auto-merge doesn't count. Find code with `grep -n` and read about 40 lines around it. Wait for CI and long runs in the background: `scripts/wait-pr.sh <pr>` returns when a pull request's checks finish (with the failed ones' logs), so run it with run_in_background instead of polling. Nothing goes in a changelog, doc or pull request description without a test or a run that shows it.
+- `scripts/wt.sh <branch>` makes a worktree in `~/oxeon-wt/` with its own `target/wt/<branch>`. Never copy a build directory: test binaries keep the path of the worktree they were built in.
+- `scripts/probe.sh` runs a program through `rustc` and `oxeon`. `scripts/pr.sh` squashes, pushes and opens the pull request. `scripts/merge.sh <pr>` merges now or by auto-merge, then `scripts/tidy.sh` cleans up.
+- Bring a branch up to date with `scripts/update-branch.sh`, never `git rebase`.
+- Skills: `feature-pr` before a pull request, `probe-gap` to find and fix what doesn't work like Rust, `merge-queue` for several open pull requests, `security-review` for the changes the Principles name.
+- Hooks: `cargo fmt` runs after each edit of a crate's `.rs` file. A force push to main and `git worktree prune` are refused. A merge is refused unless every check passed, non-required ones included. A cancelled check counts as not passed: re-run it, don't work around the hook. A shell command that mentions the merge subcommand without a pull request number is refused too.
+- At most three branches in progress at once; a branch whose pull request is green and on auto-merge doesn't count.
+- One `scripts/check.sh` or `cargo test` per build directory at a time: overlapping runs share `CARGO_TARGET_TMPDIR` and give false failures.
+- Wait for CI and long runs in the background: `scripts/wait-pr.sh <pr>` returns when a pull request's checks finish (with the failed ones' logs), so run it with run_in_background instead of polling.
+- Nothing goes in a changelog, doc or pull request description without a test or a run that shows it.
+
+## Merging
+
+- Two pull requests that pass alone can break main together (one adds a required field to `Case` in `programs.rs`, another adds cases without it). Before merging, update a branch whose test files or shared types changed on main since its CI ran, and let CI run again.
+- Pull requests that touch shared hand-written files (the roadmap, `examples.toml`, `programs.rs`) merge in a fixed order. Update the next one right after each merge.
+
+## Saving tokens
+
+- Find code with `grep -n` and read about 40 lines around it.
+- While working, run targeted tests (`scripts/test.py -p <crate>`, `-- <filter>`) and `scripts/check.sh fast`. Run the full `scripts/check.sh` once before the pull request; CI does the rest.
+- Wait in the background (`scripts/wait-pr.sh`) instead of polling.
+- Read the area's `NOTES.md` first where there is one (`crates/oxeon-types/src/check/`, `crates/oxeon/src/`), and add a line to it when a pull request learns something a later agent would need.
+- Use `scripts/gh-q` instead of `gh` for pull request commands: it drops gh's long "hint: ... gh event listen" block from stderr.
+- Keep reports short.
+
+Machine-specific rules (cores, build limits, approvals) go in `CLAUDE.local.md`, which isn't in git.

@@ -16,5 +16,6 @@ dir=${2:-"${OXEON_WT:-$HOME/oxeon-wt}/$branch"}
 mkdir -p "$(dirname "$dir")"
 git fetch -q origin
 git worktree add -q -b "$branch" "$dir" origin/main
+[ -e "$(pwd)/CLAUDE.local.md" ] && ln -sf "$(pwd)/CLAUDE.local.md" "$dir/CLAUDE.local.md"
 echo "worktree: $dir"
 echo "CARGO_TARGET_DIR=$(pwd)/target/wt/$branch"

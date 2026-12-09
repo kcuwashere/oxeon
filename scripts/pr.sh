@@ -24,4 +24,4 @@ git reset -q --soft origin/main
 git add -A
 git commit -q -F "$msg"
 git push -q -f -u origin "$branch" 2>&1 | grep -v '^remote:' || true
-gh pr create --base main --head "$branch" --title "$(head -1 "$msg")" --body-file "$body"
+scripts/gh-q pr create --base main --head "$branch" --title "$(head -1 "$msg")" --body-file "$body"

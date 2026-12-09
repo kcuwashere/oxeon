@@ -150,10 +150,10 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Float functions WebAssembly has no instructions for, written in Oxeon after fdlibm: `sin`, `cos`, `tan`, `sin_cos`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions; `f64` within 2 ULP of Rust's (`powf` within 1e-12), `f32` equal to Rust's in tests
 - [x] `mul_add` (it must round once: in software) and precise reduction of trigonometric arguments above about 1.6 million radians
 - [x] Let chains (`if let Some(x) = a && let Ok(y) = f(x)`, Rust 2024) in `if` and `while`
-- [ ] `core::arch::wasm32`: SIMD (`v128`, `f32x4_add`, ...) and memory intrinsics, with Rust's names
 - [ ] Collections and boxes in components
 - [x] Raw pointers as far as their address: `*const T` and `*mut T`, `as_ptr`/`as_mut_ptr` on text, slices and `Vec`s, `std::ptr::null`, `is_null`, `addr`, `cast`, comparisons, `p as usize`, `{:?}`
 - [ ] Raw pointers dereferenced in `unsafe` code, `&x as *const T`, `&raw const`/`&raw mut` and `addr_of!`/`addr_of_mut!` (Rust 2024's way to a `static mut`)
+- [ ] `core::arch::wasm32`: SIMD (`v128`, `f32x4_add`, ...) and memory intrinsics, with Rust's names (after the editor)
 
 ## M4: Bevy bridge
 
@@ -271,12 +271,10 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The formatter keeps `?Sized`'s `?` (`T: Show + ?Sized`), and holds a call with `?` after it to the line's width, not a chain's (`let s = conn.prepare("..")?;`)
 - [ ] The formatter as rustfmt: a long impl header broken before `for`, a match arm too long for its line put in a block, and rustfmt's one column fewer for a chain that ends in `?` (a 99-column `let n = conn.execute(..)?;` is broken after `=`)
 - [ ] The formatter breaks a method called on an `if .. else` argument as rustfmt does (`}` then `.to_string()` below it, the argument on lines of its own); Oxeon's keeps `out.push(if a {` and `}.to_string());`
-- [ ] Backtraces for caught panics (a joined thread's), as Rust's panic hook prints them, and DWARF for debugging
 - [x] Host extensions in the runtime: `oxeon_host::Extension` (functions on numbers, state per program shared by its threads, failures that stop it), `#[ext = "name"]` declarations in an extension's Oxeon module, `Runtime::add_extension`, the `ext:<name>` grant, mods refused
 - [x] Host extensions' text and bytes: an extension's source passes `s.as_ptr() as usize` and `buf.as_mut_ptr() as usize`, and the extension reads and writes them through checked ranges
 - [x] Host extensions in packages: `[extensions]` in `Oxeon.toml` (`path` and `git`), `use ext::sqlite::Connection;`, the `ext:<name>` grant, custom runners `oxeon build` builds with Cargo, `oxeon run` and `oxeon inspect` ([PROGRAMS.md](PROGRAMS.md) section 7, step 4)
 - [x] `oxeon test` for packages with host extensions: test executables on their custom runner, as `cargo test` builds them
-- [ ] Host extensions a dependency names (a library over an extension), and extensions from crates.io with packages from a registry
 - [x] Host extensions reach files only inside the program's sandbox: `Extension::state` takes an `oxeon_host::Sandbox` (granted directories, `resolve`, memory limit, fuel) ([PROGRAMS.md](PROGRAMS.md) section 7, step 5)
 - [x] Program 10: a notes store on SQLite through an extension (`oxeon-ext-sqlite` in `extensions/sqlite`, over `rusqlite` with its files kept in the sandbox), compared with the same program built by `rustc` with `rusqlite`
 - [x] Fields of every kind across the bridge ([PROGRAMS.md](PROGRAMS.md) section 8, step 1): enums, `Option`, `String`, `Vec`
@@ -290,6 +288,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] More for games: threads and host extensions in a game's own module, sounds (`AudioPlayer`), and mods a game loads, which see the game's own types as bindings read from its Oxeon source
 - [ ] More of Bevy's built-ins: `Visibility` (enums as components), `TextFont`, conversions between color spaces (`to_srgba`), Bevy's CSS palettes
 - [ ] More of the game's methods: results that are structs, enums or `String`s, handles as arguments, `&mut self` methods (on `ResMut`), methods of components; and the language server reading `expose_method_to_mods` from the game's source (today only from the bindings file)
+- [ ] Host extensions a dependency names (a library over an extension), and extensions from crates.io with packages from a registry (after the editor)
+- [ ] Backtraces for caught panics (a joined thread's), as Rust's panic hook prints them, and DWARF for debugging (after the editor)
 
 
 ## M7: Threads
@@ -323,8 +323,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Frame slots shared by values that aren't alive at once, as rustc's stack slots are (values of 64 bytes or more that need no drop; what a reference, an iterator or a closure can still reach stays): two 560 KB arrays used in turn fit the 1 MiB stack
 - [x] Values built where they go, so a large value takes its size of the stack once: a struct literal's field in the struct, a function's result in the caller's memory, `Box::new(value)` in the box when the value can't panic (`Box::new([0u8; 2_000_000])`); indexing a boxed array or `Vec` (`b[i]`)
 - [x] Frame slots shared by values that need dropping: each alive wherever its drop flag may be set, so the cleanup still finds it
-- [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads
 - [ ] Threads in the browser (Web Workers, cross-origin isolation)
+- [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads (after the editor)
 
 ## M8: Standard library
 
@@ -415,8 +415,10 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Found by probe programs (round 5): a derived `Clone` of an enum in a loop (`t.clone()` read as moved the second time round), `BTreeMap::iter_mut`, `values_mut` and `for (k, v) in &mut map`, and a closure changing what a `&mut` that isn't `mut` points at (`std::iter::from_fn(|| self.chars.next_if(..))`, `|| r.n += 1`), which takes it by a unique borrow as Rust's does
 - [x] Found by probe programs (round 6): `sum` and `product` of `Result`s and `Option`s (the values added up, or the first `Err` or `None`), `sort_unstable_by_key` with a key that owns something (`|w| w.to_lowercase()`), and a generic method returning a value of a type parameter (`-> Option<K>`, a key's clone) taken as borrowing `self`
 - [x] Found by probe programs (round 8): ranges printed with `{:?}` (`1..3`, `2..=4`, `..5`), a `dyn Trait` printed through its `Debug` or `Display` supertrait (`Box<dyn Shape>` with `trait Shape: Debug`), named functions as `dyn Fn` (`Box::new(f64::sqrt)`, `&shout`, a generic function's instance, as `FnMut` and `FnOnce` too), a generic function declared in a method of a generic impl (it took the impl's parameters, E0282), `Clone` for `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, `VecDeque` and `BinaryHeap`, `into_keys` and `into_values`, `.rev()` on a `BTreeMap`'s `iter()`, `keys()` and `values()`, `v.into()` from a `Vec` to a `VecDeque` or `BinaryHeap` (with `"b".into()` inside it told its target), `&[&[1.0], &[2.0, 3.0]]` as a `&[&[f64]]`, `i.to_string()` leaving the number's type to what comes later, `RefCell::try_borrow`/`try_borrow_mut` giving a `Result` (`BorrowError`, `BorrowMutError`, Rust's panic messages), and in a trait's default method a parameter bounded by `IntoIterator<Item = Self>` and a closure using `Self`
+- [x] Found by probe programs (round 9a), results that were silently wrong: `sum` and `product` of integer literals into a 64- or 128-bit total (`(1..=5).product::<u64>()` gave 0: the literals stayed `i32`s), and `{:#?}` of `HashMap`, `BTreeMap`, `HashSet`, `BTreeSet`, `VecDeque` and `BinaryHeap`, and through `Rc`, `Arc`, `Cow`, `Ref`, a lock and its guard, and a range's ends, on one line where Rust breaks it over lines
 - [ ] `Box<[T]>` from a `Vec` (`vec.into()`, `into_boxed_slice`), and `.rev()` refused while type checking (not only when compiling) on an iterator without `next_back`
 - [ ] `{:x?}` and `{:X?}`: `Debug` with integers in hexadecimal (`[a, ff]`)
+- [ ] `Debug` for `RefCell` and `Cell`, and `.into()` from an array to a `HashMap`, `BTreeMap`, `HashSet`, `BTreeSet` or `VecDeque` (`let h: HashMap<i32, i32> = [(1, 2)].into()`: an array's `into()` is always a `Vec` today)
 - [x] Borrows through a reference held in a field keep that reference's lifetime (an iterator's `next` returning `&'a str` from `self.bag`), and a method named as a field is what a path names (`map(Vec::len)`)
 - [x] `Option::as_deref`/`as_deref_mut`, `Deref` for `Box` in generic code (a trait's method on a boxed `Self` takes the box)
 - [x] Fields through a generic `Deref` bound (`t.v` for `t: &T`, `T: Deref<Target = N>`, with `T` a type of the program's, a reference, a `Box` or an `Rc`), `Deref` for references, and a bound fixing a supertrait's associated type (`T: DerefMut<Target = N>`)
@@ -457,12 +459,12 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Explicit imports in mods (`use bevy::prelude::*;`, `use crate::Health;`), and every example mod compiled by `rustc` in its game, its output compared with the mod's
 - [x] README, DESIGN.md and the home page lead with iteration; Bevy as the first host, not the only one
 - [x] A path into a crate a mod doesn't have (`use bevy::prelude::Nope;`) is an error in the mod, not only under `rustc`
-- [ ] The host table open to hosts other than Bevy: a Rust program declares the functions and types scripts may use, and gets their bindings (a Bevy game does so for its resources' methods with `expose_method_to_mods`)
-- [ ] An embedding crate without Bevy (compile, load, call, hot-reload, sandbox), with the Bevy plugin on top of it
-- [ ] A plain Rust host, as an example with a test
-- [ ] A macroquad host, as an example with a test
 - [ ] `oxeon export`: a mod as a Rust module; "Move to Rust" in the language server
 - [ ] Reload and frame times measured against hot-patching (`subsecond`)
+- [ ] The host table open to hosts other than Bevy: a Rust program declares the functions and types scripts may use, and gets their bindings (a Bevy game does so for its resources' methods with `expose_method_to_mods`) (after the editor)
+- [ ] An embedding crate without Bevy (compile, load, call, hot-reload, sandbox), with the Bevy plugin on top of it (after the editor)
+- [ ] A plain Rust host, as an example with a test (after the editor)
+- [ ] A macroquad host, as an example with a test (after the editor)
 
 ## M11: The editor
 
