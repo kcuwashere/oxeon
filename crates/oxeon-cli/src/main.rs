@@ -12,6 +12,7 @@ use oxeon_compiler::{Diagnostic, Severity};
 use oxeon_diagnostics::RenderOptions;
 
 mod ext_runner;
+mod game;
 mod project;
 mod runners;
 mod standalone;

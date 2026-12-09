@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Bevy's window and renderer: built apart, with its own lock file (see its
+# `Cargo.toml`).
+exclude = ["crates/oxeon-game"]
 
 [workspace.package]
 version = "0.0.14"
