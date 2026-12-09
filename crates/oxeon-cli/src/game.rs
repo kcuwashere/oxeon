@@ -97,21 +97,18 @@ fn run_game(
     run.write(&file, &key)?;
     let runner = find_runner()?;
     eprintln!("{:>12} `{}`", "Running", p.name);
-    let mut child = std::process::Command::new(&runner)
-        .arg(&file)
-        .env(oxeon_standalone::game::KEY_VAR, key.to_hex())
-        .spawn()
-        .map_err(|e| format!("could not run `{}`: {e}", runner.display()))?;
+    let mut child = Runner(
+        std::process::Command::new(&runner)
+            .arg(&file)
+            .env(oxeon_standalone::game::KEY_VAR, key.to_hex())
+            .spawn()
+            .map_err(|e| format!("could not run `{}`: {e}", runner.display()))?,
+    );
     // Until the game ends: its source, compiled again when it changes.
     let mut seen = stamp(project);
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                return Ok(match status.code() {
-                    Some(code) => ExitCode::from(code as u8),
-                    None => ExitCode::FAILURE,
-                });
-            }
+        match child.0.try_wait() {
+            Ok(Some(status)) => return Ok(ExitCode::from(exit_status(status.code()))),
             Ok(None) => {}
             Err(e) => return Err(format!("could not wait for the game: {e}")),
         }
@@ -122,12 +119,41 @@ fn run_game(
         }
         seen = now;
         // Errors are printed, and the game keeps its last version.
-        if let Ok((_, compiled)) = crate::project::compile(project, index, Target::Bin, sandbox) {
-            run.module = oxeon_compiler::metadata::embed(&compiled, &prelude);
-            run.code = native(&precompiler, &run.module)?;
-            run.write(&file, &key)?;
-            eprintln!("{:>12} `{}`", "Reloading", p.name);
+        match crate::project::compile(project, index, Target::Bin, sandbox) {
+            Ok((_, compiled)) => {
+                run.module = oxeon_compiler::metadata::embed(&compiled, &prelude);
+                run.code = native(&precompiler, &run.module)?;
+                run.write(&file, &key)?;
+                eprintln!("{:>12} `{}`", "Reloading", p.name);
+            }
+            Err(_) => eprintln!(
+                "note: `{}` keeps running its previous version until the errors are fixed",
+                p.name
+            ),
         }
+    }
+}
+
+/// The runner, killed (and waited for) if `oxeon` stops watching it before
+/// it ends: `Child` itself would leave it running.
+struct Runner(std::process::Child);
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        if let Ok(None) = self.0.try_wait() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+/// The exit status `oxeon run` ends with for the runner's `code`: its own,
+/// when it fits one (0 to 255), else a failure (as for a status of 256 on
+/// Windows, whose low byte alone would read as success).
+fn exit_status(code: Option<i32>) -> u8 {
+    match code {
+        Some(code) => u8::try_from(code).unwrap_or(1),
+        None => 1,
     }
 }
 
@@ -373,5 +399,22 @@ fn build_runner(root: &Path, source: &Path) -> Result<(), String> {
             "Cargo couldn't build oxeon-game {version}, which runs games, from `{}`",
             source.display()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exit_status;
+
+    #[test]
+    fn exit_statuses_that_dont_fit_are_failures() {
+        assert_eq!(exit_status(Some(0)), 0);
+        assert_eq!(exit_status(Some(101)), 101);
+        assert_eq!(exit_status(Some(255)), 255);
+        assert_eq!(exit_status(Some(256)), 1);
+        assert_eq!(exit_status(Some(512)), 1);
+        assert_eq!(exit_status(Some(-1)), 1);
+        assert_eq!(exit_status(Some(-1073741819)), 1);
+        assert_eq!(exit_status(None), 1);
     }
 }

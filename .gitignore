@@ -30,5 +30,8 @@ examples/programs/pick/Oxeon.lock
 /website/robots.txt
 # An agent's queue of branches and next steps (.claude/hooks/session-start.sh)
 /.claude/queue.md
+
+# Local rules for one machine or maintainer (CLAUDE.md has the shared ones)
+/CLAUDE.local.md
 __pycache__/
 /crates/oxeon-game/target

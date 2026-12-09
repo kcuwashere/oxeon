@@ -34,20 +34,44 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  # Whether macOS machines take part. This repository gets one macOS
+  # machine at a time, and a job that waits ~15 minutes for one is cancelled
+  # ("not acquired by Runner ... capacity"), which holds up merges. So a
+  # pull request uses them only when it changes the runners themselves (not
+  # the runtime they share with every platform: `main` checks it on macOS); pushes to `main`,
+  # releases and manual runs always do.
+  macos:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
+    steps:
+      - id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=true
+          if [ "${{ github.event_name }}" = pull_request ] &&
+              files=$(gh pr diff ${{ github.event.pull_request.number }} --name-only --repo ${{ github.repository }}) &&
+              ! echo "$files" | grep -qE '^(crates/oxeon-standalone/|crates/oxeon-cli/src/standalone\.rs$|crates/oxeon-cli/runners\.toml$|Cargo\.lock$|scripts/(runner-digests|cross-built)\.sh$|\.github/workflows/release-runners\.yml$)'; then
+            run=false
+          fi
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+
   # The runners, each built on its platform's machine (the machines the
   # VS Code extension is built on). One Apple Silicon machine builds both
   # macOS runners, and Rosetta runs the Intel one: this repository gets one
   # macOS machine at a time, and a job left waiting for a second is
   # cancelled.
   runner:
+    needs: macos
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, name: x86_64-linux, targets: "x86_64-unknown-linux-gnu:x86_64-linux" }
-          - { os: ubuntu-24.04-arm, name: aarch64-linux, targets: "aarch64-unknown-linux-gnu:aarch64-linux" }
-          - { os: windows-latest, name: x86_64-windows, targets: "x86_64-pc-windows-msvc:x86_64-windows" }
-          - { os: macos-latest, name: macos, targets: "aarch64-apple-darwin:aarch64-macos x86_64-apple-darwin:x86_64-macos" }
+        include: ${{ fromJSON(format('[{0}{1}]',
+          '{"os":"ubuntu-latest","name":"x86_64-linux","targets":"x86_64-unknown-linux-gnu:x86_64-linux"},
+           {"os":"ubuntu-24.04-arm","name":"aarch64-linux","targets":"aarch64-unknown-linux-gnu:aarch64-linux"},
+           {"os":"windows-latest","name":"x86_64-windows","targets":"x86_64-pc-windows-msvc:x86_64-windows"}',
+          needs.macos.outputs.run == 'true' && ',{"os":"macos-latest","name":"macos","targets":"aarch64-apple-darwin:aarch64-macos x86_64-apple-darwin:x86_64-macos"}' || '')) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -63,9 +87,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ steps.targets.outputs.list }}
+      # Caches are saved from `main` only (as in rust.yml): the repository
+      # has 10 GB of them, and a pull request's are seen by it alone.
       - uses: Swatinem/rust-cache@v2
         with:
           key: runner-${{ matrix.name }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Rosetta, for the Intel runner
         if: runner.os == 'macOS'
         run: arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
@@ -95,7 +122,9 @@ jobs:
   # The digests, as `crates/oxeon-cli/runners.toml` (a release's pull
   # request commits it: `scripts/runner-digests.sh <this run's id>`).
   digests:
-    needs: runner
+    needs: [macos, runner]
+    # All five runners, or none (a pull request without macOS's).
+    if: needs.macos.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -119,12 +148,14 @@ jobs:
 
   # Programs built on Linux for every target, on the runners above.
   cross-build:
-    needs: runner
+    needs: [macos, runner]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --locked -p oxeon-cli
       - uses: actions/download-artifact@v4
         with:
@@ -132,7 +163,7 @@ jobs:
           path: runners
           merge-multiple: true
       - name: Build examples/programs' wc and grep for each target
-        run: scripts/cross-built.sh build target/debug/oxeon runners built x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-msvc
+        run: scripts/cross-built.sh build target/debug/oxeon runners built x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc ${{ needs.macos.outputs.run == 'true' && 'x86_64-apple-darwin aarch64-apple-darwin' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: cross-built
@@ -141,15 +172,15 @@ jobs:
   # Each platform runs what Linux built for it (one macOS machine runs
   # both macOS targets').
   cross-run:
-    needs: cross-build
+    needs: [macos, cross-build]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, targets: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-gnu }
-          - { os: windows-latest, targets: x86_64-pc-windows-msvc, exe: .exe }
-          - { os: macos-latest, targets: "aarch64-apple-darwin x86_64-apple-darwin" }
+        include: ${{ fromJSON(format('[{0}{1}]',
+          '{"os":"ubuntu-latest","targets":"x86_64-unknown-linux-gnu"},
+           {"os":"ubuntu-24.04-arm","targets":"aarch64-unknown-linux-gnu"},
+           {"os":"windows-latest","targets":"x86_64-pc-windows-msvc","exe":".exe"}',
+          needs.macos.outputs.run == 'true' && ',{"os":"macos-latest","targets":"aarch64-apple-darwin x86_64-apple-darwin"}' || '')) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:

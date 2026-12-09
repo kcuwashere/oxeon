@@ -265,4 +265,12 @@ The reference programs, in the order they can work:
 6. **Cross-platform builds,** with downloaded, checked runners; bundled files.
 7. **Host extensions:** the `oxeon-host` table, extensions and custom runners, and **program 10** on SQLite; then **program 8: the Bevy runner.**
 
+### Priorities (December 2026)
+
+Bevy games (program 8) and the editor come first; standalone programs are maintained. Steps 1–6 stay as they are, and the rest of step 7 is not developed further.
+
+- **Continues:** program 8 as planned, with what it needs from sections 6 and 7: the payload format and each release's published runners.
+- **Maintained, not developed:** program 10 and SQLite, host extensions beyond what exists, runners for platforms games don't need, new OS or terminal features. No new standalone-only features.
+- **What stays:** the existing reference programs, built and compared with `rustc`'s in CI; bug fixes; and the OS layer and `[sandbox]` grants, which editor plugins reuse.
+
 Each step adds its reference programs to `examples/programs/`, built and compared with `rustc`'s in CI. ARCHITECTURE.md's first three steps (lang items, split modules, the library as source) come before step 1, because `std` is where most of this work happens.

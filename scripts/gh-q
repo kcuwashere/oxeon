@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# `gh "$@"` without the "hint: ... gh event listen ..." block gh 2.106 prints on
+# stderr after `gh pr view/checks/...`: a `hint:` line plus the indented lines
+# after it. Other stderr lines, stdout and the exit status pass through.
+#
+#     scripts/gh-q pr view 416 --json state -q .state
+set -uo pipefail
+gh "$@" 2> >(awk '/^hint:/ {skip=1; next} skip && /^[ \t]/ {next} {skip=0; print}' >&2)
+status=$?
+wait   # let the filter flush before we exit
+exit $status

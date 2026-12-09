@@ -13,6 +13,7 @@ use bevy::prelude::*;
 use oxeon::prelude::*;
 
 pub mod api;
+pub mod skins;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
@@ -105,6 +106,7 @@ impl Hills {
 /// draw in, on the web.
 pub fn app(canvas: Option<String>) -> App {
     let mut app = App::new();
+    skins::add_assets(&mut app);
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
             title: "Oxeon playground".into(),
@@ -164,7 +166,7 @@ impl Plugin for ModApi {
         .expose_method_to_mods("height", &["x", "y"], |h: &Hills, x: f32, y: f32| {
             h.height(x, y)
         })
-        .add_plugins(api::GameApi)
+        .add_plugins((api::GameApi, skins::SkinPlugin))
         .add_systems(PreUpdate, reseed);
     }
 }
