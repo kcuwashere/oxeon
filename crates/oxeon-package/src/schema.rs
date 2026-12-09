@@ -166,6 +166,32 @@ pub const TABLES: &[Table] = &[
         ],
     },
     Table {
+        name: "game",
+        doc: "The package is a Bevy game. Its program, `src/main.ox`, is the game's root module: `pub fn plugin(app: &mut App)` adds its systems, as a mod's does, with Bevy's built-ins (`Transform`, `Sprite`, `Camera2d`, `Text2d`, `ButtonInput<KeyCode>`, ...) bound. Its `[sandbox]` grants it what it grants a program (files, the clock, ...); the mods it loads stay sandboxed as mods. `oxeon check` checks it.",
+        keys: &[
+            Key {
+                name: "title",
+                doc: "The window's title. Default: the package's name.",
+                snippet: "\"$1\"",
+            },
+            Key {
+                name: "width",
+                doc: "The window's width, in logical pixels, from 1 to 16384. Default: 1280.",
+                snippet: "${1:1280}",
+            },
+            Key {
+                name: "height",
+                doc: "The window's height, in logical pixels, from 1 to 16384. Default: 720.",
+                snippet: "${1:720}",
+            },
+            Key {
+                name: "assets",
+                doc: "The folder in the package that `AssetServer::load` reads from. Default: `assets`.",
+                snippet: "\"${1:assets}\"",
+            },
+        ],
+    },
+    Table {
         name: "profile",
         doc: "How the package's code is compiled. Oxeon has one profile, Rust's debug one (what `cargo run`, `cargo test` and `cargo build` make); a package's setting, or else its workspace's, applies.",
         keys: &[Key {

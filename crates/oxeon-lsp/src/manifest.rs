@@ -202,6 +202,18 @@ pub fn diagnostics(text: &str, path: Option<&Path>) -> Vec<Diagnostic> {
             out.push(Diagnostic::error(message, span));
         }
     }
+    if let Some(game) = &manifest.game {
+        if let Some(message) = oxeon_package::game_problem(&manifest) {
+            out.push(Diagnostic::error(
+                message,
+                header_span(text, "game").unwrap_or(whole),
+            ));
+        }
+        for (key, message) in game.problems() {
+            let span = value_span(text, "game", key).unwrap_or(whole);
+            out.push(Diagnostic::error(message, span));
+        }
+    }
     let sandbox = &manifest.sandbox;
     for (key, names) in [("allow", &sandbox.allow), ("deny", &sandbox.deny)] {
         let list = value_span(text, "sandbox", key).unwrap_or(whole);
@@ -527,6 +539,37 @@ mod tests {
     }
 
     #[test]
+    fn game_tables() {
+        assert_eq!(
+            messages(
+                "[package]\nname = \"p\"\n[game]\ntitle = \"Dodge\"\nwidth = 480\nheight = 640\nassets = \"art\"\n",
+                None
+            ),
+            Vec::<String>::new()
+        );
+        let text = "[package]\nname = \"p\"\n[game]\nwidth = 0\nassets = \"../art\"\n";
+        assert_eq!(
+            messages(text, None),
+            [
+                "`[game] width` is the window's size in pixels, from 1 to 16384, not 0 [0]",
+                "`[game] assets` is a folder in the package, like \"assets\": `../art` isn't one [\"../art\"]"
+            ]
+        );
+        let text = "[package]\nname = \"p\"\nkind = \"mod\"\n[game]\n";
+        let found = messages(text, None);
+        assert!(
+            found.len() == 1
+                && found[0].contains("is a game, not a mod")
+                && found[0].ends_with("[[game]]"),
+            "{found:?}"
+        );
+        assert_eq!(
+            messages("[game]\n", None),
+            ["`[game]` is for a package's program: it needs a `[package]` [[game]]"]
+        );
+    }
+
+    #[test]
     fn git_dependencies() {
         let text = "[package]\nname = \"app\"\n\n[dependencies]\nsemver = { git = \"https://example.invalid/semver\", tag = \"v1\" }\nboth = { git = \"https://example.invalid/b\", branch = \"a\", rev = \"b\" }\n";
         assert_eq!(
@@ -556,6 +599,7 @@ mod tests {
                 "workspace",
                 "sandbox",
                 "run",
+                "game",
                 "profile"
             ]
         );

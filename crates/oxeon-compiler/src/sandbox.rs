@@ -9,13 +9,28 @@ use oxeon_diagnostics::{Diagnostic, Span};
 use oxeon_types::{DefId, Resolution, TypeckResults};
 
 /// What code is compiled for: a program, which may reach the operating
-/// system through the grants its sandbox gives, or a mod, which reaches
-/// the game only through its systems.
+/// system through the grants its sandbox gives, a mod, which reaches the
+/// game only through its systems, or a game's root module (a package with
+/// `[game]`), which has systems as a mod does and reaches the operating
+/// system as a program does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Target {
     #[default]
     Program,
     Mod,
+    Game,
+}
+
+impl Target {
+    /// Whether naming the operating system is refused: in a mod.
+    pub fn refuses_os(self) -> bool {
+        self == Target::Mod
+    }
+
+    /// Whether Bevy's types are bound: in a mod and a game.
+    pub fn has_bevy(self) -> bool {
+        matches!(self, Target::Mod | Target::Game)
+    }
 }
 
 /// A part of `std` that reaches the operating system, and what a mod does

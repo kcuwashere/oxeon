@@ -280,6 +280,46 @@ use rusqlite::{Connection, OptionalExtension};
 
 A database is opened only directly in a directory the sandbox grants (read-only, and left unchanged, in one granted only for reading), or in memory (`:memory:`). SQL can't reach another file: `ATTACH` and `VACUUM INTO` of a file, `load_extension`, and temporary files on disk are refused, and no link is followed in the database's place or the places of the files SQLite makes beside it. A query's rows count against the program's memory limit, and no value (or SQL text) may be bigger than it, and when its fuel is limited, a statement ends after 2^28 of SQLite's steps (`interrupted`). Unlike `rusqlite`, a query runs to its end before its rows are mapped.
 
+## Games
+
+A package with `[game]` is a Bevy game written in Oxeon. Its program, `src/main.ox`, is the game's root module: instead of `main`, it has `pub fn plugin(app: &mut App)`, which adds the game's systems as a mod's `plugin` does, and its code sees Bevy's built-ins as a mod whose game calls `expose_bevy_to_mods` does: `Transform`, `Sprite` (`Sprite::from_color`), `Color` (`Color::srgb`), `Camera2d`, `Text2d`, `TextColor`, `KeyCode` and `ButtonInput<KeyCode>`'s methods, with `Time`, `Commands`, queries and resources.
+
+```toml
+[package]
+name = "dodge"
+version = "0.1.0"
+
+[game]
+title = "Dodge"     # the window's title (default: the package's name)
+width = 480         # the window's size in pixels, from 1 to 16384 (default: 1280 by 720)
+height = 640
+assets = "assets"   # the folder AssetServer::load reads from (default: assets)
+
+[sandbox]
+fs = { read = ["data"], write = ["data"] }
+```
+
+```rust
+use bevy::prelude::*;
+use std::fs;
+
+#[derive(Component)]
+struct Player;
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+
+fn setup(mut commands: Commands) {
+    commands.spawn(Camera2d);
+    commands.spawn((Player, Sprite::from_color(Color::srgb(0.2, 0.7, 0.9), Vec2::splat(32.0))));
+    let best = fs::read_to_string("data/best.txt").unwrap_or_default();
+    commands.spawn(Text2d::new(best));
+}
+```
+
+Unlike a mod, a game's code may reach the operating system (`std::fs` above) through what its `[sandbox]` grants, as a program's may; the mods a game loads stay mods, which never can. `oxeon check` checks a game, in the editor too: a root module without `plugin(app: &mut App)` is an error, and so are Bevy's names it gets wrong. `oxeon test` runs its tests. Its library, if it has one (`src/lib.ox`), sees Bevy's built-ins too. `[game]` can't be in a mod (`kind = "mod"`) or with `[run]`: a game runs frame after frame in Bevy's schedules. `oxeon run` and `oxeon build` don't run or build games yet.
+
 ## Workspaces
 
 A workspace is a folder whose `Oxeon.toml` lists packages that are built together:
@@ -335,4 +375,4 @@ In the editor, a package is analyzed as a whole: errors in any of its files show
 
 In VS Code (and other editors with the Oxeon language server), `Oxeon.toml` is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.
 
-A package with `kind = "mod"` is checked and built as a mod: naming the operating system (`std::fs`, `std::env`, `std::net`, threads, processes, standard input and output, the clocks) in it is an error, as it is in the mods a game loads ([Runtime capabilities](/docs/latest/capabilities/)). Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](/docs/latest/capabilities/); a workspace's applies to members that don't have their own. `[run]` is a package's own ([Frame loops](#frame-loops)). `[profile]` is Cargo's, for the one profile Oxeon has, its debug one: `overflow-checks = false` makes integer arithmetic wrap on overflow, as Rust's release builds do, rather than panic; a workspace's applies to members that don't set it.
+A package with `kind = "mod"` is checked and built as a mod: naming the operating system (`std::fs`, `std::env`, `std::net`, threads, processes, standard input and output, the clocks) in it is an error, as it is in the mods a game loads ([Runtime capabilities](/docs/latest/capabilities/)). Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](/docs/latest/capabilities/); a workspace's applies to members that don't have their own. `[run]` is a package's own ([Frame loops](#frame-loops)), and so is `[game]` ([Games](#games)). `[profile]` is Cargo's, for the one profile Oxeon has, its debug one: `overflow-checks = false` makes integer arithmetic wrap on overflow, as Rust's release builds do, rather than panic; a workspace's applies to members that don't set it.
