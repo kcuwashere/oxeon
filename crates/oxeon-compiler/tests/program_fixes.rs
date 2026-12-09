@@ -2814,9 +2814,34 @@ fn main() {
     let r = 1..=5;
     let y: usize = r.product();
     println!("{} {} {}", x, y, vec![1, 2, 3].into_iter().product::<u64>());
+    println!("{} {}", vec![1u64, 2].iter().sum::<u64>(), vec![3u64, 4].iter().product::<u64>());
+    println!("{} {}", [1, 2, 3].iter().sum::<u64>(), [1, 2, 3, 4].iter().product::<u64>());
 }
 "#),
-        "120\n120 120\n120 2432902008176640000 120\n15 15 15\n30 120 6\n"
+        "120\n120 120\n120 2432902008176640000 120\n15 15 15\n30 120 6\n3 12\n6 24\n"
+    );
+}
+
+/// `{:?}` and `{:#?}` of a `Mutex` and an `RwLock` while a guard is held.
+#[test]
+fn debug_of_locked_mutex_and_rwlock() {
+    assert_eq!(
+        run(r#"
+use std::sync::{Mutex, RwLock};
+fn main() {
+    let m = Mutex::new(5);
+    let g = m.lock().unwrap();
+    println!("{:?}", m);
+    println!("{:#?}", m);
+    let r = RwLock::new(6);
+    let w = r.write().unwrap();
+    println!("{:?}", r);
+    println!("{:#?}", r);
+    drop(w);
+    drop(g);
+}
+"#),
+        "Mutex { data: \"<locked>\", poisoned: false, .. }\nMutex {\n    data: \"<locked>\",\n    poisoned: false,\n    ..\n}\nRwLock { data: <locked>, poisoned: false, .. }\nRwLock {\n    data: <locked>,\n    poisoned: false,\n    ..\n}\n"
     );
 }
 
