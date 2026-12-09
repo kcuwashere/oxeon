@@ -41,6 +41,10 @@ fn every_example_game_runs_its_mod() {
             "frame 1: readings [(0, 0, 3), (2, 1, 2), (9, 0, 0)]",
         ),
         ("ecs", "healed "),
+        (
+            "sprites",
+            "frame 6: 1 camera, [\"Arrows move, Space fires\"], sprites [(20.0, -132.0), (30.0, -200.0), (30.0, -168.0)]",
+        ),
     ] {
         let out = run(name);
         assert!(
@@ -83,7 +87,7 @@ fn every_example_mod_has_its_game() {
 #[test]
 fn every_example_mod_runs_as_rust() {
     for name in [
-        "commands", "changes", "poison", "tiers", "option", "terrain",
+        "commands", "changes", "poison", "tiers", "option", "terrain", "sprites",
     ] {
         let modded: String = run(name)
             .lines()
