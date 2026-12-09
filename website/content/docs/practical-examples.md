@@ -33,5 +33,5 @@ Every unit is poisoned for five seconds. One system sends `Hit` messages for the
 ## More
 
 - [Mods that run today](/examples/mods/): complete mods from Oxeon's test suite, including what happens when a mod loops forever or has a type error.
-- [The playground](/play/): a 3D tower-stacking game, breakout, an asteroids-style game, orbits and rain, each a single mod you can edit in the browser.
+- [The playground](/play/): a 3D tower-stacking game, breakout, an asteroids-style game, orbits and rain, a ball rolling over land the game lends methods for, and a `u8` that panics on overflow, each a single mod you can edit in the browser.
 - The [examples](/examples/) for each language feature, marked with what works today.

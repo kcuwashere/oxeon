@@ -106,3 +106,9 @@ strip = "symbols"
 [profile.dev.package."*"]
 # Bevy and Wasmtime are much faster when optimized; our own crates stay debuggable.
 opt-level = 2
+# Without the dependencies' debuginfo (our crates keep theirs): it was ~520
+# MB of each ~590 MB test binary. A build directory is 19 GB instead of 54,
+# `cargo test --no-run` takes 28 s instead of 110 from a warm sccache, and
+# relinking the tests after an edit 8-9 s instead of 20 (backtraces still
+# show our crates' lines, not Bevy's or Wasmtime's).
+debug = false
