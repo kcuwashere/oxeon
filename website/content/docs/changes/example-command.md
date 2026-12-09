@@ -1,0 +1,1 @@
+- `std::process::Command` has an example program, `runner`, that runs `rustc --version` under a `process` grant and reports its exit status and output.
