@@ -786,6 +786,10 @@ pub enum Intrinsic {
     Wasi(String),
     SizeOf(Ty),
     AlignOf(Ty),
+    /// `__size_of_val::<T>(r)` and `__align_of_val`: for a `T` that's a
+    /// `dyn Trait` or a struct ending in one, from `r`'s method table.
+    SizeOfVal(Ty),
+    AlignOfVal(Ty),
     /// One WebAssembly instruction on values of this type (`u32`, `u64`,
     /// `f32` or `f64`): `i32.popcnt`, `f32.sqrt`, ...
     Op(Op, Ty),
@@ -893,6 +897,9 @@ pub enum AggregateKind {
 /// The method number of a [`Terminator::CallDyn`] that drops a
 /// `Box<dyn Trait>`'s value and frees its block.
 pub const DYN_DROP: usize = usize::MAX;
+/// The method number of a [`Terminator::CallDyn`] that drops the value
+/// where it is (an `Rc<dyn Trait>`'s, whose block the `Rc` frees).
+pub const DYN_DROP_IN_PLACE: usize = usize::MAX - 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Terminator {

@@ -233,9 +233,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let t = self.expr(expr);
                 let target = self.lower(ty);
                 // `add as fn(i32, i32) -> i32`, `&p as &dyn Shape`,
-                // `Box::new(p) as Box<dyn Shape>`: the coercion, written.
-                let to_dyn = matches!(&target, Ty::Ref(_, inner) | Ty::Box(inner) if matches!(**inner, Ty::Dyn(..)));
-                if matches!(target, Ty::FnPtr(..)) || to_dyn {
+                // `Box::new(p) as Box<dyn Shape>`, `rc as Rc<dyn Shape>`: the
+                // coercion, written.
+                if matches!(target, Ty::FnPtr(..)) || self.is_dyn_pointer(&target) {
                     self.coerce(&t, &target, expr.span);
                 }
                 self.enum_cast(&t, &target, e.span);
@@ -1675,6 +1675,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
                                 if m { "iter_mut" } else { "iter" },
                                 iter.span,
                             ) =>
+                    {
+                        item
+                    }
+                    // `for x in &s` over an `impl IntoIterator for &S`: its
+                    // `into_iter()`, which takes the reference.
+                    Ty::Ref(m, t)
+                        if matches!(&*t, Ty::Adt(..))
+                            && self.ref_into_iter(&t, m)
+                            && let Some(item) =
+                                self.loop_item_by_method(&t, "into_iter", iter.span) =>
                     {
                         item
                     }

@@ -30,10 +30,16 @@ impl Builder<'_> {
                     Ty::Int(IntTy::Usize),
                 )));
             }
-            // A `&dyn Trait` is its value's address and its method table.
+            // A `&dyn Trait` is its value's address and its method table
+            // (a reference to a struct ending in one too); any other
+            // reference, the address.
             I::DynData => {
                 let r = self.expr(&args[0])?;
                 let pointee = self.first_type_arg(span);
+                if self.adts.dyn_tail(&pointee).is_none() {
+                    let usize_ty = Ty::Int(IntTy::Usize);
+                    return Ok(self.rvalue_temp(usize_ty.clone(), Rvalue::Cast(r, usize_ty)));
+                }
                 let t = self.temp(Ty::Ref(false, Box::new(pointee)));
                 self.assign(Place::local(t), Rvalue::Use(r));
                 return Ok(Operand::Copy(Self::field_place(
@@ -121,6 +127,8 @@ impl Builder<'_> {
             I::Notify => Intrinsic::Notify,
             I::Panicking => Intrinsic::Panicking,
             I::SizeOf => Intrinsic::SizeOf(self.first_type_arg(span)),
+            I::SizeOfVal => Intrinsic::SizeOfVal(self.first_type_arg(span)),
+            I::AlignOfVal => Intrinsic::AlignOfVal(self.first_type_arg(span)),
             // Known now: the function is built for its type arguments.
             I::NeedsDrop => {
                 let t = self.first_type_arg(span);

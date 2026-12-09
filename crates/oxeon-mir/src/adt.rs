@@ -2,7 +2,7 @@
 //! declaration order (a variant's index is its discriminant). Shared by
 //! lowering and by code generation, which lays them out in memory.
 
-use oxeon_types::fast::HashMap;
+use oxeon_types::fast::{HashMap, HashSet};
 
 use oxeon_syntax::ast;
 use oxeon_types::{AssocValue, DefId, DefKind, FloatTy, IntTy, Resolution, Ty, TypeckResults};
@@ -26,6 +26,11 @@ pub struct AdtTable {
     /// Impls' associated types, to resolve fields that use them
     /// (`Option<I::Item>`) once the type arguments are known.
     pub assoc_values: Vec<AssocValue>,
+    /// The structs with a `?Sized` parameter (`RcBox<T: ?Sized>`): their
+    /// last field is laid out at a multiple of the largest alignment, so
+    /// that it's at the same place whatever type it is, a `dyn Trait`'s
+    /// value included.
+    pub maybe_unsized: HashSet<DefId>,
 }
 
 impl AdtTable {
@@ -40,6 +45,8 @@ impl AdtTable {
             .extend(other.enums.iter().map(|(k, v)| (*k, v.clone())));
         self.variants
             .extend(other.variants.iter().map(|(k, v)| (*k, *v)));
+        self.maybe_unsized
+            .extend(other.maybe_unsized.iter().copied());
     }
 
     /// Takes the types of fields that use associated types (`I::Item`)
@@ -70,6 +77,9 @@ impl AdtTable {
                     if let Some(def) = def_named(res, &s.name) {
                         self.structs.insert(def, fields(&s.fields, res));
                         self.generics.insert(def, type_params(&s.generics, res));
+                        if maybe_unsized(&s.generics) {
+                            self.maybe_unsized.insert(def);
+                        }
                     }
                 }
                 ast::ItemKind::Enum(e) => {
@@ -134,6 +144,25 @@ impl AdtTable {
         )
     }
 
+    /// The `dyn Trait` a type ends in: itself, or a struct's last field's
+    /// (`RcBox<RefCell<dyn Shape>>`'s), which makes it unsized: a
+    /// reference to it is a wide one, with the method table.
+    pub fn dyn_tail(&self, ty: &Ty) -> Option<Ty> {
+        let mut ty = ty.clone();
+        // (A struct can't hold itself, but don't count on it.)
+        for _ in 0..8 {
+            match &ty {
+                Ty::Dyn(..) => return Some(ty),
+                Ty::Adt(d, args) if self.structs.contains_key(d) => {
+                    let (_, last) = self.fields_in(*d, args)?.pop()?;
+                    ty = last;
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// The fields of a struct or variant (generic ones in terms of its
     /// parameters).
     pub fn fields_of(&self, def: DefId) -> Option<&FieldList> {
@@ -143,6 +172,22 @@ impl AdtTable {
         let (enum_def, index) = self.variants.get(&def)?;
         Some(&self.enums[enum_def][*index].1)
     }
+}
+
+/// Whether a type parameter is `?Sized`.
+fn maybe_unsized(generics: &ast::Generics) -> bool {
+    let maybe = |bounds: &[ast::GenericBound]| {
+        bounds
+            .iter()
+            .any(|b| matches!(b, ast::GenericBound::Trait { maybe: true, .. }))
+    };
+    generics.params.iter().any(|p| match p {
+        ast::GenericParam::Type { bounds, .. } => maybe(bounds),
+        _ => false,
+    }) || generics.where_clause.iter().any(|w| match w {
+        ast::WherePredicate::Bound { bounds, .. } => maybe(bounds),
+        _ => false,
+    })
 }
 
 fn type_params(generics: &ast::Generics, res: &Resolution) -> Vec<DefId> {

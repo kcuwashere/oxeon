@@ -18,6 +18,9 @@ use oxeon_types::{DefId, Resolution, Ty};
 
 use crate::{POINTER, Result, Scalar, align_to, scalar};
 
+/// The largest alignment a type has (an `i64`'s, an `f64`'s).
+pub(crate) const MAX_ALIGN: u32 = 8;
+
 #[derive(Debug, Clone)]
 pub(crate) struct FieldSlot {
     pub name: String,
@@ -140,6 +143,11 @@ impl<'a> LayoutCx<'a> {
     /// `str` this way. A reference to it is laid out as a reference to
     /// that type.
     pub fn unsized_core(&self, ty: &Ty) -> Option<Ty> {
+        // A struct ending in a `dyn Trait` (`RcBox<dyn Shape>`): a
+        // reference to it is the struct's address and the method table.
+        if let Some(d) = self.adts.dyn_tail(ty) {
+            return Some(d);
+        }
         let mut ty = ty.clone();
         // (A struct can't hold itself, but don't count on it.)
         for _ in 0..8 {
@@ -341,7 +349,19 @@ impl<'a> LayoutCx<'a> {
                 // its own layout.
                 if self.adts.structs.contains_key(d) {
                     let fields = self.adts.fields_in(*d, args).expect("a struct");
-                    let (fields, size, align) = self.struct_fields(&fields, 0)?;
+                    let (mut fields, mut size, mut align) = self.struct_fields(&fields, 0)?;
+                    // A struct that may end in an unsized value: its last
+                    // field at a multiple of the largest alignment, the
+                    // same for every type it holds (an `RcBox<Circle>` can
+                    // become an `RcBox<dyn Shape>`).
+                    if self.adts.maybe_unsized.contains(d)
+                        && let Some(last) = fields.last_mut()
+                    {
+                        let l = self.layout(&last.ty)?;
+                        last.offset = align_to(last.offset, MAX_ALIGN);
+                        size = last.offset + l.size;
+                        align = align.max(l.align);
+                    }
                     return Ok(TyLayout {
                         size: align_to(size, align),
                         align,
@@ -369,6 +389,14 @@ impl<'a> LayoutCx<'a> {
                     shape: Shape::Enum(laid_out),
                 })
             }
+            // A `dyn Trait` at the end of a struct (`RcBox<dyn Shape>`): its
+            // fields before it are laid out, it starts at the largest
+            // alignment, and its size is in its method table.
+            Ty::Dyn(..) => Ok(TyLayout {
+                size: 0,
+                align: MAX_ALIGN,
+                shape: Shape::Struct(Vec::new()),
+            }),
             _ => match self.class(ty)? {
                 Class::Scalar(s) => Ok(TyLayout {
                     size: s.size(),

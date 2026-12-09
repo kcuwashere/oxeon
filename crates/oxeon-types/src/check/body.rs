@@ -186,7 +186,11 @@ impl Bodies<'_, '_> {
                 .impls
                 .iter()
                 .any(|imp| imp.self_ty == Some(*d) && imp.trait_ == Some(s))
-                || (Some(s) == self.tables.debug_def && res.debug_types.contains(d));
+                || (Some(s) == self.tables.debug_def && res.debug_types.contains(d))
+                // A blanket impl (`impl<T: 'static> Any for T`), or what
+                // the compiler formats (`Vec<T>`'s `Debug`, for `T: Debug`).
+                || FnCx::new(self.tables, self_ty.clone(), HashSet::default())
+                    .implements(self_ty, s, 0);
             if !implemented {
                 let (ty, name, sub) = (&res.def(*d).name, &res.def(s).name, &res.def(tr).name);
                 let span = i.trait_ref.as_ref().map_or(i.self_ty.span, |t| t.span);
