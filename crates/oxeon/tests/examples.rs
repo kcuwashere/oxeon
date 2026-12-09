@@ -41,6 +41,10 @@ fn every_example_game_runs_its_mod() {
             "frame 1: readings [(0, 0, 3), (2, 1, 2), (9, 0, 0)]",
         ),
         ("ecs", "healed "),
+        (
+            "sprites",
+            "frame 6: 1 camera, [\"Arrows move, Space fires\"], sprites [(20.0, -132.0), (30.0, -200.0), (30.0, -168.0)]",
+        ),
     ] {
         let out = run(name);
         assert!(
@@ -121,8 +125,11 @@ fn every_example_mod_is_a_module_of_its_game() {
             continue;
         };
         // `spin` never returns, and `broken` doesn't compile: they show
-        // what the game does when a mod goes wrong.
-        if path.extension().is_none_or(|e| e != "ox") || ["spin", "broken"].contains(&stem) {
+        // what the game does when a mod goes wrong. `sprites` uses Bevy's
+        // 2D types, which these examples' `bevy` doesn't build for rustc.
+        if path.extension().is_none_or(|e| e != "ox")
+            || ["spin", "broken", "sprites"].contains(&stem)
+        {
             continue;
         }
         let game = std::fs::read_to_string(dir.join(format!("{stem}.rs"))).unwrap();

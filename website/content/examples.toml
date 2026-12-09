@@ -11,7 +11,7 @@
 [[example]]
 slug = "mods"
 title = "Mods that run today"
-summary = "Complete Oxeon mods that run in a Bevy game today: health regeneration, Commands, query filters, resources, messages, components defined by a mod, enums, closures, and what happens when a mod loops forever or has a type error."
+summary = "Complete Oxeon mods that run in a Bevy game today: health regeneration, Commands, query filters, resources, messages, Bevy's sprites and keyboard, components defined by a mod, enums, closures, and what happens when a mod loops forever or has a type error."
 status = "works"
 works = "Every mod on this page runs in Bevy today, in the game shown with it. Each pair is a Cargo example (`cargo run -p oxeon --example commands`), and Oxeon's tests run them all. Each mod is Rust too: its game compiles it with rustc as one of its modules, and runs it that way with `--native`."
 files = [
@@ -23,6 +23,7 @@ files = [
   "crates/oxeon/examples/assets/mods/tiers.ox",
   "crates/oxeon/examples/assets/mods/option.ox",
   "crates/oxeon/examples/assets/mods/terrain.ox",
+  "crates/oxeon/examples/assets/mods/sprites.ox",
   "crates/oxeon/examples/assets/mods/spin.ox",
   "crates/oxeon/examples/assets/mods/broken.ox",
 ]
@@ -60,6 +61,10 @@ Heals every entity that has both `Health` and `Regen`, scaled by the frame time 
 ## terrain.ox: the game's methods
 
 `Terrain` is a resource of the game's that the mod can't look into. The game lends it two methods with `app.expose_method_to_mods("height", &["x", "y"], |t: &Terrain, x: u32, y: u32| ..)`, and the mod calls `terrain.width()` and `terrain.height(x, y)` on its `Res<Terrain>` as it would in Rust. The game's closure runs on a copy of the resource (so it must be `Clone`) that is made again only when the resource changes. Arguments and results are limited: up to four arguments, and a number, `bool`, `char` or nothing coming back. Methods that take `&mut self` aren't supported yet.
+
+## sprites.ox: Bevy's own types
+
+The game gives mods Bevy's 2D built-ins with one call, `app.expose_bevy_to_mods()`: `Transform`, `Sprite`, `Camera2d`, `Text2d`, `TextColor`, the types their fields use (`Color`, `Handle<Image>`), and `pressed`, `just_pressed` and `just_released` on `ButtonInput<KeyCode>` and `ButtonInput<MouseButton>`. The mod uses them with Bevy's names and constructors: it spawns a `Camera2d`, a `Sprite::from_color(..)` for the player and a `Text2d`, moves the player with the arrow keys (`keys.pressed(KeyCode::ArrowLeft)`) and fires a shot sprite on `keys.just_pressed(KeyCode::Space)`. The game here has no window, so a system in it plays the keys; with `DefaultPlugins` the sprites are drawn and the keys are the player's. Unlike the other mods here, this one isn't compiled by rustc as a module of its game (the examples' `bevy` doesn't build Bevy's 2D types).
 
 ## spin.ox: a mod that never returns
 
