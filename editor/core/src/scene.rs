@@ -1,0 +1,568 @@
+//! The game's scene file (`docs/editor/API.md`, "Keeping edits"): Bevy's
+//! `.scn.ron`, read and written by the editor itself.
+//!
+//! The editor knows the file's frame, not its values: resources and each
+//! entity's components are kept as their RON text, which the game
+//! translates (`oxeon.to_ron`, `oxeon.from_ron`). The frame is Bevy 0.20's
+//! (`bevy_world_serialization::serde`):
+//!
+//! ```text
+//! (
+//!   resources: { "<type path>": <value>, },
+//!   entities: { <number>: (components: { "<type path>": <value>, }), },
+//! )
+//! ```
+//!
+//! Written back, it is as Bevy writes one: two-space indents, resources and
+//! components sorted by type path. Entities are sorted by stable id.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+
+use oxeon_editor_protocol::STABLE_ID_TYPE_PATH;
+
+/// A scene file: its resources and entities, values as RON text.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Scene {
+    /// By type path.
+    pub resources: BTreeMap<String, String>,
+    /// By their number in the file (Bevy's `Entity` bits, which the loader
+    /// maps to new entities).
+    pub entities: BTreeMap<u64, BTreeMap<String, String>>,
+}
+
+impl Scene {
+    pub fn read(path: &Path) -> Result<Scene, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Scene::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Writes the file whole: to a new file beside it, renamed over it, so
+    /// a failed write leaves the old one.
+    pub fn write(&self, path: &Path) -> Result<(), String> {
+        let name = path
+            .file_name()
+            .ok_or_else(|| format!("{}: not a file name", path.display()))?;
+        let mut temporary = name.to_owned();
+        temporary.push(".oxeon-editor.tmp");
+        let temporary = path.with_file_name(temporary);
+        // A new file, never through a link: one left by a failed write is
+        // removed first (a link itself, not what it points to).
+        let _ = std::fs::remove_file(&temporary);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .and_then(|mut file| {
+                use std::io::Write;
+                file.write_all(self.to_ron().as_bytes())?;
+                file.sync_all()
+            })
+            .and_then(|()| std::fs::rename(&temporary, path))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&temporary);
+                format!("{}: {e}", path.display())
+            })
+    }
+
+    /// The entity whose `StableId` is `id`, by its number; an error if two
+    /// have it.
+    pub fn entity_with_id(&self, id: &str) -> Result<Option<u64>, String> {
+        let mut found = self
+            .entities
+            .iter()
+            .filter(|(_, components)| stable_id(components).as_deref() == Some(id))
+            .map(|(&n, _)| n);
+        match (found.next(), found.next()) {
+            (Some(a), Some(b)) => Err(format!(
+                "the scene file has two entities with stable id `{id}`: {a} and {b}"
+            )),
+            (first, _) => Ok(first),
+        }
+    }
+
+    /// The file's text.
+    pub fn to_ron(&self) -> String {
+        let mut out = String::from("(\n  resources: ");
+        map(&mut out, &self.resources, 2);
+        out.push_str(",\n  entities: ");
+        if self.entities.is_empty() {
+            out.push_str("{}");
+        } else {
+            // By stable id; entities without one after, by number.
+            let mut order: Vec<(Option<String>, u64)> = self
+                .entities
+                .iter()
+                .map(|(&n, components)| (stable_id(components), n))
+                .collect();
+            order.sort_by(|a, b| (a.0.is_none(), &a.0, a.1).cmp(&(b.0.is_none(), &b.0, b.1)));
+            out.push_str("{\n");
+            for (_, n) in order {
+                let _ = write!(out, "    {n}: (\n      components: ");
+                map(&mut out, &self.entities[&n], 6);
+                out.push_str(",\n    ),\n");
+            }
+            out.push_str("  }");
+        }
+        out.push_str(",\n)\n");
+        out
+    }
+
+    pub fn parse(text: &str) -> Result<Scene, String> {
+        let mut p = Parser { text, at: 0 };
+        let scene = p.scene().map_err(|e| {
+            let line = text[..p.at.min(text.len())].matches('\n').count() + 1;
+            format!("line {line}: {e}")
+        })?;
+        Ok(scene)
+    }
+}
+
+/// A component's or resource's map, its entries at `indent` + 2.
+fn map(out: &mut String, entries: &BTreeMap<String, String>, indent: usize) {
+    if entries.is_empty() {
+        out.push_str("{}");
+        return;
+    }
+    let inner = " ".repeat(indent + 2);
+    out.push_str("{\n");
+    for (path, value) in entries {
+        // A value's own lines are indented as if it stood alone: they move
+        // with its key.
+        let value = value.replace('\n', &format!("\n{inner}"));
+        let _ = writeln!(out, "{inner}{}: {value},", ron_string(path));
+    }
+    out.push_str(&" ".repeat(indent));
+    out.push('}');
+}
+
+/// The id in an entity's `StableId`, written `("id")`.
+fn stable_id(components: &BTreeMap<String, String>) -> Option<String> {
+    let text = components.get(STABLE_ID_TYPE_PATH)?;
+    let mut p = Parser { text, at: 0 };
+    p.skip()?;
+    let parens = p.eat('(');
+    let id = p.string().ok()?;
+    if parens && !p.eat(')') {
+        return None;
+    }
+    p.skip()?;
+    (p.at == text.len()).then_some(id)
+}
+
+/// A string as RON writes it.
+pub fn ron_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{{{:x}}}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+struct Parser<'t> {
+    text: &'t str,
+    at: usize,
+}
+
+impl<'t> Parser<'t> {
+    fn rest(&self) -> &'t str {
+        &self.text[self.at..]
+    }
+
+    /// Skips white space and comments (`//` lines, `/* */` nested); `None`
+    /// at an unclosed comment.
+    fn skip(&mut self) -> Option<()> {
+        loop {
+            let rest = self.rest();
+            let trimmed = rest.trim_start();
+            self.at += rest.len() - trimmed.len();
+            if trimmed.starts_with("//") {
+                self.at += trimmed.find('\n').unwrap_or(trimmed.len());
+            } else if trimmed.starts_with("/*") {
+                let mut depth = 0;
+                let bytes = trimmed.as_bytes();
+                let mut i = 0;
+                loop {
+                    match bytes.get(i..i + 2)? {
+                        b"/*" => (depth, i) = (depth + 1, i + 2),
+                        b"*/" => (depth, i) = (depth - 1, i + 2),
+                        _ => i += 1,
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                self.at += i;
+            } else {
+                return Some(());
+            }
+        }
+    }
+
+    fn eat(&mut self, c: char) -> bool {
+        if self.skip().is_some() && self.rest().starts_with(c) {
+            self.at += c.len_utf8();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, c: char, what: &str) -> Result<(), String> {
+        if self.eat(c) {
+            Ok(())
+        } else {
+            Err(format!("expected `{c}` {what}"))
+        }
+    }
+
+    fn ident(&mut self) -> Option<&'t str> {
+        self.skip()?;
+        let rest = self.rest();
+        let len = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        if len == 0 || rest.as_bytes()[0].is_ascii_digit() {
+            return None;
+        }
+        self.at += len;
+        Some(&self.text[self.at - len..self.at])
+    }
+
+    /// `{` entries `}`, each `key: value`, the closing `}` eaten.
+    fn entries<K>(
+        &mut self,
+        mut key: impl FnMut(&mut Self) -> Result<K, String>,
+        mut value: impl FnMut(&mut Self, K) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.expect('{', "to start a map")?;
+        while !self.eat('}') {
+            let k = key(self)?;
+            self.expect(':', "after a map's key")?;
+            value(self, k)?;
+            if !self.eat(',') {
+                self.expect('}', "or `,` after a map's entry")?;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn scene(&mut self) -> Result<Scene, String> {
+        let mut scene = Scene::default();
+        self.ident();
+        self.expect('(', "to start the scene")?;
+        let (mut resources, mut entities) = (false, false);
+        while !self.eat(')') {
+            match self.ident() {
+                Some("resources") if !resources => {
+                    resources = true;
+                    self.expect(':', "after `resources`")?;
+                    scene.resources = self.values()?;
+                }
+                Some("entities") if !entities => {
+                    entities = true;
+                    self.expect(':', "after `entities`")?;
+                    self.entries(Parser::number, |p, n| {
+                        let components = p.entity()?;
+                        if scene.entities.insert(n, components).is_some() {
+                            return Err(format!("entity {n} is in the file twice"));
+                        }
+                        Ok(())
+                    })?;
+                }
+                Some(other) => return Err(format!("unexpected `{other}` in the scene")),
+                None => return Err("expected `resources` or `entities`".to_owned()),
+            }
+            if !self.eat(',') {
+                self.expect(')', "to end the scene")?;
+                break;
+            }
+        }
+        self.skip()
+            .ok_or_else(|| "an unclosed comment".to_owned())?;
+        if !self.rest().is_empty() {
+            return Err("text after the scene".to_owned());
+        }
+        Ok(scene)
+    }
+
+    /// `(components: { ... })`.
+    fn entity(&mut self) -> Result<BTreeMap<String, String>, String> {
+        self.ident();
+        self.expect('(', "to start an entity")?;
+        let mut components = BTreeMap::new();
+        let mut seen = false;
+        while !self.eat(')') {
+            match self.ident() {
+                Some("components") if !seen => {
+                    seen = true;
+                    self.expect(':', "after `components`")?;
+                    components = self.values()?;
+                }
+                _ => return Err("expected an entity's `components`".to_owned()),
+            }
+            if !self.eat(',') {
+                self.expect(')', "to end an entity")?;
+                break;
+            }
+        }
+        Ok(components)
+    }
+
+    /// A map of type paths to values, kept as text.
+    fn values(&mut self) -> Result<BTreeMap<String, String>, String> {
+        let mut values = BTreeMap::new();
+        self.entries(Parser::string, |p, path| {
+            let value = p.value()?;
+            if values.insert(path.clone(), value).is_some() {
+                return Err(format!("`{path}` is in one map twice"));
+            }
+            Ok(())
+        })?;
+        Ok(values)
+    }
+
+    fn number(&mut self) -> Result<u64, String> {
+        self.skip().ok_or("an unclosed comment")?;
+        let rest = self.rest();
+        let len = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let n = rest[..len]
+            .parse()
+            .map_err(|_| "expected an entity's number".to_owned())?;
+        self.at += len;
+        Ok(n)
+    }
+
+    /// A `"..."` string.
+    fn string(&mut self) -> Result<String, String> {
+        self.skip().ok_or("an unclosed comment")?;
+        if !self.rest().starts_with('"') {
+            return Err("expected a string".to_owned());
+        }
+        self.at += 1;
+        let mut out = String::new();
+        let mut chars = self.rest().char_indices();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '"' => {
+                    self.at += i + 1;
+                    return Ok(out);
+                }
+                '\\' => match chars.next().map(|(_, c)| c) {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some('/') => out.push('/'),
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('0') => out.push('\0'),
+                    Some('u') => {
+                        let hex: String = chars
+                            .by_ref()
+                            .map(|(_, c)| c)
+                            .skip_while(|&c| c == '{')
+                            .take_while(|&c| c != '}')
+                            .collect();
+                        let c = u32::from_str_radix(&hex, 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                            .ok_or("a bad `\\u` escape")?;
+                        out.push(c);
+                    }
+                    _ => return Err("an escape the editor doesn't know".to_owned()),
+                },
+                c => out.push(c),
+            }
+        }
+        Err("an unclosed string".to_owned())
+    }
+
+    /// A value, as its text: up to the `,` or the closing bracket after it,
+    /// brackets, strings and comments in it skipped whole.
+    fn value(&mut self) -> Result<String, String> {
+        self.skip().ok_or("an unclosed comment")?;
+        let start = self.at;
+        let bytes = self.text.as_bytes();
+        let mut depth = 0usize;
+        let mut i = self.at;
+        // Past the value's last byte that isn't space or a comment.
+        let mut end = start;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' if depth == 0 => break,
+                b')' | b']' | b'}' => depth -= 1,
+                b',' if depth == 0 => break,
+                b'"' => {
+                    // A plain or byte string; its escapes skipped.
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        i += if bytes[i] == b'\\' { 2 } else { 1 };
+                    }
+                }
+                b'r' if matches!(bytes.get(i + 1), Some(b'"' | b'#'))
+                    && (i == 0 || !is_ident(bytes[i - 1])) =>
+                {
+                    // A raw string: `r##"..."##`.
+                    let hashes = bytes[i + 1..].iter().take_while(|&&b| b == b'#').count();
+                    let close = format!("\"{}", "#".repeat(hashes));
+                    let open = i + 1 + hashes + 1;
+                    let end = self.text.get(open..).and_then(|t| t.find(&close));
+                    i = open + end.ok_or("an unclosed raw string")? + close.len() - 1;
+                }
+                b'\'' => {
+                    // A char: `'a'`, `'\''`.
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != b'\'' {
+                        i += if bytes[i] == b'\\' { 2 } else { 1 };
+                    }
+                }
+                b'/' if matches!(bytes.get(i + 1), Some(b'/' | b'*')) => {
+                    self.at = i;
+                    self.skip().ok_or("an unclosed comment")?;
+                    i = self.at;
+                    continue;
+                }
+                _ => {}
+            }
+            i += 1;
+            if !bytes[i - 1].is_ascii_whitespace() {
+                end = i;
+            }
+        }
+        if depth != 0 || i > bytes.len() {
+            return Err("a value runs to the end of the file".to_owned());
+        }
+        self.at = i.min(bytes.len());
+        let value = &self.text[start..end.min(bytes.len())];
+        if value.is_empty() {
+            return Err("expected a value".to_owned());
+        }
+        // Its lines as if it stood alone: without its key's indent, which
+        // writing puts back.
+        let line = self.text[..start].rfind('\n').map_or(0, |i| i + 1);
+        let indent = self.text[line..start].len() - self.text[line..start].trim_start().len();
+        let prefix = format!("\n{}", " ".repeat(indent));
+        Ok(value.replace(&prefix, "\n"))
+    }
+}
+
+fn is_ident(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bevy 0.20's own output (`bevy_world_serialization`'s serializer test),
+    /// with a stable id.
+    const BEVY: &str = r#"(
+  resources: {
+    "my::Resource": (
+      foo: 123,
+    ),
+  },
+  entities: {
+    4294967291: (
+      components: {
+        "my::Bar": (345),
+        "my::Foo": (123),
+        "oxeon_editor_companion::StableId": ("b"),
+      },
+    ),
+    4294967292: (
+      components: {
+        "my::Foo": (123),
+        "oxeon_editor_companion::StableId": ("a"),
+      },
+    ),
+    4294967293: (
+      components: {
+        "my::Mesh": (Uuid("00000000-0000-0000-0000-000000000001")),
+      },
+    ),
+  },
+)"#;
+
+    #[test]
+    fn reads_and_writes_bevys_format() {
+        let scene = Scene::parse(BEVY).unwrap();
+        assert_eq!(scene.resources["my::Resource"], "(\n  foo: 123,\n)");
+        assert_eq!(scene.entities.len(), 3);
+        assert_eq!(scene.entity_with_id("a").unwrap(), Some(4294967292));
+        assert_eq!(scene.entity_with_id("c").unwrap(), None);
+        let written = scene.to_ron();
+        // Sorted by stable id: `a` first.
+        let a = written.find("4294967292").unwrap();
+        let b = written.find("4294967291").unwrap();
+        let none = written.find("4294967293").unwrap();
+        assert!(a < b && b < none, "{written}");
+        // Written again, the same bytes.
+        assert_eq!(Scene::parse(&written).unwrap().to_ron(), written);
+    }
+
+    #[test]
+    fn values_are_kept_whole() {
+        let text = r##"(resources: {}, entities: {
+            0: (components: {
+                "a::B": (s: "a, ) \" ]", r: r#"x"), "#, c: ',', l: [1, 2], /* , ) */ m: {"k": (1)},),
+                "c::D": (1) // a comment
+                ,
+                "oxeon_editor_companion::StableId": ("x"),
+            }),
+        })"##;
+        let scene = Scene::parse(text).unwrap();
+        assert_eq!(
+            scene.entities[&0]["a::B"],
+            r##"(s: "a, ) \" ]", r: r#"x"), "#, c: ',', l: [1, 2], /* , ) */ m: {"k": (1)},)"##
+        );
+        assert_eq!(scene.entities[&0]["c::D"], "(1)");
+        assert_eq!(scene.entity_with_id("x").unwrap(), Some(0));
+    }
+
+    #[test]
+    fn a_value_moves_with_its_indent() {
+        let mut scene = Scene::default();
+        let mut components = BTreeMap::new();
+        components.insert("a::P".to_owned(), "(\n  x: 1.0,\n)".to_owned());
+        scene.entities.insert(0, components);
+        assert_eq!(
+            scene.to_ron(),
+            "(\n  resources: {},\n  entities: {\n    0: (\n      components: {\n        \"a::P\": (\n          x: 1.0,\n        ),\n      },\n    ),\n  },\n)\n"
+        );
+    }
+
+    #[test]
+    fn bad_files_say_where() {
+        let error = Scene::parse("(\n  resources: {},\n  entities: { x }\n)").unwrap_err();
+        assert!(error.starts_with("line 3:"), "{error}");
+        assert!(Scene::parse("(entities: {0: (components: {\"a\": (1}),})").is_err());
+        assert!(Scene::parse("(resources: {}) trailing").is_err());
+    }
+
+    #[test]
+    fn two_entities_with_one_id() {
+        let text = r#"(resources: {}, entities: {
+            0: (components: {"oxeon_editor_companion::StableId": ("x")}),
+            1: (components: {"oxeon_editor_companion::StableId": ("x")}),
+        })"#;
+        let scene = Scene::parse(text).unwrap();
+        assert!(scene.entity_with_id("x").is_err());
+    }
+}

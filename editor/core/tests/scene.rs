@@ -1,0 +1,345 @@
+//! Keeping edits (`docs/editor/API.md`, "Keeping edits"): a game loads its
+//! scene file with Bevy's own loader; the editor keeps an edit in the file,
+//! and the next run of the game starts with it.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use bevy_app::{App, AppExit, ScheduleRunnerPlugin, Startup, TaskPoolPlugin, Update};
+use bevy_asset::{AssetPlugin, AssetServer};
+use bevy_ecs::prelude::*;
+use bevy_reflect::Reflect;
+use bevy_transform::components::Transform;
+use bevy_world_serialization::{DynamicWorldRoot, WorldSerializationPlugin};
+use oxeon_editor::{ApiError, Editor};
+use oxeon_editor_companion::{CompanionAddress, OxeonEditorCompanion, StableId};
+use serde_json::{Value, json};
+
+const TOKEN: &str = "scene-test-token-42";
+const TRANSFORM: &str = "bevy_transform::components::transform::Transform";
+
+/// A component with what JSON can't tell apart: a tuple, an option, an
+/// enum.
+#[derive(Component, Reflect, Default)]
+#[reflect(Component)]
+struct Look {
+    size: (u32, u32),
+    tint: Option<f32>,
+    shape: Shape,
+}
+
+#[derive(Reflect, Default, PartialEq, Debug)]
+enum Shape {
+    #[default]
+    Round,
+    Square(u32),
+}
+
+const LOOK: &str = "scene::Look";
+
+#[derive(Resource, Reflect, Default)]
+#[reflect(Resource)]
+struct Speed(f32);
+
+/// The scene file as the game's developer wrote it: Bevy's format, with a
+/// resource, two entities with stable ids, and comments.
+const LEVEL: &str = r#"(
+  resources: {
+    "scene::Speed": (2.5),
+  },
+  // The ball, then the wall.
+  entities: {
+    7: (
+      components: {
+        "oxeon_editor_companion::StableId": ("wall"),
+        "bevy_transform::components::transform::Transform": (
+          translation: (5.0, 0.0, 0.0),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+      },
+    ),
+    3: (
+      components: {
+        "scene::Look": (size: (2, 3), tint: None, shape: Round),
+        "bevy_transform::components::transform::Transform": (
+          translation: (0.0, 1.0, 0.0),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+        "oxeon_editor_companion::StableId": ("ball"),
+      },
+    ),
+  },
+)"#;
+
+/// A running game, stopped when dropped.
+struct Game {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    /// The entity the game's code spawns without a stable id, as Bevy
+    /// displays it.
+    unnamed: String,
+}
+
+impl Drop for Game {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Resource)]
+struct Stop(Arc<AtomicBool>);
+
+fn stop(stop: Res<Stop>, mut exit: MessageWriter<AppExit>) {
+    if stop.0.load(Ordering::Relaxed) {
+        exit.write(AppExit::Success);
+    }
+}
+
+/// A game whose assets are in `assets`: it loads `level.scn.ron`, and its
+/// code spawns two entities, one named by the code (`#coded`).
+fn start_game(assets: &Path) -> Game {
+    let assets = assets.to_owned();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            ScheduleRunnerPlugin::run_loop(Duration::from_millis(2)),
+            AssetPlugin {
+                file_path: assets.to_string_lossy().into_owned(),
+                ..AssetPlugin::default()
+            },
+            WorldSerializationPlugin,
+            OxeonEditorCompanion::default()
+                .with_port(0)
+                .with_token(TOKEN),
+        ));
+        app.register_type::<Transform>()
+            .register_type::<Look>()
+            .register_type::<Speed>()
+            .insert_resource(Stop(flag.clone()))
+            .add_systems(
+                Startup,
+                |mut commands: Commands, assets: Res<AssetServer>| {
+                    commands.spawn(DynamicWorldRoot(assets.load("level.scn.ron")));
+                },
+            )
+            .add_systems(Update, stop);
+        let world = app.world_mut();
+        world.spawn((Transform::default(), StableId("coded".into())));
+        let unnamed = world.spawn(Transform::default()).id().to_string();
+        app.finish();
+        app.cleanup();
+        let addr = app.world().resource::<CompanionAddress>().0;
+        tx.send(Game {
+            addr,
+            stop: flag,
+            unnamed,
+        })
+        .unwrap();
+        app.run();
+    });
+    rx.recv_timeout(Duration::from_secs(30)).unwrap()
+}
+
+/// A folder of its own with the level in it.
+fn level(name: &str) -> (PathBuf, PathBuf) {
+    let assets = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("scene-{name}"));
+    let _ = std::fs::remove_dir_all(&assets);
+    std::fs::create_dir_all(&assets).unwrap();
+    let file = assets.join("level.scn.ron");
+    std::fs::write(&file, LEVEL).unwrap();
+    (assets, file)
+}
+
+/// Attaches, names the scene file and waits for the ball to be spawned
+/// from it.
+fn attach(game: &Game, file: &Path) -> Editor {
+    let mut editor = Editor::new();
+    editor
+        .run_line(&format!(":attach {} {TOKEN}", game.addr))
+        .unwrap();
+    let session = editor
+        .run_line(&format!(":scene \"{}\"", file.display()))
+        .unwrap();
+    assert_eq!(session["scene"], json!(file.display().to_string()));
+    let start = Instant::now();
+    loop {
+        match editor.run_line("get #ball") {
+            Ok(_) => return editor,
+            Err(e) if e.code == "no_entity" && start.elapsed() < Duration::from_secs(30) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("the ball: {} ({})", e.message, e.code),
+        }
+    }
+}
+
+fn code(result: Result<Value, ApiError>) -> String {
+    match result {
+        Ok(value) => panic!("expected an error, got {value}"),
+        Err(error) => error.code,
+    }
+}
+
+#[test]
+fn a_kept_edit_is_in_the_next_run() {
+    let (assets, file) = level("next-run");
+    let game = start_game(&assets);
+    let mut editor = attach(&game, &file);
+
+    let entry = editor
+        .run_line("set #ball Transform.translation.1 100")
+        .unwrap();
+    assert_eq!(entry["state"], json!("applied"), "{entry}");
+    let kept = editor.run_line("keep 1").unwrap();
+    assert_eq!(kept["kept"], json!(true), "{kept}");
+    let written = std::fs::read_to_string(&file).unwrap();
+    // Sorted: resources, then the ball (`ball` < `wall`) and its
+    // components by type path; Bevy's own RON for the transform.
+    assert_eq!(
+        written,
+        r#"(
+  resources: {
+    "scene::Speed": (2.5),
+  },
+  entities: {
+    3: (
+      components: {
+        "bevy_transform::components::transform::Transform": (
+          translation: (0.0, 100.0, 0.0),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+        "oxeon_editor_companion::StableId": ("ball"),
+        "scene::Look": (size: (2, 3), tint: None, shape: Round),
+      },
+    ),
+    7: (
+      components: {
+        "bevy_transform::components::transform::Transform": (
+          translation: (5.0, 0.0, 0.0),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+        "oxeon_editor_companion::StableId": ("wall"),
+      },
+    ),
+  },
+)
+"#
+    );
+    // Kept twice, the same bytes.
+    editor.run_line("keep 1").unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
+
+    // What JSON can't tell apart stays RON's: a tuple, `Some`, a variant.
+    editor.run_line("set #ball Look.tint 0.5").unwrap();
+    editor
+        .run_line("set #ball Look.shape {\"Square\":4}")
+        .unwrap();
+    editor.run_line("keep 2").unwrap();
+    editor.run_line("keep 3").unwrap();
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        written.contains(
+            "\"scene::Look\": (\n          size: (2, 3),\n          tint: Some(0.5),\n          shape: Square(4),\n        ),"
+        ),
+        "{written}"
+    );
+    drop(game);
+
+    // The next run starts with the kept values.
+    let game = start_game(&assets);
+    let mut editor = attach(&game, &file);
+    let ball = editor.run_line("get #ball").unwrap();
+    assert_eq!(
+        ball["components"][TRANSFORM]["translation"],
+        json!([0.0, 100.0, 0.0])
+    );
+    assert_eq!(
+        ball["components"][LOOK],
+        json!({ "size": [2, 3], "tint": 0.5, "shape": { "Square": 4 } })
+    );
+}
+
+/// Only the edited field is kept: a field the game changed live isn't
+/// written with it, and an edit reverted, or of an entity the scene file
+/// doesn't own, is refused.
+#[test]
+fn keeps_only_the_edit() {
+    let (assets, file) = level("only-the-edit");
+    let game = start_game(&assets);
+    let mut editor = attach(&game, &file);
+
+    // A live change to x, then an edit of y, kept: x stays as the file has it.
+    editor
+        .run_line("set #ball Transform.translation.0 9")
+        .unwrap();
+    editor
+        .run_line("set #ball Transform.translation.1 4")
+        .unwrap();
+    editor.run_line("keep 2").unwrap();
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        written.contains("translation: (0.0, 4.0, 0.0),"),
+        "{written}"
+    );
+
+    editor.run_line("revert 2").unwrap();
+    assert_eq!(code(editor.run_line("keep 2")), "reverted");
+    assert_eq!(code(editor.run_line("keep 9")), "no_edit");
+
+    // Spawned by the game's code: named, or not.
+    editor
+        .run_line("set #coded Transform.translation.0 1")
+        .unwrap();
+    assert_eq!(code(editor.run_line("keep 3")), "not_in_scene");
+    editor
+        .run_line(&format!("set {} Transform.translation.0 1", game.unnamed))
+        .unwrap();
+    let error = editor.run_line("keep 4").unwrap_err();
+    assert_eq!(error.code, "no_stable_id");
+    assert!(error.message.contains("live only"), "{}", error.message);
+    // Nothing of these reached the file.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
+}
+
+#[test]
+fn keeping_needs_a_scene_file() {
+    let (assets, file) = level("needs-a-file");
+    let game = start_game(&assets);
+    let mut editor = attach(&game, &file);
+    editor
+        .run_line("set #ball Transform.translation.1 2")
+        .unwrap();
+
+    // Unnamed, then named but missing, then not a scene.
+    let mut fresh = Editor::new();
+    fresh
+        .run_line(&format!(":attach {} {TOKEN}", game.addr))
+        .unwrap();
+    fresh
+        .run_line("set #ball Transform.translation.1 2")
+        .unwrap();
+    assert_eq!(code(fresh.run_line("keep 1")), "no_scene");
+    let missing = assets.join("missing.scn.ron");
+    editor
+        .call_json(json!({ "call": "session.scene", "session": 1, "path": missing }))
+        .unwrap();
+    assert_eq!(code(editor.run_line("keep 1")), "scene_error");
+    std::fs::write(&file, "(entities: {").unwrap();
+    editor
+        .run_line(&format!(":scene \"{}\"", file.display()))
+        .unwrap();
+    let error = editor.run_line("keep 1").unwrap_err();
+    assert_eq!(error.code, "scene_error");
+    assert!(error.message.contains("line 1"), "{}", error.message);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "(entities: {");
+}

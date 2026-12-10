@@ -12,9 +12,11 @@ mod api;
 mod bevy;
 mod brp;
 mod line;
+mod scene;
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::Path;
 use std::sync::Arc;
 
 pub use api::*;
@@ -22,8 +24,10 @@ use brp::{BrpFailure, Client};
 /// `session.timing`'s answer.
 pub use oxeon_editor_protocol::Timing;
 use oxeon_editor_protocol::{
-    HELLO_METHOD, HIDDEN_CODE, Hello, PROTOCOL, READ_ONLY_CODE, STABLE_ID_TYPE_PATH, TIMING_METHOD,
+    FROM_RON_METHOD, HELLO_METHOD, HIDDEN_CODE, Hello, PROTOCOL, READ_ONLY_CODE,
+    STABLE_ID_TYPE_PATH, TIMING_METHOD, TO_RON_METHOD,
 };
+use scene::Scene;
 use serde_json::{Value, json};
 
 /// A command's code: the editor, and one JSON value per argument typed.
@@ -114,6 +118,7 @@ impl Editor {
             bevy: hello.bevy,
             read_only: hello.read_only,
             state: SessionState::Attached,
+            scene: None,
         };
         self.next_session += 1;
         self.sessions.push(Attached {
@@ -128,6 +133,14 @@ impl Editor {
         let index = self.index(session)?;
         self.sessions.remove(index);
         Ok(())
+    }
+
+    /// `session.scene`: names the game's scene file, where kept edits go.
+    pub fn set_scene(&mut self, session: SessionId, path: &str) -> Result<Session, ApiError> {
+        let index = self.index(session)?;
+        let session = &mut self.sessions[index].session;
+        session.scene = Some(path.to_owned());
+        Ok(session.clone())
     }
 
     /// `session.list`, oldest first.
@@ -330,6 +343,7 @@ impl Editor {
             new: value,
             state: EditState::Applied,
             warning: None,
+            kept: false,
         });
         // An entity or a component the game removed since counts as
         // overwritten too. If the check itself fails, the write stands but
@@ -367,10 +381,7 @@ impl Editor {
     /// `log.revert`: writes an applied edit's old value back, if the value
     /// is still the edit's.
     pub fn revert(&mut self, n: u32) -> Result<LogEntry, ApiError> {
-        let k = (n as usize)
-            .checked_sub(1)
-            .filter(|&k| k < self.log.len())
-            .ok_or_else(|| ApiError::new("no_edit", format!("no edit {n}")))?;
+        let k = self.entry(n)?;
         let entry = self.log[k].clone();
         match entry.state {
             EditState::Applied | EditState::Unverified => {}
@@ -454,6 +465,103 @@ impl Editor {
             }
         }
         Ok(changed)
+    }
+
+    /// `log.keep`: writes an applied edit into the scene file of its
+    /// session, into the component of the entity with its stable id.
+    pub fn keep(&mut self, n: u32) -> Result<LogEntry, ApiError> {
+        let k = self.entry(n)?;
+        let entry = self.log[k].clone();
+        match entry.state {
+            EditState::Applied | EditState::Unverified => {}
+            EditState::Overwritten => {
+                return Err(ApiError::new(
+                    "overwritten",
+                    format!("edit {n} was overwritten by the game: there's nothing to keep"),
+                ));
+            }
+            EditState::Reverted => {
+                return Err(ApiError::new(
+                    "reverted",
+                    format!("edit {n} is reverted: there's nothing to keep"),
+                ));
+            }
+        }
+        let Some(id) = &entry.id else {
+            return Err(ApiError::new(
+                "no_stable_id",
+                format!(
+                    "edit {n} is of {}, which has no stable id: the game's code spawns it, and nothing names it in the next run, so its edits are live only",
+                    bevy::display(entry.entity)
+                ),
+            ));
+        };
+        let index = self.index(entry.session)?;
+        let Some(path) = self.sessions[index].session.scene.clone() else {
+            return Err(ApiError::new(
+                "no_scene",
+                format!(
+                    "session {} has no scene file: name it with `session.scene` (`:scene <path>`)",
+                    entry.session
+                ),
+            ));
+        };
+        let path = Path::new(&path);
+        let scene_error = |e: String| ApiError::new("scene_error", e);
+        let mut scene = Scene::read(path).map_err(scene_error)?;
+        let number = scene
+            .entity_with_id(id)
+            .map_err(|e| scene_error(format!("{}: {e}", path.display())))?
+            .ok_or_else(|| {
+                ApiError::new(
+                    "not_in_scene",
+                    format!(
+                        "`#{id}` isn't in the scene file {}: the game's code spawns it, so the scene can't keep its edits (it would spawn it twice); they are live only",
+                        path.display()
+                    ),
+                )
+            })?;
+        // The file's value with the edit made in it; the game's whole value
+        // if the file's entity hasn't the component.
+        let mut value = match scene.entities[&number].get(&entry.component) {
+            Some(text) => self.brp(
+                index,
+                FROM_RON_METHOD,
+                json!({ "type_path": entry.component, "ron": text }),
+            )?,
+            None => {
+                let reference = EntityRef::Entity {
+                    entity: entry.entity,
+                };
+                self.component(index, &reference, entry.entity, &entry.component)?
+                    .1
+            }
+        };
+        *at(&mut value, entry.field.as_deref())? = entry.new.clone();
+        let ron = self.brp(
+            index,
+            TO_RON_METHOD,
+            json!({ "type_path": entry.component, "value": value }),
+        )?;
+        let ron = ron
+            .as_str()
+            .ok_or_else(|| ApiError::new("game_error", format!("{TO_RON_METHOD}: not a string")))?;
+        scene
+            .entities
+            .get_mut(&number)
+            .expect("found above")
+            .insert(entry.component.clone(), ron.to_owned());
+        scene.write(path).map_err(scene_error)?;
+        self.log[k].kept = true;
+        Ok(self.log[k].clone())
+    }
+
+    /// An entry's index in the log.
+    fn entry(&self, n: u32) -> Result<usize, ApiError> {
+        (n as usize)
+            .checked_sub(1)
+            .filter(|&k| k < self.log.len())
+            .ok_or_else(|| ApiError::new("no_edit", format!("no edit {n}")))
     }
 
     /// A session's index, if the game may be changed.
@@ -657,6 +765,7 @@ impl Editor {
                 json!({})
             }
             Call::SessionList => to_json(self.sessions()),
+            Call::SessionScene { session, path } => to_json(self.set_scene(session, &path)?),
             Call::SessionTiming { session } => to_json(self.timing(session)?),
             Call::WorldGet {
                 session,
@@ -673,6 +782,7 @@ impl Editor {
             Call::LogList => to_json(self.log()),
             Call::LogRevert { n } => to_json(self.revert(n)?),
             Call::LogRevertAll => to_json(self.revert_all()?),
+            Call::LogKeep { n } => to_json(self.keep(n)?),
             Call::CommandList => to_json(self.commands()),
             Call::CommandRun { line } => self.run_line(&line)?,
         })
@@ -948,7 +1058,7 @@ fn core_commands(editor: &mut Editor) {
         summary: summary.to_owned(),
         args,
     };
-    let core: [(CommandSpec, Handler); 10] = [
+    let core: [(CommandSpec, Handler); 12] = [
         (
             command(
                 "attach",
@@ -1055,6 +1165,33 @@ fn core_commands(editor: &mut Editor) {
                 vec![],
             ),
             Box::new(|editor, _| Ok(to_json(editor.revert_all()?))),
+        ),
+        (
+            command(
+                "keep",
+                "Keep an edit of the log, by its number: write it into the game's scene file.",
+                vec![ArgSpec::new("n", ArgKind::Integer)],
+            ),
+            Box::new(|editor, args| {
+                let n = args[0].as_u64().and_then(|n| u32::try_from(n).ok());
+                let n =
+                    n.ok_or_else(|| ApiError::new("no_edit", format!("no edit {}", args[0])))?;
+                Ok(to_json(editor.keep(n)?))
+            }),
+        ),
+        (
+            command(
+                "scene",
+                "Name the current game's scene file, where kept edits go.",
+                vec![ArgSpec::new("path", ArgKind::String)],
+            ),
+            Box::new(|editor, args| {
+                let session = editor.current()?;
+                Ok(to_json(editor.set_scene(
+                    session,
+                    args[0].as_str().unwrap_or_default(),
+                )?))
+            }),
         ),
         (
             command(
