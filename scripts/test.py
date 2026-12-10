@@ -22,8 +22,9 @@ directory (`test-times.json`), to start the slow ones first.
 `--part I/N` runs only the I-th of N parts, for CI's jobs to share the
 binaries: every binary is in exactly one part, split by the times in
 `scripts/test-weights.json` (the same on every machine; a binary not listed
-counts as 5 s). Refresh the file from a CI log's `ok` lines when the split
-gets uneven.
+counts as 5 s). The weights are the Windows job's times (the slowest
+system, so its parts finish together). Refresh the file from a CI log's `ok`
+lines when the split gets uneven.
 
 `--changed` still builds everything the options say (so Cargo's features
 stay the workspace's), but runs only the binaries of the packages the branch
