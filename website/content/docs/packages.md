@@ -212,6 +212,21 @@ The commit is written to `Oxeon.lock`, next to the project's `Oxeon.toml`, as Ca
 
 The language server never fetches: it reads what `oxeon` fetched, and says when a dependency hasn't been yet. Dependencies from a registry (`semver = "1.0"`) aren't supported yet.
 
+### Mod packages
+
+A package with `kind = "mod"` is a mod a game loads, and it can use other packages as any package does. Its root is `src/lib.ox`, with the mod's `plugin(app: &mut App)`; it has Bevy's names and the game's types from the game's bindings file, `oxeon-bindings.ox` (written by the game's plugin), found in the package's folder or the one just above it (no further up; `oxeon` prints `note: using bindings from <path>`), or given with `--bindings`. Without one, it has Bevy's names and the built-ins a game may expose. The language server analyzes its files the same way, with the same file. A mod's `Oxeon.toml` can't have `[extensions]` or grant the system in `[sandbox]` (`env`, `fs`, `net`, `threads`, `process`): a mod's limits are the game's. A dependency is compiled as the mod's code, so its own `[sandbox]` gives the mod nothing, and one with `[extensions]` is refused.
+
+```toml
+[package]
+name = "heal"
+kind = "mod"
+
+[dependencies]
+common = { path = "../common" }
+```
+
+`oxeon build` compiles the mod and its dependencies into one module, `target/heal.wasm`, which the game loads as it loads any mod compiled ahead of time (`OxeonMod(assets.load("mods/heal.wasm"))`, see [Mods compiled ahead of time](/docs/latest/webassembly/#mods-compiled-ahead-of-time)). A dependency's functions, types and components are in the module, and a dependency naming the operating system is refused as the mod itself would be. Not yet: the systems a dependency's own `plugin` adds (only the mod's own `plugin` adds systems), and resources and components shared between two loaded mods (each mod's copy of a library's type is its own).
+
 ## Host extensions
 
 Some programs need what the sandbox's operating system doesn't give: a database, a GPU, a native library. A host extension is native code for them, written in Rust, that a program calls through functions of its own, when its sandbox grants it. It's a Rust crate that says it's an extension in its `Cargo.toml`, keeps the Oxeon module programs use it through in `oxeon/<name>.ox`, and gives its extension (an `oxeon_host::Extension`) as `pub fn extension()`:

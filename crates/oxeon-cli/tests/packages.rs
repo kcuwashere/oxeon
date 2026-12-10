@@ -383,6 +383,90 @@ fn a_mod_package_is_refused_the_operating_system() {
     assert!(err.contains("plugin"), "{err}");
 }
 
+/// A mod package is a game's mod, as a Bevy plugin crate is a library: its
+/// `src/lib.ox` has `plugin(app)`, and sees Bevy's names and the game's
+/// types (the `oxeon-bindings.ox` the game writes, in the package's folder
+/// or one above). It depends on packages as Cargo's do, a mod on another
+/// mod too, and `oxeon build` writes `target/<name>.wasm`, the one module
+/// the game loads, with its dependencies' code compiled in. What a mod
+/// depends on is a mod's code: it can't name the operating system either.
+#[test]
+fn a_mod_package_builds_a_module_with_its_dependencies() {
+    let d = fresh("mod-deps");
+    write(
+        &d.join("oxeon-bindings.ox"),
+        "/// The game's `Health`.\npub struct Health {\n    pub current: f32,\n}\n",
+    );
+    // A mod others build on: its `plugin` and its functions.
+    write(
+        &d.join("common/Oxeon.toml"),
+        "[package]\nname = \"common\"\nkind = \"mod\"\n",
+    );
+    write(
+        &d.join("common/src/lib.ox"),
+        "pub fn amount(per_sec: f32, dt: f32) -> f32 {\n    per_sec * dt\n}\n\nfn floor(mut q: Query<&mut Health>) {\n    for mut h in &mut q {\n        h.current = h.current.max(1.0);\n    }\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, floor);\n}\n",
+    );
+    // A plain library.
+    write(&d.join("util/Oxeon.toml"), "[package]\nname = \"util\"\n");
+    write(
+        &d.join("util/src/lib.ox"),
+        "pub fn twice(x: f32) -> f32 {\n    x * 2.0\n}\n",
+    );
+    write(
+        &d.join("heal/Oxeon.toml"),
+        "[package]\nname = \"heal\"\nkind = \"mod\"\n\n[dependencies]\ncommon = { path = \"../common\" }\nutil = { path = \"../util\" }\n",
+    );
+    write(
+        &d.join("heal/src/lib.ox"),
+        "use common::amount;\n\nfn heal(time: Res<Time>, mut q: Query<&mut Health>) {\n    for mut h in &mut q {\n        h.current += util::twice(amount(1.0, time.delta_secs()));\n    }\n}\n\npub fn plugin(app: &mut App) {\n    common::plugin(app);\n    app.add_systems(Update, heal);\n}\n",
+    );
+    let heal = d.join("heal");
+    let (ok, _, err) = oxeon(&heal, &["check"]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = oxeon(&heal, &["build"]);
+    assert!(ok, "{err}");
+    let wasm = heal.join("target").join("heal.wasm");
+    assert!(
+        err.contains(&format!(
+            "Wrote {}",
+            ["target", "heal.wasm"].join(std::path::MAIN_SEPARATOR_STR)
+        )),
+        "{err}"
+    );
+    let module = std::fs::read(&wasm).unwrap();
+    assert_eq!(&module[..4], b"\0asm");
+    // The game's types are needed: without them, `Health` is unknown.
+    std::fs::remove_file(d.join("oxeon-bindings.ox")).unwrap();
+    let (ok, _, err) = oxeon(&heal, &["check"]);
+    assert!(!ok);
+    assert!(err.contains("cannot find type `Health`"), "{err}");
+    // Given with `--bindings` instead.
+    write(
+        &d.join("game/bindings.ox"),
+        "pub struct Health {\n    pub current: f32,\n}\n",
+    );
+    let (ok, _, err) = oxeon(&heal, &["build", "--bindings", "../game/bindings.ox"]);
+    assert!(ok, "{err}");
+    // A library that names the operating system is fine in a program, and
+    // refused in a mod, where it's named.
+    write(
+        &d.join("util/src/lib.ox"),
+        "pub fn twice(x: f32) -> f32 {\n    x * std::env::args().count() as f32\n}\n",
+    );
+    let (ok, _, err) = oxeon(&d.join("util"), &["check"]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = oxeon(&heal, &["build", "--bindings", "../game/bindings.ox"]);
+    assert!(!ok);
+    assert!(
+        err.contains(
+            "`std::env` isn't available to mods: they reach the game only through its systems"
+        ),
+        "{err}"
+    );
+    let at = ["util", "src", "lib.ox:2:14"].join(std::path::MAIN_SEPARATOR_STR);
+    assert!(err.contains(&at), "{err}");
+}
+
 /// `[game]`: the package is a Bevy game. `oxeon check` checks its root
 /// module, `src/main.ox`, as a mod with Bevy's built-ins bound, which may
 /// reach the operating system as a program does, and needs `plugin`;
@@ -800,6 +884,125 @@ fn git_dependencies() {
     assert!(!ok);
     assert!(
         err.contains("give its `path` or its `git`, not both"),
+        "{err}"
+    );
+}
+
+/// A mod package's bindings file is found in its folder or the one above,
+/// and no further up (a file left in a home or temporary folder isn't
+/// used); the one used is named.
+#[test]
+fn a_mod_packages_bindings_are_found_one_folder_up_at_most() {
+    let d = fresh("mod-bindings-near");
+    let bindings = "pub struct Health {\n    pub current: f32,\n}\n";
+    write(&d.join("oxeon-bindings.ox"), bindings);
+    let heal = d.join("mods").join("heal");
+    write(
+        &heal.join("Oxeon.toml"),
+        "[package]\nname = \"heal\"\nkind = \"mod\"\n",
+    );
+    write(
+        &heal.join("src/lib.ox"),
+        "fn heal(mut q: Query<&mut Health>) {\n    for mut h in &mut q {\n        h.current += 1.0;\n    }\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, heal);\n}\n",
+    );
+    // Two folders up: not used.
+    let (ok, _, err) = oxeon(&heal, &["check"]);
+    assert!(!ok);
+    assert!(err.contains("cannot find type `Health`"), "{err}");
+    assert!(!err.contains("using bindings"), "{err}");
+    // One folder up: used, and named.
+    write(&d.join("mods").join("oxeon-bindings.ox"), bindings);
+    let (ok, _, err) = oxeon(&heal, &["check"]);
+    assert!(ok, "{err}");
+    // Compared as files, not text: the temporary folder may be named
+    // differently (a short name, `\\?\`) than the CLI prints it.
+    let used = err
+        .lines()
+        .find_map(|l| l.strip_prefix("note: using bindings from "))
+        .unwrap_or_else(|| panic!("{err}"));
+    assert_eq!(
+        std::fs::canonicalize(used).unwrap(),
+        std::fs::canonicalize(d.join("mods").join("oxeon-bindings.ox")).unwrap(),
+        "{err}"
+    );
+    // `--bindings` naming a file that can't be read.
+    let (ok, _, err) = oxeon(&heal, &["build", "--bindings", "missing.ox"]);
+    assert!(!ok);
+    assert!(err.contains("error: could not read missing.ox"), "{err}");
+}
+
+/// A mod never reaches the operating system: its manifest can't name host
+/// extensions or grant it the system, and a dependency's `[sandbox]` gives
+/// it nothing (the dependency is compiled as the mod's code).
+#[test]
+fn a_mod_package_gets_no_system_access() {
+    let d = fresh("mod-no-system");
+    write(&d.join("oxeon-bindings.ox"), "");
+    let heal = d.join("heal");
+    write(
+        &heal.join("src/lib.ox"),
+        "pub fn plugin(app: &mut App) {\n    let _ = util::twice(1.0);\n}\n",
+    );
+    for (extra, refusal) in [
+        (
+            "[extensions]\nsqlite = { path = \"../ext\" }\n",
+            "a mod can't use host extensions: remove `[extensions]`",
+        ),
+        (
+            "[sandbox]\nfs = { read = [\".\"] }\n",
+            "a mod can't be granted `fs` in `[sandbox]`",
+        ),
+        (
+            "[sandbox]\nenv = [\"HOME\"]\n",
+            "a mod can't be granted `env` in `[sandbox]`",
+        ),
+    ] {
+        write(
+            &heal.join("Oxeon.toml"),
+            &format!("[package]\nname = \"heal\"\nkind = \"mod\"\n\n{extra}"),
+        );
+        let (ok, _, err) = oxeon(&heal, &["check"]);
+        assert!(!ok);
+        assert!(err.contains(refusal), "{err}");
+        assert!(err.contains("Oxeon.toml"), "{err}");
+    }
+    // A program dependency granted the environment: compiled as the mod's
+    // code, it can't use it.
+    write(
+        &heal.join("Oxeon.toml"),
+        "[package]\nname = \"heal\"\nkind = \"mod\"\n\n[dependencies]\nutil = { path = \"../util\" }\n",
+    );
+    write(
+        &d.join("util/Oxeon.toml"),
+        "[package]\nname = \"util\"\nkind = \"program\"\n\n[sandbox]\nenv = [\"HOME\"]\n",
+    );
+    write(
+        &d.join("util/src/lib.ox"),
+        "pub fn twice(x: f32) -> f32 {\n    x * 2.0\n}\n",
+    );
+    let (ok, _, err) = oxeon(&heal, &["build"]);
+    assert!(ok, "{err}");
+    write(
+        &d.join("util/src/lib.ox"),
+        "pub fn twice(x: f32) -> f32 {\n    x * std::env::var(\"HOME\").map_or(1.0, |_| 2.0)\n}\n",
+    );
+    let (ok, _, err) = oxeon(&heal, &["build"]);
+    assert!(!ok, "{err}");
+    // A dependency with host extensions is refused.
+    write(
+        &d.join("util/Oxeon.toml"),
+        &format!(
+            "[package]\nname = \"util\"\n\n[extensions]\ntest = {{ path = \"{}\" }}\n",
+            std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxeon-ext-test"))
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "\\\\")
+        ),
+    );
+    let (ok, _, err) = oxeon(&heal, &["check"]);
+    assert!(!ok);
+    assert!(
+        err.contains("`util` uses host extensions (`[extensions]`)"),
         "{err}"
     );
 }
