@@ -152,14 +152,19 @@ impl<E> std::ops::Deref for On<E> {
 /// Bevy's lifecycle events, for `On<Add<T>>` and the others: `T` (a
 /// component, or a tuple of them, any of which) was added to `entity`.
 /// Runs before `Insert`.
+#[lang = "lifecycle_add"]
 pub struct Add<B> { pub entity: Entity, components: std::marker::PhantomData<B> }
 /// A `T` was inserted into `entity`, whether or not it had one.
+#[lang = "lifecycle_insert"]
 pub struct Insert<B> { pub entity: Entity, components: std::marker::PhantomData<B> }
 /// `entity`'s `T` is about to be replaced or removed: still there.
+#[lang = "lifecycle_discard"]
 pub struct Discard<B> { pub entity: Entity, components: std::marker::PhantomData<B> }
 /// `entity`'s `T` is about to be removed: still there.
+#[lang = "lifecycle_remove"]
 pub struct Remove<B> { pub entity: Entity, components: std::marker::PhantomData<B> }
 /// `entity`, holding a `T`, is about to be despawned.
+#[lang = "lifecycle_despawn"]
 pub struct Despawn<B> { pub entity: Entity, components: std::marker::PhantomData<B> }
 
 /// Any error, as a system returns it (Bevy's `BevyError`): `?` converts

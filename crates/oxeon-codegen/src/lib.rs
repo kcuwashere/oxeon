@@ -217,6 +217,9 @@ pub enum SystemParam {
     /// [`SystemInfo::schedule`] gives as [`OBSERVER`].
     On {
         ty: String,
+        /// `E` is one of Bevy's lifecycle events (`Add<T>`, ..), as the
+        /// library declares them: `ty` names its components.
+        lifecycle: bool,
     },
 }
 

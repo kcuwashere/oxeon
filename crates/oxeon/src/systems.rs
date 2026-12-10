@@ -229,21 +229,21 @@ fn plan(
         let planned = (|| -> Result<Param, String> {
             Ok(match param {
                 // As Bevy has it: `On<E>` is an observer's input, first.
-                SystemParam::On { ty } if system.schedule.as_deref() != Some(OBSERVER) => {
+                SystemParam::On { ty, .. } if system.schedule.as_deref() != Some(OBSERVER) => {
                     return Err(format!(
                         "`On<{ty}>` is an observer's parameter: add `{0}` with `app.add_observer({0})`",
                         system.name
                     ));
                 }
-                SystemParam::On { ty } if index != 0 => {
+                SystemParam::On { ty, .. } if index != 0 => {
                     return Err(format!(
                         "an observer takes `On<{ty}>` as its first parameter"
                     ));
                 }
-                SystemParam::On { ty } if crate::events::lifecycle(ty).is_some() => {
-                    Param::Lifecycle
-                }
-                SystemParam::On { ty } => Param::Event {
+                SystemParam::On {
+                    lifecycle: true, ..
+                } => Param::Lifecycle,
+                SystemParam::On { ty, .. } => Param::Event {
                     layout: layout(ty)?,
                 },
                 // A resource of the game's with methods, not exposed as

@@ -840,7 +840,13 @@ fn observers() {
     );
     let on_hit = out.systems.iter().find(|s| s.name == "on_hit").unwrap();
     assert_eq!(on_hit.schedule.as_deref(), Some(OBSERVER));
-    assert_eq!(on_hit.params[0], SystemParam::On { ty: "Hit".into() });
+    assert_eq!(
+        on_hit.params[0],
+        SystemParam::On {
+            ty: "Hit".into(),
+            lifecycle: false
+        }
+    );
 }
 
 /// Numbers whose address is taken live in the stack frame, so `&x` works

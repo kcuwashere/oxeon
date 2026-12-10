@@ -124,6 +124,7 @@ mod tests {
             lifecycle("Remove<(Health, Foo<A, B>)>"),
             Some((Lifecycle::Remove, vec!["Health", "Foo<A, B>"]))
         );
+        assert_eq!(lifecycle("Add<()>"), Some((Lifecycle::Add, vec![])));
         assert_eq!(lifecycle("Damage"), None);
         assert_eq!(lifecycle("Hit<Health>"), None);
     }

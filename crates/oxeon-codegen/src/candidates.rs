@@ -500,6 +500,7 @@ pub(crate) fn candidate<'a>(
                 (Some("Commands"), Ty::Adt(..)) => system.push(SystemParam::Commands),
                 (Some("On"), Ty::Adt(_, args)) if args.len() == 1 => system.push(SystemParam::On {
                     ty: args[0].display(res),
+                    lifecycle: is_lifecycle(res, &args[0]),
                 }),
                 (Some("MessageWriter"), Ty::Adt(_, args)) => {
                     system.push(SystemParam::MessageWriter {
@@ -567,4 +568,22 @@ pub(crate) fn param_repr(lcx: &LayoutCx, ty: &Ty) -> Result<ParamRepr> {
         Class::Scalar(s) => Ok(ParamRepr::Value(s)),
         Class::Memory(_) => Ok(ParamRepr::Memory),
     }
+}
+
+/// Whether `ty` is one of Bevy's lifecycle events (`Add<B>`, ..), the
+/// library's: not a type of the mod's or the game's of the same name.
+fn is_lifecycle(res: &Resolution, ty: &Ty) -> bool {
+    use oxeon_types::LangItem as L;
+    let Ty::Adt(def, _) = ty else {
+        return false;
+    };
+    [
+        L::LifecycleAdd,
+        L::LifecycleInsert,
+        L::LifecycleDiscard,
+        L::LifecycleRemove,
+        L::LifecycleDespawn,
+    ]
+    .into_iter()
+    .any(|l| res.lang(l) == Some(*def))
 }
