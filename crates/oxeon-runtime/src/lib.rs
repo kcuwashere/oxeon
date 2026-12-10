@@ -522,6 +522,13 @@ pub enum HostCall {
         bytes: Vec<u8>,
     },
     Despawn(u64),
+    /// `commands.entity(e).observe(f)`: runs the module's observer with
+    /// index `observer` (in its list of observed functions) for the events
+    /// targeting `entity`.
+    Observe {
+        entity: u64,
+        observer: u32,
+    },
     /// `AssetServer::load`: loads the asset at `path` (the bytes the mod
     /// gave, not yet checked to be text) as the asset type with index `ty`
     /// (in the module's list). The mod's handle holds `id`

@@ -32,7 +32,7 @@ use bevy_ecs::world::{FilteredEntityMut, FilteredEntityRef};
 use bevy_reflect::{PartialReflect, Reflect, TypeRegistry};
 use bevy_time::Time;
 use oxeon_compiler::layout::{FieldViewMut, LayoutRef, OwnedLayout, Scalar};
-use oxeon_compiler::{OBSERVER, SystemInfo, SystemParam};
+use oxeon_compiler::{ENTITY_OBSERVER, OBSERVER, SystemInfo, SystemParam};
 use oxeon_runtime::{HostCall, Value};
 
 use crate::bindings::OxeonBindings;
@@ -230,7 +230,9 @@ fn plan(
         let planned = (|| -> Result<Param, String> {
             Ok(match param {
                 // As Bevy has it: `On<E>` is an observer's input, first.
-                SystemParam::On { ty, .. } if system.schedule.as_deref() != Some(OBSERVER) => {
+                SystemParam::On { ty, .. }
+                    if !matches!(system.schedule.as_deref(), Some(OBSERVER | ENTITY_OBSERVER)) =>
+                {
                     return Err(format!(
                         "`On<{ty}>` is an observer's parameter: add `{0}` with `app.add_observer({0})`",
                         system.name
@@ -1425,7 +1427,7 @@ fn load_assets(
 /// Applies a call's commands, messages and log lines, at a sync point.
 fn apply(
     world: &mut World,
-    m: &LoadedMod,
+    m: &Arc<LoadedMod>,
     system: &str,
     calls: Vec<HostCall>,
     snapshot: &mut Snapshot,

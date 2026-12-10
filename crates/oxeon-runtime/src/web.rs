@@ -1177,6 +1177,17 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
         })
         .into_js_value(),
     );
+    let s = state.clone();
+    add(
+        "observe",
+        Closure::<dyn FnMut(u64, u32)>::new(move |entity, observer| {
+            let mut state = s.borrow_mut();
+            if state.record(0) {
+                state.calls.push(HostCall::Observe { entity, observer });
+            }
+        })
+        .into_js_value(),
+    );
     let imports = Object::new();
     Reflect::set(&imports, &"oxeon".into(), &oxeon).expect("setting a property on a new object");
     (imports, closures)

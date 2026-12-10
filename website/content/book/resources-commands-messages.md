@@ -170,6 +170,8 @@ pub fn plugin(app: &mut App) {
 
 Bevy's lifecycle events need nothing from the game: `fn on_add(add: On<Add<Health>>, ..)` runs each time a `Health` is added to an entity, `add.entity`. `Insert`, `Discard`, `Remove` and `Despawn` work the same way, for the game's components and the mod's own.
 
+To hear about one entity only, a system observes it as in Rust: `commands.spawn(Health { hp: 10.0 }).observe(on_remove)` runs `on_remove` for that entity's events (the game's events about an entity, and lifecycle events), and the observer goes when the entity does.
+
 A mod triggers events too, with `commands.trigger(..)`: the game's, or its own, declared with `#[derive(Event)]`. Mods that declare the same event the same way hear each other's, as with messages:
 
 ```oxeon

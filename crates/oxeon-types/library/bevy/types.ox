@@ -105,6 +105,12 @@ impl EntityCommands {
     pub fn insert<B>(self, bundle: B) -> EntityCommands { panic!() }
     /// Removes the entity and its components.
     pub fn despawn(self) { panic!() }
+    /// Runs `observer`, a function whose first parameter is `On<E>`, each
+    /// time an `E` targeting this entity is triggered: one of the game's
+    /// events about an entity (an `EntityEvent`), or a lifecycle event
+    /// (`On<Remove<Health>>`). The observer is despawned with the entity,
+    /// and when the mod unloads or reloads.
+    pub fn observe<S>(self, observer: S) -> EntityCommands { panic!() }
 }
 
 /// Sends messages of type `M` (Bevy's `MessageWriter`). Systems that take a

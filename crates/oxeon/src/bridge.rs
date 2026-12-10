@@ -47,6 +47,15 @@ pub(crate) struct LoadedMod {
     pub layouts: Layouts,
     /// The component types the mod's commands refer to, by index.
     pub command_components: Vec<String>,
+    /// The functions its systems observe entities with, by the index
+    /// `oxeon.observe` gets, and (set as it loads) what each observes or
+    /// why it can't observe an entity.
+    pub observed: Vec<String>,
+    pub observes: std::sync::OnceLock<Vec<Result<crate::events::Observes, String>>>,
+    /// The observers it added to entities (`commands.entity(e).observe(..)`),
+    /// despawned when it unloads (`None` after); some may be gone with
+    /// their entity.
+    pub entity_observers: Mutex<Option<Vec<Entity>>>,
     /// Those of them that are components, resolved when the mod loaded,
     /// so commands are checked without the world.
     pub components: HashMap<String, Result<ComponentRef, String>>,
@@ -259,6 +268,13 @@ pub(crate) fn check_commands(
             HostCall::Spawn(id) => {
                 spawned.insert(*id, Entity::PLACEHOLDER);
             }
+            HostCall::Observe { observer, .. } => {
+                match m.observes.get().and_then(|o| o.get(*observer as usize)) {
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) => return Err(e.clone()),
+                    None => return Err("a command names an unknown observer".to_owned()),
+                }
+            }
             HostCall::Insert {
                 component, bytes, ..
             } => {
@@ -450,7 +466,7 @@ pub(crate) fn failure(m: &LoadedMod, error: &RuntimeError, calls: &[HostCall]) -
 pub(crate) fn apply_commands(
     world: &mut World,
     registry: &TypeRegistry,
-    m: &LoadedMod,
+    m: &std::sync::Arc<LoadedMod>,
     calls: Vec<HostCall>,
     mem: &mut dyn Memory,
     depth: u32,
@@ -596,6 +612,53 @@ pub(crate) fn apply_commands(
             HostCall::Despawn(bits) => {
                 if let Some(e) = resolve(bits, &spawned, world) {
                     world.despawn(e);
+                }
+            }
+            HostCall::Observe { entity, observer } => {
+                // Checked by `check_commands`.
+                let (Some(name), Some(Ok(observes))) = (
+                    m.observed.get(observer as usize),
+                    m.observes.get().and_then(|o| o.get(observer as usize)),
+                ) else {
+                    return Err(
+                        "a command names an observer that can't observe an entity".to_owned()
+                    );
+                };
+                let Some(e) = resolve(entity, &spawned, world) else {
+                    continue;
+                };
+                let info = m
+                    .systems
+                    .iter()
+                    .find(|s| {
+                        s.name == *name
+                            && s.schedule.as_deref() == Some(oxeon_compiler::ENTITY_OBSERVER)
+                    })
+                    .ok_or_else(|| format!("`{name}` isn't compiled as an observer"))?;
+                {
+                    let mut observing = m.entity_observers.lock().unwrap();
+                    // Unloaded since the call: its observers are gone,
+                    // and none is added.
+                    let Some(observing) = observing.as_mut() else {
+                        continue;
+                    };
+                    if observing.len() >= crate::events::MAX_ENTITY_OBSERVERS {
+                        observing.retain(|o| world.get_entity(*o).is_ok());
+                    }
+                    if observing.len() >= crate::events::MAX_ENTITY_OBSERVERS {
+                        return Err(format!(
+                            "observes entities with more than {} observers at once",
+                            crate::events::MAX_ENTITY_OBSERVERS
+                        ));
+                    }
+                }
+                let observer =
+                    world.resource_scope(|world, bindings: Mut<crate::OxeonBindings>| {
+                        observes.observer(world, &bindings, m, info)
+                    });
+                let id = world.spawn(observer.with_entity(e)).id();
+                if let Some(observing) = m.entity_observers.lock().unwrap().as_mut() {
+                    observing.push(id);
                 }
             }
             // Only `plugin` adds resources: systems have no `App`.
@@ -1374,7 +1437,7 @@ mod tests {
 
     /// A loaded mod with a component `Pos { x: f32, y: f32 }`, and a
     /// world where it's registered.
-    fn loaded() -> (LoadedMod, World) {
+    fn loaded() -> (std::sync::Arc<LoadedMod>, World) {
         let compiled = oxeon_compiler::compile_with_prelude(
             "#[derive(Component)]
 struct Pos {
@@ -1419,6 +1482,9 @@ fn spawn(mut commands: Commands) {
             systems: compiled.systems,
             layouts,
             command_components: compiled.command_components,
+            observed: compiled.observed,
+            observes: std::sync::OnceLock::new(),
+            entity_observers: Mutex::new(Some(Vec::new())),
             components,
             message_fns: HashMap::new(),
             message_types: HashMap::new(),
@@ -1434,7 +1500,7 @@ fn spawn(mut commands: Commands) {
             methods: Vec::new().into(),
             os: None,
         };
-        (m, world)
+        (std::sync::Arc::new(m), world)
     }
 
     fn insert(bytes: Vec<u8>) -> (World, Entity, Result<(), String>) {

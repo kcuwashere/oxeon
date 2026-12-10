@@ -1645,6 +1645,18 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
             Ok(())
         },
     )?;
+    linker.func_wrap(
+        "oxeon",
+        "observe",
+        |mut caller: Caller<'_, HostState>, entity: u64, observer: u32| -> wasmtime::Result<()> {
+            record(&mut caller, 0)?;
+            caller
+                .data_mut()
+                .calls
+                .push(HostCall::Observe { entity, observer });
+            Ok(())
+        },
+    )?;
     Ok(linker)
 }
 

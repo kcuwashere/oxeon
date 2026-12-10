@@ -4,7 +4,7 @@ use super::*;
 
 impl Builder<'_> {
     /// `Commands::spawn`, `Commands::trigger`, `EntityCommands::insert`,
-    /// `EntityCommands::despawn`, `MessageWriter::write` and `App`'s
+    /// `EntityCommands::despawn`, `EntityCommands::observe`, `MessageWriter::write` and `App`'s
     /// methods: done by the host, not compiled.
     pub(super) fn host_method(&self, def: DefId) -> Option<&'static str> {
         let d = self.res.def(def);
@@ -14,6 +14,7 @@ impl Builder<'_> {
             ("Commands", "trigger") => Some("trigger"),
             ("EntityCommands", "insert") => Some("insert"),
             ("EntityCommands", "despawn") => Some("despawn"),
+            ("EntityCommands", "observe") => Some("observe"),
             ("MessageWriter", "write") => Some("write"),
             ("App", "add_systems" | "add_message") => Some("app"),
             ("App", "init_resource") => Some("init_resource"),
@@ -191,7 +192,7 @@ impl Builder<'_> {
                     ),
                 ))
             }
-            "insert" | "despawn" => {
+            "insert" | "despawn" | "observe" => {
                 let receiver_ty = self.ty(receiver)?;
                 let ec = self.place_or_temp(receiver)?;
                 let entity_ty = match &receiver_ty {
@@ -208,6 +209,18 @@ impl Builder<'_> {
                 if host == "despawn" {
                     self.host_call(HostFn::Despawn, vec![bits], Ty::Unit);
                     Ok(Operand::unit())
+                } else if host == "observe" {
+                    // The observer is a function the module exports
+                    // (`observe(on_hit)`), which the host runs as one.
+                    let observer = match args.first().map(|a| &a.kind) {
+                        Some(ExprKind::Path(p)) => self
+                            .path_def(p)
+                            .filter(|d| self.res.def(*d).kind == DefKind::Function),
+                        _ => None,
+                    }
+                    .ok_or("observes with other than a function's name (`.observe(on_hit)`)")?;
+                    self.host_call(HostFn::Observe(observer), vec![bits], Ty::Unit);
+                    Ok(Operand::Copy(ec))
                 } else {
                     let bundle = args.first().ok_or("inserts nothing")?;
                     self.insert_bundle(&bits, bundle)?;

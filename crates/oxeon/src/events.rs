@@ -14,16 +14,20 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use bevy_ecs::prelude::*;
 use bevy_reflect::{FromReflect, PartialReflect, Reflect};
-use oxeon_compiler::SystemInfo;
+use oxeon_compiler::{SystemInfo, SystemParam};
 
 use crate::bindings::OxeonBindings;
 use crate::bridge::LoadedMod;
+use crate::messages::ModMessages;
 
 /// Typed access to the game's events of one type.
 #[derive(Clone, Copy)]
 pub(crate) struct EventFns {
-    /// Spawns a mod's observer of this event type; its entity.
-    pub observe: fn(&mut World, &OxeonBindings, &Arc<LoadedMod>, &SystemInfo) -> Entity,
+    /// A mod's observer of this event type, to spawn.
+    pub observe: fn(&mut World, &OxeonBindings, &Arc<LoadedMod>, &SystemInfo) -> Observer,
+    /// Whether the event is about an entity (Bevy's `EntityEvent`), so an
+    /// observer of one entity runs for it.
+    pub about_entity: bool,
     /// Whether `trigger` would work: the value makes an event.
     pub check: fn(&dyn PartialReflect) -> bool,
     /// Triggers an event built from a reflected value (a mod's
@@ -37,10 +41,8 @@ impl EventFns {
         E: for<'a> Event<Trigger<'a>: Default> + Reflect + FromReflect,
     {
         EventFns {
-            observe: |world, bindings, m, system| {
-                let observer = crate::systems::observer::<E>(world, bindings, m, system);
-                world.spawn(observer).id()
-            },
+            observe: crate::systems::observer::<E>,
+            about_entity: about_entity::<E>(),
             check: |value| E::from_reflect(value).is_some(),
             trigger: |world, value| match E::from_reflect(value) {
                 Some(event) => {
@@ -51,6 +53,20 @@ impl EventFns {
             },
         }
     }
+}
+
+/// Whether `E` is about an entity: its trigger is Bevy's for an
+/// `EntityEvent` (`#[derive(EntityEvent)]`, propagating or not), which
+/// runs the observers of its target. Bevy's trait isn't there to ask of a
+/// type known only as an `Event`, so its trigger type tells.
+fn about_entity<E: Event>() -> bool {
+    std::any::type_name::<E::Trigger<'static>>()
+        .split('<')
+        .next()
+        .is_some_and(|t| {
+            t == std::any::type_name::<bevy_ecs::event::EntityTrigger>()
+                || t.ends_with("::PropagateEntityTrigger")
+        })
 }
 
 /// An event a mod declared itself (`#[derive(Event)] struct Ping { .. }`),
@@ -164,25 +180,153 @@ fn split_top(list: &str) -> Vec<&str> {
     out
 }
 
-/// Spawns the mod's observer `system` of lifecycle event `kind` on
-/// `components`; its entity.
-pub(crate) fn observe_lifecycle(
+/// What a mod's observer observes, worked out when the mod loads: how
+/// to make it, again for each entity it observes.
+#[derive(Clone)]
+pub(crate) enum Observes {
+    /// One of the game's events.
+    Game(EventFns),
+    /// One of Bevy's lifecycle events, on these components.
+    Lifecycle(Lifecycle, Vec<bevy_ecs::component::ComponentId>),
+    /// A mod's own event, with this key ([`ModMessages::key`]).
+    Own(String),
+}
+
+impl Observes {
+    /// What the mod's observer `info` observes, from its `On<E>`; why it
+    /// can't be one.
+    pub fn of(
+        world: &mut World,
+        bindings: &OxeonBindings,
+        m: &LoadedMod,
+        info: &SystemInfo,
+    ) -> Result<Observes, String> {
+        let Some(SystemParam::On {
+            ty,
+            lifecycle: is_lifecycle,
+        }) = info.params.first()
+        else {
+            return Err(format!(
+                "an observer takes `On<E>` as its first parameter (`fn {}(event: On<E>, ..)`)",
+                info.name
+            ));
+        };
+        // Bevy's own lifecycle events, as the compiler found them: a type
+        // of the mod's or the game's named `Add<..>` is an event of its own.
+        if *is_lifecycle {
+            let (kind, names) = lifecycle(ty)
+                .ok_or_else(|| format!("`{ty}` isn't one of Bevy's lifecycle events"))?;
+            // With no component, Bevy would run the observer for every
+            // component added to (or removed from) any entity, the game's
+            // that mods don't see too.
+            if names.is_empty() {
+                return Err(format!(
+                    "`{ty}` names no component: an observer of a lifecycle event names the components it's about (`On<{kind:?}<Health>>`)"
+                ));
+            }
+            let registry = world.resource::<AppTypeRegistry>().clone();
+            let registry = registry.read();
+            let mut ids = Vec::new();
+            for name in names {
+                let (_, id) = crate::systems::registered(world, &registry, bindings, m, name)?;
+                ids.push(id);
+            }
+            return Ok(Observes::Lifecycle(kind, ids));
+        }
+        let fns = bindings
+            .events
+            .get(ty)
+            .and_then(|id| world.get_resource::<EventFnsMap>()?.0.get(id).copied())
+            .ok_or_else(|| {
+                format!("`{ty}` isn't an event type the game gives mods (`expose_event_to_mods`)")
+            });
+        match fns {
+            Ok(fns) => Ok(Observes::Game(fns)),
+            // The mod's own event: not one of the game's types.
+            Err(e)
+                if !bindings.components.contains_key(ty) && !bindings.messages.contains_key(ty) =>
+            {
+                let layout = m.layout(ty).map_err(|_| e)?;
+                crate::components::own_type(ty, layout)?;
+                Ok(Observes::Own(ModMessages::key(ty, layout)))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether its events are about an entity, so an observer of one
+    /// entity runs for them (Rust's `observe` takes an `EntityEvent`).
+    pub fn about_entity(&self) -> bool {
+        match self {
+            Observes::Game(fns) => fns.about_entity,
+            Observes::Lifecycle(..) => true,
+            // `ModEvent` is a plain `Event`: no target.
+            Observes::Own(_) => false,
+        }
+    }
+
+    /// The mod's observer `info` of it, to spawn.
+    pub fn observer(
+        &self,
+        world: &mut World,
+        bindings: &OxeonBindings,
+        m: &Arc<LoadedMod>,
+        info: &SystemInfo,
+    ) -> Observer {
+        use crate::systems::lifecycle_observer as o;
+        match self {
+            Observes::Game(fns) => (fns.observe)(world, bindings, m, info),
+            Observes::Lifecycle(kind, components) => match kind {
+                Lifecycle::Add => o::<Add<()>>(world, bindings, m, info),
+                Lifecycle::Insert => o::<Insert<()>>(world, bindings, m, info),
+                Lifecycle::Discard => o::<Discard<()>>(world, bindings, m, info),
+                Lifecycle::Remove => o::<Remove<()>>(world, bindings, m, info),
+                Lifecycle::Despawn => o::<Despawn<()>>(world, bindings, m, info),
+            }
+            .with_components(components.iter().copied()),
+            Observes::Own(key) => {
+                crate::systems::own_observer(world, bindings, m, info, key.clone())
+            }
+        }
+    }
+}
+
+/// How many entities' observers a mod may have at once, all together: a
+/// system observing an entity each frame would otherwise add observers
+/// without end (as Rust's would).
+pub(crate) const MAX_ENTITY_OBSERVERS: usize = 10_000;
+
+/// What each function the mod observes entities with
+/// ([`crate::bridge::LoadedMod::observed`]) observes, or why it can't
+/// observe an entity: worked out when the mod loads, so a call's
+/// `observe` commands are checked before any applies.
+pub(crate) fn entity_observers(
     world: &mut World,
     bindings: &OxeonBindings,
-    m: &Arc<LoadedMod>,
-    system: &SystemInfo,
-    kind: Lifecycle,
-    components: Vec<bevy_ecs::component::ComponentId>,
-) -> Entity {
-    use crate::systems::lifecycle_observer as o;
-    let observer = match kind {
-        Lifecycle::Add => o::<Add<()>>(world, bindings, m, system),
-        Lifecycle::Insert => o::<Insert<()>>(world, bindings, m, system),
-        Lifecycle::Discard => o::<Discard<()>>(world, bindings, m, system),
-        Lifecycle::Remove => o::<Remove<()>>(world, bindings, m, system),
-        Lifecycle::Despawn => o::<Despawn<()>>(world, bindings, m, system),
-    };
-    world.spawn(observer.with_components(components)).id()
+    m: &LoadedMod,
+) -> Vec<Result<Observes, String>> {
+    m.observed
+        .iter()
+        .map(|name| {
+            let info = m
+                .systems
+                .iter()
+                .find(|s| {
+                    s.name == *name && s.schedule.as_deref() == Some(oxeon_compiler::ENTITY_OBSERVER)
+                })
+                .ok_or_else(|| format!("`{name}` isn't compiled as an observer"))?;
+            let observes = Observes::of(world, bindings, m, info)?;
+            if !observes.about_entity() {
+                let Some(SystemParam::On { ty, .. }) = info.params.first() else {
+                    unreachable!("`Observes::of` found its `On`");
+                };
+                return Err(format!(
+                    "`{name}` observes an entity, but `{ty}` isn't about an entity: an observer of one entity takes one of the game's events about an entity (an `EntityEvent`) or a lifecycle event (`On<Add<Health>>`)"
+                ));
+            }
+            Ok(observes)
+        })
+        .collect()
 }
 
 #[cfg(test)]

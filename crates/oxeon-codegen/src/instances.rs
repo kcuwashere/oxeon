@@ -61,6 +61,9 @@ pub(crate) struct Instances<'r> {
     pub(crate) components: Vec<String>,
     /// The game's methods called, by the index `oxeon.call_method` gets.
     pub(crate) methods: Vec<crate::MethodUse>,
+    /// The functions `commands.entity(e).observe(..)` names, by the index
+    /// `oxeon.observe` gets.
+    pub(crate) observed: Vec<DefId>,
     /// The logging calls, by the index `oxeon.log` gets.
     pub(crate) log_sites: Vec<oxeon_syntax::format::Site>,
     /// The text of string literals, placed after the stack.
@@ -161,6 +164,17 @@ impl Instances<'_> {
             Some(&i) => i,
             None => self.add(key),
         })
+    }
+
+    /// The index of a function observing an entity, for `oxeon.observe`.
+    pub(crate) fn observed(&mut self, def: DefId) -> u32 {
+        match self.observed.iter().position(|d| *d == def) {
+            Some(i) => i as u32,
+            None => {
+                self.observed.push(def);
+                self.observed.len() as u32 - 1
+            }
+        }
     }
 
     /// The index of a logging call, for `oxeon.log`.

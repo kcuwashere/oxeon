@@ -91,6 +91,10 @@ pub struct Output {
     /// The game's methods the module calls, by the index
     /// `oxeon.call_method` gets.
     pub methods: Vec<MethodUse>,
+    /// The functions systems observe entities with
+    /// (`commands.entity(e).observe(..)`), by export name, by the index
+    /// `oxeon.observe` gets.
+    pub observed: Vec<String>,
     /// What each `oxeon.log` call fills in, by the site index it passes.
     pub log_sites: Vec<oxeon_syntax::format::Site>,
     /// Notes about functions that couldn't be compiled yet.
@@ -227,6 +231,11 @@ pub enum SystemParam {
 /// `app.add_observer(..)`: it runs when the game triggers its event, not
 /// in a schedule.
 pub const OBSERVER: &str = "Observer";
+
+/// The [`SystemInfo::schedule`] of a function a system observes one
+/// entity with (`commands.entity(e).observe(..)`): the host adds it as an
+/// observer of that entity when the command applies.
+pub const ENTITY_OBSERVER: &str = "EntityObserver";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryComponent {
@@ -459,6 +468,8 @@ fn generate_once(
     // What `plugin` adds, each function by its definition (so `s::tick` is
     // never the root's `tick`).
     let plan = plan(&file.items, res);
+    // The functions systems observe one entity with.
+    let entity_observers = schedule::observed(&file.items, res);
     // The schedules `plugin` adds a compiled function to: only a function's
     // own body (not a closure's, a generic instance's or a static's).
     let schedules_of = |c: &Candidate| -> Option<&Vec<String>> {
@@ -489,6 +500,7 @@ fn generate_once(
         ext_signatures,
         command_components,
         methods,
+        observed,
         log_sites,
         table,
         indirect_types,
@@ -512,6 +524,7 @@ fn generate_once(
             ext_signatures: HashMap::default(),
             components: Vec::new(),
             methods: Vec::new(),
+            observed: Vec::new(),
             log_sites: Vec::new(),
             host_layouts: layouts.keys().copied().collect(),
             types,
@@ -681,6 +694,7 @@ fn generate_once(
                 calls.ext_signatures,
                 calls.components,
                 calls.methods,
+                calls.observed,
                 calls.log_sites,
                 calls.table,
                 calls.indirect_types,
@@ -1244,12 +1258,21 @@ fn generate_once(
             }
             None => continue,
         };
-        let schedules: Vec<String> = match (&plan, schedules_of(c)) {
+        let observes_entity = own(c)
+            && c.closure.is_none()
+            && c.subst.is_empty()
+            && !c.static_init
+            && entity_observers.contains(&c.def);
+        let mut schedules: Vec<String> = match (&plan, schedules_of(c)) {
             (Some(_), Some(s)) => s.clone(),
             (Some(_), None) => Vec::new(),
             (None, _) if in_dependency(c) => Vec::new(),
+            (None, _) if observes_entity => Vec::new(),
             (None, _) => vec!["Update".to_owned()],
         };
+        if observes_entity {
+            schedules.push(ENTITY_OBSERVER.to_owned());
+        }
         if schedules.is_empty() && in_dependency(c) {
             continue;
         }
@@ -1314,6 +1337,28 @@ fn generate_once(
             );
         }
     }
+    // The functions systems observe entities with, by export name; one
+    // that can't run as an observer is warned about (the host refuses
+    // the command naming it).
+    let observed: Vec<String> = observed
+        .iter()
+        .map(|def| match system_names.get(def) {
+            Some(name) => name.clone(),
+            None => {
+                let name = &res.def(*def).name;
+                notes.push(
+                    Diagnostic::warning(
+                        format!(
+                            "`{name}` observes an entity (`.observe({name})`) but won't run: its parameters aren't an observer's (`On<E>` first, then system parameters), or it returns something other than `()` or `Result<(), E>`"
+                        ),
+                        res.def(*def).name_span,
+                    )
+                    .with_code("system_wont_run"),
+                );
+                name.clone()
+            }
+        })
+        .collect();
     // How `add_systems` orders them: sorted so (with no cycle) a system
     // comes after those it runs after, and each knows which those are.
     match plan.as_ref().map(|p| (p, p.order())) {
@@ -1390,6 +1435,7 @@ fn generate_once(
         layouts,
         command_components,
         methods,
+        observed,
         log_sites,
         notes,
     }
