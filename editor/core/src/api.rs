@@ -12,6 +12,10 @@ pub const API_LEVEL: u32 = 0;
 pub struct ApiError {
     pub code: String,
     pub message: String,
+    /// What the call did before it failed, if anything (`log.revert_all`:
+    /// `{ "reverted": [LogEntry] }`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 impl ApiError {
@@ -19,6 +23,7 @@ impl ApiError {
         ApiError {
             code: code.to_owned(),
             message: message.into(),
+            data: None,
         }
     }
 }
@@ -51,6 +56,9 @@ pub struct Session {
     pub bevy: String,
     pub read_only: bool,
     pub state: SessionState,
+    /// The game's scene file, where kept edits go (`session.scene`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
 }
 
 /// An entity: for this session only (`Entity::to_bits`, as BRP sends it),
@@ -72,6 +80,53 @@ pub struct EntityData {
     pub components: Map<String, Value>,
     /// The components that couldn't be read, with the reason.
     pub skipped: Map<String, Value>,
+}
+
+impl EditState {
+    /// An edit that may still be in the game: `applied` or `unverified`.
+    pub fn is_live(self) -> bool {
+        matches!(self, EditState::Applied | EditState::Unverified)
+    }
+}
+
+/// What became of an edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EditState {
+    /// In the game: the value read back after the next frame was the new one.
+    Applied,
+    /// The game's own systems wrote over it.
+    Overwritten,
+    /// Undone by `log.revert`.
+    Reverted,
+    /// Written, but the game stopped before the editor could read the value
+    /// back: nobody knows whether it holds.
+    Unverified,
+}
+
+/// One entry of the edit log: what `world.set` changed, from what, to what.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LogEntry {
+    /// From 1, never reused in one run of the editor.
+    pub n: u32,
+    pub session: SessionId,
+    pub entity: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The component's full type path.
+    pub component: String,
+    /// The path into the component's value, `.`-separated; none for all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    pub old: Value,
+    pub new: Value,
+    pub state: EditState,
+    /// Why the state is `unverified`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    /// Written into the scene file by `log.keep`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub kept: bool,
 }
 
 /// A command's arguments' kinds.
@@ -141,6 +196,8 @@ pub enum Call {
     SessionDetach { session: SessionId },
     #[serde(rename = "session.list")]
     SessionList,
+    #[serde(rename = "session.scene")]
+    SessionScene { session: SessionId, path: String },
     #[serde(rename = "session.timing")]
     SessionTiming { session: SessionId },
     #[serde(rename = "world.get")]
@@ -150,6 +207,23 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         components: Option<Vec<String>>,
     },
+    #[serde(rename = "world.set")]
+    WorldSet {
+        session: SessionId,
+        entity: EntityRef,
+        component: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+        value: Value,
+    },
+    #[serde(rename = "log.list")]
+    LogList,
+    #[serde(rename = "log.revert")]
+    LogRevert { n: u32 },
+    #[serde(rename = "log.revert_all")]
+    LogRevertAll,
+    #[serde(rename = "log.keep")]
+    LogKeep { n: u32 },
     #[serde(rename = "command.list")]
     CommandList,
     #[serde(rename = "command.run")]

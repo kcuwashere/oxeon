@@ -24,8 +24,8 @@ pub use sandbox::Target;
 pub const SOURCE_EXTENSION: &str = "ox";
 
 pub use oxeon_codegen::{
-    FieldLayout, FunctionInfo, Layout, MethodUse, QueryComponent, SystemInfo, SystemParam,
-    VariantLayout,
+    FieldLayout, FunctionInfo, Layout, MethodUse, OBSERVER, QueryComponent, SystemInfo,
+    SystemParam, VariantLayout,
 };
 
 pub struct Compiled {
@@ -924,6 +924,20 @@ fn compile_file(
     // A mod reaches the game, not the operating system.
     if options.target == Target::Mod {
         diagnostics.extend(sandbox::os_uses(&resolution, &types, own_len));
+    }
+    // A function added as an observer and to a schedule would lose one.
+    if matches!(options.target, Target::Mod | Target::Game) {
+        for (name, span) in oxeon_codegen::double_registrations(&file.items) {
+            if (span.start as usize) < own_len {
+                diagnostics.push(
+                    Diagnostic::error(
+                        format!("`{name}` is added both as an observer and to a schedule"),
+                        span,
+                    )
+                    .with_help("an observer takes `On<E>` and runs when its event is triggered; a system runs in a schedule: write another function for one of them"),
+                );
+            }
+        }
     }
     // A game's root module is its `plugin`.
     if options.target == Target::Game {

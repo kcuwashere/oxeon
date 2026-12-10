@@ -559,6 +559,658 @@ impl std::ops::Deref for TextColor {
 impl std::ops::DerefMut for TextColor {
     fn deref_mut(&mut self) -> &mut Color { &mut self.0 }
 }
+/// The game's `Display`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Display {
+    Flex,
+    Grid,
+    Block,
+    None,
+}
+/// The game's `BoxSizing`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxSizing {
+    BorderBox,
+    ContentBox,
+}
+/// The game's `PositionType`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PositionType {
+    Relative,
+    Absolute,
+}
+/// The game's `OverflowAxis`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverflowAxis {
+    Visible,
+    Clip,
+    Hidden,
+    Scroll,
+}
+/// The game's `Overflow`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Overflow {
+    pub x: OverflowAxis,
+    pub y: OverflowAxis,
+}
+/// The game's `VisualBox`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisualBox {
+    ContentBox,
+    PaddingBox,
+    BorderBox,
+}
+/// The game's `OverflowClipMargin`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverflowClipMargin {
+    pub visual_box: VisualBox,
+    pub margin: f32,
+}
+/// The game's `Val`.
+#[derive(Clone, Copy, Debug)]
+pub enum Val {
+    Auto,
+    Px(f32),
+    Percent(f32),
+    Vw(f32),
+    Vh(f32),
+    VMin(f32),
+    VMax(f32),
+    Em(f32),
+    Rem(f32),
+}
+impl Val {
+    /// `Val::Auto`.
+    pub const DEFAULT: Val = Val::Auto;
+    /// No length: `Val::Px(0.0)`.
+    pub const ZERO: Val = Val::Px(0.0);
+    /// The largest length: `Val::Px(f32::MAX)`.
+    pub const MAX: Val = Val::Px(f32::MAX);
+    /// A `UiRect` with this length on the left only, zero elsewhere.
+    pub const fn left(self) -> UiRect { UiRect::left(self) }
+    /// A `UiRect` with this length on the right only.
+    pub const fn right(self) -> UiRect { UiRect::right(self) }
+    /// A `UiRect` with this length at the top only.
+    pub const fn top(self) -> UiRect { UiRect::top(self) }
+    /// A `UiRect` with this length at the bottom only.
+    pub const fn bottom(self) -> UiRect { UiRect::bottom(self) }
+    /// A `UiRect` with this length on every side.
+    pub const fn all(self) -> UiRect { UiRect::all(self) }
+    /// A `UiRect` with this length on the left and the right.
+    pub const fn horizontal(self) -> UiRect { UiRect::horizontal(self) }
+    /// A `UiRect` with this length at the top and the bottom.
+    pub const fn vertical(self) -> UiRect { UiRect::vertical(self) }
+    fn number(self) -> Option<f32> {
+        match self {
+            Val::Auto => None,
+            Val::Px(n) | Val::Percent(n) | Val::Vw(n) | Val::Vh(n) | Val::VMin(n)
+            | Val::VMax(n) | Val::Em(n) | Val::Rem(n) => Some(n),
+        }
+    }
+}
+
+impl PartialEq for Val {
+    /// Bevy's: the same unit and number, and every zero length is equal.
+    fn eq(&self, other: &Val) -> bool {
+        let same_unit = match (*self, *other) {
+            (Val::Auto, Val::Auto) | (Val::Px(_), Val::Px(_))
+            | (Val::Percent(_), Val::Percent(_)) | (Val::Vw(_), Val::Vw(_))
+            | (Val::Vh(_), Val::Vh(_)) | (Val::VMin(_), Val::VMin(_))
+            | (Val::VMax(_), Val::VMax(_)) | (Val::Em(_), Val::Em(_))
+            | (Val::Rem(_), Val::Rem(_)) => true,
+            _ => false,
+        };
+        match (same_unit, self.number(), other.number()) {
+            (true, a, b) => a == b,
+            (false, Some(a), Some(b)) => a == 0.0 && b == 0.0,
+            _ => false,
+        }
+    }
+}
+
+/// A number a length can be made of (Bevy's `ValNum`).
+pub trait ValNum {
+    fn val_num_f32(self) -> f32;
+}
+impl ValNum for f32 { fn val_num_f32(self) -> f32 { self } }
+impl ValNum for f64 { fn val_num_f32(self) -> f32 { self as f32 } }
+impl ValNum for i8 { fn val_num_f32(self) -> f32 { self as f32 } }
+impl ValNum for i16 { fn val_num_f32(self) -> f32 { self as f32 } }
+impl ValNum for i32 { fn val_num_f32(self) -> f32 { self as f32 } }
+impl ValNum for i64 { fn val_num_f32(self) -> f32 { self as f32 } }
+impl ValNum for u8 { fn val_num_f32(self) -> f32 { self as f32 } }
+impl ValNum for u16 { fn val_num_f32(self) -> f32 { self as f32 } }
+impl ValNum for u32 { fn val_num_f32(self) -> f32 { self as f32 } }
+impl ValNum for u64 { fn val_num_f32(self) -> f32 { self as f32 } }
+impl ValNum for usize { fn val_num_f32(self) -> f32 { self as f32 } }
+impl ValNum for isize { fn val_num_f32(self) -> f32 { self as f32 } }
+
+/// `Val::Auto`.
+pub const fn auto() -> Val { Val::Auto }
+/// Logical pixels: `px(200)` is `Val::Px(200.0)`.
+pub fn px<T: ValNum>(value: T) -> Val { Val::Px(value.val_num_f32()) }
+/// A percentage of the parent node's length.
+pub fn percent<T: ValNum>(value: T) -> Val { Val::Percent(value.val_num_f32()) }
+/// Proportional to the node's font size.
+pub fn em<T: ValNum>(value: T) -> Val { Val::Em(value.val_num_f32()) }
+/// Proportional to the root's font size.
+pub fn rem<T: ValNum>(value: T) -> Val { Val::Rem(value.val_num_f32()) }
+/// A percentage of the viewport's width.
+pub fn vw<T: ValNum>(value: T) -> Val { Val::Vw(value.val_num_f32()) }
+/// A percentage of the viewport's height.
+pub fn vh<T: ValNum>(value: T) -> Val { Val::Vh(value.val_num_f32()) }
+/// A percentage of the viewport's shorter side.
+pub fn vmin<T: ValNum>(value: T) -> Val { Val::VMin(value.val_num_f32()) }
+/// A percentage of the viewport's longer side.
+pub fn vmax<T: ValNum>(value: T) -> Val { Val::VMax(value.val_num_f32()) }
+/// The game's `AlignItems`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignItems {
+    Default,
+    Start,
+    StartSafe,
+    End,
+    EndSafe,
+    FlexStart,
+    FlexStartSafe,
+    FlexEnd,
+    FlexEndSafe,
+    Center,
+    CenterSafe,
+    Baseline,
+    Stretch,
+}
+/// The game's `JustifyItems`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JustifyItems {
+    Default,
+    Start,
+    StartSafe,
+    End,
+    EndSafe,
+    Center,
+    CenterSafe,
+    Baseline,
+    Stretch,
+}
+/// The game's `AlignSelf`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignSelf {
+    Auto,
+    Start,
+    StartSafe,
+    End,
+    EndSafe,
+    FlexStart,
+    FlexStartSafe,
+    FlexEnd,
+    FlexEndSafe,
+    Center,
+    CenterSafe,
+    Baseline,
+    Stretch,
+}
+/// The game's `JustifySelf`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JustifySelf {
+    Auto,
+    Start,
+    StartSafe,
+    End,
+    EndSafe,
+    Center,
+    CenterSafe,
+    Baseline,
+    Stretch,
+}
+/// The game's `AlignContent`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignContent {
+    Default,
+    Start,
+    StartSafe,
+    End,
+    EndSafe,
+    FlexStart,
+    FlexStartSafe,
+    FlexEnd,
+    FlexEndSafe,
+    Center,
+    CenterSafe,
+    Stretch,
+    SpaceBetween,
+    SpaceEvenly,
+    SpaceAround,
+}
+/// The game's `JustifyContent`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JustifyContent {
+    Default,
+    Start,
+    StartSafe,
+    End,
+    EndSafe,
+    FlexStart,
+    FlexStartSafe,
+    FlexEnd,
+    FlexEndSafe,
+    Center,
+    CenterSafe,
+    Stretch,
+    SpaceBetween,
+    SpaceEvenly,
+    SpaceAround,
+}
+/// The game's `InlineDirection`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlineDirection {
+    Ltr,
+    Rtl,
+}
+/// The game's `UiRect`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiRect {
+    pub left: Val,
+    pub right: Val,
+    pub top: Val,
+    pub bottom: Val,
+}
+impl UiRect {
+    /// Zero on every side.
+    pub const DEFAULT: UiRect = UiRect::all(Val::ZERO);
+    /// Zero on every side.
+    pub const ZERO: UiRect = UiRect::all(Val::ZERO);
+    /// `Val::Auto` on every side.
+    pub const AUTO: UiRect = UiRect::all(Val::Auto);
+    pub const fn new(left: Val, right: Val, top: Val, bottom: Val) -> UiRect {
+        UiRect { left, right, top, bottom }
+    }
+    /// The same length on every side.
+    pub const fn all(value: Val) -> UiRect {
+        UiRect { left: value, right: value, top: value, bottom: value }
+    }
+    /// Pixels on each side.
+    pub const fn px(left: f32, right: f32, top: f32, bottom: f32) -> UiRect {
+        UiRect { left: Val::Px(left), right: Val::Px(right), top: Val::Px(top), bottom: Val::Px(bottom) }
+    }
+    /// Percentages on each side.
+    pub const fn percent(left: f32, right: f32, top: f32, bottom: f32) -> UiRect {
+        UiRect {
+            left: Val::Percent(left),
+            right: Val::Percent(right),
+            top: Val::Percent(top),
+            bottom: Val::Percent(bottom),
+        }
+    }
+    /// `value` on the left and the right, zero at the top and the bottom.
+    pub const fn horizontal(value: Val) -> UiRect {
+        UiRect { left: value, right: value, top: Val::ZERO, bottom: Val::ZERO }
+    }
+    /// `value` at the top and the bottom, zero on the left and the right.
+    pub const fn vertical(value: Val) -> UiRect {
+        UiRect { left: Val::ZERO, right: Val::ZERO, top: value, bottom: value }
+    }
+    /// `horizontal` on the left and the right, `vertical` at the top and the bottom.
+    pub const fn axes(horizontal: Val, vertical: Val) -> UiRect {
+        UiRect { left: horizontal, right: horizontal, top: vertical, bottom: vertical }
+    }
+    pub const fn left(left: Val) -> UiRect {
+        UiRect { left, right: Val::ZERO, top: Val::ZERO, bottom: Val::ZERO }
+    }
+    pub const fn right(right: Val) -> UiRect {
+        UiRect { left: Val::ZERO, right, top: Val::ZERO, bottom: Val::ZERO }
+    }
+    pub const fn top(top: Val) -> UiRect {
+        UiRect { left: Val::ZERO, right: Val::ZERO, top, bottom: Val::ZERO }
+    }
+    pub const fn bottom(bottom: Val) -> UiRect {
+        UiRect { left: Val::ZERO, right: Val::ZERO, top: Val::ZERO, bottom }
+    }
+    pub const fn with_left(mut self, left: Val) -> UiRect { self.left = left; self }
+    pub const fn with_right(mut self, right: Val) -> UiRect { self.right = right; self }
+    pub const fn with_top(mut self, top: Val) -> UiRect { self.top = top; self }
+    pub const fn with_bottom(mut self, bottom: Val) -> UiRect { self.bottom = bottom; self }
+}
+
+impl From<Val> for UiRect {
+    fn from(value: Val) -> UiRect { UiRect::all(value) }
+}
+/// The game's `CornerRadius`.
+#[derive(Clone, Copy, Debug)]
+pub struct CornerRadius {
+    pub x: Val,
+    pub y: Val,
+}
+impl CornerRadius {
+    /// The largest circular radius.
+    pub const MAX: CornerRadius = CornerRadius { x: Val::MAX, y: Val::Auto };
+    /// The largest radius on both axes.
+    pub const MAX_ELLIPTICAL: CornerRadius = CornerRadius { x: Val::MAX, y: Val::MAX };
+    /// A square corner.
+    pub const ZERO: CornerRadius = CornerRadius { x: Val::ZERO, y: Val::ZERO };
+    /// A circular corner (`y` is `Val::Auto`: the same as `x`).
+    pub const fn circular(radius: Val) -> CornerRadius { CornerRadius { x: radius, y: Val::Auto } }
+    /// The same radius on both axes.
+    pub const fn all(radius: Val) -> CornerRadius { CornerRadius { x: radius, y: radius } }
+    pub const fn new(x: Val, y: Val) -> CornerRadius { CornerRadius { x, y } }
+}
+
+impl PartialEq for CornerRadius {
+    /// Bevy's: `Val::Auto` on one axis means the other axis's radius.
+    fn eq(&self, other: &CornerRadius) -> bool {
+        match (*self, *other) {
+            (CornerRadius { x: r, y: Val::Auto }, CornerRadius { x: Val::Auto, y: s })
+            | (CornerRadius { x: Val::Auto, y: r }, CornerRadius { x: s, y: Val::Auto }) => r == s,
+            _ => self.x == other.x && self.y == other.y,
+        }
+    }
+}
+
+impl From<Val> for CornerRadius {
+    fn from(x: Val) -> CornerRadius { CornerRadius { x, y: Val::Auto } }
+}
+
+impl From<(Val, Val)> for CornerRadius {
+    fn from(xy: (Val, Val)) -> CornerRadius { CornerRadius { x: xy.0, y: xy.1 } }
+}
+/// The game's `BorderRadius`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BorderRadius {
+    pub top_left: CornerRadius,
+    pub top_right: CornerRadius,
+    pub bottom_right: CornerRadius,
+    pub bottom_left: CornerRadius,
+}
+impl BorderRadius {
+    /// Square corners.
+    pub const DEFAULT: BorderRadius = BorderRadius::ZERO;
+    /// Square corners.
+    pub const ZERO: BorderRadius = BorderRadius {
+        top_left: CornerRadius::ZERO,
+        top_right: CornerRadius::ZERO,
+        bottom_right: CornerRadius::ZERO,
+        bottom_left: CornerRadius::ZERO,
+    };
+    /// The largest circular radius at every corner.
+    pub const MAX: BorderRadius = BorderRadius {
+        top_left: CornerRadius::MAX,
+        top_right: CornerRadius::MAX,
+        bottom_right: CornerRadius::MAX,
+        bottom_left: CornerRadius::MAX,
+    };
+    /// The same radius at every corner.
+    pub fn all(radius: impl Into<CornerRadius>) -> BorderRadius {
+        let radius = radius.into();
+        BorderRadius { top_left: radius, top_right: radius, bottom_left: radius, bottom_right: radius }
+    }
+    pub fn new(
+        top_left: impl Into<CornerRadius>,
+        top_right: impl Into<CornerRadius>,
+        bottom_right: impl Into<CornerRadius>,
+        bottom_left: impl Into<CornerRadius>,
+    ) -> BorderRadius {
+        BorderRadius {
+            top_left: top_left.into(),
+            top_right: top_right.into(),
+            bottom_right: bottom_right.into(),
+            bottom_left: bottom_left.into(),
+        }
+    }
+    /// Circular radii in pixels.
+    pub const fn px(top_left: f32, top_right: f32, bottom_right: f32, bottom_left: f32) -> BorderRadius {
+        BorderRadius {
+            top_left: CornerRadius::circular(Val::Px(top_left)),
+            top_right: CornerRadius::circular(Val::Px(top_right)),
+            bottom_right: CornerRadius::circular(Val::Px(bottom_right)),
+            bottom_left: CornerRadius::circular(Val::Px(bottom_left)),
+        }
+    }
+}
+
+impl<T: Into<CornerRadius>> From<T> for BorderRadius {
+    fn from(radius: T) -> BorderRadius { BorderRadius::all(radius) }
+}
+/// The game's `FlexDirection`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexDirection {
+    Row,
+    Column,
+    RowReverse,
+    ColumnReverse,
+}
+/// The game's `FlexWrap`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexWrap {
+    NoWrap,
+    Wrap,
+    WrapReverse,
+}
+/// The game's `GridAutoFlow`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridAutoFlow {
+    Row,
+    Column,
+    RowDense,
+    ColumnDense,
+}
+/// The game's `Node`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub display: Display,
+    pub box_sizing: BoxSizing,
+    pub position_type: PositionType,
+    pub overflow: Overflow,
+    pub scrollbar_width: f32,
+    pub overflow_clip_margin: OverflowClipMargin,
+    pub left: Val,
+    pub right: Val,
+    pub top: Val,
+    pub bottom: Val,
+    pub width: Val,
+    pub height: Val,
+    pub min_width: Val,
+    pub min_height: Val,
+    pub max_width: Val,
+    pub max_height: Val,
+    pub aspect_ratio: Option<f32>,
+    pub align_items: AlignItems,
+    pub justify_items: JustifyItems,
+    pub align_self: AlignSelf,
+    pub justify_self: JustifySelf,
+    pub align_content: AlignContent,
+    pub justify_content: JustifyContent,
+    pub direction: InlineDirection,
+    pub margin: UiRect,
+    pub padding: UiRect,
+    pub border: UiRect,
+    pub border_radius: BorderRadius,
+    pub flex_direction: FlexDirection,
+    pub flex_wrap: FlexWrap,
+    pub flex_grow: f32,
+    pub flex_shrink: f32,
+    pub flex_basis: Val,
+    pub row_gap: Val,
+    pub column_gap: Val,
+    pub grid_auto_flow: GridAutoFlow,
+}
+/// The game's `Text`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Text(pub String);
+impl Text {
+    /// A UI node's text (the node is laid out by its `Node`).
+    pub fn new<S: Into<String>>(text: S) -> Text { Text(text.into()) }
+}
+
+impl From<&str> for Text {
+    fn from(value: &str) -> Text { Text(String::from(value)) }
+}
+
+impl From<String> for Text {
+    fn from(value: String) -> Text { Text(value) }
+}
+
+impl std::ops::Deref for Text {
+    type Target = String;
+    fn deref(&self) -> &String { &self.0 }
+}
+
+impl std::ops::DerefMut for Text {
+    fn deref_mut(&mut self) -> &mut String { &mut self.0 }
+}
+/// The game's `BackgroundColor`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackgroundColor(pub Color);
+impl BackgroundColor {
+    /// No color: transparent.
+    pub const DEFAULT: BackgroundColor = BackgroundColor(Color::NONE);
+}
+
+impl<T: Into<Color>> From<T> for BackgroundColor {
+    fn from(color: T) -> BackgroundColor { BackgroundColor(color.into()) }
+}
+
+impl std::ops::Deref for BackgroundColor {
+    type Target = Color;
+    fn deref(&self) -> &Color { &self.0 }
+}
+
+impl std::ops::DerefMut for BackgroundColor {
+    fn deref_mut(&mut self) -> &mut Color { &mut self.0 }
+}
+/// The game's `BorderColor`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BorderColor {
+    pub top: Color,
+    pub right: Color,
+    pub bottom: Color,
+    pub left: Color,
+}
+impl BorderColor {
+    /// No color on any side.
+    pub const DEFAULT: BorderColor =
+        BorderColor { top: Color::NONE, right: Color::NONE, bottom: Color::NONE, left: Color::NONE };
+    /// The same color on every side.
+    pub fn all(color: impl Into<Color>) -> BorderColor {
+        let color = color.into();
+        BorderColor { top: color, right: color, bottom: color, left: color }
+    }
+    /// Sets every side's color.
+    pub fn set_all(&mut self, color: impl Into<Color>) -> &mut BorderColor {
+        let color: Color = color.into();
+        self.top = color;
+        self.bottom = color;
+        self.left = color;
+        self.right = color;
+        self
+    }
+}
+
+impl<T: Into<Color>> From<T> for BorderColor {
+    fn from(color: T) -> BorderColor { BorderColor::all(color.into()) }
+}
+/// The game's `ChildOf`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChildOf(pub Entity);
+impl ChildOf {
+    /// The parent entity.
+    pub fn parent(&self) -> Entity { self.0 }
+}
+impl Default for Node {
+    /// Bevy's default.
+    fn default() -> Node { Node { display: Display::Flex, box_sizing: BoxSizing::BorderBox, position_type: PositionType::Relative, overflow: Overflow { x: OverflowAxis::Visible, y: OverflowAxis::Visible }, scrollbar_width: 0.0, overflow_clip_margin: OverflowClipMargin { visual_box: VisualBox::PaddingBox, margin: 0.0 }, left: Val::Auto, right: Val::Auto, top: Val::Auto, bottom: Val::Auto, width: Val::Auto, height: Val::Auto, min_width: Val::Auto, min_height: Val::Auto, max_width: Val::Auto, max_height: Val::Auto, aspect_ratio: None, align_items: AlignItems::Default, justify_items: JustifyItems::Default, align_self: AlignSelf::Auto, justify_self: JustifySelf::Auto, align_content: AlignContent::Default, justify_content: JustifyContent::Default, direction: InlineDirection::Ltr, margin: UiRect { left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0) }, padding: UiRect { left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0) }, border: UiRect { left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0) }, border_radius: BorderRadius { top_left: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, top_right: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, bottom_right: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, bottom_left: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) } }, flex_direction: FlexDirection::Row, flex_wrap: FlexWrap::NoWrap, flex_grow: 0.0, flex_shrink: 1.0, flex_basis: Val::Auto, row_gap: Val::Px(0.0), column_gap: Val::Px(0.0), grid_auto_flow: GridAutoFlow::Row } }
+}
+impl Default for Display {
+    /// Bevy's default.
+    fn default() -> Display { Display::Flex }
+}
+impl Default for BoxSizing {
+    /// Bevy's default.
+    fn default() -> BoxSizing { BoxSizing::BorderBox }
+}
+impl Default for PositionType {
+    /// Bevy's default.
+    fn default() -> PositionType { PositionType::Relative }
+}
+impl Default for Overflow {
+    /// Bevy's default.
+    fn default() -> Overflow { Overflow { x: OverflowAxis::Visible, y: OverflowAxis::Visible } }
+}
+impl Default for OverflowAxis {
+    /// Bevy's default.
+    fn default() -> OverflowAxis { OverflowAxis::Visible }
+}
+impl Default for OverflowClipMargin {
+    /// Bevy's default.
+    fn default() -> OverflowClipMargin { OverflowClipMargin { visual_box: VisualBox::PaddingBox, margin: 0.0 } }
+}
+impl Default for VisualBox {
+    /// Bevy's default.
+    fn default() -> VisualBox { VisualBox::PaddingBox }
+}
+impl Default for AlignItems {
+    /// Bevy's default.
+    fn default() -> AlignItems { AlignItems::Default }
+}
+impl Default for JustifyItems {
+    /// Bevy's default.
+    fn default() -> JustifyItems { JustifyItems::Default }
+}
+impl Default for AlignSelf {
+    /// Bevy's default.
+    fn default() -> AlignSelf { AlignSelf::Auto }
+}
+impl Default for JustifySelf {
+    /// Bevy's default.
+    fn default() -> JustifySelf { JustifySelf::Auto }
+}
+impl Default for AlignContent {
+    /// Bevy's default.
+    fn default() -> AlignContent { AlignContent::Default }
+}
+impl Default for JustifyContent {
+    /// Bevy's default.
+    fn default() -> JustifyContent { JustifyContent::Default }
+}
+impl Default for InlineDirection {
+    /// Bevy's default.
+    fn default() -> InlineDirection { InlineDirection::Ltr }
+}
+impl Default for FlexDirection {
+    /// Bevy's default.
+    fn default() -> FlexDirection { FlexDirection::Row }
+}
+impl Default for FlexWrap {
+    /// Bevy's default.
+    fn default() -> FlexWrap { FlexWrap::NoWrap }
+}
+impl Default for GridAutoFlow {
+    /// Bevy's default.
+    fn default() -> GridAutoFlow { GridAutoFlow::Row }
+}
+impl Default for BorderRadius {
+    /// Bevy's default.
+    fn default() -> BorderRadius { BorderRadius { top_left: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, top_right: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, bottom_right: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, bottom_left: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) } } }
+}
+impl Default for Val {
+    /// Bevy's default.
+    fn default() -> Val { Val::Auto }
+}
+impl Default for UiRect {
+    /// Bevy's default.
+    fn default() -> UiRect { UiRect { left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0) } }
+}
+impl Default for CornerRadius {
+    /// Bevy's default.
+    fn default() -> CornerRadius { CornerRadius { x: Val::Auto, y: Val::Auto } }
+}
+impl Default for BackgroundColor {
+    /// Bevy's default.
+    fn default() -> BackgroundColor { BackgroundColor(Color::LinearRgba(LinearRgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 })) }
+}
+impl Default for BorderColor {
+    /// Bevy's default.
+    fn default() -> BorderColor { BorderColor { top: Color::LinearRgba(LinearRgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 }), right: Color::LinearRgba(LinearRgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 }), bottom: Color::LinearRgba(LinearRgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 }), left: Color::LinearRgba(LinearRgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 }) } }
+}
 /// The game's `NativeKeyCode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NativeKeyCode {

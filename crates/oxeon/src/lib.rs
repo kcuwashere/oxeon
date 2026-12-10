@@ -58,6 +58,7 @@ mod asset;
 mod bindings;
 mod bridge;
 mod components;
+mod events;
 mod failures;
 mod handles;
 mod heap;
@@ -227,6 +228,11 @@ impl Plugin for OxeonPlugin {
             .get_resource::<bindings::ExposedMessages>()
             .map(|m| m.0.clone())
             .unwrap_or_default();
+        let events = app
+            .world()
+            .get_resource::<bindings::ExposedEvents>()
+            .map(|m| m.0.clone())
+            .unwrap_or_default();
         let registry = app.world().resource::<AppTypeRegistry>().clone();
         let methods = app
             .world()
@@ -237,7 +243,7 @@ impl Plugin for OxeonPlugin {
             exposed = bindings::with_bevy_components(&registry.read(), exposed);
         }
         let (mut bindings, problems) =
-            bindings::generate(&registry.read(), &exposed, &messages, &methods);
+            bindings::generate(&registry.read(), &exposed, &messages, &events, &methods);
         if let Some(source) = app.world().get_resource::<ModSource>() {
             for text in &source.0 {
                 let text = format!("\n{text}\n");
@@ -291,6 +297,15 @@ pub trait OxeonAppExt {
         &mut self,
     ) -> &mut Self;
 
+    /// Lets mods observe an event type: a mod's `plugin` adds a function
+    /// taking `On<E>` first with `app.add_observer(..)`, and the host calls
+    /// it each time the game triggers an `E` (`commands.trigger(..)`),
+    /// when Bevy runs observers, as it would a Rust observer. Its fields
+    /// cross as a message's do, and it needs `#[derive(Reflect)]`.
+    fn expose_event_to_mods<E: Event + Reflect + GetTypeRegistration + TypePath>(
+        &mut self,
+    ) -> &mut Self;
+
     /// Gives mods a method of the resource `R`: a Rust function of the
     /// game's, which a mod's system that takes `Res<R>` calls as Rust code
     /// does. `params` names its arguments (for the declarations mods and
@@ -320,8 +335,9 @@ pub trait OxeonAppExt {
 
     /// Gives mods Bevy's built-ins a 2D game uses, with Bevy's names and
     /// constructors: the components `Transform`, `Sprite`, `Camera2d`,
-    /// `Text2d` and `TextColor` (those the game has: Bevy's plugins
-    /// register them), the types their fields use (`Color` and its color
+    /// `Text2d`, `TextColor`, Bevy UI's `Node`, `Text`, `BackgroundColor`
+    /// and `BorderColor` (those the game has: Bevy's plugins register
+    /// them), `ChildOf` (a UI node's parent), the types their fields use (`Color` and its color
     /// spaces, `Handle<Image>`, ...), and `ButtonInput`'s `pressed`,
     /// `just_pressed` and `just_released` for `KeyCode` and `MouseButton`.
     /// A mod then writes what a Bevy system does:
@@ -414,8 +430,11 @@ impl OxeonAppExt for App {
         // The components are found by type path when bindings are made,
         // once every plugin has registered its types.
         self.world_mut().insert_resource(bindings::ExposeBevy);
+        // (`ChildOf` puts UI nodes in panels; Bevy's UI plugin registers
+        // the rest.)
         self.register_type::<KeyCode>()
             .register_type::<MouseButton>()
+            .register_type::<bevy_ecs::hierarchy::ChildOf>()
             .expose_method_to_mods(
                 "pressed",
                 &["input"],
@@ -493,6 +512,23 @@ impl OxeonAppExt for App {
             .insert(id, messages::MessageFns::of::<M>());
         self
     }
+
+    fn expose_event_to_mods<E: Event + Reflect + GetTypeRegistration + TypePath>(
+        &mut self,
+    ) -> &mut Self {
+        self.register_type::<E>();
+        let id = std::any::TypeId::of::<E>();
+        let world = self.world_mut();
+        world
+            .get_resource_or_init::<bindings::ExposedEvents>()
+            .0
+            .push(id);
+        world
+            .get_resource_or_init::<events::EventFnsMap>()
+            .0
+            .insert(id, events::EventFns::of::<E>());
+        self
+    }
 }
 
 /// The shared Wasmtime engine used for every mod.
@@ -511,6 +547,8 @@ struct LoadedMods(HashMap<AssetId<OxeonSource>, Installed>);
 /// A loaded mod, and the schedules its systems are in.
 struct Installed {
     m: Arc<LoadedMod>,
+    /// Its observers' entities.
+    observers: Vec<Entity>,
     schedules: Vec<bevy_ecs::intern::Interned<dyn bevy_ecs::schedule::ScheduleLabel>>,
 }
 
@@ -1080,6 +1118,9 @@ fn install_mods(world: &mut World) {
 
 /// Takes a mod's systems out of their schedules.
 fn uninstall(world: &mut World, old: &Installed) {
+    for observer in &old.observers {
+        world.despawn(*observer);
+    }
     for label in &old.schedules {
         let _ = world.try_schedule_scope(*label, |world, schedule| {
             let _ = schedule.remove_systems_in_set(
@@ -1192,6 +1233,7 @@ fn install(
     m.publish(&bridge::Health::default());
     let mut installed = Installed {
         m: m.clone(),
+        observers: Vec::new(),
         schedules: Vec::new(),
     };
     let frame = world.resource::<systems::ModFrame>().0;
@@ -1210,6 +1252,23 @@ fn install(
         let mut system = systems::build(world, &bindings, &m, info);
         system.initialize(world);
         let _ = system.run((), world);
+    }
+    for info in m.systems.iter() {
+        if info.schedule.as_deref() != Some(oxeon_compiler::OBSERVER) {
+            continue;
+        }
+        match observe(world, &bindings, &m, info) {
+            Ok(entity) => installed.observers.push(entity),
+            Err(e) => {
+                let policy = world.resource::<ModFailurePolicy>().clone();
+                match systems::decide(&m, &info.name, e.into(), &policy, frame) {
+                    Ok(failure) => {
+                        world.write_message(ModReport::Failed(failure));
+                    }
+                    Err(panic) => std::panic::panic_any(panic),
+                }
+            }
+        }
     }
     for info in m.systems.iter() {
         let Some(label) = info.schedule.as_deref().and_then(systems::schedule) else {
@@ -1231,6 +1290,35 @@ fn install(
         }
     }
     installed
+}
+
+/// Adds the mod's observer `info` for the game's event type it takes.
+fn observe(
+    world: &mut World,
+    bindings: &OxeonBindings,
+    m: &Arc<LoadedMod>,
+    info: &oxeon_compiler::SystemInfo,
+) -> Result<Entity, String> {
+    let Some(oxeon_compiler::SystemParam::On { ty }) = info.params.first() else {
+        return Err(format!(
+            "an observer takes `On<E>` as its first parameter (`fn {}(event: On<E>, ..)`)",
+            info.name
+        ));
+    };
+    let fns = bindings
+        .events
+        .get(ty)
+        .and_then(|id| {
+            world
+                .get_resource::<events::EventFnsMap>()?
+                .0
+                .get(id)
+                .copied()
+        })
+        .ok_or_else(|| {
+            format!("`{ty}` isn't an event type the game gives mods (`expose_event_to_mods`)")
+        })?;
+    Ok((fns.observe)(world, bindings, m, info))
 }
 
 /// Reports a failure outside a system (in `plugin`), or panics with it.

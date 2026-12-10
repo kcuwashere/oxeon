@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
 use bevy_ecs::reflect::ReflectComponent;
-use bevy_reflect::enums::VariantInfo;
-use bevy_reflect::{TypeInfo, TypeRegistry};
+use bevy_reflect::enums::{VariantInfo, VariantType};
+use bevy_reflect::std_traits::ReflectDefault;
+use bevy_reflect::{PartialReflect, ReflectRef, TypeInfo, TypeRegistry};
 
 use crate::methods::{ModMethod, ret_name};
 
@@ -33,6 +34,8 @@ pub struct OxeonBindings {
     pub components: HashMap<String, TypeId>,
     /// Exposed message types by their name in Oxeon.
     pub messages: HashMap<String, TypeId>,
+    /// Exposed event types (for mods' observers) by their name in Oxeon.
+    pub events: HashMap<String, TypeId>,
     /// Asset types the exposed types hold handles to, by their name in
     /// Oxeon: what `AssetServer::load` may load.
     pub assets: HashMap<String, TypeId>,
@@ -58,12 +61,26 @@ pub(crate) struct ExposedTypes(pub Vec<TypeId>);
 #[derive(Resource, Default)]
 pub(crate) struct ExposedMessages(pub Vec<TypeId>);
 
+/// Event types the game opted in with
+/// [`crate::OxeonAppExt::expose_event_to_mods`].
+#[derive(Resource, Default)]
+pub(crate) struct ExposedEvents(pub Vec<TypeId>);
+
+/// What an exposed type is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Data,
+    Message,
+    Event,
+}
+
 /// Builds bindings for `exposed` types. Returns problems with types that
 /// can't be exposed (they're left out).
 pub(crate) fn generate(
     registry: &TypeRegistry,
     exposed: &[TypeId],
     messages: &[TypeId],
+    events: &[TypeId],
     methods: &[Arc<ModMethod>],
 ) -> (OxeonBindings, Vec<String>) {
     let mut bindings = OxeonBindings {
@@ -71,6 +88,7 @@ pub(crate) fn generate(
         declarations: String::new(),
         components: HashMap::new(),
         messages: HashMap::new(),
+        events: HashMap::new(),
         assets: HashMap::new(),
         methods: HashMap::new(),
     };
@@ -78,15 +96,16 @@ pub(crate) fn generate(
     let mut declared = Declared::default();
     let kinds = exposed
         .iter()
-        .map(|id| (id, false))
-        .chain(messages.iter().map(|id| (id, true)));
-    for (id, is_message) in kinds {
+        .map(|id| (id, Kind::Data))
+        .chain(messages.iter().map(|id| (id, Kind::Message)))
+        .chain(events.iter().map(|id| (id, Kind::Event)));
+    for (id, kind) in kinds {
         let Some(registration) = registry.get(*id) else {
             continue;
         };
         let info = registration.type_info();
         let name = info.type_path_table().short_path().to_owned();
-        if !is_message && registration.data::<ReflectComponent>().is_none() {
+        if kind == Kind::Data && registration.data::<ReflectComponent>().is_none() {
             problems.push(format!(
                 "`{name}` is exposed to mods but isn't reflected as a component; add `#[reflect(Component)]`"
             ));
@@ -110,14 +129,29 @@ pub(crate) fn generate(
                 let declaration = format!("{nested}/// The game's `{name}`.\n{text}");
                 bindings.prelude.push_str(&declaration);
                 bindings.declarations.push_str(&declaration);
-                if is_message {
-                    bindings.messages.insert(name, *id);
-                } else {
-                    bindings.components.insert(name, *id);
-                }
+                match kind {
+                    Kind::Message => bindings.messages.insert(name, *id),
+                    Kind::Event => bindings.events.insert(name, *id),
+                    Kind::Data => bindings.components.insert(name, *id),
+                };
             }
             Err(why) => problems.push(format!("`{name}` can't be exposed to mods yet: {why}")),
         }
+    }
+    let mut paths: Vec<&str> = declared.types.values().copied().collect();
+    paths.extend(
+        bindings
+            .components
+            .values()
+            .filter_map(|id| registry.get(*id))
+            .map(|r| r.type_info().type_path()),
+    );
+    match bevy_defaults(registry, &paths) {
+        Ok(text) => {
+            bindings.prelude.push_str(&text);
+            bindings.declarations.push_str(&text);
+        }
+        Err(why) => problems.push(why),
     }
     declare_methods(
         registry,
@@ -368,14 +402,15 @@ fn declare(
     };
     // Bevy's types derive what they do in Rust; mods can log every type of
     // the game's.
-    let (derive, extras) = match builtin(info.type_path()) {
-        Some(b) => (format!("#[derive({})]\n", b.derives), b.methods),
-        None => ("#[derive(Debug)]\n".to_owned(), ""),
+    let (derive, extras, hidden) = match builtin(info.type_path()) {
+        Some(b) => (format!("#[derive({})]\n", b.derives), b.methods, b.hidden),
+        None => ("#[derive(Debug)]\n".to_owned(), "", &[][..]),
     };
     let declaration = match info {
         TypeInfo::Struct(s) if s.field_len() == 0 => Ok(format!("pub struct {name};\n")),
         TypeInfo::Struct(s) => s
             .iter()
+            .filter(|f| !hidden.contains(&f.name()))
             .map(|f| {
                 field_ty(f.type_path(), f.type_info())
                     .map(|ty| format!("    pub {}: {ty},\n", f.name()))
@@ -430,6 +465,10 @@ fn field_ty(
     };
     if type_path == "alloc::string::String" {
         return Ok("String".to_owned());
+    }
+    // (Its bits; a mod's new entities are resolved when commands apply.)
+    if type_path == "bevy_ecs::entity::Entity" {
+        return Ok("Entity".to_owned());
     }
     // `Vec<T>`, of a type that crosses.
     if let Some(TypeInfo::List(list)) = info
@@ -519,6 +558,13 @@ struct Builtin {
     path: &'static str,
     derives: &'static str,
     methods: &'static str,
+    /// Fields mods don't see (their types can't cross yet). A value a mod
+    /// builds gets Bevy's default for them: the type reflects `Default`, so
+    /// `FromReflect` starts from it.
+    hidden: &'static [&'static str],
+    /// Whether its `impl Default` is generated from Bevy's own default
+    /// value (`ReflectDefault`), field by field, so the two can't differ.
+    bevy_default: bool,
 }
 
 /// Bevy's types mods use (what `expose_bevy_to_mods` exposes, and the
@@ -531,8 +577,22 @@ const BUILTINS: &[Builtin] = {
             path,
             derives,
             methods,
+            hidden: &[],
+            bevy_default: false,
         }
     }
+    /// Bevy UI's types: `Default` as Bevy's value.
+    const fn ui(path: &'static str, derives: &'static str, methods: &'static str) -> Builtin {
+        Builtin {
+            path,
+            derives,
+            methods,
+            hidden: &[],
+            bevy_default: true,
+        }
+    }
+    const UI: &str = "Clone, Copy, Debug, PartialEq";
+    const EQ: &str = "Clone, Copy, Debug, PartialEq, Eq";
     const COLOR: &str = "Clone, Copy, Debug, PartialEq";
     &[
         b(
@@ -610,6 +670,62 @@ const BUILTINS: &[Builtin] = {
             lib::TEXT_COLOR,
         ),
         b("bevy_camera::components::Camera2d", "Clone, Default", ""),
+        // Bevy UI: `Node` (its grid fields hidden: they hold `SmallVec`s
+        // and `NonZero`s, which can't cross yet), `Text`, the colors, and
+        // the types their fields use.
+        Builtin {
+            hidden: &[
+                "grid_template_rows",
+                "grid_template_columns",
+                "grid_auto_rows",
+                "grid_auto_columns",
+                "grid_row",
+                "grid_column",
+            ],
+            ..ui("bevy_ui::ui_node::Node", "Clone, Debug, PartialEq", "")
+        },
+        ui("bevy_ui::ui_node::Display", EQ, ""),
+        ui("bevy_ui::ui_node::BoxSizing", EQ, ""),
+        ui("bevy_ui::ui_node::PositionType", EQ, ""),
+        ui("bevy_ui::ui_node::Overflow", EQ, ""),
+        ui("bevy_ui::ui_node::OverflowAxis", EQ, ""),
+        ui("bevy_ui::ui_node::OverflowClipMargin", UI, ""),
+        ui("bevy_ui::ui_node::VisualBox", EQ, ""),
+        ui("bevy_ui::ui_node::AlignItems", EQ, ""),
+        ui("bevy_ui::ui_node::JustifyItems", EQ, ""),
+        ui("bevy_ui::ui_node::AlignSelf", EQ, ""),
+        ui("bevy_ui::ui_node::JustifySelf", EQ, ""),
+        ui("bevy_ui::ui_node::AlignContent", EQ, ""),
+        ui("bevy_ui::ui_node::JustifyContent", EQ, ""),
+        ui("bevy_ui::ui_node::InlineDirection", EQ, ""),
+        ui("bevy_ui::ui_node::FlexDirection", EQ, ""),
+        ui("bevy_ui::ui_node::FlexWrap", EQ, ""),
+        ui("bevy_ui::ui_node::GridAutoFlow", EQ, ""),
+        ui("bevy_ui::ui_node::BorderRadius", UI, lib::BORDER_RADIUS),
+        // (`PartialEq` by hand, as Bevy's: zero lengths are equal.)
+        ui("bevy_ui::geometry::Val", "Clone, Copy, Debug", lib::VAL),
+        ui("bevy_ui::geometry::UiRect", UI, lib::UI_RECT),
+        ui(
+            "bevy_ui::geometry::CornerRadius",
+            "Clone, Copy, Debug",
+            lib::CORNER_RADIUS,
+        ),
+        ui(
+            "bevy_ui::ui_node::BackgroundColor",
+            UI,
+            lib::BACKGROUND_COLOR,
+        ),
+        ui("bevy_ui::ui_node::BorderColor", UI, lib::BORDER_COLOR),
+        b(
+            "bevy_ui::widget::text::Text",
+            "Clone, Debug, Default, PartialEq",
+            lib::TEXT,
+        ),
+        b(
+            "bevy_ecs::hierarchy::ChildOf",
+            "Clone, Debug, PartialEq, Eq",
+            lib::CHILD_OF,
+        ),
         b(
             "bevy_input::keyboard::KeyCode",
             "Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash",
@@ -636,6 +752,11 @@ pub(crate) const BEVY_COMPONENTS: &[&str] = &[
     "bevy_camera::components::Camera2d",
     "bevy_sprite::text2d::Text2d",
     "bevy_text::text::TextColor",
+    "bevy_ui::ui_node::Node",
+    "bevy_ui::widget::text::Text",
+    "bevy_ui::ui_node::BackgroundColor",
+    "bevy_ui::ui_node::BorderColor",
+    "bevy_ecs::hierarchy::ChildOf",
 ];
 
 /// Set by [`crate::OxeonAppExt::expose_bevy_to_mods`].
@@ -656,6 +777,123 @@ pub(crate) fn with_bevy_components(registry: &TypeRegistry, exposed: Vec<TypeId>
         }
     }
     out
+}
+
+/// `impl Default` for each of `declared` (type paths) that's a built-in
+/// with Bevy's default: Bevy's own value (`ReflectDefault`), written out
+/// field by field.
+fn bevy_defaults(registry: &TypeRegistry, declared: &[&str]) -> Result<String, String> {
+    let mut out = String::new();
+    for b in BUILTINS.iter().filter(|b| b.bevy_default) {
+        if !declared.contains(&b.path) {
+            continue;
+        }
+        let registration = registry
+            .get_with_type_path(b.path)
+            .ok_or_else(|| format!("`{}` isn't registered", b.path))?;
+        let default = registration
+            .data::<ReflectDefault>()
+            .ok_or_else(|| format!("`{}` doesn't reflect `Default`", b.path))?
+            .default();
+        let name = registration.type_info().type_path_table().short_path();
+        let value = expression(default.as_partial_reflect())
+            .map_err(|e| format!("`{name}`'s default: {e}"))?;
+        out.push_str(&format!(
+            "impl Default for {name} {{\n    /// Bevy's default.\n    fn default() -> {name} {{ {value} }}\n}}\n"
+        ));
+    }
+    Ok(out)
+}
+
+/// A value as an Oxeon expression (of its declared fields: a built-in's
+/// hidden ones are left out).
+fn expression(v: &dyn PartialReflect) -> Result<String, String> {
+    if let Some(x) = v.try_downcast_ref::<f32>() {
+        return Ok(float(f64::from(*x), "f32", format!("{x:?}")));
+    }
+    if let Some(x) = v.try_downcast_ref::<f64>() {
+        return Ok(float(*x, "f64", format!("{x:?}")));
+    }
+    if let Some(x) = v.try_downcast_ref::<String>() {
+        return Ok(format!("String::from({x:?})"));
+    }
+    let info = v
+        .get_represented_type_info()
+        .ok_or("a value has no type information")?;
+    if PRIMITIVES.contains(&info.type_path()) {
+        return Ok(format!("{v:?}"));
+    }
+    let name = info.type_path_table().short_path();
+    let fields = |values: &mut dyn Iterator<Item = &dyn PartialReflect>| {
+        values.map(expression).collect::<Result<Vec<_>, _>>()
+    };
+    Ok(match v.reflect_ref() {
+        ReflectRef::Struct(s) => {
+            let hidden = builtin(info.type_path()).map_or(&[][..], |b| b.hidden);
+            let mut out = Vec::new();
+            for i in 0..s.field_len() {
+                let field = s.name_at(i).expect("in range");
+                if !hidden.contains(&field) {
+                    out.push(format!(
+                        "{field}: {}",
+                        expression(s.field_at(i).expect("in range"))?
+                    ));
+                }
+            }
+            if out.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name} {{ {} }}", out.join(", "))
+            }
+        }
+        ReflectRef::TupleStruct(t) => {
+            format!("{name}({})", fields(&mut t.iter_fields())?.join(", "))
+        }
+        ReflectRef::Enum(e) => {
+            let variant = e.variant_name();
+            let prefix = if info.type_path_table().module_path() == Some("core::option") {
+                String::new()
+            } else {
+                format!("{name}::")
+            };
+            match e.variant_type() {
+                VariantType::Unit => format!("{prefix}{variant}"),
+                VariantType::Tuple => format!(
+                    "{prefix}{variant}({})",
+                    fields(&mut e.iter_fields().map(|f| f.value()))?.join(", ")
+                ),
+                VariantType::Struct => {
+                    let out = e
+                        .iter_fields()
+                        .map(|f| {
+                            Ok(format!(
+                                "{}: {}",
+                                f.name().unwrap_or_default(),
+                                expression(f.value())?
+                            ))
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
+                    format!("{prefix}{variant} {{ {} }}", out.join(", "))
+                }
+            }
+        }
+        ReflectRef::List(l) if l.is_empty() => "Vec::new()".to_owned(),
+        ReflectRef::List(l) => format!("vec![{}]", fields(&mut l.iter())?.join(", ")),
+        _ => return Err(format!("a `{}` can't be written out", info.type_path())),
+    })
+}
+
+/// A float as an Oxeon expression (`f32::INFINITY` for an infinity).
+fn float(x: f64, ty: &str, debug: String) -> String {
+    if x.is_nan() {
+        format!("{ty}::NAN")
+    } else if x == f64::INFINITY {
+        format!("{ty}::INFINITY")
+    } else if x == f64::NEG_INFINITY {
+        format!("{ty}::NEG_INFINITY")
+    } else {
+        debug
+    }
 }
 
 fn builtin(type_path: &str) -> Option<&'static Builtin> {
@@ -706,7 +944,7 @@ mod tests {
             std::any::TypeId::of::<Book>(),
             std::any::TypeId::of::<Queue>(),
         ];
-        let (bindings, problems) = super::generate(&registry, &ids, &[], &[]);
+        let (bindings, problems) = super::generate(&registry, &ids, &[], &[], &[]);
         assert!(
             bindings.declarations.contains(
                 "pub struct Book {\n    pub title: String,\n    pub lines: Vec<Line>,\n    pub pages: Vec<Vec<u8>>,\n    pub note: Option<String>,\n}"

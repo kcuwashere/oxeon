@@ -29,10 +29,10 @@ use bevy_ecs::reflect::AppTypeRegistry;
 use bevy_ecs::schedule::{ScheduleLabel, SystemSet};
 use bevy_ecs::system::{ParamBuilder, QueryParamBuilder, SystemChangeTick};
 use bevy_ecs::world::{FilteredEntityMut, FilteredEntityRef};
-use bevy_reflect::TypeRegistry;
+use bevy_reflect::{PartialReflect, Reflect, TypeRegistry};
 use bevy_time::Time;
 use oxeon_compiler::layout::{FieldViewMut, LayoutRef, OwnedLayout, Scalar};
-use oxeon_compiler::{SystemInfo, SystemParam};
+use oxeon_compiler::{OBSERVER, SystemInfo, SystemParam};
 use oxeon_runtime::{HostCall, Value};
 
 use crate::bindings::OxeonBindings;
@@ -123,6 +123,8 @@ enum Param {
         layout: OwnedLayout,
         row_size: usize,
     },
+    /// `On<E>`: the event the observer runs for, passed as a pointer to it.
+    Event { layout: OwnedLayout },
     /// `Commands` and `MessageWriter`: a pointer the system doesn't use.
     Placeholder,
     /// What the game can't give it: the call fails, saying why.
@@ -220,9 +222,24 @@ fn plan(
             .entry(r.method.receiver.as_str())
             .or_insert(&r.method);
     }
-    for param in &system.params {
+    for (index, param) in system.params.iter().enumerate() {
         let planned = (|| -> Result<Param, String> {
             Ok(match param {
+                // As Bevy has it: `On<E>` is an observer's input, first.
+                SystemParam::On { ty } if system.schedule.as_deref() != Some(OBSERVER) => {
+                    return Err(format!(
+                        "`On<{ty}>` is an observer's parameter: add `{0}` with `app.add_observer({0})`",
+                        system.name
+                    ));
+                }
+                SystemParam::On { ty } if index != 0 => {
+                    return Err(format!(
+                        "an observer takes `On<{ty}>` as its first parameter"
+                    ));
+                }
+                SystemParam::On { ty } => Param::Event {
+                    layout: layout(ty)?,
+                },
                 // A resource of the game's with methods, not exposed as
                 // data: read for the copy its methods run on.
                 SystemParam::Res { ty, .. }
@@ -383,6 +400,19 @@ fn plan(
                             continue;
                         }
                         let (component, id) = registered(world, registry, bindings, m, &c.ty)?;
+                        // As rustc refuses `&mut` of an immutable component
+                        // (`ChildOf`): Bevy can't change one in place.
+                        if c.mutable
+                            && world
+                                .components()
+                                .get_info(id)
+                                .is_some_and(|info| !info.mutable())
+                        {
+                            return Err(format!(
+                                "`{}` is immutable: a query can't take `&mut {}` (insert a new one instead)",
+                                c.ty, c.ty
+                            ));
+                        }
                         spec.with.push(id);
                         if c.mutable {
                             spec.writes.push(id);
@@ -477,6 +507,8 @@ struct Call<'a, 'w, 's, 'q, 'r> {
     mod_messages: Option<&'a ModMessages>,
     registry: &'a TypeRegistry,
     assets: Option<&'a AssetServer>,
+    /// An observer's event.
+    event: Option<&'a dyn PartialReflect>,
     frame: u64,
 }
 
@@ -518,6 +550,7 @@ impl Call<'_, '_, '_, '_, '_> {
             mod_messages,
             registry,
             assets,
+            event,
             frame,
         } = self;
         let host = |e: String| (CallFailure::from(e), Vec::new());
@@ -556,6 +589,22 @@ impl Call<'_, '_, '_, '_, '_> {
                             b.copy_from_slice(&value.to_le_bytes());
                         }
                     }
+                    args.push(Value::I32((base + at) as i32));
+                }
+                Param::Event { layout } => {
+                    let event =
+                        event.ok_or_else(|| host("an observer called without its event".into()))?;
+                    let layout = layout.get();
+                    let mut bytes = vec![0; layout.size()];
+                    let mut out = layout.view_mut(&mut bytes).expect("its size");
+                    let mut heap =
+                        Heap::new(&mut buf, base, limit).with_handles(&m.handles, registry);
+                    write_fields(event, &mut out, &mut heap).map_err(host)?;
+                    let at = align(&mut buf, layout.align().max(1));
+                    if at + bytes.len() > limit {
+                        return Err(host("the event is larger than the mod's memory".into()));
+                    }
+                    buf.extend_from_slice(&bytes);
                     args.push(Value::I32((base + at) as i32));
                 }
                 Param::Placeholder => {
@@ -1045,63 +1094,75 @@ pub(crate) fn decide(
     Ok(failure)
 }
 
-/// The mod's system `system` as a Bevy system, for `world`.
-pub(crate) fn build(
-    world: &mut World,
-    bindings: &OxeonBindings,
-    m: &Arc<LoadedMod>,
-    system: &SystemInfo,
-) -> impl System<In = (), Out = ()> + use<> {
-    let registry = world.resource::<AppTypeRegistry>().clone();
-    let (params, specs, receivers) = plan(world, &registry.read(), bindings, m, system);
-    let queries: Vec<_> = specs
-        .into_iter()
-        .map(|spec| {
-            QueryParamBuilder::new_box(move |b: &mut QueryBuilder<FilteredEntityMut>| {
-                for id in &spec.reads {
-                    b.ref_id(*id);
-                }
-                for id in &spec.writes {
-                    b.mut_id(*id);
-                }
-                for id in &spec.with {
-                    b.with_id(*id);
-                }
-                for id in &spec.without {
-                    b.without_id(*id);
-                }
-            })
-        })
-        .collect();
-    let m = m.clone();
-    let system = system.clone();
-    let mut state = SystemState::default();
-    let run = move |ticks: SystemChangeTick,
-                    mut queries: Vec<Query<FilteredEntityMut>>,
-                    time: Option<Res<Time>>,
-                    mod_messages: Option<Res<ModMessages>>,
-                    asset_server: Option<Res<AssetServer>>,
-                    policy: Res<ModFailurePolicy>,
-                    frame: Res<ModFrame>,
-                    registry: Res<AppTypeRegistry>,
-                    mut commands: Commands| {
-        let frame = frame.0;
+/// A mod's system or observer, with what it keeps between calls: called
+/// with the parameters Bevy gives the Bevy system built for it.
+struct Runner {
+    m: Arc<LoadedMod>,
+    system: SystemInfo,
+    params: Vec<Param>,
+    receivers: Vec<Receiver>,
+    state: SystemState,
+}
+
+/// What Bevy gives each call of a mod's system or observer.
+struct Given<'a, 'w, 's, 'q, 'r> {
+    ticks: &'a SystemChangeTick,
+    queries: &'a mut [Query<'w, 's, FilteredEntityMut<'q, 'r>>],
+    time: Option<&'a Time>,
+    mod_messages: Option<&'a ModMessages>,
+    assets: Option<&'a AssetServer>,
+    policy: &'a ModFailurePolicy,
+    frame: u64,
+    registry: &'a AppTypeRegistry,
+}
+
+impl Runner {
+    /// Plans `system`'s parameters; the builders of the queries they need.
+    fn new(
+        world: &mut World,
+        bindings: &OxeonBindings,
+        m: &Arc<LoadedMod>,
+        system: &SystemInfo,
+    ) -> (Runner, Vec<QuerySpec>) {
+        let registry = world.resource::<AppTypeRegistry>().clone();
+        let (params, specs, receivers) = plan(world, &registry.read(), bindings, m, system);
+        let runner = Runner {
+            m: m.clone(),
+            system: system.clone(),
+            params,
+            receivers,
+            state: SystemState::default(),
+        };
+        (runner, specs)
+    }
+
+    /// One call: its commands go to `commands`, a failure to the policy.
+    fn call(&mut self, given: Given, commands: &mut Commands, event: Option<&dyn PartialReflect>) {
+        let Runner {
+            m,
+            system,
+            params,
+            receivers,
+            state,
+        } = self;
+        let frame = given.frame;
         if !m.may_run(&system.name, frame) {
             return;
         }
-        let registry = registry.read();
+        let registry = given.registry.read();
         let call = Call {
-            m: &m,
-            system: &system,
-            params: &params,
-            receivers: &receivers,
-            state: &mut state,
-            ticks: &ticks,
-            queries: &mut queries,
-            time: time.as_deref(),
-            mod_messages: mod_messages.as_deref(),
+            m,
+            system,
+            params,
+            receivers,
+            state,
+            ticks: given.ticks,
+            queries: given.queries,
+            time: given.time,
+            mod_messages: given.mod_messages,
             registry: &registry,
-            assets: asset_server.as_deref(),
+            assets: given.assets,
+            event,
             frame,
         };
         match call.run() {
@@ -1117,7 +1178,7 @@ pub(crate) fn build(
                 let lines: Vec<_> = calls
                     .iter()
                     .filter_map(|call| match call {
-                        HostCall::Log { site, args } => bridge::log_line(&m, *site, args),
+                        HostCall::Log { site, args } => bridge::log_line(m, *site, args),
                         _ => None,
                     })
                     .collect();
@@ -1126,7 +1187,7 @@ pub(crate) fn build(
                         world.write_message_batch(lines);
                     });
                 }
-                match decide(&m, &system.name, e, &policy, frame) {
+                match decide(m, &system.name, e, given.policy, frame) {
                     Ok(failure) => {
                         commands.queue(move |world: &mut World| {
                             world.write_message(ModReport::Failed(failure));
@@ -1138,20 +1199,96 @@ pub(crate) fn build(
                 }
             }
         }
+    }
+}
+
+/// The parameters of every mod system's Bevy system, after its input:
+/// the queries its parameters need, then what any call may use.
+macro_rules! mod_system {
+    ($world:expr, $specs:expr, |$($input:ident: $ty:ty)?| $given:ident, $commands:ident => $body:expr) => {
+        (
+            ParamBuilder,
+            $specs
+                .into_iter()
+                .map(|spec: QuerySpec| {
+                    QueryParamBuilder::new_box(move |b: &mut QueryBuilder<FilteredEntityMut>| {
+                        for id in &spec.reads {
+                            b.ref_id(*id);
+                        }
+                        for id in &spec.writes {
+                            b.mut_id(*id);
+                        }
+                        for id in &spec.with {
+                            b.with_id(*id);
+                        }
+                        for id in &spec.without {
+                            b.without_id(*id);
+                        }
+                    })
+                })
+                .collect::<Vec<_>>(),
+            ParamBuilder,
+            ParamBuilder,
+            ParamBuilder,
+            ParamBuilder,
+            ParamBuilder,
+            ParamBuilder,
+            ParamBuilder,
+        )
+            .build_state($world)
+            .build_any_system(
+                move |$($input: $ty,)?
+                      ticks: SystemChangeTick,
+                      mut queries: Vec<Query<FilteredEntityMut>>,
+                      time: Option<Res<Time>>,
+                      mod_messages: Option<Res<ModMessages>>,
+                      asset_server: Option<Res<AssetServer>>,
+                      policy: Res<ModFailurePolicy>,
+                      frame: Res<ModFrame>,
+                      registry: Res<AppTypeRegistry>,
+                      mut $commands: Commands| {
+                    let $given = Given {
+                        ticks: &ticks,
+                        queries: &mut queries,
+                        time: time.as_deref(),
+                        mod_messages: mod_messages.as_deref(),
+                        assets: asset_server.as_deref(),
+                        policy: &policy,
+                        frame: frame.0,
+                        registry: &registry,
+                    };
+                    $body
+                },
+            )
     };
-    (
-        ParamBuilder,
-        queries,
-        ParamBuilder,
-        ParamBuilder,
-        ParamBuilder,
-        ParamBuilder,
-        ParamBuilder,
-        ParamBuilder,
-        ParamBuilder,
-    )
-        .build_state(world)
-        .build_system(run)
+}
+
+/// The mod's system `system` as a Bevy system, for `world`.
+pub(crate) fn build(
+    world: &mut World,
+    bindings: &OxeonBindings,
+    m: &Arc<LoadedMod>,
+    system: &SystemInfo,
+) -> impl System<In = (), Out = ()> + use<> {
+    let (mut runner, specs) = Runner::new(world, bindings, m, system);
+    mod_system!(world, specs, | | given, commands => runner.call(given, &mut commands, None))
+}
+
+/// The mod's observer `system` (added with `app.add_observer`) as a Bevy
+/// observer of the game's event `E`, for `world`. It runs when Bevy runs
+/// observers for a triggered `E`, as a Rust observer would: what it
+/// changes through its queries at once, its commands at the next flush.
+pub(crate) fn observer<E: Event + Reflect>(
+    world: &mut World,
+    bindings: &OxeonBindings,
+    m: &Arc<LoadedMod>,
+    system: &SystemInfo,
+) -> Observer {
+    let (mut runner, specs) = Runner::new(world, bindings, m, system);
+    let system = mod_system!(world, specs, |on: On<E>| given, commands => {
+        runner.call(given, &mut commands, Some(on.event().as_partial_reflect()))
+    });
+    Observer::new(system)
 }
 
 /// Starts loading what the call asked for with `AssetServer::load`, and

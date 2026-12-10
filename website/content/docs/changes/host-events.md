@@ -1,0 +1,2 @@
+- Mods observe the game's events, as in Bevy: a function taking `On<E>` first, added with `app.add_observer`, runs each time the game triggers an `E` it gives mods with `OxeonAppExt::expose_event_to_mods`. It reads the event through `On<E>` (`hit.damage`, `hit.event()`), takes any system parameters after it, runs on a system's fuel and time limits, and fails as a system does. A new version of the mod replaces its observers.
+- The module metadata format is 4: a module compiled ahead of time by an earlier version is refused, with a message to compile it again.

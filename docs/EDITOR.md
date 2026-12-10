@@ -1,6 +1,6 @@
 # The editor: a design
 
-Status: the agreed design. Its first thin step is built: attaching to a game and reading an entity from the command line (`editor/`).
+Status: the agreed design. Its first thin step is built: attaching to a game, reading an entity and editing it through the edit log from the command line (`editor/`).
 
 ## In one paragraph
 
@@ -63,7 +63,7 @@ Only what plugins can't do for themselves, and what an ecosystem needs to form:
 | Theme | The theme's tokens, which every plugin's UI uses (see "Theming") |
 | Storage | Scene files, the game's assets, and each plugin's own state |
 
-Each block gets a short spec before its code: the first ones (sessions, commands and the command line, reading an entity) are in [editor/API.md](editor/API.md), which also fixes how commands and events are named (`namespace.name`, the namespace being the plugin's package).
+Each block gets a short spec before its code: the first ones (sessions, commands and the command line, reading an entity, editing it through the edit log) are in [editor/API.md](editor/API.md), which also fixes how commands and events are named (`namespace.name`, the namespace being the plugin's package).
 
 The API has a level, starting at 0. Until level 1, breaking changes are allowed, each with a migration note. From level 1, a change that breaks plugins needs a new level and a deprecation period. The API is made of plain, serializable calls and messages, so that it could be reached over RPC later without a redesign; nothing promises that yet.
 
@@ -135,8 +135,8 @@ On the website: until the editor's first working step, only its roadmap mileston
 
 Language and package work, which becomes roadmap items, in this order:
 
-- events and callbacks in a host API;
-- mods building UI through the bridge (Bevy UI components exposed to mods);
+- events and callbacks in a host API (begun: mods' observers of the game's events, `On<E>` with `app.add_observer`);
+- mods building UI through the bridge (Bevy UI components exposed to mods; nodes, text, colors and nesting are in, buttons come with observers);
 - packages that depend on other packages, and plugins calling each other's code;
 - grants for editor plugins, reusing the programs' `[sandbox]`.
 
