@@ -21,6 +21,13 @@ struct Score(u32);
 #[reflect(Component)]
 struct Secret(u32);
 
+/// Its type path (`renamed::Hushed`) differs from its Rust type name
+/// (`companion::Hushed`), which is what `world.list_components` lists.
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+#[type_path = "renamed"]
+struct Hushed(u32);
+
 #[derive(Resource, Reflect)]
 #[reflect(Resource)]
 struct Level(u32);
@@ -57,12 +64,17 @@ fn start_limited_game(
         ));
         app.register_type::<Score>()
             .register_type::<Secret>()
+            .register_type::<Hushed>()
             .register_type::<Level>()
             .register_type::<Seed>()
             .insert_resource(Level(3))
             .insert_resource(Seed(42));
-        app.world_mut()
-            .spawn((Score(7), Secret(99), StableId("player".to_owned())));
+        app.world_mut().spawn((
+            Score(7),
+            Secret(99),
+            Hushed(5),
+            StableId("player".to_owned()),
+        ));
         app.finish();
         app.cleanup();
         tx.send(app.world().resource::<CompanionAddress>().0)
@@ -468,4 +480,19 @@ fn hidden_types_are_refused_and_left_out() {
     assert!(schema["result"].get(SCORE).is_some());
     assert!(schema["result"].get(SECRET).is_none());
     assert!(schema["result"].get(SEED).is_none());
+}
+
+#[test]
+fn a_hidden_type_is_left_out_under_its_rust_name_too() {
+    let addr = start_limited_game(|c| c.hide_type_path("renamed::Hushed"));
+    let entity = player(addr);
+    let listed = call(addr, "world.list_components", json!({ "entity": entity }));
+    let listed = listed["result"].as_array().unwrap();
+    assert!(listed.contains(&json!(SCORE)), "{listed:?}");
+    assert!(
+        !listed
+            .iter()
+            .any(|name| name.as_str().unwrap().contains("Hushed")),
+        "{listed:?}"
+    );
 }

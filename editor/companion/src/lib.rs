@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use bevy_app::{App, Plugin, Startup};
 use bevy_ecs::prelude::*;
+use bevy_ecs::reflect::AppTypeRegistry;
 use bevy_reflect::{Reflect, TypePath};
 use bevy_remote::{
     BrpResult, BrpSender, RemoteLast, RemoteMethodSystemId, RemoteMethods, RemotePlugin,
@@ -103,7 +104,13 @@ impl OxeonEditorCompanion {
     }
 
     /// Hides a component from the editor: a request naming it is refused,
-    /// and it is left out of the answers that list components.
+    /// and it is left out of the answers that list components (under its
+    /// type path and under its Rust type name, which `world.list_components`
+    /// gives for an entity).
+    ///
+    /// A limit: `registry.schema` still names a hidden type inside other
+    /// types' `$ref` and `typePath` strings (a field of that type, say), as
+    /// names and structure, never values.
     pub fn hide_component<C: Component + TypePath>(self) -> Self {
         self.hide_type_path(C::type_path())
     }
@@ -115,7 +122,8 @@ impl OxeonEditorCompanion {
     }
 
     /// Hides the component or resource of this full type path (for a type
-    /// the game can't name).
+    /// the game can't name). A path no registered type has is warned about
+    /// at startup.
     pub fn hide_type_path(mut self, path: impl Into<String>) -> Self {
         self.access.hidden.insert(path.into());
         self
@@ -170,7 +178,10 @@ impl Plugin for OxeonEditorCompanion {
         };
         // A taken port leaves the game running without the companion: the
         // editor must never be why a game doesn't start.
-        let port = self.port.unwrap_or_else(port_from_env);
+        let (port, from_env) = match self.port {
+            Some(port) => (port, false),
+            None => port_from_env(),
+        };
         let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
             Ok(listener) => listener,
             Err(error) => {
@@ -179,6 +190,12 @@ impl Plugin for OxeonEditorCompanion {
             }
         };
         if let Ok(addr) = listener.local_addr() {
+            if from_env {
+                // Printed as well as logged, for an editor that looks for it
+                // (the port may have been 0).
+                eprintln!("Oxeon editor address: {addr}");
+                bevy_log::info!("Oxeon editor address: {addr}");
+            }
             app.insert_resource(CompanionAddress(addr));
         }
         if !app.is_plugin_added::<RemotePlugin>() {
@@ -230,16 +247,27 @@ fn token_from_env() -> Option<String> {
     std::env::var(TOKEN_ENV).ok()
 }
 
-/// `OXEON_EDITOR_PORT`'s port, or the default one.
-fn port_from_env() -> u16 {
+/// `OXEON_EDITOR_PORT`'s port (and whether it was set), or the default
+/// one. An empty value is ignored, like an empty token.
+fn port_from_env() -> (u16, bool) {
     match std::env::var(PORT_ENV) {
-        Ok(text) => text.trim().parse().unwrap_or_else(|_| {
+        Ok(text) if text.trim().is_empty() => (DEFAULT_PORT, false),
+        Ok(text) => match text.trim().parse() {
+            Ok(port) => (port, true),
+            Err(_) => {
+                report_error(&format!(
+                    "{PORT_ENV} is a port, not `{text}`; using {DEFAULT_PORT}"
+                ));
+                (DEFAULT_PORT, false)
+            }
+        },
+        Err(std::env::VarError::NotUnicode(_)) => {
             report_error(&format!(
-                "{PORT_ENV} is a port, not `{text}`; using {DEFAULT_PORT}"
+                "{PORT_ENV} is not valid unicode; using {DEFAULT_PORT}"
             ));
-            DEFAULT_PORT
-        }),
-        Err(_) => DEFAULT_PORT,
+            (DEFAULT_PORT, false)
+        }
+        Err(std::env::VarError::NotPresent) => (DEFAULT_PORT, false),
     }
 }
 
@@ -250,11 +278,37 @@ fn random_token() -> Option<String> {
     Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn start_server(pending: Res<PendingServer>, sender: Res<BrpSender>) {
-    let Some((listener, token, limits, access)) = pending.0.lock().ok().and_then(|mut p| p.take())
+/// Adds the Rust type names of the hidden types to `access` (what
+/// `world.list_components` lists), and warns of a path no type has.
+fn resolve_hidden(access: &mut access::Access, world: &World, registry: &AppTypeRegistry) {
+    let registry = registry.read();
+    for path in access.hidden.clone() {
+        let Some(registration) = registry.get_with_type_path(&path) else {
+            report_error(&format!(
+                "the Oxeon editor's companion hides `{path}`, but no registered type has that type path"
+            ));
+            continue;
+        };
+        let components = world.components();
+        let id = registration.type_id();
+        if let Some(info) = components.get_id(id).and_then(|i| components.get_info(i)) {
+            access.hidden.insert(info.name().to_string());
+        }
+    }
+}
+
+fn start_server(
+    world: &World,
+    pending: Res<PendingServer>,
+    sender: Res<BrpSender>,
+    registry: Res<AppTypeRegistry>,
+) {
+    let Some((listener, token, limits, mut access)) =
+        pending.0.lock().ok().and_then(|mut p| p.take())
     else {
         return;
     };
+    resolve_hidden(&mut access, world, &registry);
     let sender = (*sender).clone();
     if let Err(error) = server::spawn(listener, token, limits, access, sender) {
         bevy_log::error!("the Oxeon editor's companion is off: {error}");
