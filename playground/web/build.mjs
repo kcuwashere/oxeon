@@ -39,7 +39,21 @@ writeFileSync(
     `export * from "${monacoDir}/editor.api.js";\n${features.join("\n")}\n`,
 );
 
+// Monaco vendors its own DOMPurify (3.4.17 in monaco-editor 0.58.0), which an
+// npm override can't reach: use the npm package's build instead. Monaco uses
+// only sanitize, addHook and removeAllHooks, which it has too.
+const dompurifyEntry = join(here, "node_modules/dompurify/dist/purify.es.mjs");
+const useNpmDompurify = {
+  name: "npm-dompurify",
+  setup(b) {
+    b.onResolve({ filter: /dompurify\/dompurify\.js$/ }, (args) =>
+      args.importer.includes("monaco-editor") ? { path: dompurifyEntry } : undefined,
+    );
+  },
+};
+
 const common = {
+  plugins: [useNpmDompurify],
   bundle: true,
   format: "esm",
   minify: true,
@@ -107,6 +121,17 @@ for (const name of readdirSync(assets)) {
   if (/\.(wasm|js|css|ttf|ox)$/.test(name)) {
     const bytes = readFileSync(join(assets, name));
     writeFileSync(join(assets, `${name}.gz`), gzipSync(bytes, { level: 9 }));
+  }
+}
+// Fail on a bundled DOMPurify older than 3.5.0 (Monaco's vendored copy was
+// one; see the alias above). DOMPurify sets `.version="x.y.z",...removed=[]`.
+for (const name of readdirSync(assets)) {
+  if (!name.endsWith(".js")) continue;
+  const text = readFileSync(join(assets, name), "utf8");
+  const found = [...text.matchAll(/\.version="(\d+)\.(\d+)\.(\d+)",\w+\.removed=\[\]/g)];
+  if (name.startsWith("play-") && found.length === 0) throw new Error("no DOMPurify version found in the page's bundle: update the check in build.mjs");
+  for (const m of found) {
+    if (+m[1] < 3 || (+m[1] === 3 && +m[2] < 5)) throw new Error(`${name} bundles DOMPurify ${m[1]}.${m[2]}.${m[3]}, below 3.5.0`);
   }
 }
 console.log(`built website/play/ (${readdirSync(assets).filter((n) => !n.endsWith(".gz")).length} assets)`);
