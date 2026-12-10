@@ -322,16 +322,20 @@ fn short_names_and_namespaces() {
         names,
         [
             "core.attach",
+            "core.back",
             "core.detach",
             "core.get",
             "core.help",
             "core.keep",
             "core.log",
+            "core.replay",
+            "core.replay_end",
             "core.revert",
             "core.revert_all",
             "core.scene",
             "core.sessions",
             "core.set",
+            "core.step",
             "core.timing",
             "demo.get"
         ]
@@ -636,4 +640,175 @@ fn a_hidden_type_cannot_be_set() {
         "hidden"
     );
     assert_eq!(editor.run_line("log").unwrap(), json!([]));
+}
+
+/// A replay's numbers: `(edits, at, current's n)`.
+fn cursor(replay: &Value) -> (Vec<u64>, u64, Option<u64>) {
+    let edits = replay["edits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_u64().unwrap())
+        .collect();
+    (
+        edits,
+        replay["at"].as_u64().unwrap(),
+        replay.get("current").map(|c| c["n"].as_u64().unwrap()),
+    )
+}
+
+fn score_and_x(editor: &mut Editor) -> (Value, Value) {
+    let player = editor.run_line("get #player Score Place").unwrap();
+    (
+        player["components"][SCORE].clone(),
+        player["components"][PLACE]["x"].clone(),
+    )
+}
+
+#[test]
+fn replaying_one_edit_at_a_time() {
+    let (mut editor, _game) = attached();
+    assert_eq!(code(editor.run_line("step")), "no_replay");
+    assert_eq!(code(editor.run_line("replay_end")), "no_replay");
+    editor.run_line("set #player Score 9").unwrap();
+    editor.run_line("set #player Place.x 2").unwrap();
+    // Overwritten: never in the game, so not replayed.
+    editor.run_line("set #player Badge 8").unwrap();
+    editor.run_line("set #player Score 10").unwrap();
+    editor.run_line("revert 4").unwrap();
+    editor.run_line("set #player Score 11").unwrap();
+
+    // All reverted: the game as built.
+    let replay = editor.run_line("replay").unwrap();
+    assert_eq!(cursor(&replay), (vec![1, 2, 5], 0, None), "{replay}");
+    assert_eq!(replay["session"], json!(1));
+    assert_eq!(replay["skipped"], json!([]));
+    assert_eq!(score_and_x(&mut editor), (json!(7), json!(0.5)));
+    assert_eq!(code(editor.run_line("back")), "at_start");
+    // A replay runs alone: the game changes by its steps only.
+    assert_eq!(code(editor.run_line("replay")), "replaying");
+    assert_eq!(code(editor.run_line("set #player Score 1")), "replaying");
+    assert_eq!(code(editor.run_line("revert 1")), "replaying");
+    assert_eq!(code(editor.run_line("revert_all")), "replaying");
+
+    let replay = editor.run_line("step").unwrap();
+    assert_eq!(cursor(&replay), (vec![1, 2, 5], 1, Some(1)), "{replay}");
+    assert_eq!(replay["current"]["state"], json!("applied"));
+    assert_eq!(score_and_x(&mut editor), (json!(9), json!(0.5)));
+    editor.run_line("step").unwrap();
+    assert_eq!(score_and_x(&mut editor), (json!(9), json!(2.0)));
+    let replay = editor.call_json(json!({ "call": "log.step" })).unwrap();
+    assert_eq!(cursor(&replay), (vec![1, 2, 5], 3, Some(5)), "{replay}");
+    assert_eq!(score_and_x(&mut editor), (json!(11), json!(2.0)));
+    assert_eq!(code(editor.run_line("step")), "at_end");
+
+    // Back, one at a time.
+    let replay = editor.run_line("back").unwrap();
+    assert_eq!(cursor(&replay), (vec![1, 2, 5], 2, Some(2)), "{replay}");
+    assert_eq!(score_and_x(&mut editor), (json!(9), json!(2.0)));
+    let log = editor.run_line("log").unwrap();
+    assert_eq!(log[4]["state"], json!("reverted"));
+    editor.run_line("back").unwrap();
+    assert_eq!(score_and_x(&mut editor), (json!(9), json!(0.5)));
+    let state = editor
+        .call_json(json!({ "call": "log.replay_state" }))
+        .unwrap();
+    assert_eq!(cursor(&state), (vec![1, 2, 5], 1, Some(1)), "{state}");
+
+    // Ending leaves the game as it is.
+    let ended = editor.run_line("replay_end").unwrap();
+    assert_eq!(cursor(&ended), (vec![1, 2, 5], 1, Some(1)));
+    assert_eq!(
+        editor
+            .call_json(json!({ "call": "log.replay_state" }))
+            .unwrap(),
+        Value::Null
+    );
+    assert_eq!(score_and_x(&mut editor), (json!(9), json!(0.5)));
+    editor.run_line("set #player Score 12").unwrap();
+    editor.run_line("revert_all").unwrap();
+    assert_eq!(score_and_x(&mut editor), (json!(7), json!(0.5)));
+}
+
+#[test]
+fn a_replay_reports_what_the_game_changed() {
+    let (mut editor, game) = attached();
+    let (mut other, _) = attach_to(Game {
+        addr: game.addr,
+        other: game.other.clone(),
+    });
+    editor.run_line("set #player Score 9").unwrap();
+    editor.run_line("set #player Place.x 3").unwrap();
+    other.run_line("set #player Place.x 4").unwrap();
+    // Edit 2 can't be reverted to start from: it's skipped, and reported.
+    let replay = editor.run_line("replay").unwrap();
+    assert_eq!(cursor(&replay), (vec![1], 0, None), "{replay}");
+    assert_eq!(replay["skipped"][0]["n"], json!(2));
+    assert_eq!(replay["skipped"][0]["code"], json!("overwritten"));
+    editor.run_line("step").unwrap();
+    // The game changes the current edit: stepping back reports it and goes
+    // back all the same (there's nothing of it left to revert).
+    other.run_line("set #player Score 5").unwrap();
+    let replay = editor.run_line("back").unwrap();
+    assert_eq!(cursor(&replay), (vec![], 0, None), "{replay}");
+    assert_eq!(replay["skipped"][1]["n"], json!(1));
+    assert_eq!(replay["skipped"][1]["code"], json!("overwritten"));
+    assert_eq!(
+        editor.run_line("log").unwrap()[0]["state"],
+        json!("overwritten")
+    );
+    assert_eq!(score_and_x(&mut editor), (json!(5), json!(4.0)));
+}
+
+#[test]
+fn replaying_into_the_next_run_of_the_game() {
+    let (mut editor, first) = attached();
+    editor.run_line("set #player Score 9").unwrap();
+    // A live-only entity: nothing names it in the next run.
+    editor
+        .run_line(&format!("set {} Score 4", first.other))
+        .unwrap();
+    editor.run_line("set #mortal Mortal 5").unwrap();
+    editor.run_line("set #player Place.x 2").unwrap();
+
+    // The game runs again, attached as session 2.
+    let second = start_game();
+    editor
+        .run_line(&format!("attach {} {TOKEN}", second.addr))
+        .unwrap();
+    let (mut other, _) = attach_to(Game {
+        addr: second.addr,
+        other: second.other.clone(),
+    });
+    let replay = editor.run_line("replay").unwrap();
+    assert_eq!(replay["session"], json!(2));
+    assert_eq!(cursor(&replay), (vec![1, 3, 4], 0, None), "{replay}");
+    assert_eq!(replay["skipped"][0]["n"], json!(2));
+    assert_eq!(replay["skipped"][0]["code"], json!("no_stable_id"));
+    assert_eq!(score_and_x(&mut editor), (json!(7), json!(0.5)));
+
+    let replay = editor.run_line("step").unwrap();
+    assert_eq!(replay["current"]["session"], json!(2), "{replay}");
+    assert_eq!(replay["current"]["state"], json!("applied"));
+    assert_eq!(score_and_x(&mut editor), (json!(9), json!(0.5)));
+    // The mortal is gone in this run: its edit is skipped, reported, and
+    // the step applies the next one.
+    other.run_line("set #mortal Mortal 99").unwrap();
+    let replay = editor.run_line("step").unwrap();
+    assert_eq!(cursor(&replay), (vec![1, 4], 2, Some(4)), "{replay}");
+    assert_eq!(replay["skipped"][1]["n"], json!(3));
+    assert_eq!(replay["skipped"][1]["code"], json!("no_entity"));
+    assert_eq!(score_and_x(&mut editor), (json!(9), json!(2.0)));
+    editor.run_line("back").unwrap();
+    editor.run_line("back").unwrap();
+    assert_eq!(score_and_x(&mut editor), (json!(7), json!(0.5)));
+    editor.run_line("replay_end").unwrap();
+
+    // The first run was left as it was.
+    editor.run_line("detach 2").unwrap();
+    let mut again = Editor::new();
+    again
+        .run_line(&format!("attach {} {TOKEN}", first.addr))
+        .unwrap();
+    assert_eq!(score_and_x(&mut again), (json!(9), json!(2.0)));
 }

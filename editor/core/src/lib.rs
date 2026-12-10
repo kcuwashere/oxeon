@@ -53,7 +53,27 @@ pub struct Editor {
     commands: BTreeMap<String, Command>,
     /// The edit log, oldest first.
     log: Vec<LogEntry>,
+    replay: Option<Replaying>,
 }
+
+/// A replay of the edit log: `edits[..at]` are applied, the rest reverted.
+struct Replaying {
+    session: SessionId,
+    edits: Vec<u32>,
+    at: usize,
+    skipped: Vec<Skipped>,
+}
+
+/// The errors of one edit that leave it out of a replay rather than stop
+/// it: the edit can't be made in this game, but the next one may be.
+const SKIPPABLE: [&str; 6] = [
+    "no_entity",
+    "ambiguous_id",
+    "no_component",
+    "no_field",
+    "hidden",
+    "game_error",
+];
 
 impl Default for Editor {
     fn default() -> Self {
@@ -69,6 +89,7 @@ impl Editor {
             next_session: 1,
             commands: BTreeMap::new(),
             log: Vec::new(),
+            replay: None,
         };
         core_commands(&mut editor);
         editor
@@ -322,6 +343,7 @@ impl Editor {
         value: Value,
     ) -> Result<LogEntry, ApiError> {
         let index = self.writable(session)?;
+        self.not_replaying(session)?;
         let bits = self.resolve(index, entity)?;
         let (data, mut whole) = self.component(index, entity, bits, component)?;
         let old = at(&mut whole, field)?.clone();
@@ -345,9 +367,21 @@ impl Editor {
             warning: None,
             kept: false,
         });
-        // An entity or a component the game removed since counts as
-        // overwritten too. If the check itself fails, the write stands but
-        // is unverified.
+        self.check(k, index);
+        Ok(self.log[k].clone())
+    }
+
+    /// Reads an entry's value back after the game's next frame: if the game
+    /// wrote over it, the entry is `overwritten`. An entity or a component
+    /// the game removed since counts as overwritten too. If the check
+    /// itself fails, the write stands but is unverified.
+    fn check(&mut self, k: usize, index: usize) {
+        let (bits, component, field) = {
+            let e = &self.log[k];
+            (e.entity, e.component.clone(), e.field.clone())
+        };
+        let field = field.as_deref();
+        let component = component.as_str();
         let checked = self.next_frame(index).and_then(|()| {
             let reference = EntityRef::Entity { entity: bits };
             match self.component(index, &reference, bits, component) {
@@ -370,7 +404,6 @@ impl Editor {
                 ));
             }
         }
-        Ok(self.log[k].clone())
     }
 
     /// `log.list`, oldest first.
@@ -381,6 +414,13 @@ impl Editor {
     /// `log.revert`: writes an applied edit's old value back, if the value
     /// is still the edit's.
     pub fn revert(&mut self, n: u32) -> Result<LogEntry, ApiError> {
+        let k = self.entry(n)?;
+        self.not_replaying(self.log[k].session)?;
+        self.revert_entry(n)
+    }
+
+    /// [`Editor::revert`], in a replay too.
+    fn revert_entry(&mut self, n: u32) -> Result<LogEntry, ApiError> {
         let k = self.entry(n)?;
         let entry = self.log[k].clone();
         match entry.state {
@@ -444,6 +484,9 @@ impl Editor {
     /// entries it changed. One the game changed since is marked
     /// `overwritten` and left.
     pub fn revert_all(&mut self) -> Result<Vec<LogEntry>, ApiError> {
+        if let Some(replay) = &self.replay {
+            return Err(replaying(replay.session));
+        }
         let applied: Vec<u32> = self
             .log
             .iter()
@@ -554,6 +597,190 @@ impl Editor {
         scene.write(path).map_err(scene_error)?;
         self.log[k].kept = true;
         Ok(self.log[k].clone())
+    }
+
+    // Replaying the edit log
+
+    /// `log.replay`: starts a replay into a session's game. Its edits are the
+    /// log's live ones, oldest first; the ones of this game are reverted
+    /// first (newest first), so the replay starts from the game as built.
+    /// The ones of another session (an earlier run of the game) are
+    /// replayed by stable id; their own game isn't changed.
+    pub fn replay(&mut self, session: SessionId) -> Result<Replay, ApiError> {
+        if let Some(replay) = &self.replay {
+            return Err(replaying(replay.session));
+        }
+        self.writable(session)?;
+        let mut edits = Vec::new();
+        let mut skipped = Vec::new();
+        for e in self.log.iter().filter(|e| e.state.is_live()) {
+            if e.session != session && e.id.is_none() {
+                skipped.push(Skipped {
+                    n: e.n,
+                    code: "no_stable_id".to_owned(),
+                    message: format!(
+                        "edit {} is of {} in session {}, which has no stable id: nothing names it in session {session}",
+                        e.n,
+                        bevy::display(e.entity),
+                        e.session
+                    ),
+                });
+            } else {
+                edits.push(e.n);
+            }
+        }
+        let mut reverted = Vec::new();
+        for &n in edits.iter().rev() {
+            if self.log[n as usize - 1].session != session {
+                continue;
+            }
+            match self.revert_entry(n) {
+                Ok(entry) => reverted.push(entry),
+                Err(error) if error.code == "overwritten" => skipped.push(skip(n, error)),
+                Err(mut error) => {
+                    error.data = Some(json!({ "reverted": reverted }));
+                    return Err(error);
+                }
+            }
+        }
+        skipped.sort_by_key(|s| s.n);
+        edits.retain(|n| skipped.iter().all(|s| s.n != *n));
+        self.replay = Some(Replaying {
+            session,
+            edits,
+            at: 0,
+            skipped,
+        });
+        Ok(self.replay_state().expect("started"))
+    }
+
+    /// `log.step`: applies the replay's next edit. One that can't be made
+    /// in the game is skipped (left out, and listed with its error), and the
+    /// one after it is tried.
+    pub fn step(&mut self) -> Result<Replay, ApiError> {
+        let (session, at, len) = self.replaying()?;
+        if at == len {
+            return Err(ApiError::new(
+                "at_end",
+                "every edit of the replay is applied: step back with `log.back`, or end it with `log.replay_end`",
+            ));
+        }
+        let index = self.writable(session)?;
+        loop {
+            let replay = self.replay.as_ref().expect("replaying");
+            let Some(&n) = replay.edits.get(replay.at) else {
+                break;
+            };
+            let result = self.reapply(n, session, index);
+            let replay = self.replay.as_mut().expect("replaying");
+            match result {
+                Ok(()) => {
+                    replay.at += 1;
+                    break;
+                }
+                Err(error) if SKIPPABLE.contains(&error.code.as_str()) => {
+                    replay.edits.remove(replay.at);
+                    replay.skipped.push(skip(n, error));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(self.replay_state().expect("replaying"))
+    }
+
+    /// Writes an entry's new value into a session's game again, its entity
+    /// found by stable id if the entry is of another session. The entry
+    /// becomes this session's, with the value it replaced as its old one.
+    fn reapply(&mut self, n: u32, session: SessionId, index: usize) -> Result<(), ApiError> {
+        let k = n as usize - 1;
+        let entry = self.log[k].clone();
+        let reference = match &entry.id {
+            Some(id) if entry.session != session => EntityRef::Id { id: id.clone() },
+            _ => EntityRef::Entity {
+                entity: entry.entity,
+            },
+        };
+        let field = entry.field.as_deref();
+        let bits = self.resolve(index, &reference)?;
+        let (_, mut whole) = self.component(index, &reference, bits, &entry.component)?;
+        let old = at(&mut whole, field)?.clone();
+        let paths = brp_paths(&mut whole, field)?;
+        self.write(index, bits, &entry.component, &paths, entry.new)?;
+        let e = &mut self.log[k];
+        e.session = session;
+        e.entity = bits;
+        e.old = old;
+        e.state = EditState::Applied;
+        e.warning = None;
+        self.check(k, index);
+        Ok(())
+    }
+
+    /// `log.back`: reverts the replay's current edit. One the game changed
+    /// since is left out of the replay, and listed with its error.
+    pub fn back(&mut self) -> Result<Replay, ApiError> {
+        let (_, at, _) = self.replaying()?;
+        if at == 0 {
+            return Err(ApiError::new(
+                "at_start",
+                "no edit of the replay is applied: the game is as built",
+            ));
+        }
+        let n = self.replay.as_ref().expect("replaying").edits[at - 1];
+        let result = self.revert_entry(n);
+        let replay = self.replay.as_mut().expect("replaying");
+        match result {
+            Ok(_) => replay.at -= 1,
+            Err(error) if error.code == "overwritten" => {
+                replay.at -= 1;
+                replay.edits.remove(replay.at);
+                replay.skipped.push(skip(n, error));
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(self.replay_state().expect("replaying"))
+    }
+
+    /// `log.replay_state`: the replay, if one runs.
+    pub fn replay_state(&self) -> Option<Replay> {
+        let replay = self.replay.as_ref()?;
+        Some(Replay {
+            session: replay.session,
+            edits: replay.edits.clone(),
+            at: replay.at as u32,
+            current: replay
+                .at
+                .checked_sub(1)
+                .map(|i| self.log[replay.edits[i] as usize - 1].clone()),
+            skipped: replay.skipped.clone(),
+        })
+    }
+
+    /// `log.replay_end`: ends the replay, leaving the game as it is.
+    pub fn replay_end(&mut self) -> Result<Replay, ApiError> {
+        self.replaying()?;
+        let state = self.replay_state().expect("replaying");
+        self.replay = None;
+        Ok(state)
+    }
+
+    /// The replay's session, `at` and number of edits.
+    fn replaying(&self) -> Result<(SessionId, usize, usize), ApiError> {
+        let replay = self.replay.as_ref().ok_or_else(|| {
+            ApiError::new(
+                "no_replay",
+                "no replay of the edit log runs: start one with `log.replay`",
+            )
+        })?;
+        Ok((replay.session, replay.at, replay.edits.len()))
+    }
+
+    /// Refuses a change to a session's game while a replay runs in it.
+    fn not_replaying(&self, session: SessionId) -> Result<(), ApiError> {
+        match &self.replay {
+            Some(replay) if replay.session == session => Err(replaying(session)),
+            _ => Ok(()),
+        }
     }
 
     /// An entry's index in the log.
@@ -783,9 +1010,31 @@ impl Editor {
             Call::LogRevert { n } => to_json(self.revert(n)?),
             Call::LogRevertAll => to_json(self.revert_all()?),
             Call::LogKeep { n } => to_json(self.keep(n)?),
+            Call::LogReplay { session } => to_json(self.replay(session)?),
+            Call::LogStep => to_json(self.step()?),
+            Call::LogBack => to_json(self.back()?),
+            Call::LogReplayState => to_json(self.replay_state()),
+            Call::LogReplayEnd => to_json(self.replay_end()?),
             Call::CommandList => to_json(self.commands()),
             Call::CommandRun { line } => self.run_line(&line)?,
         })
+    }
+}
+
+fn replaying(session: SessionId) -> ApiError {
+    ApiError::new(
+        "replaying",
+        format!(
+            "a replay of the edit log runs in session {session}: only its steps change the game until `log.replay_end`"
+        ),
+    )
+}
+
+fn skip(n: u32, error: ApiError) -> Skipped {
+    Skipped {
+        n,
+        code: error.code,
+        message: error.message,
     }
 }
 
@@ -1058,7 +1307,7 @@ fn core_commands(editor: &mut Editor) {
         summary: summary.to_owned(),
         args,
     };
-    let core: [(CommandSpec, Handler); 12] = [
+    let core: [(CommandSpec, Handler); 16] = [
         (
             command(
                 "attach",
@@ -1178,6 +1427,36 @@ fn core_commands(editor: &mut Editor) {
                     n.ok_or_else(|| ApiError::new("no_edit", format!("no edit {}", args[0])))?;
                 Ok(to_json(editor.keep(n)?))
             }),
+        ),
+        (
+            command(
+                "replay",
+                "Replay the edit log one edit at a time, in the current game by default: every edit reverted first.",
+                vec![ArgSpec::new("session", ArgKind::Session).optional()],
+            ),
+            Box::new(|editor, args| {
+                let session = match args.first().and_then(Value::as_u64) {
+                    Some(session) => session as SessionId,
+                    None => editor.current()?,
+                };
+                Ok(to_json(editor.replay(session)?))
+            }),
+        ),
+        (
+            command("step", "Apply the replay's next edit.", vec![]),
+            Box::new(|editor, _| Ok(to_json(editor.step()?))),
+        ),
+        (
+            command("back", "Revert the replay's current edit.", vec![]),
+            Box::new(|editor, _| Ok(to_json(editor.back()?))),
+        ),
+        (
+            command(
+                "replay_end",
+                "End the replay, leaving the game as it is.",
+                vec![],
+            ),
+            Box::new(|editor, _| Ok(to_json(editor.replay_end()?))),
         ),
         (
             command(

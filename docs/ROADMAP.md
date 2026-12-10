@@ -486,7 +486,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Packages depending on packages, with plugins calling each other's code (the editor's plugins build on one another)
 - [ ] Grants for editor plugins: what each plugin may read, write and run, asked for at install
 - [ ] Plugin installer with a lockfile, an API-level check and grants
-- [ ] Edit log, replayed one at a time
+- [x] Edit log, replayed one at a time (`log.replay`, `:replay`, `:step`, `:back`, `:replay_end`): from all reverted, one edit forward or back, the current one shown; into the next run of the game by stable id; edits it can't make skipped and listed with why
 - [ ] Scene writing to `.scn.ron`, the rest: moving an entity the game's code spawns into the scene file, resources, values holding asset handles
 - [ ] Examples and theming: the panels it comes with as plugins to copy and change
 - [ ] The oxeon.dev/editor/ section
