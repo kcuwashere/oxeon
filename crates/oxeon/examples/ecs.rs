@@ -12,7 +12,9 @@
 
 use std::time::Duration;
 
-use bevy_app::{App, AppExit, PostUpdate, ScheduleRunnerPlugin, Startup, TaskPoolPlugin};
+use bevy_app::{
+    App, AppExit, PostUpdate, PreStartup, ScheduleRunnerPlugin, Startup, TaskPoolPlugin,
+};
 use bevy_asset::{AssetPlugin, AssetServer};
 use bevy_ecs::prelude::*;
 use bevy_reflect::Reflect;
@@ -94,7 +96,9 @@ fn main() -> AppExit {
     .expose_to_mods::<Health>()
     .expose_to_mods::<Transform>()
     .insert_resource(Frame(native.then_some(0)))
-    .add_systems(Startup, setup)
+    // Before the mod's `Startup` systems, so its unit is listed first
+    // either way the mod runs.
+    .add_systems(PreStartup, setup)
     .add_systems(PostUpdate, report);
     if native {
         app.add_plugins(ecs_mod::plugin);

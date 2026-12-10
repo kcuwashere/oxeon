@@ -102,15 +102,8 @@ fn every_example_mod_runs_as_rust() {
     // ECS example moves by elapsed time. What they do is the same.
     let out = run_with("messages", &["--native"]);
     assert!(out.contains("Scored { total: 10 }"), "{out}");
-    // (The game's `setup` and the mod's run in either order in `Startup`,
-    // so the units are listed in either order.)
     let out = run_with("ecs", &["--native"]);
-    assert!(
-        out.lines().any(|l| l.starts_with("frame 3: ")
-            && l.contains("(0.0, 0.0)")
-            && l.contains("(2.0, ")),
-        "{out}"
-    );
+    assert!(out.contains("frame 3: (0.0, 0.0) (2.0, "), "{out}");
     // The docs' mods: the game's units and the score match; the spawner's
     // minions are random.
     let out = run_with("docs_game", &["--native"]);

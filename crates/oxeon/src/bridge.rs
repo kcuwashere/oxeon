@@ -54,8 +54,8 @@ pub(crate) struct LoadedMod {
     pub message_fns: HashMap<String, MessageFns>,
     pub message_types: HashMap<String, std::any::TypeId>,
     /// Those of them that are the game's events (it triggers them), with
-    /// their types.
-    pub event_fns: HashMap<String, (std::any::TypeId, crate::events::EventFns)>,
+    /// their types, or why not (named in the bindings, not exposed).
+    pub event_fns: HashMap<String, Result<(std::any::TypeId, crate::events::EventFns), String>>,
     /// What each of the mod's logging calls says, by index.
     pub log_sites: Vec<oxeon_compiler::format::Site>,
     /// It has a compiled `plugin(app: &mut App)` function, run once before
@@ -319,7 +319,8 @@ pub(crate) fn check_commands(
                 let mut bytes = bytes.clone();
                 let mut passed = passed(name, layout, &mut bytes)?;
                 match m.event_fns.get(name) {
-                    Some(&(type_id, fns)) => {
+                    Some(Err(e)) => return Err(e.clone()),
+                    Some(&Ok((type_id, fns))) => {
                         let registration = registry
                             .get(type_id)
                             .ok_or_else(|| format!("`{name}` isn't registered"))?;
@@ -361,7 +362,14 @@ pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFai
     let result = instance.call("plugin", &[Value::I32(0)]);
     let calls = instance.take_host_calls();
     m.give_back(instance);
-    let result = result.map_err(|e| failure(m, &e, &calls));
+    let mut result = result.map_err(|e| failure(m, &e, &calls));
+    // Bevy's `App` gives no `Commands`: a mod triggers events from its
+    // systems and observers, where the limits on triggers apply.
+    if result.is_ok() && calls.iter().any(|c| matches!(c, HostCall::Trigger { .. })) {
+        result = Err(CallFailure::from(
+            "`plugin` triggers an event: trigger it from a system or an observer, which take `Commands`".to_owned(),
+        ));
+    }
     // Its resources are checked before any is added.
     if result.is_ok() {
         for call in &calls {
@@ -544,7 +552,16 @@ pub(crate) fn apply_commands(
                     .get_resource_mut::<crate::events::ModTriggers>()
                     .map(|mut t| std::mem::replace(&mut t.depth, depth + 1));
                 let triggered = match m.event_fns.get(name) {
-                    Some(&(type_id, fns)) => (|| {
+                    Some(Err(e)) => Err(e.clone()),
+                    Some(&Ok((type_id, fns))) => (|| {
+                        // Bevy's observers, the game's among them, act on
+                        // its entities (an `EntityEvent`'s target): each
+                        // must be in the world.
+                        if let Some(field) = stale_entity(&mut value, world) {
+                            return Err(format!(
+                                "`{name}`'s `{field}` isn't in the world (despawned, or `Entity::PLACEHOLDER`): a mod triggers the game's events at live entities"
+                            ));
+                        }
                         let registration = registry
                             .get(type_id)
                             .ok_or_else(|| format!("`{name}` isn't registered"))?;
@@ -563,6 +580,11 @@ pub(crate) fn apply_commands(
                         Ok(())
                     }
                 };
+                // What its observers queued (the game's observers' triggers
+                // among them) applies now, still one level deeper, as Bevy
+                // flushes after each command: a loop through the game's
+                // observers nests as deep as one within mods.
+                world.flush();
                 if let (Some(outer), Some(mut t)) = (
                     outer,
                     world.get_resource_mut::<crate::events::ModTriggers>(),
@@ -627,6 +649,33 @@ fn resolve_entities(value: &mut ViewMut<'_, '_>, spawned: &HashMap<u64, Entity>)
             slot.copy_from_slice(&e.to_bits().to_le_bytes());
         }
     }
+}
+
+/// The first `Entity` in `value` (by its field's path) that isn't in
+/// `world`, after [`resolve_entities`]: one despawned, or never spawned
+/// (`Entity::PLACEHOLDER`).
+fn stale_entity(value: &mut ViewMut<'_, '_>, world: &World) -> Option<String> {
+    for f in value.layout().fields() {
+        let FieldViewMut::Struct(mut inner) = value.field(f) else {
+            continue;
+        };
+        if f.type_name() != "Entity" {
+            if let Some(path) = stale_entity(&mut inner, world) {
+                return Some(format!("{}.{path}", f.name()));
+            }
+            continue;
+        }
+        let Some(slot) = inner.bytes().get(..8) else {
+            continue;
+        };
+        let bits = u64::from_le_bytes(slot.try_into().expect("8 bytes"));
+        let live = bits & PROVISIONAL == 0
+            && Entity::try_from_bits(bits).is_some_and(|e| world.get_entity(e).is_ok());
+        if !live {
+            return Some(f.name().to_owned());
+        }
+    }
+    None
 }
 
 /// Writes a message the mod logged to Bevy's log; the [`ModLog`] to send

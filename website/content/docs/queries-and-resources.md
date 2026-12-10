@@ -173,8 +173,10 @@ pub fn plugin(app: &mut App) {
 
 - **When its observers run:** when the system's commands are applied, in order with them (an entity spawned before the trigger is there), as in Rust.
 - **Who hears a mod's own event:** the observers of every mod that declares the same event the same way (its name and layout, all the way down), as for a mod's own messages, so mods can talk to each other. A mod whose `Fainted` is laid out otherwise doesn't hear it. Like a mod's own components and messages, it holds numbers, `bool`, `char`, `Entity`, and structs, enums and `Option`s of those, but no `String` or `Vec` yet.
-- **Limits:** observers triggering events nest at most 64 deep (an observer triggering what it observes never ends; Rust's overflows the stack), and mods together trigger at most 10,000 events a frame. The call past either limit fails and changes nothing, reported as any failure.
-- **What's refused:** triggering a type of the game's it hasn't exposed as an event (a component, say). The call fails, saying so.
+- **A mod's own events are global:** every observer of the event runs, wherever its entity is. They don't propagate, and an `Entity` field is plain data, not a target Bevy routes by (no `EntityEvent` of a mod's own yet).
+- **The game's events about entities:** a mod triggers them at any entity in the world, as its `insert` and `despawn` reach any, not only ones it spawned. Every `Entity` in the event must be in the world when it's triggered: one despawned (by the same call's earlier commands, say) or `Entity::PLACEHOLDER` fails the trigger, reported, before any observer runs. The call's commands before it are applied.
+- **Limits:** observers triggering events nest at most 64 deep, a loop through the game's observers too (an observer triggering what it observes never ends; Rust's overflows the stack), and mods together trigger at most 10,000 events a frame. The limit counts triggers, not the work their observers do (each observer call has its own fuel). The call past either limit fails and changes nothing, reported as any failure.
+- **What's refused:** triggering a type of the game's it hasn't exposed as an event (a component, say), and triggering from `plugin`, which has no `Commands` (a mod triggers from its systems and observers). Each fails, saying so.
 
 ### Lifecycle events
 

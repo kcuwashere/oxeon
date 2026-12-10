@@ -1193,12 +1193,16 @@ fn install(
     for name in &compiled.command_components {
         // The game's events it triggers.
         if let Some(type_id) = bindings.events.get(name) {
-            if let Some(fns) = world
+            let fns = world
                 .get_resource::<events::EventFnsMap>()
                 .and_then(|f| f.0.get(type_id).copied())
-            {
-                event_fns.insert(name.clone(), (*type_id, fns));
-            }
+                .map(|fns| (*type_id, fns))
+                .ok_or_else(|| {
+                    format!(
+                        "`{name}` is one of the game's events in its bindings, but the game didn't expose it (`expose_event_to_mods`)"
+                    )
+                });
+            event_fns.insert(name.clone(), fns);
             continue;
         }
         if let Some(&type_id) = bindings.messages.get(name) {
