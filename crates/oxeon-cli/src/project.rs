@@ -185,12 +185,15 @@ fn failed_dependency<'p>(project: &'p Project, i: usize, failed: &[usize]) -> Op
 
 /// Compiles each selected package's targets, dependencies first; a
 /// package whose dependency has errors is skipped. Calls `done` with each
-/// program that compiled. Whether everything compiled.
+/// program that compiled, and each mod (its library: a mod is one, as a
+/// Bevy plugin crate is), a mod with the game's `bindings` if given.
+/// Whether everything compiled.
 fn compile_all(
     project: &Project,
     selected: Vec<usize>,
     verb: &str,
     check: bool,
+    bindings: Option<&Path>,
     mut done: impl FnMut(&PackageInfo, &oxeon_compiler::Compiled) -> bool,
 ) -> bool {
     let mut failed = Vec::new();
@@ -203,9 +206,19 @@ fn compile_all(
         }
         eprintln!("{verb:>12} {}", p.name);
         let mut ok = true;
+        // A mod is its library; a program of its own is only checked.
+        let built = if is_mod(p) { Target::Lib } else { Target::Bin };
         for target in targets(p) {
-            match compile_for(project, i, target, &Default::default(), false, check) {
-                Ok((_, compiled)) if target == Target::Bin => ok &= done(p, &compiled),
+            match compile_for(
+                project,
+                i,
+                target,
+                &Default::default(),
+                false,
+                check,
+                bindings,
+            ) {
+                Ok((_, compiled)) if target == built => ok &= done(p, &compiled),
                 Ok(_) => {}
                 Err(_) => {
                     ok = false;
@@ -261,22 +274,25 @@ pub(crate) fn compile(
     target: Target,
     sandbox: &crate::SandboxArgs,
 ) -> Result<(Program, oxeon_compiler::Compiled), ExitCode> {
-    compile_for(project, index, target, sandbox, false, false)
+    compile_for(project, index, target, sandbox, false, false, None)
 }
 
 /// What a package's `target` is compiled as, and with what besides the
 /// language's prelude: a mod's (`[package] kind = "mod"`) reaches the
-/// game, not the system; a game's (`[game]`) has Bevy's types and
-/// built-ins bound, and reaches the system through its `[sandbox]`, and
-/// its program is the game's root module, with `plugin(app)`.
-fn compiler_target(package: &PackageInfo, target: Target) -> (oxeon_compiler::Target, String) {
-    let is_mod = package
-        .manifest
-        .package
-        .as_ref()
-        .is_some_and(|p| p.kind == oxeon_package::Kind::Mod);
-    if is_mod {
-        (oxeon_compiler::Target::Mod, String::new())
+/// game, not the system, with Bevy's types and the game's ([`mod_prelude`]);
+/// a game's (`[game]`) has Bevy's types and built-ins bound, and reaches
+/// the system through its `[sandbox]`, and its program is the game's root
+/// module, with `plugin(app)`.
+fn compiler_target(
+    package: &PackageInfo,
+    target: Target,
+    bindings: Option<&Path>,
+) -> Result<(oxeon_compiler::Target, String), String> {
+    Ok(if is_mod(package) {
+        (
+            oxeon_compiler::Target::Mod,
+            mod_prelude(&package.dir, bindings)?,
+        )
     } else if package.game().is_some() {
         // (Its library too has Bevy's types, for the game's code it holds.)
         let compiler_target = match target {
@@ -286,11 +302,37 @@ fn compiler_target(package: &PackageInfo, target: Target) -> (oxeon_compiler::Ta
         (compiler_target, oxeon_compiler::game_prelude())
     } else {
         (oxeon_compiler::Target::Program, String::new())
-    }
+    })
+}
+
+/// Whether package `p` is a mod (`[package] kind = "mod"`).
+fn is_mod(p: &PackageInfo) -> bool {
+    p.manifest
+        .package
+        .as_ref()
+        .is_some_and(|p| p.kind == oxeon_package::Kind::Mod)
+}
+
+/// A mod package's host prelude: Bevy's types, then the game's from
+/// `bindings`, or else from the bindings file the game writes
+/// (`oxeon-bindings.ox`) in the package's folder or one above it, as the
+/// language server finds a mod's. Without one, Bevy's built-ins, as a
+/// game's own code has them.
+fn mod_prelude(dir: &Path, bindings: Option<&Path>) -> Result<String, String> {
+    let Some(path) = bindings
+        .map(Path::to_path_buf)
+        .or_else(|| oxeon_package::bindings_above(dir))
+    else {
+        return Ok(oxeon_compiler::game_prelude());
+    };
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+    Ok(format!("{}{text}", oxeon_compiler::bevy_prelude()))
 }
 
 /// [`compile`], for tests with `test`, or for `oxeon check` with `check`
-/// (the `#[cfg(test)]` code is checked too).
+/// (the `#[cfg(test)]` code is checked too); a mod with the game's
+/// `bindings`, if given.
 fn compile_for(
     project: &Project,
     index: usize,
@@ -298,6 +340,7 @@ fn compile_for(
     sandbox: &crate::SandboxArgs,
     test: bool,
     check: bool,
+    bindings: Option<&Path>,
 ) -> Result<(Program, oxeon_compiler::Compiled), ExitCode> {
     let program = load(project, index, target)?;
     // A program with unlimited fuel (its `[sandbox]`'s, or `--fuel`) runs
@@ -309,7 +352,11 @@ fn compile_for(
         .map(|(c, _)| c)
         .unwrap_or_default();
     let options = crate::program_options(&config, &project.experimental(index));
-    let (compiler_target, prelude) = compiler_target(&project.packages[index], target);
+    let (compiler_target, prelude) = compiler_target(&project.packages[index], target, bindings)
+        .map_err(|message| {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        })?;
     let options = oxeon_compiler::Options {
         target: compiler_target,
         root: Some(project.root.clone()),
@@ -364,7 +411,7 @@ pub fn check(package: Option<&str>) -> ExitCode {
         Ok(s) => s,
         Err(code) => return code,
     };
-    let ok = compile_all(&project, selected, "Checking", true, |_, _| true);
+    let ok = compile_all(&project, selected, "Checking", true, None, |_, _| true);
     if ok {
         ExitCode::SUCCESS
     } else {
@@ -375,9 +422,12 @@ pub fn check(package: Option<&str>) -> ExitCode {
 /// `oxeon build` in a project: each program becomes an executable,
 /// `target/<name>` (for another platform, `target/<triple>/<name>`; or
 /// with `wasm`, its module, `target/<name>.wasm`), on `oxeon-standalone`;
-/// each game too, on `oxeon-game`; libraries are checked.
+/// each game too, on `oxeon-game`; each mod becomes the module a game loads,
+/// `target/<name>.wasm`, with the game's `bindings` (or those found by
+/// [`mod_prelude`]); libraries are checked.
 pub fn build(
     package: Option<&str>,
+    bindings: Option<&Path>,
     wasm: bool,
     runner: Option<&Path>,
     target: Option<&str>,
@@ -403,80 +453,107 @@ pub fn build(
         Err(code) => return code,
     };
     let target_dir = project.target_dir();
-    let ok = compile_all(&project, selected, "Compiling", false, |p, compiled| {
-        let index = project.package(&p.name).expect("a package of the project");
-        let written = if p.game().is_some() {
-            crate::game::build(&project, index, compiled, wasm, given_runner, target)
-        } else if wasm {
-            let out = target_dir.join(format!("{}.wasm", p.name));
-            std::fs::create_dir_all(&target_dir)
-                .and_then(|()| std::fs::write(&out, oxeon_compiler::metadata::embed(compiled, "")))
-                .map(|()| out)
-                .map_err(|e| format!("could not write `{}`: {e}", target_dir.display()))
-        } else {
-            let payload = match payload_of(&project, index, compiled, &Default::default(), target) {
-                Ok(payload) => payload,
+    let ok = compile_all(
+        &project,
+        selected,
+        "Compiling",
+        false,
+        bindings,
+        |p, compiled| {
+            let index = project.package(&p.name).expect("a package of the project");
+            let written = if is_mod(p) {
+                // The module the game loads, with its dependencies' code, and
+                // the game's types it was compiled with.
+                let prelude = match compiler_target(p, Target::Lib, bindings) {
+                    Ok((_, prelude)) => prelude,
+                    Err(message) => {
+                        eprintln!("error: {message}");
+                        return false;
+                    }
+                };
+                let out = target_dir.join(format!("{}.wasm", p.name));
+                std::fs::create_dir_all(&target_dir)
+                    .and_then(|()| {
+                        std::fs::write(&out, oxeon_compiler::metadata::embed(compiled, &prelude))
+                    })
+                    .map(|()| out)
+                    .map_err(|e| format!("could not write `{}`: {e}", target_dir.display()))
+            } else if p.game().is_some() {
+                crate::game::build(&project, index, compiled, wasm, given_runner, target)
+            } else if wasm {
+                let out = target_dir.join(format!("{}.wasm", p.name));
+                std::fs::create_dir_all(&target_dir)
+                    .and_then(|()| {
+                        std::fs::write(&out, oxeon_compiler::metadata::embed(compiled, ""))
+                    })
+                    .map(|()| out)
+                    .map_err(|e| format!("could not write `{}`: {e}", target_dir.display()))
+            } else {
+                let payload =
+                    match payload_of(&project, index, compiled, &Default::default(), target) {
+                        Ok(payload) => payload,
+                        Err(message) => {
+                            eprintln!("error: {message}");
+                            return false;
+                        }
+                    };
+                // A program with host extensions goes on a runner with them.
+                let with_extensions = if p.extensions.is_empty() {
+                    None
+                } else {
+                    match extension_runner(&project, p, given_runner, target) {
+                        Ok(r) => Some(r),
+                        Err(message) => {
+                            eprintln!("error: {message}");
+                            return false;
+                        }
+                    }
+                };
+                let (dir, out) = match target {
+                    Some(t) => {
+                        let dir = target_dir.join(t.triple);
+                        let out = dir.join(format!("{}{}", p.name, t.exe_suffix()));
+                        (dir, out)
+                    }
+                    None => (
+                        target_dir.clone(),
+                        target_dir.join(format!("{}{}", p.name, std::env::consts::EXE_SUFFIX)),
+                    ),
+                };
+                if with_extensions.is_none() && runner.is_none() {
+                    match crate::standalone::find_runner(given_runner, target) {
+                        Ok(r) => runner = Some(r),
+                        Err(message) => {
+                            eprintln!("error: {message}");
+                            return false;
+                        }
+                    }
+                }
+                let runner = with_extensions
+                    .as_ref()
+                    .or(runner.as_ref())
+                    .expect("a runner for executables");
+                if matches!(runner, crate::standalone::Runner::Oxeon(_)) && !noted {
+                    eprintln!("{}", crate::standalone::NO_RUNNER);
+                    noted = true;
+                }
+                std::fs::create_dir_all(&dir)
+                    .map_err(|e| format!("could not write `{}`: {e}", dir.display()))
+                    .and_then(|()| crate::standalone::write(&out, runner, payload, target))
+                    .map(|()| out)
+            };
+            match written {
+                Ok(out) => {
+                    eprintln!("{:>12} {}", "Wrote", shown(&out));
+                    true
+                }
                 Err(message) => {
                     eprintln!("error: {message}");
-                    return false;
-                }
-            };
-            // A program with host extensions goes on a runner with them.
-            let with_extensions = if p.extensions.is_empty() {
-                None
-            } else {
-                match extension_runner(&project, p, given_runner, target) {
-                    Ok(r) => Some(r),
-                    Err(message) => {
-                        eprintln!("error: {message}");
-                        return false;
-                    }
-                }
-            };
-            let (dir, out) = match target {
-                Some(t) => {
-                    let dir = target_dir.join(t.triple);
-                    let out = dir.join(format!("{}{}", p.name, t.exe_suffix()));
-                    (dir, out)
-                }
-                None => (
-                    target_dir.clone(),
-                    target_dir.join(format!("{}{}", p.name, std::env::consts::EXE_SUFFIX)),
-                ),
-            };
-            if with_extensions.is_none() && runner.is_none() {
-                match crate::standalone::find_runner(given_runner, target) {
-                    Ok(r) => runner = Some(r),
-                    Err(message) => {
-                        eprintln!("error: {message}");
-                        return false;
-                    }
+                    false
                 }
             }
-            let runner = with_extensions
-                .as_ref()
-                .or(runner.as_ref())
-                .expect("a runner for executables");
-            if matches!(runner, crate::standalone::Runner::Oxeon(_)) && !noted {
-                eprintln!("{}", crate::standalone::NO_RUNNER);
-                noted = true;
-            }
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| format!("could not write `{}`: {e}", dir.display()))
-                .and_then(|()| crate::standalone::write(&out, runner, payload, target))
-                .map(|()| out)
-        };
-        match written {
-            Ok(out) => {
-                eprintln!("{:>12} {}", "Wrote", shown(&out));
-                true
-            }
-            Err(message) => {
-                eprintln!("error: {message}");
-                false
-            }
-        }
-    });
+        },
+    );
     if ok {
         ExitCode::SUCCESS
     } else {
@@ -910,7 +987,8 @@ pub fn test(
                 Target::Bin => p.bin.clone(),
             }
             .expect("a package's targets have files");
-            let Ok((_, compiled)) = compile_for(&project, index, target, sandbox, true, false)
+            let Ok((_, compiled)) =
+                compile_for(&project, index, target, sandbox, true, false, None)
             else {
                 return ExitCode::FAILURE;
             };

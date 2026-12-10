@@ -2027,6 +2027,67 @@ fn precompiled_mods_run() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A mod package's module (`oxeon build` in a package with `kind =
+/// "mod"`) holds its dependencies' code: here another mod's, whose
+/// functions it calls and whose component it spawns and queries. The game
+/// loads the one module. (A dependency's systems, added by calling its
+/// `plugin`, don't run yet: `plugin`'s schedules are read from the root's
+/// own `add_systems` calls, by name.)
+#[test]
+fn a_mods_dependencies_run_in_its_module() {
+    let dir = std::env::temp_dir().join(format!("oxeon-mod-deps-{}", std::process::id()));
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "common/src/lib.ox",
+        "#[derive(Component)]\npub struct Boost {\n    pub per_sec: f32,\n}\n\n\
+         pub fn amount(per_sec: f32, dt: f32) -> f32 {\n    per_sec * dt\n}\n\n\
+         ",
+    );
+    write(
+        "heal/src/lib.ox",
+        "use common::{amount, Boost};\n\n\
+         fn boost(mut commands: Commands) {\n    commands.spawn(Boost { per_sec: 2.0 });\n}\n\n\
+         fn heal(time: Res<Time>, boosts: Query<&Boost>, mut q: Query<&mut Health>) {\n    for b in &boosts {\n        for mut h in &mut q {\n            h.0 += amount(b.per_sec, time.delta_secs());\n        }\n    }\n}\n\n\
+         pub fn plugin(app: &mut App) {\n    app.add_systems(Startup, boost);\n    app.add_systems(Update, heal);\n}\n",
+    );
+    let mut app = game(dir.to_str().unwrap());
+    let prelude = app
+        .world()
+        .resource::<oxeon::OxeonBindings>()
+        .prelude
+        .clone();
+    use oxeon_compiler::sources::{Crate, Disk, load as load_crates};
+    let mut heal = Crate::new("heal", dir.join("heal/src/lib.ox"));
+    heal.deps = vec![("common".to_owned(), 1)];
+    let program = load_crates(
+        &[heal, Crate::new("common", dir.join("common/src/lib.ox"))],
+        &Disk,
+    );
+    let options = oxeon_compiler::Options {
+        target: oxeon_compiler::Target::Mod,
+        ..Default::default()
+    };
+    let compiled = oxeon_compiler::compile_program_with(&program, &prelude, &options)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    std::fs::write(
+        dir.join("heal.wasm"),
+        oxeon_compiler::metadata::embed(&compiled, &prelude),
+    )
+    .unwrap();
+    let e = app.world_mut().spawn(Health(1.0)).id();
+    load(&mut app, "heal.wasm");
+    let before = health(&app, e);
+    assert!(before > 1.0, "the mod ran: {before}");
+    app.update();
+    let after = health(&app, e);
+    assert!((after - before - 0.2).abs() < 1e-4, "{before} -> {after}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A mod that names the operating system (`std::env` here) doesn't
 /// compile: the compiler refuses it where it's named, before the runtime
 /// would refuse the module.

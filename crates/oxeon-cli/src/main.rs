@@ -124,8 +124,9 @@ enum Command {
     ///
     /// In a package, each program becomes `target/<name>` (`.exe` on
     /// Windows): a standalone executable that runs it in the sandbox its
-    /// `[sandbox]` describes, with nothing else installed. Libraries are
-    /// checked.
+    /// `[sandbox]` describes, with nothing else installed; each mod
+    /// (`kind = "mod"`), `target/<name>.wasm`, the module a game loads.
+    /// Libraries are checked.
     Build {
         /// A file to compile instead of the package.
         #[arg(add = ox_files())]
@@ -133,9 +134,11 @@ enum Command {
         /// For a file: where to write the module [default: the file's path with `.wasm`].
         #[arg(short, long, value_hint = clap::ValueHint::FilePath, requires = "file")]
         output: Option<PathBuf>,
-        /// For a mod: the game's bindings file (`oxeon-bindings.ox`), so the
-        /// module uses its types and loads in that game without compiling.
-        #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath, requires = "file")]
+        /// For a mod (a file, or a package with `kind = "mod"`): the game's
+        /// bindings file (`oxeon-bindings.ox`), so the module uses its types
+        /// and loads in that game without compiling [default for a package:
+        /// `oxeon-bindings.ox` in its folder or one above]
+        #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
         bindings: Option<PathBuf>,
         /// For a file: print the module as WebAssembly text instead of
         /// writing it (a debugging aid)
@@ -330,6 +333,7 @@ fn oxeon() -> ExitCode {
         Command::Build {
             file: None,
             package,
+            bindings,
             wasm,
             runner,
             target,
@@ -337,6 +341,7 @@ fn oxeon() -> ExitCode {
         } => {
             return project::build(
                 package.as_deref(),
+                bindings.as_deref(),
                 *wasm,
                 runner.as_deref(),
                 target.as_deref(),

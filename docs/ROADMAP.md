@@ -479,7 +479,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The companion's time per frame (`session.timing`, `:timing`: the frame and BRP's share of it) and the game's access limits (read-only, hidden components and resources), enforced before BRP runs a request
 - [ ] Host events and callbacks: a mod reacts to what the host reports and the host calls back into the mod
 - [ ] Bevy UI components for mods (nodes, text, buttons, layout), enough to build panels
-- [ ] Packages depending on packages, with plugins calling each other's code (the editor's plugins build on one another)
+- [ ] Packages depending on packages, with plugins calling each other's code (the editor's plugins build on one another): mod packages build with their dependencies into one module (`oxeon build`, done); still open, a dependency's systems (`add_systems` paths resolved and `&mut App` calls followed from the mod's `plugin` in codegen's `schedule.rs`), and resources and components shared between loaded mods
+- [ ] A system added by path (`add_systems(Update, s::tick)` with `mod s` in the same file) is scheduled: today it's reported as not added by `plugin`
 - [ ] Grants for editor plugins: what each plugin may read, write and run, asked for at install
 - [ ] Plugin installer with a lockfile, an API-level check and grants
 - [ ] Edit log: every live edit recorded, so it can be undone and made permanent

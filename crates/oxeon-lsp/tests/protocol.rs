@@ -955,6 +955,48 @@ fn game_bindings_file_is_found() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// A mod package's files are analyzed as `oxeon build` compiles them:
+/// with Bevy's types, the game's bindings found above the package, and the
+/// package's dependencies.
+#[test]
+fn mod_package_has_bevy_and_the_games_bindings() {
+    let root = std::env::temp_dir().join(format!("oxeon-lsp-mod-package-{}", std::process::id()));
+    let heal = root.join("heal");
+    std::fs::create_dir_all(heal.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("util/src")).unwrap();
+    std::fs::write(
+        root.join("oxeon-bindings.ox"),
+        "pub struct Health {\n    pub current: f32,\n}\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("util/Oxeon.toml"), "[package]\nname = \"util\"\n").unwrap();
+    std::fs::write(
+        root.join("util/src/lib.ox"),
+        "pub fn twice(x: f32) -> f32 {\n    x * 2.0\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        heal.join("Oxeon.toml"),
+        "[package]\nname = \"heal\"\nkind = \"mod\"\n\n[dependencies]\nutil = { path = \"../util\" }\n",
+    )
+    .unwrap();
+    let src = "fn heal(time: Res<Time>, mut q: Query<&mut Health>) {\n    for mut h in &mut q {\n        let gain = util::twice(time.delta_secs());\n        h.current += gain;\n    }\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, heal);\n}\n";
+    let path = heal.join("src").join("lib.ox");
+    std::fs::write(&path, src).unwrap();
+    let uri = file_uri(&path);
+
+    let mut client = Client::start();
+    client.open(&uri, src);
+    let diagnostics = client.diagnostics();
+    assert!(no_errors(&diagnostics), "{diagnostics:?}");
+    let hover = client.request(
+        "textDocument/hover",
+        json!({ "textDocument": { "uri": uri }, "position": pos(src, "gain", 0) }),
+    );
+    assert_eq!(hover["contents"]["value"], "```oxeon\nlet gain: f32\n```");
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// Borrow checker errors appear as you type, once the file type-checks.
 #[test]
 fn borrow_errors_are_published() {

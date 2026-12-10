@@ -78,6 +78,18 @@ pub fn manifest_in(dir: &Path) -> Result<Option<PathBuf>, Error> {
     }
 }
 
+/// The file a game writes its bindings to (the Oxeon declarations of the
+/// types it exposes to mods), for the mods and editors near it.
+pub const BINDINGS_FILE: &str = "oxeon-bindings.ox";
+
+/// The game's bindings for the mod in `dir`: [`BINDINGS_FILE`] there or in
+/// a folder above it.
+pub fn bindings_above(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .map(|d| d.join(BINDINGS_FILE))
+        .find(|f| f.is_file())
+}
+
 /// The settings file in `dir`, which must have one.
 fn manifest_file(dir: &Path) -> Result<PathBuf, Error> {
     manifest_in(dir)?.ok_or_else(|| Error::at(&dir.join(MANIFEST), "there's no such file"))

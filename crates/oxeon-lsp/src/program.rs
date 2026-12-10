@@ -128,7 +128,17 @@ fn in_package(path: &Path, files: &Overlay) -> Option<View> {
                 .is_some_and(|p| p.kind == oxeon_package::Kind::Mod);
             // A game's code has Bevy's built-ins bound, and its program is
             // the game's root module.
+            // A mod package's code has Bevy's types and the game's
+            // bindings (found above it), or the games' common prelude
+            // without them, as `oxeon build` compiles it.
             let target = if is_mod {
+                match crate::game_bindings(path) {
+                    Some(bindings) => {
+                        prelude.push_str(oxeon_types::prelude::bevy_prelude());
+                        prelude.push_str(&bindings);
+                    }
+                    None => prelude.push_str(&oxeon_compiler::game_prelude()),
+                }
                 oxeon_compiler::Target::Mod
             } else if package.game().is_some() {
                 prelude.push_str(&oxeon_compiler::game_prelude());
