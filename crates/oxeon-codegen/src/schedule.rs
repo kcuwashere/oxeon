@@ -17,7 +17,10 @@ pub fn double_registrations(items: &[ast::Item]) -> Vec<(String, oxeon_diagnosti
     scan(items).map(|(_, c)| c).unwrap_or_default()
 }
 
-type Scan = (HashMap<String, String>, Vec<(String, oxeon_diagnostics::Span)>);
+type Scan = (
+    HashMap<String, String>,
+    Vec<(String, oxeon_diagnostics::Span)>,
+);
 
 fn scan(items: &[ast::Item]) -> Option<Scan> {
     use oxeon_syntax::visit::{self, Visitor};
@@ -25,7 +28,10 @@ fn scan(items: &[ast::Item]) -> Option<Scan> {
         ast::ItemKind::Fn(f) if f.sig.name.name == "plugin" => f.body.as_ref(),
         _ => None,
     })?;
-    struct AddSystems(HashMap<String, String>, Vec<(String, oxeon_diagnostics::Span)>);
+    struct AddSystems(
+        HashMap<String, String>,
+        Vec<(String, oxeon_diagnostics::Span)>,
+    );
     fn names(e: &ast::Expr, out: &mut Vec<String>) {
         match &e.kind {
             ExprKind::Path(p) => out.extend(p.segments.last().map(|s| s.ident.name.clone())),
