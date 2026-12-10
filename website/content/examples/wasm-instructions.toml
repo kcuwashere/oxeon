@@ -1,0 +1,14 @@
+order = 17
+slug = "wasm-instructions"
+title = "WebAssembly instructions"
+file = "examples/syntax/14_wasm_instructions.ox"
+summary = "WebAssembly instructions in Oxeon through Rust's primitive methods (count_ones, sqrt, rotate_left, to_bits) and core::arch::wasm32."
+status = "partial"
+works = "Every function here compiles today except `add4`: `core::arch::wasm32` and SIMD are planned."
+body = '''
+Oxeon reaches WebAssembly instructions the way Rust does, so the code stays valid Rust and the type and borrow checkers cover it. Methods on the primitive types compile to one instruction each: `count_ones` is `i32.popcnt`, `sqrt` is `f32.sqrt`, `to_bits` is `i32.reinterpret_f32`.
+
+Where Rust's method and the instruction disagree, Rust wins. `f32::min` ignores a NaN argument, while `f32.min` returns NaN, so `min` checks for NaN first. `round` rounds halves away from zero, while `f32.nearest` rounds them to even, which is `round_ties_even`. `mul_add` must round once, and WebAssembly has no instruction for that, so Oxeon's `mul_add` is software, and `multiply_add` here is a multiply and an add, rounded twice.
+
+The rest, such as SIMD, is planned through `core::arch::wasm32`, with Rust's names and signatures.
+'''

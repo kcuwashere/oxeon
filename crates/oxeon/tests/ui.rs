@@ -1,0 +1,501 @@
+//! Bevy UI for mods (`expose_bevy_to_mods`): a mod builds a panel of
+//! `Node`s and `Text` under one another (`ChildOf`), with Bevy's names,
+//! constructors and defaults, and changes it as the game runs.
+
+use bevy_app::{App, TaskPoolPlugin};
+use bevy_color::Color;
+use bevy_ecs::prelude::*;
+use bevy_text::TextColor;
+use bevy_ui::widget::Text;
+use bevy_ui::{BackgroundColor, BorderColor, FlexDirection, JustifyContent, Node, UiRect, Val};
+use oxeon::OxeonBindings;
+use oxeon::prelude::*;
+
+/// A game with Bevy UI's types registered, as its plugin registers them.
+fn game() -> App {
+    game_with(|_| {})
+}
+
+/// [`game`], with `more` done to the app before it finishes.
+fn game_with(more: impl FnOnce(&mut App)) -> App {
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        bevy_asset::AssetPlugin::default(),
+        OxeonPlugin::default(),
+    ))
+    .register_type::<Node>()
+    .register_type::<Text>()
+    .register_type::<TextColor>()
+    .register_type::<BackgroundColor>()
+    .register_type::<BorderColor>()
+    .expose_bevy_to_mods();
+    more(&mut app);
+    app.finish();
+    app.cleanup();
+    app
+}
+
+/// Loads a mod from text; the reports until it loaded or failed.
+fn load(app: &mut App, source: &str) -> Vec<ModReport> {
+    app.world_mut().write_message(LoadModSource {
+        name: "panel.ox".to_owned(),
+        source: source.to_owned(),
+    });
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        app.update();
+        seen.extend(
+            app.world_mut()
+                .resource_mut::<bevy_ecs::message::Messages<ModReport>>()
+                .drain(),
+        );
+        if seen.iter().any(|r| {
+            matches!(
+                r,
+                ModReport::Loaded { .. } | ModReport::CompileFailed { .. }
+            )
+        }) {
+            return seen;
+        }
+    }
+    panic!("the mod didn't load: {seen:?}");
+}
+
+fn logs(app: &mut App) -> Vec<String> {
+    app.world_mut()
+        .resource_mut::<bevy_ecs::message::Messages<ModLog>>()
+        .drain()
+        .map(|l| l.text)
+        .collect()
+}
+
+fn loaded(reports: &[ModReport]) -> bool {
+    reports
+        .iter()
+        .any(|r| matches!(r, ModReport::Loaded { notes, .. } if notes.is_empty()))
+}
+
+const PANEL: &str = r#"
+use bevy::prelude::*;
+
+#[derive(Component)]
+struct Counter;
+
+#[derive(Component)]
+struct Plain;
+
+fn setup(mut commands: Commands) {
+    let panel = commands
+        .spawn((
+            Node {
+                width: Val::Px(240.0),
+                height: percent(50),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::SpaceBetween,
+                padding: UiRect::all(px(8)),
+                border: UiRect::bottom(Val::Px(2.0)),
+                row_gap: px(4.0),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.1, 0.1, 0.15)),
+            BorderColor::all(Color::WHITE),
+        ))
+        .id();
+    commands.spawn((Text::new("Inspector"), TextColor(Color::WHITE), ChildOf(panel)));
+    commands.spawn((Counter, Text::new("0"), ChildOf(panel)));
+    commands.spawn((Plain, Node::default()));
+}
+
+fn count(mut texts: Query<&mut Text, With<Counter>>, mut nodes: Query<&mut Node, Without<Text>>) {
+    for mut text in &mut texts {
+        let n: u32 = text.parse().unwrap_or(0);
+        **text = format!("{}", n + 1);
+    }
+    for mut node in &mut nodes {
+        if let Val::Px(w) = node.width {
+            node.width = Val::Px(w + 10.0);
+        }
+    }
+}
+
+fn check(texts: Query<(&Text, &ChildOf)>, panels: Query<(Entity, &Node, &BackgroundColor)>) {
+    for (text, child_of) in &texts {
+        for (panel, node, color) in &panels {
+            if panel == child_of.parent() {
+                info!("{} in {:?} {:?} {:?}", text.as_str(), node.flex_direction, node.padding.left, color.0 == Color::srgb(0.1, 0.1, 0.15));
+            }
+        }
+    }
+    info!("zeros {} {}", Val::Px(0.0) == Val::Percent(0.0), Val::Px(1.0) == Val::Percent(1.0));
+    info!("default {:?} {:?} {}", Node::default().width, Node::default().align_items, Node::default().flex_shrink);
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup).add_systems(Update, (count, check).chain());
+}
+"#;
+
+/// A mod builds a panel: a `Node` with a background and a border, and two
+/// `Text`s in it. Its values are Bevy's, defaults included, and it changes
+/// them each frame.
+#[test]
+fn a_mod_builds_a_panel() {
+    let mut app = game();
+    let reports = load(&mut app, PANEL);
+    assert!(loaded(&reports), "{reports:?}");
+    logs(&mut app);
+    app.update();
+    let seen = logs(&mut app);
+    for line in [
+        "zeros true false",
+        "default Auto Default 1",
+        "Inspector in Column Px(8.0) true",
+    ] {
+        assert!(seen.iter().any(|l| l == line), "no `{line}` in {seen:?}");
+    }
+
+    let world = app.world_mut();
+    let mut panels = world.query_filtered::<(Entity, &Node, &BackgroundColor, &BorderColor, &Children), Without<Text>>();
+    let (panel, node, background, border, children) = panels.single(world).expect("one panel");
+    let width = node.width;
+    // Each field the mod left out is Bevy's default (the hidden grid
+    // fields too), and what it set is what it wrote.
+    assert_eq!(
+        *node,
+        Node {
+            width,
+            height: Val::Percent(50.0),
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::SpaceBetween,
+            padding: UiRect::all(Val::Px(8.0)),
+            border: UiRect::bottom(Val::Px(2.0)),
+            row_gap: Val::Px(4.0),
+            ..Default::default()
+        }
+    );
+    assert_eq!(background.0, Color::srgb(0.1, 0.1, 0.15));
+    assert_eq!(*border, BorderColor::all(Color::WHITE));
+    let children: Vec<Entity> = children.iter().collect();
+    assert_eq!(children.len(), 2);
+    let mut texts = world.query::<(&Text, &ChildOf, &Node, &TextColor)>();
+    let mut words: Vec<String> = texts
+        .iter(world)
+        .map(|(text, child_of, _, _)| {
+            assert_eq!(child_of.parent(), panel);
+            text.0.clone()
+        })
+        .collect();
+    words.sort();
+    let count: u32 = words[0].parse().expect("the counter");
+    assert_eq!(words[1], "Inspector");
+    // `Node::default()`, spawned by the mod, is Bevy's.
+    let mut plain = world.query_filtered::<&Node, (Without<Text>, Without<Children>)>();
+    let plain = plain.single(world).expect("the plain node").clone();
+    assert_eq!(plain, Node::default());
+
+    // A frame later: the counter counts, the panel grows.
+    app.update();
+    let world = app.world_mut();
+    let node = world.get::<Node>(panel).expect("the panel");
+    let Val::Px(after) = node.width else {
+        panic!("{:?}", node.width)
+    };
+    let Val::Px(before) = width else {
+        panic!("{width:?}")
+    };
+    assert_eq!(after, before + 10.0);
+    let mut texts = world.query::<&Text>();
+    assert!(
+        texts.iter(world).any(|t| t.0 == (count + 1).to_string()),
+        "{count}"
+    );
+}
+
+/// `ChildOf` is immutable in Bevy: as rustc does, a query can't take
+/// `&mut ChildOf`, and the mod doesn't load.
+#[test]
+fn a_mod_cant_change_child_of_in_place() {
+    let mut app = game();
+    let reports = load(
+        &mut app,
+        "use bevy::prelude::*;\n\
+         fn move_it(mut q: Query<&mut ChildOf>) { for c in &mut q { let _ = c; } }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, move_it); }\n",
+    );
+    assert!(
+        format!("{reports:?}").contains("`ChildOf` is immutable"),
+        "{reports:?}"
+    );
+}
+
+/// Bevy UI's types are declared with Bevy's derives, `Default`s from
+/// Bevy's values, and `Node`'s grid fields left out.
+#[test]
+fn ui_types_are_declared() {
+    let app = game();
+    let bindings = app.world().resource::<OxeonBindings>();
+    let text = &bindings.declarations;
+    for name in ["Node", "Text", "BackgroundColor", "BorderColor", "ChildOf"] {
+        assert!(bindings.components.contains_key(name), "{name}: {text}");
+    }
+    for needle in [
+        "#[derive(Clone, Debug, PartialEq)]\npub struct Node {",
+        "pub struct ChildOf(pub Entity);",
+        "impl Default for Node {",
+        "flex_shrink: 1.0",
+        "impl Default for Val {\n    /// Bevy's default.\n    fn default() -> Val { Val::Auto }\n}",
+        "pub fn px<T: ValNum>(value: T) -> Val",
+    ] {
+        assert!(text.contains(needle), "no `{needle}` in:\n{text}");
+    }
+    assert!(!text.contains("grid_row"), "{text}");
+}
+
+/// A game's component holding an entity.
+#[derive(Component, bevy_reflect::Reflect)]
+#[reflect(Component)]
+struct Target {
+    entity: Entity,
+    hits: u32,
+}
+
+/// An `Entity` field crosses both ways: a mod reads a game component's
+/// entity and writes another one back, and spawns one naming an entity it
+/// spawned in the same call.
+#[test]
+fn entity_fields_cross() {
+    let mut app = game_with(|app| {
+        app.expose_to_mods::<Target>();
+    });
+    let a = app.world_mut().spawn_empty().id();
+    let first = app.world_mut().spawn(Target { entity: a, hits: 0 }).id();
+    let reports = load(
+        &mut app,
+        "use bevy::prelude::*;\n\
+         fn aim(mut targets: Query<(Entity, &mut Target)>, mut commands: Commands) {\n\
+             for (me, mut t) in &mut targets {\n\
+                 if t.hits == 0 {\n\
+                     info!(\"was {}\", t.entity == me);\n\
+                     t.entity = me;\n\
+                     t.hits = 1;\n\
+                     let new = commands.spawn(Node::default()).id();\n\
+                     commands.spawn(Target { entity: new, hits: 100 });\n\
+                 }\n\
+             }\n\
+         }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, aim); }\n",
+    );
+    assert!(loaded(&reports), "{reports:?}");
+    app.update();
+    assert!(logs(&mut app).iter().any(|l| l == "was false"));
+    let world = app.world_mut();
+    let t = world.get::<Target>(first).expect("the first target");
+    assert_eq!((t.entity, t.hits), (first, 1));
+    let mut q = world.query::<&Target>();
+    let spawned = q
+        .iter(world)
+        .find(|t| t.hits == 100)
+        .expect("the new target");
+    let node = spawned.entity;
+    assert!(world.get::<Node>(node).is_some(), "{node:?}");
+}
+
+fn reports(app: &mut App) -> Vec<ModReport> {
+    app.world_mut()
+        .resource_mut::<bevy_ecs::message::Messages<ModReport>>()
+        .drain()
+        .collect()
+}
+
+/// A `ChildOf` naming a parent that's gone, or the entity itself, does what
+/// Bevy does: the relationship is removed (with Bevy's warning), the child
+/// stays, and the game and the mod keep running.
+#[test]
+fn child_of_a_despawned_parent_or_itself_is_removed() {
+    let mut app = game();
+    let loaded_reports = load(
+        &mut app,
+        "use bevy::prelude::*;\n\
+         fn setup(mut commands: Commands) {\n\
+             let gone = commands.spawn(Node::default()).id();\n\
+             commands.entity(gone).despawn();\n\
+             commands.spawn((Text::new(\"orphan\"), ChildOf(gone)));\n\
+             let me = commands.spawn(Text::new(\"self\")).id();\n\
+             commands.entity(me).insert(ChildOf(me));\n\
+         }\n\
+         fn tick(texts: Query<&Text>) { let mut n = 0; for _ in &texts { n += 1; } info!(\"texts {}\", n); }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Startup, setup).add_systems(Update, tick); }\n",
+    );
+    assert!(loaded(&loaded_reports), "{loaded_reports:?}");
+    app.update();
+    app.update();
+    assert!(logs(&mut app).iter().any(|l| l == "texts 2"));
+    let failed = reports(&mut app);
+    assert!(failed.is_empty(), "{failed:?}");
+    let world = app.world_mut();
+    let mut q = world.query::<(&Text, Option<&ChildOf>)>();
+    let mut seen: Vec<(String, bool)> = q
+        .iter(world)
+        .map(|(t, c)| (t.0.clone(), c.is_some()))
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [("orphan".to_owned(), false), ("self".to_owned(), false)]
+    );
+    assert_eq!(world.query::<&Children>().iter(world).count(), 0);
+}
+
+/// The mod that puts two of the game's nodes under each other: one
+/// `ChildOf` each, in one call.
+const CYCLE: &str = "use bevy::prelude::*;\n\
+     fn tangle(nodes: Query<Entity, With<Node>>, mut commands: Commands) {\n\
+         let mut all = Vec::new();\n\
+         for e in &nodes { all.push(e); }\n\
+         info!(\"tangle {}\", all.len());\n\
+         if all.len() == 2 {\n\
+             commands.spawn(Text::new(\"before\"));\n\
+             commands.entity(all[0]).insert(ChildOf(all[1]));\n\
+             commands.entity(all[1]).insert(ChildOf(all[0]));\n\
+         }\n\
+     }\n\
+     pub fn plugin(app: &mut App) { app.add_systems(Update, tangle); }\n";
+
+/// A `ChildOf` that would make an entity its own ancestor (A under B, B
+/// under A) is refused: the call fails with a mod error and changes
+/// nothing, and the game keeps running.
+#[test]
+fn a_child_of_cycle_is_refused() {
+    let mut app = game();
+    let a = app.world_mut().spawn(Node::default()).id();
+    let b = app.world_mut().spawn(Node::default()).id();
+    let loaded_reports = load(&mut app, CYCLE);
+    assert!(loaded(&loaded_reports), "{loaded_reports:?}");
+    // (The first frame ran it: its report came with the load's.)
+    let mut failed = loaded_reports;
+    let mut seen = logs(&mut app);
+    for _ in 0..3 {
+        app.update();
+        failed.extend(reports(&mut app));
+        seen.extend(logs(&mut app));
+    }
+    // It ran once and failed: what it logged isn't kept, as its commands
+    // aren't, and it doesn't run again.
+    assert!(seen.is_empty(), "{seen:?}");
+    let failed = format!("{failed:?}");
+    assert!(
+        failed.contains("would make entity") && failed.contains("its own ancestor"),
+        "{failed}"
+    );
+    let world = app.world_mut();
+    assert!(world.get::<ChildOf>(a).is_none() && world.get::<ChildOf>(b).is_none());
+    assert_eq!(world.query::<&Text>().iter(world).count(), 0);
+}
+
+/// The cycle through the world: B is already under A (the game put it
+/// there), and the mod puts A under B.
+#[test]
+fn a_child_of_cycle_through_the_world_is_refused() {
+    let mut app = game();
+    let a = app.world_mut().spawn(Text::new("root")).id();
+    let c = app.world_mut().spawn((Node::default(), ChildOf(a))).id();
+    let b = app.world_mut().spawn((Text::new("leaf"), ChildOf(c))).id();
+    let loaded_reports = load(
+        &mut app,
+        "use bevy::prelude::*;\n\
+         fn tangle(texts: Query<(Entity, &Text)>, mut commands: Commands) {\n\
+             for (root, r) in &texts { for (leaf, l) in &texts {\n\
+                 if r.as_str() == \"root\" && l.as_str() == \"leaf\" { commands.entity(root).insert(ChildOf(leaf)); }\n\
+             } }\n\
+         }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, tangle); }\n",
+    );
+    assert!(loaded(&loaded_reports), "{loaded_reports:?}");
+    let mut failed = loaded_reports;
+    for _ in 0..2 {
+        app.update();
+        failed.extend(reports(&mut app));
+    }
+    let failed = format!("{failed:?}");
+    assert!(failed.contains("its own ancestor"), "{failed}");
+    let world = app.world_mut();
+    assert!(world.get::<ChildOf>(a).is_none());
+    assert_eq!(world.get::<ChildOf>(b).map(|c| c.parent()), Some(c));
+}
+
+/// `Node`'s grid fields aren't declared to mods, but a game's grid survives
+/// a mod changing the node through `&mut Node`: only what the mod sees is
+/// written back.
+#[test]
+fn a_games_grid_fields_survive_a_mods_write() {
+    use bevy_ui::{Display, GridPlacement, GridTrack, RepeatedGridTrack};
+    let mut app = game();
+    let grid = Node {
+        display: Display::Grid,
+        width: Val::Px(10.0),
+        grid_template_columns: vec![RepeatedGridTrack::flex(3, 1.0)],
+        grid_template_rows: vec![RepeatedGridTrack::px(2, 20.0)],
+        grid_auto_columns: vec![GridTrack::min_content()],
+        grid_row: GridPlacement::span(2),
+        grid_column: GridPlacement::start(2),
+        ..Default::default()
+    };
+    let e = app.world_mut().spawn(grid.clone()).id();
+    let reports = load(
+        &mut app,
+        "use bevy::prelude::*;\n\
+         fn grow(mut nodes: Query<&mut Node>) {\n\
+             for mut node in &mut nodes { if let Val::Px(w) = node.width { node.width = Val::Px(w + 5.0); } }\n\
+         }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, grow); }\n",
+    );
+    assert!(loaded(&reports), "{reports:?}");
+    app.update();
+    let node = app.world().get::<Node>(e).expect("the node").clone();
+    let Val::Px(w) = node.width else {
+        panic!("{:?}", node.width)
+    };
+    assert!(w > 10.0, "{w}");
+    assert_eq!(
+        node,
+        Node {
+            width: node.width,
+            ..grid
+        }
+    );
+}
+
+/// A mod inserting a whole `Node` sets the grid fields it can't see to
+/// Bevy's defaults (documented in the components page).
+#[test]
+fn a_mods_whole_node_resets_the_grid_fields() {
+    use bevy_ui::{Display, GridPlacement};
+    let mut app = game();
+    let e = app
+        .world_mut()
+        .spawn(Node {
+            display: Display::Grid,
+            grid_row: GridPlacement::span(2),
+            ..Default::default()
+        })
+        .id();
+    let reports = load(
+        &mut app,
+        "use bevy::prelude::*;\n\
+         fn reset(nodes: Query<Entity, With<Node>>, mut commands: Commands) {\n\
+             for e in &nodes { commands.entity(e).insert(Node { width: px(1), ..default() }); }\n\
+         }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, reset); }\n",
+    );
+    assert!(loaded(&reports), "{reports:?}");
+    app.update();
+    let node = app.world().get::<Node>(e).expect("the node");
+    assert_eq!(
+        *node,
+        Node {
+            width: Val::Px(1.0),
+            ..Default::default()
+        }
+    );
+}

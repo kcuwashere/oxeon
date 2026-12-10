@@ -1,0 +1,11 @@
+[package]
+name = "oxeon-editor-protocol"
+description = "What the Oxeon editor and the companion plugin in a game both know: no Bevy, so the editor can speak to games of any Bevy version."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true

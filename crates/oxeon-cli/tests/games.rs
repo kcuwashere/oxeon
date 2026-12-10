@@ -505,3 +505,155 @@ fn games_are_built_for_other_platforms() {
         "{stderr}"
     );
 }
+
+/// `dodge`'s recorded session: a round lost at a score of 2 (under the best
+/// score it starts with, 5), `Space`, and a round of 11, the new best. The
+/// arrow keys move the square, against the left wall at first.
+const DODGE_KEYS: &str = "40-90:ArrowLeft 150-260:ArrowRight 400:Space 430-480:ArrowLeft 540-600:ArrowRight 660-700:ArrowLeft";
+const DODGE_FRAMES: u64 = 1200;
+
+/// A copy of `dodge`'s package (examples/programs/dodge), its Rust build's
+/// path to `oxeon-game` made absolute, its best score 5.
+fn dodge_copy(name: &str) -> Fresh {
+    let d = fresh(name);
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/programs/dodge");
+    for file in ["Oxeon.toml", "Cargo.toml", "Cargo.lock", "src/main.ox"] {
+        std::fs::create_dir_all(d.join(file).parent().unwrap()).unwrap();
+        std::fs::copy(from.join(file), d.join(file)).unwrap();
+    }
+    let game = Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxeon-game");
+    let toml = std::fs::read_to_string(d.join("Cargo.toml"))
+        .unwrap()
+        .replace(
+            "\"../../../crates/oxeon-game\"",
+            &format!("\"{}\"", game.to_string_lossy().replace('\\', "/")),
+        );
+    std::fs::write(d.join("Cargo.toml"), toml).unwrap();
+    write(&d.join("data").join("best.txt"), "5");
+    d
+}
+
+/// `dodge`'s session headless: the environment for `command`.
+fn dodge_session(command: &mut Command) -> &mut Command {
+    command
+        .env("NO_COLOR", "1")
+        .env("OXEON_GAME_HEADLESS", DODGE_FRAMES.to_string())
+        .env("OXEON_GAME_KEYS", DODGE_KEYS)
+        .env("OXEON_GAME_SNAPSHOTS", "1")
+        .env("DODGE_SEED", "7")
+}
+
+/// What a run printed (its snapshots), after it succeeded.
+fn snapshots(what: &str, out: std::process::Output) -> String {
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{what}: {stdout}\n{stderr}");
+    stdout
+}
+
+/// Program 8: `dodge`, a game written in Oxeon, plays the same in each of
+/// its builds: `oxeon run`, the executable `oxeon build` makes, and its
+/// Rust build (Cargo, on Bevy and `oxeon-game`'s harness). Each runs
+/// headless for the same frames with the same keys and seed, and prints
+/// the world at every frame: each entity's position and text. The three
+/// logs are the same, and each keeps the same best score.
+#[test]
+fn dodge_plays_as_its_rust_build() {
+    let Some(runner) = runner() else { return };
+    // `oxeon run`'s and the built game's runs at once (each takes
+    // 1200 frames at 60 a second), while Cargo builds the Rust one.
+    let ran = dodge_copy("dodge-run");
+    let run = dodge_session(oxeon(&ran, &runner, DODGE_FRAMES).arg("run"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let run = std::thread::spawn(move || run.wait_with_output().unwrap());
+    let built = dodge_copy("dodge-built");
+    let out = oxeon(&built, &runner, DODGE_FRAMES)
+        .arg("build")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let exe = built
+        .join("target")
+        .join(format!("dodge{}", std::env::consts::EXE_SUFFIX));
+    let built_run = dodge_session(&mut Command::new(&exe))
+        .current_dir(&*built)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let built_run = std::thread::spawn(move || built_run.wait_with_output().unwrap());
+
+    // Cargo's build, beside the runner's (its Bevy the same), as CI's
+    // `game` job and scripts/check.sh build it.
+    let rust = dodge_copy("dodge-rust");
+    let runner_dir = Path::new(&runner).parent().unwrap();
+    let target = if runner_dir.ends_with("debug") {
+        runner_dir.parent().unwrap().to_path_buf()
+    } else {
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("dodge")
+    };
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let out = Command::new(cargo)
+        .args(["build", "--locked", "--quiet", "--target-dir"])
+        .arg(&target)
+        .current_dir(&*rust)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rust_exe = target
+        .join("debug")
+        .join(format!("dodge{}", std::env::consts::EXE_SUFFIX));
+    let rust_log = snapshots(
+        "the Rust build",
+        dodge_session(&mut Command::new(rust_exe))
+            .current_dir(&*rust)
+            .output()
+            .unwrap(),
+    );
+    let run_log = snapshots("oxeon run", run.join().unwrap());
+    let built_log = snapshots("oxeon build", built_run.join().unwrap());
+
+    // The session is what it says: two rounds, the second the best.
+    let last = rust_log
+        .rsplit("frame ")
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        last.starts_with("1200:\n")
+            && last.contains("\"score 11   best 11\\ncaught! Space to play again\""),
+        "{last}"
+    );
+    assert!(
+        rust_log.contains("\"score 2   best 5\\ncaught! Space to play again\""),
+        "{rust_log}"
+    );
+    // Frame by frame, the same.
+    for (what, log) in [("oxeon run", &run_log), ("oxeon build", &built_log)] {
+        let diverges = log
+            .split("frame ")
+            .zip(rust_log.split("frame "))
+            .find(|(a, b)| a != b);
+        if let Some((ours, rust)) = diverges {
+            panic!("{what} isn't the Rust build at frame {ours}\nthe Rust build's: frame {rust}");
+        }
+        assert_eq!(log.len(), rust_log.len(), "{what}");
+    }
+    for d in [&ran, &built, &rust] {
+        assert_eq!(
+            std::fs::read_to_string(d.join("data").join("best.txt")).unwrap(),
+            "11"
+        );
+    }
+}

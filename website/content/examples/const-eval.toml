@@ -1,0 +1,16 @@
+order = 12
+slug = "const-eval"
+title = "Compile-time evaluation"
+file = "examples/syntax/09_const_eval.ox"
+summary = "const, static, const fn, const blocks and const generics in Oxeon."
+status = "works"
+works = "Every function here compiles today, including `const fn` and constants that call it. `oxeon run 09_const_eval.ox inline_const` prints 832040. Not yet: compile-time evaluation beyond what Rust's `const fn` does."
+body = '''
+`const` items are values known at compile time, and `static` items have a fixed address. A `const fn` can be called in constant expressions, such as `FIB_20`.
+
+A block in a `const` can compute a lookup table, like `SQUARES`. `const { ... }` inside a function forces an expression to be evaluated at compile time.
+
+Const generics make a value part of a type: `Ring<T, const N: usize>` has a capacity fixed at compile time.
+
+The design adds wider compile-time evaluation than Rust's. It's planned to run on the same sandboxed engine as procedural macros, so code evaluated at compile time can't do I/O.
+'''

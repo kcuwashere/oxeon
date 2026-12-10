@@ -73,6 +73,48 @@ Editors know them without running the game: the language server gives a mod Bevy
 
 Not yet: `Visibility` (an enum, which can't be a component of its own yet), `TextFont`, conversions between color spaces (`to_srgba`) and Bevy's CSS palettes.
 
+## Bevy UI
+
+With Bevy's UI plugin in the game, `expose_bevy_to_mods` gives mods Bevy UI too, so a mod builds a panel as a Bevy system does:
+
+- the components `Node`, `Text`, `BackgroundColor` and `BorderColor`, `TextColor`, and `ChildOf`, which puts an entity under another;
+- the types `Node`'s fields use (`Val`, `UiRect`, `BorderRadius`, `FlexDirection`, `JustifyContent`, `AlignItems`, `Display`, `PositionType`, `Overflow`, ...), with Bevy's constructors (`UiRect::all`, `UiRect::axes`, `BorderColor::all`, `Text::new`, `Val::ZERO`) and its functions `px`, `percent`, `vw`, `vh`, `em` and `rem`;
+- Bevy's defaults: each type's `Default` is written from Bevy's own value when the game starts, so `Node { width: px(240), ..default() }` is the node Rust builds (`flex_shrink` 1, `Val::Auto` sizes).
+
+```oxeon
+#[derive(Component)]
+struct Counter;
+
+fn setup(mut commands: Commands) {
+    let panel = commands
+        .spawn((
+            Node {
+                width: px(240),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(px(8)),
+                row_gap: px(4),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.1, 0.1, 0.15)),
+            BorderColor::all(Color::WHITE),
+        ))
+        .id();
+    commands.spawn((Text::new("Inspector"), ChildOf(panel)));
+    commands.spawn((Counter, Text::new("0"), ChildOf(panel)));
+}
+
+fn count(mut texts: Query<&mut Text, With<Counter>>) {
+    for mut text in &mut texts {
+        let n: u32 = text.parse().unwrap_or(0);
+        **text = format!("{}", n + 1);
+    }
+}
+```
+
+The components Bevy requires come with them (a `Text` gets its `Node`, `TextFont`, ...), and Bevy lays the nodes out. `ChildOf` is immutable in Bevy, so a query can't take `&mut ChildOf` (the mod doesn't load, as rustc wouldn't compile it): insert a new one to move a node. A `ChildOf` naming the entity itself or one that's gone is removed, as Bevy does (with Bevy's warning); one that would make an entity its own ancestor (A under B, B under A) is refused: the system's call fails with a mod error and changes nothing, and the game keeps running. A mod can put any entity it can name under another, the game's too, as it can despawn any.
+
+Not yet: `Node`'s grid fields (`grid_template_columns`, `grid_row`, ...), buttons and their presses (Bevy 0.20's `Button` and `Interaction` are deprecated; the new `bevy_ui_widgets::Button` reports presses to observers), `TextFont`, `with_children` and `children!`, `Query::get` (finding a node by its entity), images in nodes, and scrolling. A mod changing a node through `&mut Node` keeps the game's grid fields, but a mod inserting a whole `Node` (spawning one, or `insert` on an entity that has one) sets them to Bevy's defaults.
+
 ## A mod's own components
 
 A struct with `#[derive(Component)]` is a component. It becomes a Bevy component named after the mod (`mods/regen.ox::Shield`), stored as the mod lays it out. The same struct with the same fields in a new version of the mod (after a hot reload) is the same component, so its data stays.

@@ -1,0 +1,16 @@
+order = 14
+slug = "ecs"
+title = "Bevy ECS in a mod"
+file = "examples/syntax/11_ecs.ox"
+# The Bevy game it runs in, shown in a Rust tab.
+game = "crates/oxeon/examples/ecs.rs"
+summary = "Components, resources, messages, systems, queries and the plugin entry point in an Oxeon mod for a Bevy game."
+status = "works"
+works = "All of it runs today, in the game in the Rust tab (`cargo run -p oxeon --example ecs`): components, resources and messages the mod defines, `Commands`, `Entity`, `Without` and other filters, `Res<Time>`, the game's `Transform` with Bevy's math types, `info!`, and systems added in `Startup` and `Update`, including with `.chain()`. See also [Mods that run today](/examples/mods/)."
+body = '''
+A mod is a Bevy plugin. It exports `pub fn plugin(app: &mut App)`, and in it registers its resources, messages and systems with Bevy's own API.
+
+Systems are plain functions. Their parameters say what data they use: `Res<T>` reads a resource, `Query<(&mut Health, &Regen)>` visits every entity that has both components, and `MessageWriter` and `MessageReader` send and receive messages. Bevy derives each system's data access from these types, so mod systems run in parallel with the game's and each other's, as Rust systems do.
+
+`Health`, `Transform` and `Time` belong to the game, and `Regen`, `Orbit`, `ModSettings` and `Healed` belong to the mod. Components a mod defines are registered as dynamic Bevy components, with names namespaced by the mod.
+'''

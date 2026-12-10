@@ -27,10 +27,15 @@ fn left_out(file: &Path) -> Vec<String> {
 #[test]
 fn examples_say_what_works() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = std::fs::read_to_string(root.join("website/content/examples.toml")).unwrap();
-    let table: toml::Table = toml::from_str(&text).unwrap();
+    let mut examples: Vec<toml::Table> = std::fs::read_dir(root.join("website/content/examples"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .map(|p| toml::from_str(&std::fs::read_to_string(p).unwrap()).unwrap())
+        .collect();
+    examples.sort_by_key(|e| e["order"].as_integer().unwrap());
     let mut problems = Vec::new();
-    for ex in table["example"].as_array().unwrap() {
+    for ex in &examples {
         let slug = ex["slug"].as_str().unwrap();
         let status = ex["status"].as_str().unwrap();
         let works = ex["works"].as_str().unwrap();

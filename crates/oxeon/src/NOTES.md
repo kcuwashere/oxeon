@@ -14,6 +14,8 @@ Facts only; add a line when a PR learns something a later agent would need.
 ## A newly exposed type
 - A game's own component/resource/message: `app.expose_to_mods::<T>()` (needs `Reflect`, registered); it derives `Debug` only (derives can't be read from the registry).
 - A Bevy built-in: add a `b(path, derives, methods)` row to `BUILTINS` in `bindings.rs`, its Oxeon constructors in `oxeon_compiler::bevy_builtins` (`library/bevy/*.ox`), register the type in `expose_bevy_to_mods`, then `scripts/gen-library.sh` rewrites `library/bevy/builtins.gen.ox` (`crates/oxeon/tests/builtins.rs` fails when stale). Types are named by path, so the crate needs no `bevy_sprite` dependency.
+- Bevy UI (`Node`, `Text`, colors) and `ChildOf`: `ui(..)` rows in `BUILTINS` get an `impl Default` written from Bevy's `ReflectDefault` value (`bevy_defaults`), and a row's `hidden` fields (`Node`'s grid) aren't declared: inserts start from Bevy's default (`FromReflect` with `#[reflect(Default)]`), so a mod inserting a whole `Node` resets them; `&mut Node` writes keep them. `ChildOf` cycles are refused before a call's commands apply (`bridge::refuse_child_of_cycles`); a self or gone parent is Bevy's (removed, warned). Tests: `tests/ui.rs`.
+- `Entity` fields of game types cross as their bits (`bridge::entity`); provisional ids are resolved before (`resolve_entities`). Immutable components (`ChildOf`) can't be taken `&mut` (systems.rs).
 - Methods on Bevy resources (`ButtonInput<KeyCode>::pressed`): an `expose_method_to_mods` call in `expose_bevy_to_mods`; a method the game gives again replaces Bevy's.
 
 ## Tests and examples

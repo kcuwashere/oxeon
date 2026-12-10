@@ -1,0 +1,14 @@
+order = 9
+slug = "closures-iterators"
+title = "Closures and iterators"
+file = "examples/syntax/06_closures_iterators.ox"
+summary = "Closures, move closures, Fn bounds and iterator chains in Oxeon."
+status = "works"
+works = "Closures that capture by reference (`add_offset`, `bump`) or with `move` work today, called directly or through `Fn`, `FnMut` and `FnOnce` bounds, so `apply` compiles. Iterator chains such as `map(..).collect()` and `String` work too, and so do returning `impl Fn` (`make_multiplier`) and `Box<dyn FnMut()>` (`boxed_callbacks`)."
+body = '''
+Closures capture variables from their surroundings. `add_offset` borrows `offset`, `bump` borrows `count` mutably, and a `move` closure takes ownership of what it captures.
+
+Iterator adaptors chain as in Rust: `map`, `filter`, `enumerate`, `sum` and `collect`.
+
+Functions accept closures through `Fn`, `FnMut` and `FnOnce` bounds, and return them with `impl Fn(...)`. `Box<dyn FnMut()>` stores closures of different types together.
+'''

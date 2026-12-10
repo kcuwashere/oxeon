@@ -400,6 +400,19 @@ fn plan(
                             continue;
                         }
                         let (component, id) = registered(world, registry, bindings, m, &c.ty)?;
+                        // As rustc refuses `&mut` of an immutable component
+                        // (`ChildOf`): Bevy can't change one in place.
+                        if c.mutable
+                            && world
+                                .components()
+                                .get_info(id)
+                                .is_some_and(|info| !info.mutable())
+                        {
+                            return Err(format!(
+                                "`{}` is immutable: a query can't take `&mut {}` (insert a new one instead)",
+                                c.ty, c.ty
+                            ));
+                        }
                         spec.with.push(id);
                         if c.mutable {
                             spec.writes.push(id);

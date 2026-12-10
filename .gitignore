@@ -8,6 +8,9 @@
 **/*.rs.bk
 examples/programs/todo/data/todo.json
 examples/programs/notes/data/notes.db
+examples/programs/dodge/data/best.txt
+# What `oxeon run` and `oxeon build` write in a package.
+examples/programs/*/target
 examples/programs/notes/target
 # The SQLite extension builds on its own (its own workspace and lock file)
 extensions/sqlite/target
@@ -35,3 +38,4 @@ examples/programs/pick/Oxeon.lock
 /CLAUDE.local.md
 __pycache__/
 /crates/oxeon-game/target
+/.track

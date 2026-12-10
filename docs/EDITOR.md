@@ -1,6 +1,6 @@
 # The editor: a design
 
-Status: the agreed design. There is no implementation plan yet.
+Status: the agreed design. Its first thin step is built: attaching to a game and reading an entity from the command line (`editor/`).
 
 ## In one paragraph
 
@@ -27,6 +27,8 @@ The examples are what an ecosystem starts from, so they are rich and varied, not
 ## The reference game
 
 The dodge game (`examples/programs/dodge`) is the reference target. It runs headless, is deterministic, and is tested in CI on Linux and Windows. Each editor step is done when a headless test performs it against dodge.
+
+The editor's tests run dodge as a game's developer would run it with the editor: `editor/dodge` builds dodge's own source, unchanged, with the companion and stable ids for the entities the tests read, added by a plugin of that build's own (a build for development; dodge's `Cargo.toml`, `oxeon run` and their comparison don't change). `editor/dodge/tests/attach.rs` starts it headless and attaches the editor, which reads dodge's score text by its stable id.
 
 ## Theming
 
@@ -61,6 +63,8 @@ Only what plugins can't do for themselves, and what an ecosystem needs to form:
 | Theme | The theme's tokens, which every plugin's UI uses (see "Theming") |
 | Storage | Scene files, the game's assets, and each plugin's own state |
 
+Each block gets a short spec before its code: the first ones (sessions, commands and the command line, reading an entity) are in [editor/API.md](editor/API.md), which also fixes how commands and events are named (`namespace.name`, the namespace being the plugin's package).
+
 The API has a level, starting at 0. Until level 1, breaking changes are allowed, each with a migration note. From level 1, a change that breaks plugins needs a new level and a deprecation period. The API is made of plain, serializable calls and messages, so that it could be reached over RPC later without a redesign; nothing promises that yet.
 
 ## Plugins
@@ -77,10 +81,10 @@ The API has a level, starting at 0. Until level 1, breaking changes are allowed,
 - The editor and the game are separate processes. The game's Bevy version can differ from the editor's, and an editor crash leaves the game running. The editor speaks each supported Bevy version's BRP and scene format through a small adapter per version.
 - **What the companion plugin adds**, because BRP lacks it:
   - a token, so only the editor that started or was given the game can connect (BRP has no authentication). BRP is plain HTTP on 127.0.0.1, which web pages in the user's browser can reach, so the token is mandatory, requests with a foreign `Host` or `Origin` header are rejected, and there is no fallback to BRP without the token;
-  - access limits: lists of components and resources to hide, and a read-only mode (BRP can only add or replace methods, not remove them, so the companion replaces the writing methods with ones that refuse);
-  - its own time per frame, reported to the editor;
+  - access limits: lists of components and resources to hide, and a read-only mode, checked by the companion's own server before a request reaches BRP (read-only serves a list of reading methods; a request naming a hidden type is refused, and answers that list types leave hidden ones out);
+  - the game's time per frame and BRP's share of it, read by the editor with one call (`session.timing`);
   - stable ids for entities (below).
-- **The companion stays tiny**: the token, stable ids and timing. Everything else is editor-side, so each Bevy version costs one small crate.
+- **The companion stays tiny**: the token, access limits, stable ids and timing. Everything else is editor-side, so each Bevy version costs one small crate.
 - **Access to the game:** full by default; the user restricts it with the companion's limits.
 - **Shipping:** both pieces are off in release builds by default, and listen only on localhost.
 - For an Oxeon game run by `oxeon-game`, the runner adds both, so the game's own code holds none.
@@ -120,8 +124,8 @@ An edit has to name the same entity tomorrow as today, but an `Entity` id change
 In this repository, because it depends on Oxeon and on APIs that still change in most pull requests. Kept apart from the rest:
 
 - `editor/` is its own Cargo workspace with its own `Cargo.lock`, like `playground/`, so the main workspace doesn't build windowing and rendering;
-- its own CI job, run only when the editor or a crate it uses changes;
-- the protocol and companion plugin in the main workspace; the core in `editor/`; the examples in `editor/examples/`.
+- its own CI job (`.github/workflows/editor.yml`), run only when `editor/` changes;
+- the core in `editor/core`, the protocol (no Bevy in it) in `editor/protocol`, the companion plugin in `editor/companion`, the examples in `editor/examples/`. The companion is in the editor's workspace, not the main one, because Bevy 0.20's remote protocol depends on Bevy's dev tools, and they on Bevy's audio, UI and picking (and ALSA on Linux): the main workspace would build all of that for every pull request. Games depend on the companion as on any crate.
 
 It can move to its own repository once the API reaches level 1.
 
@@ -132,7 +136,7 @@ On the website: until the editor's first working step, only its roadmap mileston
 Language and package work, which becomes roadmap items, in this order:
 
 - events and callbacks in a host API (begun: mods' observers of the game's events, `On<E>` with `app.add_observer`);
-- mods building UI through the bridge (Bevy UI components exposed to mods);
+- mods building UI through the bridge (Bevy UI components exposed to mods; nodes, text, colors and nesting are in, buttons come with observers);
 - packages that depend on other packages, and plugins calling each other's code;
 - grants for editor plugins, reusing the programs' `[sandbox]`.
 
@@ -148,6 +152,5 @@ The first thin step needs none of them: its core is Rust. The first plugin needs
 ## Open questions
 
 - How stable BRP's schema output and the `.scn.ron` format are across Bevy versions, which decides how much each version's adapter must do.
-- How plugins find each other's events and commands (names, namespaces).
 - Rust hot patching for live behaviour edits in Rust games.
 - Whether BRP's queries include disabled entities (Bevy's `Disabled`), and how the editor shows them.

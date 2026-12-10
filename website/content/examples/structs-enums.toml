@@ -1,0 +1,16 @@
+order = 5
+slug = "structs-enums"
+title = "Structs and enums"
+file = "examples/syntax/02_structs_enums.ox"
+summary = "Structs, tuple and unit structs, enums whose variants carry data, impl blocks, methods and associated constants in Oxeon."
+status = "works"
+works = "Structs, enums, `impl` blocks, methods and `match` on enums compile today, and so does struct update syntax (`..a`, in `update_syntax`). `Vec` and float methods such as `sqrt` work too."
+body = '''
+Structs come in three forms: with named fields (`Vec2`), tuple structs (`Meters(pub f32)`) and unit structs (`Marker`). `pub` controls visibility as in Rust.
+
+An `impl` block holds associated constants (`Vec2::ZERO`), associated functions (`Vec2::new`) and methods. A method takes `&self` to read and `&mut self` to modify.
+
+Enum variants can carry data, either as named fields (`Circle { radius }`) or as a tuple (`Polygon(Vec<Vec2>)`). `match` takes them apart, and `|` combines arms.
+
+In compiled code, structs, enums and tuples live in the mod's linear memory and are passed by value. An enum is stored as a tag, the variant's index, followed by that variant's fields.
+'''

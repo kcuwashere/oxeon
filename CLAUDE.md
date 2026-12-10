@@ -25,6 +25,7 @@ The pipeline is `syntax → types (resolve, check) → mir (build, borrowck, dro
 - `oxeon-host`: the host interface as one table (every import's module, name, signature, and what allows it), read by codegen, the sandbox check and both runtimes. A new host function goes here first.
 - `oxeon-standalone`: the runner executables are built on, without the compiler (`scripts/check-standalone.sh` keeps it so), and the payload format and run path `oxeon` shares.
 - `oxeon-game`: the runner games written in Oxeon (`[game]` packages) run on, Bevy 2D with the plugin; outside the workspace with its own lock file (`scripts/check.sh` and CI's `game` job build it). `oxeon run` hands it the game (`oxeon-cli`'s `game.rs`); `OXEON_GAME_HEADLESS=<frames>` runs it without a window.
+- `editor/`: the editor (`docs/EDITOR.md`, API spec in `docs/editor/`), a workspace of its own with its own lock file and CI job: `core` (sessions, command line, BRP client), `protocol`, `companion` (the game-side plugin). `scripts/check.sh` checks it when the branch changes it.
 - `oxeon`: the Bevy plugin (mods as systems). `oxeon-lsp`: the language server. `oxeon-package`: `Oxeon.toml`. `oxeon-shim`: mods compiled as plain Bevy plugins.
 
 A `NOTES.md` beside the code (`git ls-files '*NOTES.md'`) maps an area: what lives where, entry points, change recipes. A pull request that changes an area keeps its `NOTES.md` current.
@@ -46,11 +47,11 @@ Pages under `website/` are generated from `website/content/` (the home page is `
 
 ## Keep the examples honest
 
-`website/content/examples.toml` says what each example shows and what works. When a feature lands, update the examples that use it, and their `works` text, in the same pull request. `oxeon check <file>` prints a note for every function that doesn't compile yet. Tests enforce it:
+`website/content/examples/<name>.toml` (one file per example) says what it shows and what works. When a feature lands, update the examples that use it, and their `works` text, in the same pull request. `oxeon check <file>` prints a note for every function that doesn't compile yet. Tests enforce it:
 
 - `crates/oxeon-cli/tests/website_examples.rs`: an example marked `works` compiles with nothing left out, and one marked `partial` names (in backticks) each function that doesn't compile yet.
 - `crates/oxeon-compiler/tests/std_survey.tsv` lists everyday uses of Rust's `std` and whether each works (`ok` or `missing`). `tests/std_coverage.rs` fails when one marked `missing` starts working: mark it `ok` (the website's standard library page shows the table).
-- Every mod shown runs in a game: a mod in `crates/oxeon/examples/assets/mods/<name>.ox` needs `crates/oxeon/examples/<name>.rs`, the Bevy app that loads it (shown in the mod's Rust tab), and `crates/oxeon/tests/examples.rs` runs each one. A mod elsewhere names its game with `game = ".."` in `examples.toml`.
+- Every mod shown runs in a game: a mod in `crates/oxeon/examples/assets/mods/<name>.ox` needs `crates/oxeon/examples/<name>.rs`, the Bevy app that loads it (shown in the mod's Rust tab), and `crates/oxeon/tests/examples.rs` runs each one. A mod elsewhere names its game with `game = ".."` in its example file.
 
 ## Before a pull request
 
@@ -63,7 +64,7 @@ Pages under `website/` are generated from `website/content/` (the home page is `
 ## Working as an agent
 
 - `.claude/queue.md` (not in git) is the queue of branches and next steps; a new session is shown it. Keep it current, one line per branch.
-- `scripts/wt.sh <branch>` makes a worktree in `~/oxeon-wt/` with its own `target/wt/<branch>`. Never copy a build directory: test binaries keep the path of the worktree they were built in.
+- `scripts/wt.sh <branch>` makes a worktree in `~/oxeon-wt/` with its own `target/wt/<branch>`. Never copy a build directory: test binaries keep the path of the worktree they were built in. A track keeps one worktree and build dir: `scripts/wt.sh --track <letter> <branch>` marks it, and `scripts/tidy.sh` then only deletes the merged branch.
 - `scripts/probe.sh` runs a program through `rustc` and `oxeon`. `scripts/pr.sh` squashes, pushes and opens the pull request. `scripts/merge.sh <pr>` merges now or by auto-merge, then `scripts/tidy.sh` cleans up.
 - Bring a branch up to date with `scripts/update-branch.sh`, never `git rebase`.
 - Skills: `feature-pr` before a pull request, `probe-gap` to find and fix what doesn't work like Rust, `merge-queue` for several open pull requests, `security-review` for the changes the Principles name.
@@ -77,7 +78,7 @@ Pages under `website/` are generated from `website/content/` (the home page is `
 ## Merging
 
 - Two pull requests that pass alone can break main together (one adds a required field to `Case` in `programs.rs`, another adds cases without it). Before merging, update a branch whose test files or shared types changed on main since its CI ran, and let CI run again.
-- Pull requests that touch shared hand-written files (the roadmap, `examples.toml`, `programs.rs`) merge in a fixed order. Update the next one right after each merge.
+- Pull requests that touch shared hand-written files (the roadmap, `programs.rs`) merge in a fixed order. Update the next one right after each merge.
 
 ## Saving tokens
 

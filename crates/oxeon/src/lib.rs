@@ -335,8 +335,9 @@ pub trait OxeonAppExt {
 
     /// Gives mods Bevy's built-ins a 2D game uses, with Bevy's names and
     /// constructors: the components `Transform`, `Sprite`, `Camera2d`,
-    /// `Text2d` and `TextColor` (those the game has: Bevy's plugins
-    /// register them), the types their fields use (`Color` and its color
+    /// `Text2d`, `TextColor`, Bevy UI's `Node`, `Text`, `BackgroundColor`
+    /// and `BorderColor` (those the game has: Bevy's plugins register
+    /// them), `ChildOf` (a UI node's parent), the types their fields use (`Color` and its color
     /// spaces, `Handle<Image>`, ...), and `ButtonInput`'s `pressed`,
     /// `just_pressed` and `just_released` for `KeyCode` and `MouseButton`.
     /// A mod then writes what a Bevy system does:
@@ -429,8 +430,11 @@ impl OxeonAppExt for App {
         // The components are found by type path when bindings are made,
         // once every plugin has registered its types.
         self.world_mut().insert_resource(bindings::ExposeBevy);
+        // (`ChildOf` puts UI nodes in panels; Bevy's UI plugin registers
+        // the rest.)
         self.register_type::<KeyCode>()
             .register_type::<MouseButton>()
+            .register_type::<bevy_ecs::hierarchy::ChildOf>()
             .expose_method_to_mods(
                 "pressed",
                 &["input"],
