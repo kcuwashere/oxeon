@@ -12,6 +12,10 @@ pub const API_LEVEL: u32 = 0;
 pub struct ApiError {
     pub code: String,
     pub message: String,
+    /// What the call did before it failed, if anything (`log.revert_all`:
+    /// `{ "reverted": [LogEntry] }`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 impl ApiError {
@@ -19,6 +23,7 @@ impl ApiError {
         ApiError {
             code: code.to_owned(),
             message: message.into(),
+            data: None,
         }
     }
 }
@@ -74,6 +79,13 @@ pub struct EntityData {
     pub skipped: Map<String, Value>,
 }
 
+impl EditState {
+    /// An edit that may still be in the game: `applied` or `unverified`.
+    pub fn is_live(self) -> bool {
+        matches!(self, EditState::Applied | EditState::Unverified)
+    }
+}
+
 /// What became of an edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -84,6 +96,9 @@ pub enum EditState {
     Overwritten,
     /// Undone by `log.revert`.
     Reverted,
+    /// Written, but the game stopped before the editor could read the value
+    /// back: nobody knows whether it holds.
+    Unverified,
 }
 
 /// One entry of the edit log: what `world.set` changed, from what, to what.
@@ -103,6 +118,9 @@ pub struct LogEntry {
     pub old: Value,
     pub new: Value,
     pub state: EditState,
+    /// Why the state is `unverified`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// A command's arguments' kinds.

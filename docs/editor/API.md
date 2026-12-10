@@ -78,7 +78,8 @@ Every change the editor makes to a game's world goes through one call, `world.se
 
 ```text
 LogEntry = { n: u32, session: SessionId, entity: u64, id?: string, component: string, field?: string,
-             old: <value>, new: <value>, state: "applied" | "overwritten" | "reverted" }
+             old: <value>, new: <value>, state: "applied" | "overwritten" | "reverted" | "unverified",
+             warning?: string }
 ```
 
 | Call | Request | Response | Errors |
@@ -89,14 +90,14 @@ LogEntry = { n: u32, session: SessionId, entity: u64, id?: string, component: st
 | `log.revert_all` | `{}` | `[LogEntry]`, the entries it changed, newest first | |
 
 - `world.set` writes one component of one entity: the whole value, or one `field` of it. An entity without the component (or with one the game can't serialize) is `no_component`; a field the value doesn't have, `no_field`. `field` is a path into the component's value as `world.get` shows it: keys and array indices separated by `.` (`translation.1` is a `Transform`'s y). Values are in the same JSON as `world.get`'s.
-- Before writing, the editor reads the component, and the entry records the old value and the new one, at `field` (or whole). The write itself is the whole component, with the field replaced: what the game sees is one change of one component.
+- Before writing, the editor reads the component, and the entry records the old value and the new one, at `field` (or whole). The write itself is only the edited field (BRP's `world.mutate_components` at the field's path), so a field the game changes between the read and the write is not undone; the whole value is read for the log alone.
 - `n` numbers the entries from 1, never reused in one run of the editor. Entries name the entity by its bits and, where it has one, its stable id; entries of a session that is detached stay listed.
-- **Overwritten by the game.** After writing, the editor waits for the game's next whole frame (it reads `session.timing` until `frames` grows) and reads the value back. If it isn't the new value (or the entity or the component is gone), the game's own systems wrote over it, and the entry is `overwritten`, never `applied`. The entry is recorded as soon as the write is done, so an edit stays in the log even if the game is lost before the check. Numbers compare as numbers (`100` is `100.0`), and as `f32` when one of them is a fraction, since most of a game's numbers are `f32`.
-- **Reverting** an `applied` entry writes its old value back at the same `field`, and the entry is `reverted`. Reverting is not itself an entry. Two checks come first:
+- **Overwritten by the game.** After writing, the editor waits for the game's next whole frame (it reads `session.timing` until `frames` grows) and reads the value back. If it isn't the new value (or the entity or the component is gone), the game's own systems wrote over it, and the entry is `overwritten`, never `applied`. The entry is recorded as soon as the write is done, so an edit stays in the log even if the game is lost before the check. If the game stops before the check can finish, the write stands and the entry is `unverified`, with a `warning` saying why (the call still returns the entry); an `unverified` entry can be reverted like an `applied` one. Numbers compare as numbers (`100` is `100.0`). Most of a game's numbers are `f32`, so a value that survives a trip through `f32` (the game's echo) matches what was written when both are the same `f32`: `0.1` matches `0.10000000149011612`. When neither side survives the trip (an `f64` field), or an integer `f32` can't hold meets a fraction, they must be exactly equal: `f64` drift is a change.
+- **Reverting** an `applied` (or `unverified`) entry writes its old value back at the same `field`, and the entry is `reverted`. Reverting is not itself an entry. Two checks come first:
   - a later `applied` entry of the same entity and component must be reverted before it (the call fails with `later_edit`, naming it), so that edits undo in order;
   - the value must still be the entry's new value. If it isn't (or the entity or the component is gone), the game changed it since: nothing is written, the entry becomes `overwritten`, and the call fails with `overwritten`.
 - An `overwritten` entry isn't in the game any more, so reverting it writes nothing and fails with `overwritten`; a `reverted` one fails with `reverted`; a number no entry has, with `no_edit`.
-- `log.revert_all` reverts every `applied` entry, newest first, so the game is back as built. An entry it finds changed is marked `overwritten` and left; the call fails only for an error of the game's or the session's, keeping what it reverted before it.
+- `log.revert_all` reverts every `applied` entry, newest first, so the game is back as built. An entry it finds changed is marked `overwritten` and left; the call fails only for an error of the game's or the session's, and then the error's `data` is `{ "reverted": [LogEntry] }`: what it reverted before it.
 - A read-only session refuses `world.set` (and reverting) with `read_only`, before anything is read or written. The companion refuses every write of a read-only game as well.
 - Pause and step (to come) set Bevy's virtual time. They are resource writes underneath but stay out of the log: "revert all" shouldn't unpause the game.
 - At level 0 the log is in memory: it ends with the editor. Keeping edits (in the scene file) and replaying them come later.

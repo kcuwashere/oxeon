@@ -312,8 +312,10 @@ impl Editor {
         let bits = self.resolve(index, entity)?;
         let (data, mut whole) = self.component(index, entity, bits, component)?;
         let old = at(&mut whole, field)?.clone();
-        *at(&mut whole, field)? = value.clone();
-        self.write(index, bits, component, whole)?;
+        // Only the edited field is written, so a field the game changes
+        // meanwhile isn't undone; the whole value was read for the log.
+        let paths = brp_paths(&mut whole, field)?;
+        self.write(index, bits, component, &paths, value.clone())?;
         // Recorded once written, so that a game lost after the write still
         // has its edit in the log.
         let k = self.log.len();
@@ -327,18 +329,32 @@ impl Editor {
             old,
             new: value,
             state: EditState::Applied,
+            warning: None,
         });
-        self.next_frame(index)?;
         // An entity or a component the game removed since counts as
-        // overwritten too.
-        let reference = EntityRef::Entity { entity: bits };
-        let applied = match self.component(index, &reference, bits, component) {
-            Ok((_, mut read)) => at(&mut read, field).is_ok_and(|v| same(v, &self.log[k].new)),
-            Err(error) if matches!(error.code.as_str(), "no_entity" | "no_component") => false,
-            Err(error) => return Err(error),
-        };
-        if !applied {
-            self.log[k].state = EditState::Overwritten;
+        // overwritten too. If the check itself fails, the write stands but
+        // is unverified.
+        let checked = self.next_frame(index).and_then(|()| {
+            let reference = EntityRef::Entity { entity: bits };
+            match self.component(index, &reference, bits, component) {
+                Ok((_, mut read)) => {
+                    Ok(at(&mut read, field).is_ok_and(|v| same(v, &self.log[k].new)))
+                }
+                Err(error) if matches!(error.code.as_str(), "no_entity" | "no_component") => {
+                    Ok(false)
+                }
+                Err(error) => Err(error),
+            }
+        });
+        match checked {
+            Ok(true) => {}
+            Ok(false) => self.log[k].state = EditState::Overwritten,
+            Err(error) => {
+                self.log[k].state = EditState::Unverified;
+                self.log[k].warning = Some(format!(
+                    "written, but not checked after the game's next frame: {error}"
+                ));
+            }
         }
         Ok(self.log[k].clone())
     }
@@ -357,7 +373,7 @@ impl Editor {
             .ok_or_else(|| ApiError::new("no_edit", format!("no edit {n}")))?;
         let entry = self.log[k].clone();
         match entry.state {
-            EditState::Applied => {}
+            EditState::Applied | EditState::Unverified => {}
             EditState::Overwritten => {
                 return Err(ApiError::new(
                     "overwritten",
@@ -372,7 +388,7 @@ impl Editor {
             }
         }
         if let Some(later) = self.log[k + 1..].iter().rev().find(|e| {
-            e.state == EditState::Applied
+            e.state.is_live()
                 && e.session == entry.session
                 && e.entity == entry.entity
                 && e.component == entry.component
@@ -406,9 +422,10 @@ impl Editor {
                 format!("the game changed the value of edit {n} since: nothing was written"),
             ));
         };
-        *at(&mut whole, field)? = entry.old;
-        self.write(index, entry.entity, &entry.component, whole)?;
+        let paths = brp_paths(&mut whole, field)?;
+        self.write(index, entry.entity, &entry.component, &paths, entry.old)?;
         self.log[k].state = EditState::Reverted;
+        self.log[k].warning = None;
         Ok(self.log[k].clone())
     }
 
@@ -420,7 +437,7 @@ impl Editor {
             .log
             .iter()
             .rev()
-            .filter(|e| e.state == EditState::Applied)
+            .filter(|e| e.state.is_live())
             .map(|e| e.n)
             .collect();
         let mut changed = Vec::new();
@@ -430,7 +447,10 @@ impl Editor {
                 Err(error) if error.code == "overwritten" => {
                     changed.push(self.log[n as usize - 1].clone())
                 }
-                Err(error) => return Err(error),
+                Err(mut error) => {
+                    error.data = Some(json!({ "reverted": changed }));
+                    return Err(error);
+                }
             }
         }
         Ok(changed)
@@ -482,18 +502,31 @@ impl Editor {
         }
     }
 
-    /// Writes a whole component (BRP's mutation, at the empty path: the
-    /// component is changed in place, not removed and inserted).
+    /// Writes a value at a reflect path of a component (BRP's mutation: the
+    /// component is changed in place, not removed and inserted). The first
+    /// of `paths` the game accepts is used.
     fn write(
         &mut self,
         index: usize,
         bits: u64,
         component: &str,
+        paths: &[String],
         value: Value,
     ) -> Result<(), ApiError> {
-        let params = json!({ "entity": bits, "component": component, "path": "", "value": value });
-        self.brp(index, "world.mutate_components", params)?;
-        Ok(())
+        let mut first = None;
+        for path in paths {
+            let params = json!({
+                "entity": bits, "component": component, "path": path, "value": value,
+            });
+            match self.brp(index, "world.mutate_components", params) {
+                Ok(_) => return Ok(()),
+                Err(error) if error.code == "game_error" => {
+                    first.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(first.expect("a write has a path"))
     }
 
     /// Waits until the game has run a whole frame after this call.
@@ -683,8 +716,49 @@ fn at<'v>(value: &'v mut Value, field: Option<&str>) -> Result<&'v mut Value, Ap
     Ok(here)
 }
 
-/// Two values from the game are the same: numbers compare as numbers, and
-/// as `f32` when one is a fraction (most of a game's numbers are `f32`).
+/// BRP reflect paths for `field` of a component's value: `.key` for a
+/// key, `[i]` for an array index (the second path names a vector's `x`,
+/// `y`, `z`, `w` instead, for a type that reflects as a struct but shows as
+/// an array). All of it is the empty path.
+fn brp_paths(whole: &mut Value, field: Option<&str>) -> Result<Vec<String>, ApiError> {
+    let Some(field) = field else {
+        return Ok(vec![String::new()]);
+    };
+    at(whole, Some(field))?;
+    let (mut index, mut named) = (String::new(), String::new());
+    let mut here = &*whole;
+    for key in field.split('.') {
+        match here {
+            Value::Array(items) => {
+                let i: usize = key.parse().expect("`at` checked the index");
+                index.push_str(&format!("[{i}]"));
+                named.push_str(&match ["x", "y", "z", "w"].get(i) {
+                    Some(name) if items.len() <= 4 => format!(".{name}"),
+                    _ => format!("[{i}]"),
+                });
+                here = &items[i];
+            }
+            _ => {
+                index.push_str(&format!(".{key}"));
+                named.push_str(&format!(".{key}"));
+                here = &here[key];
+            }
+        }
+    }
+    let mut paths = vec![index];
+    if named != paths[0] {
+        paths.push(named);
+    }
+    Ok(paths)
+}
+
+/// Two values from the game are the same. Numbers compare as numbers
+/// (`100` is `100.0`). Most of a game's numbers are `f32`, so a number the
+/// game echoes after rounding to `f32` (one that survives a trip through
+/// `f32`) matches the `f32` of what was written: `0.1` is the game's
+/// `0.10000000149011612`. When neither side survives the trip (an `f64`
+/// field), or an integer that `f32` can't hold meets a fraction, they must
+/// be equal exactly: `f64` drift is a change.
 fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => {
@@ -692,8 +766,15 @@ fn same(a: &Value, b: &Value) -> bool {
             if !x.is_f64() && !y.is_f64() {
                 return x == y;
             }
+            let fits = |v: f64| f64::from(v as f32) == v;
             match (x.as_f64(), y.as_f64()) {
-                (Some(x), Some(y)) => x == y || x as f32 == y as f32,
+                (Some(a), Some(b)) if a == b => true,
+                (Some(a), Some(b)) => {
+                    // An integer must be exact in `f32`; a fraction needs
+                    // one side that already is.
+                    let ints_fit = (x.is_f64() || fits(a)) && (y.is_f64() || fits(b));
+                    ints_fit && (fits(a) || fits(b)) && a as f32 == b as f32
+                }
                 _ => false,
             }
         }
@@ -1014,5 +1095,34 @@ fn core_commands(editor: &mut Editor) {
         editor
             .register(spec, handler)
             .expect("the core's commands are valid");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_compare_by_the_precision_they_have() {
+        // An integer is a float of the same value.
+        assert!(same(&json!(100), &json!(100.0)));
+        // An `f32` echoed by the game is the `f32` of what was typed.
+        assert!(same(&json!(0.1), &json!(f64::from(0.1_f32))));
+        // `f64` drift is a change, as is an integer `f32` can't hold.
+        assert!(!same(&json!(0.1), &json!(0.1 + 1e-12)));
+        assert!(!same(&json!(16_777_217), &json!(16_777_216.0)));
+        assert!(!same(&json!(3), &json!(3.5)));
+        assert!(same(&json!([1, 0.5]), &json!([1.0, 0.5])));
+    }
+
+    #[test]
+    fn paths_into_a_value() {
+        let mut v = json!({ "at": [1, 2], "p": { "q": 1 } });
+        assert_eq!(
+            brp_paths(&mut v, Some("at.1")).unwrap(),
+            [".at[1]", ".at.y"]
+        );
+        assert_eq!(brp_paths(&mut v, Some("p.q")).unwrap(), [".p.q"]);
+        assert_eq!(brp_paths(&mut v, None).unwrap(), [""]);
     }
 }

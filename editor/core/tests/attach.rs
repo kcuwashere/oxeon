@@ -44,6 +44,44 @@ struct Place {
 
 const PLACE: &str = "attach::Place";
 
+/// A component the game changes in two of its fields every frame, and
+/// notices when the editor sets back an old value of one.
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Ticker {
+    /// The editor's field.
+    a: u32,
+    /// The game's: the frame count.
+    n: u32,
+    last: u32,
+    regressed: bool,
+}
+
+const TICKER: &str = "attach::Ticker";
+
+fn tick(mut tickers: Query<&mut Ticker>) {
+    for mut t in &mut tickers {
+        if t.n < t.last {
+            t.regressed = true;
+        }
+        t.last = t.n + 1;
+        t.n += 1;
+    }
+}
+
+/// A mortal: the game despawns it when it holds 99.
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Mortal(u32);
+
+fn reap(mut commands: Commands, mortals: Query<(Entity, &Mortal)>) {
+    for (entity, mortal) in &mortals {
+        if mortal.0 == 99 {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
 /// A component the game doesn't register for reflection.
 #[derive(Component)]
 struct Secret;
@@ -79,7 +117,9 @@ fn start_limited_game(
         app.register_type::<Score>()
             .register_type::<Badge>()
             .register_type::<Place>()
-            .add_systems(Update, keep_badges);
+            .register_type::<Ticker>()
+            .register_type::<Mortal>()
+            .add_systems(Update, (keep_badges, tick, reap));
         let world = app.world_mut();
         world.spawn((
             Score(7),
@@ -87,6 +127,16 @@ fn start_limited_game(
             Place { x: 0.5, at: [1, 2] },
             StableId("player".into()),
         ));
+        world.spawn((
+            StableId("ticker".into()),
+            Ticker {
+                a: 0,
+                n: 0,
+                last: 0,
+                regressed: false,
+            },
+        ));
+        world.spawn((Mortal(1), StableId("mortal".into())));
         let other = world.spawn((Score(1), Secret)).id();
         world.spawn(StableId("twin".into()));
         world.spawn(StableId("twin".into()));
@@ -493,4 +543,95 @@ fn a_read_only_game_refuses_edits() {
     assert_eq!(editor.run_line("log").unwrap(), json!([]));
     let player = editor.run_line("get #player Score").unwrap();
     assert_eq!(player["components"][SCORE], json!(7));
+}
+
+#[test]
+fn an_edit_leaves_the_fields_the_game_changes() {
+    let (mut editor, _game) = attached();
+    // The game changes `n` every frame; writing the whole component back
+    // would set an old `n` again. Many edits, so that frames pass between
+    // the read and the write.
+    for i in 1..=40 {
+        let entry = editor
+            .run_line(&format!("set #ticker Ticker.a {i}"))
+            .unwrap();
+        assert_eq!(entry["state"], json!("applied"), "{entry}");
+    }
+    let ticker = editor.run_line("get #ticker Ticker").unwrap();
+    let ticker = &ticker["components"][TICKER];
+    assert_eq!(ticker["a"], json!(40));
+    assert_eq!(ticker["regressed"], json!(false), "{ticker}");
+    // Reverting writes the field alone too.
+    editor.run_line("revert_all").unwrap();
+    let ticker = editor.run_line("get #ticker Ticker").unwrap();
+    let ticker = &ticker["components"][TICKER];
+    assert_eq!(ticker["a"], json!(0));
+    assert_eq!(ticker["regressed"], json!(false), "{ticker}");
+}
+
+#[test]
+fn an_entity_despawned_after_the_write() {
+    let (mut editor, _game) = attached();
+    let entry = editor.run_line("set #mortal Mortal 99").unwrap();
+    assert_eq!(entry["state"], json!("overwritten"), "{entry}");
+    assert_eq!(code(editor.run_line("revert 1")), "overwritten");
+}
+
+#[test]
+fn a_revert_the_game_changed_since_is_refused() {
+    let (mut editor, game) = attached();
+    let (mut other, _) = attach_to(Game {
+        addr: game.addr,
+        other: game.other.clone(),
+    });
+    editor.run_line("set #player Place.x 3").unwrap();
+    // Someone else (the game, as far as the log knows) changes it.
+    other.run_line("set #player Place.x 4").unwrap();
+    assert_eq!(code(editor.run_line("revert 1")), "overwritten");
+    assert_eq!(
+        editor.run_line("log").unwrap()[0]["state"],
+        json!("overwritten")
+    );
+    // Nothing was written: the other value stands.
+    let place = editor.run_line("get #player Place").unwrap();
+    assert_eq!(place["components"][PLACE]["x"], json!(4.0));
+}
+
+#[test]
+fn revert_all_skips_what_the_game_changed() {
+    let (mut editor, game) = attached();
+    let (mut other, _) = attach_to(Game {
+        addr: game.addr,
+        other: game.other.clone(),
+    });
+    editor.run_line("set #player Score 9").unwrap();
+    editor.run_line("set #player Place.x 3").unwrap();
+    other.run_line("set #player Place.x 4").unwrap();
+    let changed = editor.run_line("revert_all").unwrap();
+    let states: Vec<(&Value, &Value)> = changed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (&e["n"], &e["state"]))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (&json!(2), &json!("overwritten")),
+            (&json!(1), &json!("reverted"))
+        ]
+    );
+    let player = editor.run_line("get #player Score Place").unwrap();
+    assert_eq!(player["components"][SCORE], json!(7));
+    assert_eq!(player["components"][PLACE]["x"], json!(4.0));
+}
+
+#[test]
+fn a_hidden_type_cannot_be_set() {
+    let (mut editor, _game) = attach_to(start_limited_game(|c| c.hide_component::<Badge>()));
+    assert_eq!(
+        code(editor.run_line(&format!("set #player {BADGE} 1"))),
+        "hidden"
+    );
+    assert_eq!(editor.run_line("log").unwrap(), json!([]));
 }
