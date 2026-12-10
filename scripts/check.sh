@@ -2,7 +2,7 @@
 # Everything CI checks, before a pull request: formatting, clippy (native and
 # wasm32), the tests (native and, with wasm-bindgen-test-runner installed, in
 # a JavaScript engine), the host extensions in `extensions/` (each a crate
-# of its own), and the website being up to date. Prints one line per
+# of its own), the editor (`editor/`), and the website being up to date. Prints one line per
 # step, and the output of a step that fails.
 #
 #     scripts/check.sh            # all of it
@@ -97,6 +97,20 @@ step "game runner: build" "${pin[@]}" cargo build --manifest-path "$game" --targ
 step "oxeon run and build for games" env OXEON_GAME_RUNNER="$game_dir/debug/oxeon-game$(
     [ "${OS:-}" = Windows_NT ] && echo .exe)" \
     "${pin[@]}" cargo test -p oxeon-cli --test games "${jobs[@]}" "${threads[@]}"
+
+# The editor, a workspace of its own with a build folder of its own: in
+# full runs, and in the others when the branch (or the worktree) changes it.
+editor=editor/Cargo.toml
+editor_dir="${CARGO_TARGET_DIR:-$PWD/target}/editor"
+if { [ "${1:-}" != fast ] && [ "${1:-}" != changed ]; } ||
+    git diff --name-only "$(git merge-base origin/main HEAD 2>/dev/null || echo HEAD)" -- editor |
+    grep -q . || git ls-files --others --exclude-standard editor | grep -q .; then
+    step "editor: fmt" cargo fmt --manifest-path "$editor" --all --check
+    step "editor: clippy" "${pin[@]}" cargo clippy --manifest-path "$editor" --target-dir "$editor_dir" \
+        --workspace --all-targets --locked "${jobs[@]}" -- -D warnings
+    step "editor: tests" "${pin[@]}" cargo test --manifest-path "$editor" --target-dir "$editor_dir" \
+        --workspace --locked "${jobs[@]}" "${threads[@]}"
+fi
 
 if [ "${1:-}" != fast ] && [ "${1:-}" != changed ]; then
     step "clippy (wasm32)" "${pin[@]}" cargo clippy --target wasm32-unknown-unknown \

@@ -1,0 +1,20 @@
+[package]
+name = "oxeon-editor"
+description = "The Oxeon editor's core: sessions, the command line and its commands, reading a game's world over Bevy's remote protocol."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxeon-editor-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# A headless game to attach to.
+oxeon-editor-companion.workspace = true
+bevy_app.workspace = true
+bevy_ecs.workspace = true
+bevy_reflect.workspace = true

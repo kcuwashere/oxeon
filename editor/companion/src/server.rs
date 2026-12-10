@@ -1,0 +1,368 @@
+//! The companion's HTTP server: BRP's JSON-RPC, one request per connection,
+//! every check made before a request reaches the game.
+//!
+//! Bevy's own server (`RemoteHttpPlugin`) has no place to check a request
+//! before it runs, so the companion serves BRP itself. It is plain HTTP/1.1
+//! with `Content-Length` bodies, enough for the editor, and small enough to
+//! read in one sitting: it runs on its own threads, never on the game's.
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use async_channel::{Sender, TryRecvError, TrySendError};
+use bevy_remote::{BrpError, BrpMessage, BrpRequest, BrpResponse, error_codes};
+use oxeon_editor_protocol::MAX_REQUEST;
+use serde_json::Value;
+
+/// Connections served at once; more are closed at once.
+const MAX_CONNECTIONS: usize = 8;
+/// The most a request line and its headers may take.
+const MAX_HEAD: u64 = 16 * 1024;
+/// How long to wait after a failed `accept` (out of file descriptors, say)
+/// before the next, so a failure doesn't spin.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+/// How often to look for the game's answer while it hasn't come.
+const ANSWER_POLL: Duration = Duration::from_millis(1);
+
+/// How long a connection may hold one of the [`MAX_CONNECTIONS`] slots.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// For the client to send its whole request (and for the server to
+    /// read what it sends after a refusal), in total.
+    pub(crate) request: Duration,
+    /// For the game to answer, between two of its frames.
+    pub(crate) answer: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            request: Duration::from_secs(10),
+            answer: Duration::from_secs(10),
+        }
+    }
+}
+
+struct Server {
+    token: String,
+    port: u16,
+    limits: Limits,
+    sender: Sender<BrpMessage>,
+    connections: AtomicUsize,
+}
+
+/// A stream whose reads all end by one deadline: each read waits only for
+/// the time left, so a client sending a byte at a time can't hold a
+/// connection past it.
+struct Deadline {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl Read for Deadline {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+}
+
+/// Starts serving `listener` on a thread of its own.
+pub(crate) fn spawn(
+    listener: TcpListener,
+    token: String,
+    limits: Limits,
+    sender: Sender<BrpMessage>,
+) -> io::Result<()> {
+    let port = listener.local_addr()?.port();
+    let server = Arc::new(Server {
+        token,
+        port,
+        limits,
+        sender,
+        connections: AtomicUsize::new(0),
+    });
+    std::thread::Builder::new()
+        .name("oxeon-editor-companion".into())
+        .spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    std::thread::sleep(ACCEPT_BACKOFF);
+                    continue;
+                };
+                if server.connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    server.connections.fetch_sub(1, Ordering::SeqCst);
+                    continue;
+                }
+                let spawned = std::thread::Builder::new()
+                    .name("oxeon-editor-companion-request".into())
+                    .spawn({
+                        let server = server.clone();
+                        move || {
+                            server.serve(stream);
+                            server.connections.fetch_sub(1, Ordering::SeqCst);
+                        }
+                    });
+                if spawned.is_err() {
+                    server.connections.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+        })?;
+    Ok(())
+}
+
+/// A request's head, as far as the checks need it.
+struct Head {
+    method: String,
+    host: Option<String>,
+    origin: bool,
+    authorization: Option<String>,
+    content_length: Option<String>,
+    transfer_encoding: bool,
+}
+
+impl Server {
+    fn serve(&self, stream: TcpStream) {
+        let deadline = Instant::now() + self.limits.request;
+        let _ = stream.set_write_timeout(Some(self.limits.request));
+        let Ok(write_half) = stream.try_clone() else {
+            return;
+        };
+        let mut reader = BufReader::new(Deadline { stream, deadline });
+        let (status, body) = match self.handle(&mut reader) {
+            Ok(body) => (200, body),
+            Err(status) => (status, String::new()),
+        };
+        respond(write_half, status, &body);
+        // Read what the client still sends (a refused request's body)
+        // before closing, so the close doesn't reset the connection before
+        // the client reads the answer; by the same deadline as the request.
+        let _ = io::copy(&mut reader.take(MAX_REQUEST as u64), &mut io::sink());
+    }
+
+    /// The response body, or the status a refused request gets.
+    fn handle(&self, reader: &mut BufReader<Deadline>) -> Result<String, u16> {
+        let head = read_head(reader)?;
+        if head.method != "POST" {
+            return Err(405);
+        }
+        if head.origin || !self.host_is_mine(head.host.as_deref()) {
+            return Err(403);
+        }
+        if !self.authorized(head.authorization.as_deref()) {
+            return Err(401);
+        }
+        // Both, or neither, is how requests get smuggled past a check.
+        if head.transfer_encoding {
+            return Err(400);
+        }
+        // Digits only: `usize::from_str` also takes a leading `+`.
+        let length: usize = match head.content_length.as_deref() {
+            None => return Err(411),
+            Some(digits) if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => {
+                digits.parse().map_err(|_| 413u16)?
+            }
+            Some(_) => return Err(400),
+        };
+        if length > MAX_REQUEST {
+            return Err(413);
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).map_err(|_| 400u16)?;
+        Ok(self.call(&body))
+    }
+
+    /// Whether `Host` names this companion: a loopback name with its port.
+    /// A browser sends a page's own host name here, also when that name
+    /// resolves to 127.0.0.1 (DNS rebinding).
+    fn host_is_mine(&self, host: Option<&str>) -> bool {
+        let Some((name, port)) = host.and_then(|h| h.rsplit_once(':')) else {
+            return false;
+        };
+        port.parse() == Ok(self.port) && matches!(name, "127.0.0.1" | "localhost" | "[::1]")
+    }
+
+    /// Whether `Authorization` is `Bearer <token>`, compared in constant
+    /// time.
+    fn authorized(&self, authorization: Option<&str>) -> bool {
+        let Some(given) = authorization.and_then(|a| a.strip_prefix("Bearer ")) else {
+            return false;
+        };
+        let (given, token) = (given.as_bytes(), self.token.as_bytes());
+        given.len() == token.len() && given.iter().zip(token).fold(0, |d, (a, b)| d | (a ^ b)) == 0
+    }
+
+    /// Runs one JSON-RPC request in the game, between two of its frames.
+    fn call(&self, body: &[u8]) -> String {
+        let response = match serde_json::from_slice::<Value>(body) {
+            Err(error) => error_response(None, error_codes::PARSE_ERROR, error.to_string()),
+            Ok(Value::Array(_)) => error_response(
+                None,
+                error_codes::INVALID_REQUEST,
+                "batches aren't supported".into(),
+            ),
+            Ok(request) => {
+                let id = request.get("id").cloned();
+                match serde_json::from_value::<BrpRequest>(request) {
+                    Err(error) => {
+                        error_response(id, error_codes::INVALID_REQUEST, error.to_string())
+                    }
+                    // Watches come with the API's events block.
+                    Ok(request) if request.method.contains("+watch") => error_response(
+                        request.id,
+                        error_codes::INVALID_REQUEST,
+                        "watches aren't supported yet".into(),
+                    ),
+                    Ok(request) => self.run(request),
+                }
+            }
+        };
+        serde_json::to_string(&response).unwrap_or_default()
+    }
+
+    /// Hands `request` to the game and waits for its answer, until
+    /// `limits.answer`: a game that doesn't run its schedule (paused at a
+    /// breakpoint, stuck in a load) mustn't hold a connection forever.
+    fn run(&self, request: BrpRequest) -> BrpResponse {
+        let deadline = Instant::now() + self.limits.answer;
+        let late = |id| {
+            error_response(
+                id,
+                error_codes::INTERNAL_ERROR,
+                format!(
+                    "the game didn't run its schedule within {} s",
+                    self.limits.answer.as_secs_f32()
+                ),
+            )
+        };
+        let (sender, receiver) = async_channel::bounded(1);
+        let mut message = BrpMessage {
+            method: request.method,
+            params: request.params,
+            sender,
+        };
+        // BRP's mailbox is bounded: it fills up while the game doesn't run.
+        loop {
+            match self.sender.try_send(message) {
+                Ok(()) => break,
+                Err(TrySendError::Closed(_)) => {
+                    return error_response(
+                        request.id,
+                        error_codes::INTERNAL_ERROR,
+                        "the game stopped".into(),
+                    );
+                }
+                Err(TrySendError::Full(back)) => message = back,
+            }
+            if Instant::now() >= deadline {
+                return late(request.id);
+            }
+            std::thread::sleep(ANSWER_POLL);
+        }
+        loop {
+            match receiver.try_recv() {
+                Ok(result) => return BrpResponse::new(request.id, result),
+                Err(TryRecvError::Closed) => {
+                    return error_response(
+                        request.id,
+                        error_codes::INTERNAL_ERROR,
+                        "no answer".into(),
+                    );
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+            if Instant::now() >= deadline {
+                return late(request.id);
+            }
+            std::thread::sleep(ANSWER_POLL);
+        }
+    }
+}
+
+fn error_response(id: Option<Value>, code: i16, message: String) -> BrpResponse {
+    BrpResponse::new(
+        id,
+        Err(BrpError {
+            code,
+            message,
+            data: None,
+        }),
+    )
+}
+
+/// Reads the request line and the headers.
+fn read_head(reader: &mut BufReader<Deadline>) -> Result<Head, u16> {
+    let mut limited = reader.by_ref().take(MAX_HEAD);
+    let mut line = String::new();
+    let mut next_line = |line: &mut String| -> Result<(), u16> {
+        line.clear();
+        match limited.read_line(line) {
+            Ok(n) if n > 0 && line.ends_with('\n') => Ok(()),
+            // Too long, cut off, not UTF-8, or timed out.
+            _ => Err(400),
+        }
+    };
+    next_line(&mut line)?;
+    let mut parts = line.split_whitespace();
+    let method = parts.next().ok_or(400u16)?.to_owned();
+    let mut head = Head {
+        method,
+        host: None,
+        origin: false,
+        authorization: None,
+        content_length: None,
+        transfer_encoding: false,
+    };
+    loop {
+        next_line(&mut line)?;
+        let header = line.trim_end_matches(['\r', '\n']);
+        if header.is_empty() {
+            return Ok(head);
+        }
+        let (name, value) = header.split_once(':').ok_or(400u16)?;
+        let value = value.trim().to_owned();
+        // A header given twice is refused: which one counts is how checks
+        // get fooled.
+        let once = |slot: &mut Option<String>| match slot {
+            Some(_) => Err(400u16),
+            None => {
+                *slot = Some(value.clone());
+                Ok(())
+            }
+        };
+        match name.to_ascii_lowercase().as_str() {
+            "host" => once(&mut head.host)?,
+            "authorization" => once(&mut head.authorization)?,
+            "content-length" => once(&mut head.content_length)?,
+            "origin" => head.origin = true,
+            "transfer-encoding" => head.transfer_encoding = true,
+            _ => {}
+        }
+    }
+}
+
+fn respond(mut stream: TcpStream, status: u16, body: &str) {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        405 => "Method Not Allowed",
+        411 => "Length Required",
+        413 => "Payload Too Large",
+        _ => "Error",
+    };
+    let response = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+}
