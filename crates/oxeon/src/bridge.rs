@@ -56,6 +56,9 @@ pub(crate) struct LoadedMod {
     /// despawned when it unloads (`None` after); some may be gone with
     /// their entity.
     pub entity_observers: Mutex<Option<Vec<Entity>>>,
+    /// Those of them still there, and those its calls will add, counted
+    /// against the limits on them.
+    pub observer_counts: crate::events::SharedObserverCounts,
     /// Those of them that are components, resolved when the mod loaded,
     /// so commands are checked without the world.
     pub components: HashMap<String, Result<ComponentRef, String>>,
@@ -256,6 +259,39 @@ pub(crate) fn align(buf: &mut Vec<u8>, to: usize) -> usize {
 /// values they pass point to is read from `mem` (to be recorded for
 /// [`apply_commands`], which runs after the call gave its instance back).
 pub(crate) fn check_commands(
+    registry: &TypeRegistry,
+    m: &LoadedMod,
+    calls: &[HostCall],
+    mem: &mut dyn Memory,
+) -> Result<(), String> {
+    check_each_command(registry, m, calls, mem)?;
+    // Last, as it reserves room for them: the observers it adds, within
+    // the limits on them. (Given back as they apply, or by
+    // [`release_observers`] if the call fails after all.)
+    crate::events::reserve_observers(&m.observer_counts, &observed_entities(calls))
+}
+
+/// The entity of each of `calls`' `observe`s, in order.
+fn observed_entities(calls: &[HostCall]) -> Vec<u64> {
+    calls
+        .iter()
+        .filter_map(|c| match c {
+            HostCall::Observe { entity, .. } => Some(*entity),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Gives back the room [`check_commands`] reserved for `calls`' observers,
+/// when they won't be applied.
+pub(crate) fn release_observers(m: &LoadedMod, calls: &[HostCall]) {
+    drop(crate::events::Reserved {
+        counts: m.observer_counts.clone(),
+        keys: observed_entities(calls).into(),
+    });
+}
+
+fn check_each_command(
     registry: &TypeRegistry,
     m: &LoadedMod,
     calls: &[HostCall],
@@ -471,6 +507,12 @@ pub(crate) fn apply_commands(
     mem: &mut dyn Memory,
     depth: u32,
 ) -> Result<(), String> {
+    // The room `check_commands` reserved for its observers, each given
+    // back as its `observe` applies (the rest if the call stops early).
+    let mut reserved = crate::events::Reserved {
+        counts: m.observer_counts.clone(),
+        keys: observed_entities(&calls).into(),
+    };
     refuse_child_of_cycles(world, m, &calls)?;
     let mut spawned: HashMap<u64, Entity> = HashMap::new();
     let resolve = |bits: u64, spawned: &HashMap<u64, Entity>, world: &World| -> Option<Entity> {
@@ -615,48 +657,54 @@ pub(crate) fn apply_commands(
                 }
             }
             HostCall::Observe { entity, observer } => {
+                // (Its room, reserved by `check_commands`: given back
+                // here, and taken for its observer if one is spawned.)
+                let key = reserved.keys.pop_front().unwrap_or(entity);
+                let give_back = || {
+                    crate::events::give_back(&m.observer_counts, key);
+                };
                 // Checked by `check_commands`.
                 let (Some(name), Some(Ok(observes))) = (
                     m.observed.get(observer as usize),
                     m.observes.get().and_then(|o| o.get(observer as usize)),
                 ) else {
+                    give_back();
                     return Err(
                         "a command names an observer that can't observe an entity".to_owned()
                     );
                 };
                 let Some(e) = resolve(entity, &spawned, world) else {
+                    give_back();
                     continue;
                 };
-                let info = m
-                    .systems
-                    .iter()
-                    .find(|s| {
-                        s.name == *name
-                            && s.schedule.as_deref() == Some(oxeon_compiler::ENTITY_OBSERVER)
-                    })
-                    .ok_or_else(|| format!("`{name}` isn't compiled as an observer"))?;
+                let Some(info) = m.systems.iter().find(|s| {
+                    s.name == *name
+                        && s.schedule.as_deref() == Some(oxeon_compiler::ENTITY_OBSERVER)
+                }) else {
+                    give_back();
+                    return Err(format!("`{name}` isn't compiled as an observer"));
+                };
                 {
                     let mut observing = m.entity_observers.lock().unwrap();
                     // Unloaded since the call: its observers are gone,
                     // and none is added.
                     let Some(observing) = observing.as_mut() else {
+                        give_back();
                         continue;
                     };
+                    // (Those despawned with their entities are left out
+                    // now and then, so the list stays near the limit's
+                    // size.)
                     if observing.len() >= crate::events::MAX_ENTITY_OBSERVERS {
                         observing.retain(|o| world.get_entity(*o).is_ok());
-                    }
-                    if observing.len() >= crate::events::MAX_ENTITY_OBSERVERS {
-                        return Err(format!(
-                            "observes entities with more than {} observers at once",
-                            crate::events::MAX_ENTITY_OBSERVERS
-                        ));
                     }
                 }
                 let observer =
                     world.resource_scope(|world, bindings: Mut<crate::OxeonBindings>| {
                         observes.observer(world, &bindings, m, info)
                     });
-                let id = world.spawn(observer.with_entity(e)).id();
+                let slot = crate::events::take_reserved(&m.observer_counts, key, e);
+                let id = world.spawn((observer.with_entity(e), slot)).id();
                 if let Some(observing) = m.entity_observers.lock().unwrap().as_mut() {
                     observing.push(id);
                 }
@@ -1485,6 +1533,7 @@ fn spawn(mut commands: Commands) {
             observed: compiled.observed,
             observes: std::sync::OnceLock::new(),
             entity_observers: Mutex::new(Some(Vec::new())),
+            observer_counts: Default::default(),
             components,
             message_fns: HashMap::new(),
             message_types: HashMap::new(),

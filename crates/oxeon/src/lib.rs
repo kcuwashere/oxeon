@@ -1266,6 +1266,7 @@ fn install(
         observed: compiled.observed,
         observes: std::sync::OnceLock::new(),
         entity_observers: Mutex::new(Some(Vec::new())),
+        observer_counts: Default::default(),
         components: components_used,
         message_fns,
         message_types,

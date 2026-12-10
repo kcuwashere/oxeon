@@ -291,10 +291,146 @@ impl Observes {
     }
 }
 
-/// How many entities' observers a mod may have at once, all together: a
-/// system observing an entity each frame would otherwise add observers
-/// without end (as Rust's would).
+/// How many observers of entities a mod may have at once, all together:
+/// they're kept (a Bevy `Observer` entity each, its system built from the
+/// mod's) until their entity despawns, so this bounds what a mod's
+/// observers hold, as 10,000 entities each observed once (every enemy of
+/// a large game) still fit.
 pub(crate) const MAX_ENTITY_OBSERVERS: usize = 10_000;
+
+/// How many observers a mod may have on one entity. Observing an entity
+/// twice adds two observers, as in Bevy, and an event about it runs each:
+/// a system that observes the same entity each frame (a bug, in Rust
+/// too) would make each event cost more each frame. 64 is many more
+/// than a mod observing an entity for each event it cares about needs,
+/// and bounds one event's calls of a mod's observers to 64 per entity it
+/// reaches (one per entity up the `ChildOf`s for a propagating event);
+/// a mod observing each frame fails within about a second, where the
+/// bug is plain to see.
+pub(crate) const MAX_OBSERVERS_PER_ENTITY: u32 = 64;
+
+/// A mod's observers of entities, counted (those its calls' commands
+/// will add among them, reserved when the call returned), all together
+/// and by entity: what [`MAX_ENTITY_OBSERVERS`] and
+/// [`MAX_OBSERVERS_PER_ENTITY`] are checked against, with no world at
+/// hand. An observer's count goes with its [`ObserverSlot`].
+#[derive(Default, Debug)]
+pub(crate) struct ObserverCounts {
+    total: usize,
+    /// By the entity's bits as the mod gave them (a reserved observer of
+    /// an entity the call spawns: by the call's stand-in for it).
+    by_entity: HashMap<u64, u32>,
+}
+
+pub(crate) type SharedObserverCounts = Arc<std::sync::Mutex<ObserverCounts>>;
+
+fn lock(counts: &SharedObserverCounts) -> std::sync::MutexGuard<'_, ObserverCounts> {
+    counts.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl ObserverCounts {
+    fn add(&mut self, key: u64, n: u32) {
+        self.total += n as usize;
+        *self.by_entity.entry(key).or_default() += n;
+    }
+
+    fn remove(&mut self, key: u64) {
+        self.total = self.total.saturating_sub(1);
+        if let Some(n) = self.by_entity.get_mut(&key) {
+            *n -= 1;
+            if *n == 0 {
+                self.by_entity.remove(&key);
+            }
+        }
+    }
+}
+
+/// Reserves room for the observers a call's commands add (`entities`,
+/// the entity of each `observe`), or fails, reserving nothing, if they'd
+/// go past a limit. [`take_reserved`] gives each back as its command
+/// applies.
+pub(crate) fn reserve_observers(
+    counts: &SharedObserverCounts,
+    entities: &[u64],
+) -> Result<(), String> {
+    if entities.is_empty() {
+        return Ok(());
+    }
+    let mut batch: HashMap<u64, u32> = HashMap::new();
+    for e in entities {
+        *batch.entry(*e).or_default() += 1;
+    }
+    let mut c = lock(counts);
+    if c.total + entities.len() > MAX_ENTITY_OBSERVERS {
+        return Err(format!(
+            "observes entities with more than {MAX_ENTITY_OBSERVERS} observers of entities at once"
+        ));
+    }
+    for (e, n) in &batch {
+        if c.by_entity.get(e).copied().unwrap_or(0) + n > MAX_OBSERVERS_PER_ENTITY {
+            return Err(format!(
+                "observes an entity with more than {MAX_OBSERVERS_PER_ENTITY} observers on one entity (each `observe` adds one, as in Bevy)"
+            ));
+        }
+    }
+    for (e, n) in batch {
+        c.add(e, n);
+    }
+    Ok(())
+}
+
+/// Gives back the room reserved for one `observe` of `key`, its
+/// observer not spawned.
+pub(crate) fn give_back(counts: &SharedObserverCounts, key: u64) {
+    lock(counts).remove(key);
+}
+
+/// Moves the room reserved for one `observe` of `key` to its observer,
+/// about to be spawned on `entity`: the [`ObserverSlot`] to spawn it with.
+pub(crate) fn take_reserved(
+    counts: &SharedObserverCounts,
+    key: u64,
+    entity: Entity,
+) -> ObserverSlot {
+    let mut c = lock(counts);
+    c.remove(key);
+    c.add(entity.to_bits(), 1);
+    ObserverSlot {
+        counts: counts.clone(),
+        key: entity.to_bits(),
+    }
+}
+
+/// On a mod's observer of an entity: its count in the mod's
+/// [`ObserverCounts`], given back when the observer goes (despawned with
+/// its entity, or when the mod unloads).
+#[derive(Component)]
+pub(crate) struct ObserverSlot {
+    counts: SharedObserverCounts,
+    key: u64,
+}
+
+impl Drop for ObserverSlot {
+    fn drop(&mut self) {
+        lock(&self.counts).remove(self.key);
+    }
+}
+
+/// The room reserved for a call's `observe`s not applied yet (by their
+/// entities, in order), given back if the call's commands stop early.
+pub(crate) struct Reserved {
+    pub counts: SharedObserverCounts,
+    pub keys: std::collections::VecDeque<u64>,
+}
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        let mut c = lock(&self.counts);
+        for key in self.keys.drain(..) {
+            c.remove(key);
+        }
+    }
+}
 
 /// What each function the mod observes entities with
 /// ([`crate::bridge::LoadedMod::observed`]) observes, or why it can't
@@ -346,5 +482,35 @@ mod tests {
         assert_eq!(lifecycle("Add<()>"), Some((Lifecycle::Add, vec![])));
         assert_eq!(lifecycle("Damage"), None);
         assert_eq!(lifecycle("Hit<Health>"), None);
+    }
+
+    /// `about_entity` tells by the name of Bevy's trigger types: pinned
+    /// here so a Bevy upgrade that renames or moves them fails loudly.
+    #[test]
+    fn events_about_an_entity_by_their_trigger() {
+        #[derive(Event)]
+        struct Plain;
+        #[derive(EntityEvent)]
+        struct OfOne {
+            entity: Entity,
+        }
+        #[derive(EntityEvent)]
+        #[entity_event(propagate)]
+        struct Up {
+            entity: Entity,
+        }
+        #[derive(EntityEvent)]
+        #[entity_event(propagate, auto_propagate)]
+        struct AutoUp {
+            entity: Entity,
+        }
+        assert!(!about_entity::<Plain>());
+        assert!(about_entity::<OfOne>());
+        assert!(about_entity::<Up>());
+        assert!(about_entity::<AutoUp>());
+        assert!(
+            !about_entity::<bevy_ecs::lifecycle::AddEvent>(),
+            "lifecycle events go their own way"
+        );
     }
 }

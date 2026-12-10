@@ -157,7 +157,7 @@ fn on_pressed(pressed: On<Pressed>, mut tally: ResMut<Tally>) {
 
 - **Which events:** those about an entity, as Rust's `observe` takes: the game's exposed `EntityEvent`s (run for the event's target) and Bevy's lifecycle events (`On<Remove<Health>>`, run for that entity's `Health`). The game's plain events and a mod's own (`#[derive(Event)]`) have no target: observing an entity with one is refused, the call failing before any of its commands applies.
 - **Which entities:** any in the world, as `insert` and `despawn` reach any; one despawned by then is skipped, as Bevy skips a command for a gone entity. The command needs the `commands` capability.
-- **How long:** the observer is despawned with the entity, as Bevy's is, and when the mod unloads or reloads (a new version's `Startup` observes anew). A mod has at most 10,000 entities' observers at once; past that, the call fails.
+- **How long:** the observer is despawned with the entity, as Bevy's is, and when the mod unloads or reloads (a new version's `Startup` observes anew). Observing an entity twice adds two observers, as in Bevy, and each runs for an event about it: a mod has at most 64 observers on one entity, and 10,000 of entities in all, counting those despawned with their entities no more. A call past either limit fails and changes nothing, reported as any failure (a system observing the same entity each frame, a bug in Rust too, fails within about a second rather than making each event cost more).
 - **Not yet:** a closure as the observer (name a function: `.observe(on_pressed)`).
 
 ### Triggering events

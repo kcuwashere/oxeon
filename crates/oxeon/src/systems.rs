@@ -978,8 +978,13 @@ impl Call<'_, '_, '_, '_, '_> {
                 .iter()
                 .filter(|c| matches!(c, HostCall::Trigger { .. }))
                 .count();
-            if let Some((triggers, depth)) = triggers {
-                triggers.take(u32::try_from(n).unwrap_or(u32::MAX), depth)?;
+            if let Some((triggers, depth)) = triggers
+                && let Err(e) = triggers.take(u32::try_from(n).unwrap_or(u32::MAX), depth)
+            {
+                // Not applied: the room `check_commands` reserved for its
+                // observers goes back.
+                bridge::release_observers(m, &calls);
+                return Err(e);
             }
             Ok(writes)
         })();
