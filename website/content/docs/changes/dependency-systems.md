@@ -1,0 +1,2 @@
+- Mods: `plugin` adds systems from modules (`app.add_systems(Update, s::tick)`) and through the functions it calls with the `App` (`setup(app)`, a dependency's `common::plugin(app)`), each system found by its definition rather than its name.
+- Mods: a system added to two schedules (`app.add_systems(Startup, f)` and `app.add_systems(Update, f)`) runs in both, as in Bevy.

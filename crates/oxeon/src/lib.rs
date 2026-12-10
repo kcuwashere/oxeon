@@ -1034,7 +1034,13 @@ fn compile_mods(
         bevy_log::info!("loaded {path} ({} system(s))", compiled.systems.len());
         reports.write(ModReport::Loaded {
             name: path.clone(),
-            systems: compiled.systems.iter().map(|s| s.name.clone()).collect(),
+            // Each once, though it runs in two schedules.
+            systems: compiled.systems.iter().fold(Vec::new(), |mut names, s| {
+                if !names.contains(&s.name) {
+                    names.push(s.name.clone());
+                }
+                names
+            }),
             notes: compiled
                 .warnings
                 .iter()

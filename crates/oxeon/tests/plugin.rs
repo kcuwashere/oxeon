@@ -2030,9 +2030,9 @@ fn precompiled_mods_run() {
 /// A mod package's module (`oxeon build` in a package with `kind =
 /// "mod"`) holds its dependencies' code: here another mod's, whose
 /// functions it calls and whose component it spawns and queries. The game
-/// loads the one module. (A dependency's systems, added by calling its
-/// `plugin`, don't run yet: `plugin`'s schedules are read from the root's
-/// own `add_systems` calls, by name.)
+/// loads the one module. The dependency's `plugin`, called from the mod's,
+/// adds its `Startup` system, as a Rust plugin calling another's does; a
+/// system of the dependency that no `plugin` adds isn't a system of the mod.
 #[test]
 fn a_mods_dependencies_run_in_its_module() {
     let dir = std::env::temp_dir().join(format!("oxeon-mod-deps-{}", std::process::id()));
@@ -2045,14 +2045,15 @@ fn a_mods_dependencies_run_in_its_module() {
         "common/src/lib.ox",
         "#[derive(Component)]\npub struct Boost {\n    pub per_sec: f32,\n}\n\n\
          pub fn amount(per_sec: f32, dt: f32) -> f32 {\n    per_sec * dt\n}\n\n\
-         ",
+         fn boost(mut commands: Commands) {\n    commands.spawn(Boost { per_sec: 2.0 });\n}\n\n\
+         pub fn unused(mut q: Query<&mut Health>) {\n    for mut h in &mut q {\n        h.0 = -100.0;\n    }\n}\n\n\
+         pub fn plugin(app: &mut App) {\n    app.add_systems(Startup, boost);\n}\n",
     );
     write(
         "heal/src/lib.ox",
         "use common::{amount, Boost};\n\n\
-         fn boost(mut commands: Commands) {\n    commands.spawn(Boost { per_sec: 2.0 });\n}\n\n\
          fn heal(time: Res<Time>, boosts: Query<&Boost>, mut q: Query<&mut Health>) {\n    for b in &boosts {\n        for mut h in &mut q {\n            h.0 += amount(b.per_sec, time.delta_secs());\n        }\n    }\n}\n\n\
-         pub fn plugin(app: &mut App) {\n    app.add_systems(Startup, boost);\n    app.add_systems(Update, heal);\n}\n",
+         pub fn plugin(app: &mut App) {\n    common::plugin(app);\n    app.add_systems(Update, heal);\n}\n",
     );
     let mut app = game(dir.to_str().unwrap());
     let prelude = app
@@ -2073,6 +2074,25 @@ fn a_mods_dependencies_run_in_its_module() {
     };
     let compiled = oxeon_compiler::compile_program_with(&program, &prelude, &options)
         .unwrap_or_else(|e| panic!("{e:?}"));
+    let mut systems: Vec<(&str, Option<&str>)> = compiled
+        .systems
+        .iter()
+        .map(|s| (s.name.rsplit("::").next().unwrap(), s.schedule.as_deref()))
+        .collect();
+    systems.sort();
+    assert_eq!(
+        systems,
+        [("boost", Some("Startup")), ("heal", Some("Update"))]
+    );
+    assert!(
+        compiled.warnings.is_empty(),
+        "{:?}",
+        compiled
+            .warnings
+            .iter()
+            .map(|w| &w.message)
+            .collect::<Vec<_>>()
+    );
     std::fs::write(
         dir.join("heal.wasm"),
         oxeon_compiler::metadata::embed(&compiled, &prelude),
@@ -2086,6 +2106,89 @@ fn a_mods_dependencies_run_in_its_module() {
     let after = health(&app, e);
     assert!((after - before - 0.2).abs() < 1e-4, "{before} -> {after}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A dependency's `plugin` that adds a function both as an observer and to
+/// a schedule is refused, as the mod's own would be.
+#[test]
+fn a_dependencys_double_registration_is_refused() {
+    let dir = std::env::temp_dir().join(format!("oxeon-mod-deps-double-{}", std::process::id()));
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "common/src/lib.ox",
+        "fn f(q: Query<&Health>) {}\n\n\
+         pub fn plugin(app: &mut App) {\n    app.add_observer(f);\n    app.add_systems(Update, f);\n}\n",
+    );
+    write(
+        "heal/src/lib.ox",
+        "pub fn plugin(app: &mut App) {\n    common::plugin(app);\n}\n",
+    );
+    let app = game(dir.to_str().unwrap());
+    let prelude = app
+        .world()
+        .resource::<oxeon::OxeonBindings>()
+        .prelude
+        .clone();
+    use oxeon_compiler::sources::{Crate, Disk, load as load_crates};
+    let mut heal = Crate::new("heal", dir.join("heal/src/lib.ox"));
+    heal.deps = vec![("common".to_owned(), 1)];
+    let program = load_crates(
+        &[heal, Crate::new("common", dir.join("common/src/lib.ox"))],
+        &Disk,
+    );
+    let options = oxeon_compiler::Options {
+        target: oxeon_compiler::Target::Mod,
+        ..Default::default()
+    };
+    let result = oxeon_compiler::compile_program_with(&program, &prelude, &options);
+    std::fs::remove_dir_all(&dir).ok();
+    let errors = result.err().expect("the double registration is refused");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message == "`f` is added both as an observer and to a schedule"),
+        "{:?}",
+        errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+    );
+}
+
+/// Systems in a module (`s::tick`, or `double` imported from it) and
+/// systems added by a function `plugin` calls with the `App`
+/// (`setup(app)`) run, in the order asked for, as in a Rust Bevy app.
+#[test]
+fn systems_in_modules_and_helpers_run() {
+    let mut app = game("tests");
+    let e = app.world_mut().spawn(Health(1.0)).id();
+    load_source(
+        &mut app,
+        "use s::double;\n\nmod s {\n    use super::*;\n\n    \
+         pub fn tick(mut q: Query<&mut Health>) {\n        for mut h in &mut q {\n            h.0 += 1.0;\n        }\n    }\n\n    \
+         pub fn double(mut q: Query<&mut Health>) {\n        for mut h in &mut q {\n            h.0 *= 2.0;\n        }\n    }\n}\n\n\
+         fn tick(mut q: Query<&mut Health>) {\n    for mut h in &mut q {\n        h.0 -= 100.0;\n    }\n}\n\n\
+         fn setup(app: &mut App) {\n    app.add_systems(Update, double.after(s::tick));\n}\n\n\
+         pub fn plugin(app: &mut App) {\n    app.add_systems(Update, s::tick);\n    setup(app);\n}\n",
+    );
+    match &next_reports(&mut app)[..] {
+        [ModReport::Loaded { systems, notes, .. }] => {
+            // (The root's `tick` is listed, in no schedule: it doesn't run.)
+            assert_eq!(systems, &["s::tick", "s::double", "tick"]);
+            // The root's own `tick` isn't `s::tick`.
+            let wont_run: Vec<&String> = notes.iter().filter(|n| n.contains("won't run")).collect();
+            assert_eq!(wont_run.len(), 1, "{notes:?}");
+            assert!(
+                wont_run[0].contains("`tick` is a system, but `plugin` doesn't add it"),
+                "{notes:?}"
+            );
+        }
+        r => panic!("{r:?}"),
+    }
+    let before = health(&app, e);
+    app.update();
+    assert_eq!(health(&app, e), (before + 1.0) * 2.0);
 }
 
 /// A mod that names the operating system (`std::env` here) doesn't
