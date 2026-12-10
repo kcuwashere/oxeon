@@ -24,8 +24,8 @@ pub use sandbox::Target;
 pub const SOURCE_EXTENSION: &str = "ox";
 
 pub use oxeon_codegen::{
-    FieldLayout, FunctionInfo, Layout, MethodUse, OBSERVER, QueryComponent, SystemInfo,
-    SystemParam, VariantLayout,
+    ENTITY_OBSERVER, FieldLayout, FunctionInfo, Layout, MethodUse, OBSERVER, QueryComponent,
+    SystemInfo, SystemParam, VariantLayout,
 };
 
 pub struct Compiled {
@@ -43,6 +43,10 @@ pub struct Compiled {
     /// The game's methods the module calls, by the index it passes the
     /// host.
     pub methods: Vec<MethodUse>,
+    /// The functions the module's systems observe entities with
+    /// (`commands.entity(e).observe(..)`), by export name, by the index
+    /// it passes the host.
+    pub observed: Vec<String>,
     /// What each logging call fills in, by the index it passes the host
     /// (see [`format::render`]).
     pub log_sites: Vec<format::Site>,
@@ -1000,6 +1004,7 @@ fn compile_file(
         layouts: output.layouts,
         command_components: output.command_components,
         methods: output.methods,
+        observed: output.observed,
         log_sites: output.log_sites,
         types: declared,
         tests: Vec::new(),

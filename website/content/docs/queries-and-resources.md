@@ -140,7 +140,25 @@ pub fn plugin(app: &mut App) {
 - **Limits and failures:** each call has a system's fuel and time limits, and a failure is reported with the observer's name and handled by the `ModFailurePolicy`, as a system's is. A new version of the mod replaces its observers; unloading it removes them.
 - **What's refused:** `On<E>` anywhere but first, a function taking it added with `add_systems`, and a type of the game's it hasn't exposed as an event. Each fails with a report saying so.
 - **Events about entities:** an event holding an `Entity` (Bevy's `EntityEvent`, its target in `entity`, or any other field) gives the mod that `Entity`, which it compares, finds in a query, or passes to `commands.entity(..)`.
-- **Not yet:** observing one entity (`commands.entity(e).observe(..)`).
+
+### Observing one entity
+
+A system observes one entity as in Rust, with `commands.entity(e).observe(f)` (or `commands.spawn(..).observe(f)`): `f` runs only for the events that target that entity.
+
+```rust
+fn setup(mut commands: Commands) {
+    commands.spawn(Health { hp: 10.0 }).observe(on_pressed);
+}
+
+fn on_pressed(pressed: On<Pressed>, mut tally: ResMut<Tally>) {
+    tally.n += 1;
+}
+```
+
+- **Which events:** those about an entity, as Rust's `observe` takes: the game's exposed `EntityEvent`s (run for the event's target) and Bevy's lifecycle events (`On<Remove<Health>>`, run for that entity's `Health`). The game's plain events and a mod's own (`#[derive(Event)]`) have no target: observing an entity with one is refused, the call failing before any of its commands applies.
+- **Which entities:** any in the world, as `insert` and `despawn` reach any; one despawned by then is skipped, as Bevy skips a command for a gone entity. The command needs the `commands` capability.
+- **How long:** the observer is despawned with the entity, as Bevy's is, and when the mod unloads or reloads (a new version's `Startup` observes anew). Observing an entity twice adds two observers, as in Bevy, and each runs for an event about it: a mod has at most 64 observers on one entity, and 10,000 of entities in all, counting those despawned with their entities no more. A call past either limit fails and changes nothing, reported as any failure (a system observing the same entity each frame, a bug in Rust too, fails within about a second rather than making each event cost more).
+- **Not yet:** a closure as the observer (name a function: `.observe(on_pressed)`).
 
 ### Triggering events
 

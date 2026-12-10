@@ -251,6 +251,17 @@ pub const IMPORTS: &[Import] = &[
         COMMANDS,
         true,
     ),
+    // entity, the observer's index in the module's list of observed
+    // functions
+    f(
+        O,
+        "observe",
+        &[I64, I32],
+        &[],
+        Need::Capability(Capability::Commands),
+        COMMANDS,
+        true,
+    ),
     // type index, address, size
     f(
         O,

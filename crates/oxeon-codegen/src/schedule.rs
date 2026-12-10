@@ -269,6 +269,42 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution) -> Option<Plan> {
     Some(walk.plan)
 }
 
+/// The functions a system observes one entity with
+/// (`commands.entity(e).observe(on_hit)`), anywhere in `items`: each runs
+/// as an observer, [`ENTITY_OBSERVER`], when the host's `observe` asks.
+/// Found by the method's name and a path to a function, as the plan reads
+/// `add_observer`.
+pub(crate) fn observed(items: &[ast::Item], res: &Resolution) -> HashSet<DefId> {
+    use oxeon_syntax::visit::{self, Visitor};
+    struct Walk<'a> {
+        res: &'a Resolution,
+        found: HashSet<DefId>,
+    }
+    impl Visitor for Walk<'_> {
+        fn visit_expr(&mut self, e: &ast::Expr) {
+            if let ExprKind::MethodCall { method, args, .. } = &e.kind
+                && method.name == "observe"
+                && let [observer] = args.as_slice()
+                && let ExprKind::Path(p) = &observer.kind
+                && let Some(last) = p.segments.last()
+                && let Some(def) = self.res.use_at(last.ident.span.start)
+                && self.res.def(def).kind == DefKind::Function
+            {
+                self.found.insert(def);
+            }
+            visit::walk_expr(self, e);
+        }
+    }
+    let mut walk = Walk {
+        res,
+        found: HashSet::default(),
+    };
+    for item in items {
+        walk.visit_item(item);
+    }
+    walk.found
+}
+
 /// Functions `plugin` adds both as an observer and to a schedule (see
 /// [`Plan::doubles`]), for the compiler to refuse.
 pub fn double_registrations(items: &[ast::Item], res: &Resolution) -> Vec<(String, Span)> {

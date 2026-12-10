@@ -1683,3 +1683,738 @@ pub fn plugin(app: &mut App) {
     );
     assert_eq!(app.world().resource::<Tally>().n, 0);
 }
+
+/// What [`OBSERVE_ONE`] does, in Rust: observes the first of two
+/// entities it spawns, for the game's `Pressed` and for `Remove<Health>`.
+mod observe_one_in_rust {
+    use super::*;
+
+    pub fn setup(mut commands: Commands) {
+        commands
+            .spawn(Health { hp: 10.0, hits: 0 })
+            .observe(on_pressed)
+            .observe(on_remove);
+        commands.spawn(Health { hp: 20.0, hits: 0 });
+    }
+
+    pub fn on_pressed(
+        pressed: On<Pressed>,
+        mut q: Query<(Entity, &mut Health)>,
+        mut tally: ResMut<Tally>,
+    ) {
+        tally.n += pressed.times;
+        for (e, mut h) in &mut q {
+            if e == pressed.entity {
+                h.hits += 1;
+            }
+        }
+    }
+
+    pub fn on_remove(_remove: On<Remove<Health>>, mut tally: ResMut<Tally>) {
+        tally.n += 1000;
+    }
+}
+
+const OBSERVE_ONE: &str = r#"
+fn setup(mut commands: Commands) {
+    commands
+        .spawn(Health { hp: 10.0, hits: 0 })
+        .observe(on_pressed)
+        .observe(on_remove);
+    commands.spawn(Health { hp: 20.0, hits: 0 });
+}
+
+fn on_pressed(pressed: On<Pressed>, mut q: Query<(Entity, &mut Health)>, mut tally: ResMut<Tally>) {
+    tally.n += pressed.times;
+    for (e, mut h) in &mut q {
+        if e == pressed.entity {
+            h.hits += 1;
+        }
+    }
+}
+
+fn on_remove(_remove: On<Remove<Health>>, mut tally: ResMut<Tally>) {
+    tally.n += 1000;
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#;
+
+/// The game's observers (Bevy's `Observer` entities).
+fn observers(app: &mut App) -> usize {
+    let mut q = app.world_mut().query::<&bevy_ecs::observer::Observer>();
+    q.iter(app.world()).count()
+}
+
+/// Presses each `Health` entity, by its `hp` (1, then 10 times), then
+/// removes their `Health`s, then despawns them; the tally and hits after
+/// each step, and the observers left at the end.
+fn press_each(app: &mut App) -> (Vec<(u32, Vec<u32>)>, usize) {
+    let mut q = app.world_mut().query::<(Entity, &Health)>();
+    let mut es: Vec<(f32, Entity)> = q.iter(app.world()).map(|(e, h)| (h.hp, e)).collect();
+    es.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let es: Vec<Entity> = es.into_iter().map(|(_, e)| e).collect();
+    let mut steps = Vec::new();
+    let mut step = |app: &mut App| {
+        app.update();
+        let hits = es
+            .iter()
+            .map(|e| app.world().get::<Health>(*e).map_or(0, |h| h.hits))
+            .collect();
+        steps.push((app.world().resource::<Tally>().n, hits));
+    };
+    for (e, times) in es.iter().zip([1, 10]) {
+        app.world_mut().commands().trigger(Pressed {
+            entity: *e,
+            by: *e,
+            times,
+        });
+        step(app);
+    }
+    for e in &es {
+        app.world_mut().entity_mut(*e).remove::<Health>();
+    }
+    step(app);
+    // Pressed again after: the observer is still there.
+    app.world_mut().commands().trigger(Pressed {
+        entity: es[0],
+        by: es[0],
+        times: 100,
+    });
+    step(app);
+    for e in &es {
+        app.world_mut().despawn(*e);
+    }
+    step(app);
+    (steps, observers(app))
+}
+
+/// A mod observes one entity (`commands.entity(e).observe(..)`, here on
+/// the entity it spawns): the observer runs only for events targeting
+/// it, the game's `EntityEvent`s and lifecycle events both, and is
+/// despawned with it, as in Rust.
+#[test]
+fn a_mods_observer_of_one_entity_runs_for_it_only() {
+    let mut rust = pressing_game(None::<fn(On<Pressed>)>);
+    rust.add_systems(bevy_app::Startup, observe_one_in_rust::setup);
+    rust.update();
+    let base = observers(&mut rust);
+    let expected = press_each(&mut rust);
+    assert_eq!(
+        expected,
+        (
+            vec![
+                (1, vec![1, 0]),
+                (1, vec![1, 0]),
+                (1001, vec![0, 0]),
+                (1101, vec![0, 0]),
+                (1101, vec![0, 0]),
+            ],
+            base - 2
+        ),
+        "Bevy's own run"
+    );
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let base = observers(&mut app);
+    let loaded = load(&mut app, OBSERVE_ONE);
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    assert_eq!(observers(&mut app), base + 2);
+    assert_eq!(press_each(&mut app), (expected.0, base));
+    assert!(failures(&mut app).is_empty());
+}
+
+/// Unloading a mod removes the observers it added to entities that are
+/// still there; reloading it removes the old ones before its `Startup`
+/// adds new ones.
+#[test]
+fn unloading_or_reloading_a_mod_removes_its_entity_observers() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let base = observers(&mut app);
+    load(&mut app, OBSERVE_ONE);
+    assert_eq!(observers(&mut app), base + 2);
+    // The old mod's observed entity, still there after the reload.
+    let mut q = app.world_mut().query::<(Entity, &Health)>();
+    let first = q.iter(app.world()).find(|(_, h)| h.hp == 10.0).unwrap().0;
+    load(
+        &mut app,
+        &OBSERVE_ONE.replace("+= pressed.times", "+= 2 * pressed.times"),
+    );
+    assert_eq!(observers(&mut app), base + 2, "the new mod's only");
+    app.world_mut().commands().trigger(Pressed {
+        entity: first,
+        by: first,
+        times: 1,
+    });
+    app.update();
+    assert_eq!(
+        app.world().resource::<Tally>().n,
+        0,
+        "the old entity's observer is gone"
+    );
+    unload(&mut app, "events.ox");
+    assert_eq!(observers(&mut app), base);
+    assert!(failures(&mut app).is_empty());
+}
+
+/// Observing one entity takes an event about an entity (Rust's
+/// `observe` needs an `EntityEvent`): the game's plain event, or a mod's
+/// own, is reported, and nothing is observed.
+#[test]
+fn observing_an_entity_for_an_event_not_about_one_is_reported() {
+    for (event, observer) in [
+        ("", "fn on_it(damage: On<Damage>) {}"),
+        (
+            "#[derive(Event)] struct Ping { n: u32 }",
+            "fn on_it(ping: On<Ping>) {}",
+        ),
+    ] {
+        let mut app = game();
+        app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+        let base = observers(&mut app);
+        let mut seen = load(
+            &mut app,
+            &format!(
+                r#"
+{event}
+{observer}
+
+fn setup(mut commands: Commands) {{
+    commands.spawn(Health {{ hp: 1.0, hits: 0 }}).observe(on_it);
+}}
+
+pub fn plugin(app: &mut App) {{
+    app.add_systems(Startup, setup);
+}}
+"#
+            ),
+        );
+        seen.extend(reports(&mut app));
+        let failed = failed(seen);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(
+            failed[0].error.contains("isn't about an entity"),
+            "{failed:?}"
+        );
+        assert_eq!(observers(&mut app), base);
+    }
+}
+
+/// Loads `source` with failures reported and the failing system
+/// disabled; the failures while it loaded.
+fn load_failing(app: &mut App, source: &str) -> Vec<ModFailure> {
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    let mut seen = load(app, source);
+    seen.extend(reports(app));
+    failed(seen)
+}
+
+/// Observes one new entity `n` times in one call, after spawning a
+/// marker before it: how many observers one entity may have.
+fn observe_n_times(n: u32) -> String {
+    format!(
+        r#"
+fn on_pressed(_pressed: On<Pressed>, mut tally: ResMut<Tally>) {{
+    tally.n += 1;
+}}
+
+fn setup(mut commands: Commands) {{
+    commands.spawn(Health {{ hp: 99.0, hits: 0 }});
+    let e = commands.spawn(Health {{ hp: 1.0, hits: 0 }}).id();
+    for _ in 0..{n} {{
+        commands.entity(e).observe(on_pressed);
+    }}
+}}
+
+pub fn plugin(app: &mut App) {{
+    app.add_systems(Startup, setup);
+}}
+"#
+    )
+}
+
+fn healths(app: &mut App) -> usize {
+    let mut q = app.world_mut().query::<&Health>();
+    q.iter(app.world()).count()
+}
+
+/// Observing one entity twice adds two observers, as in Bevy, up to
+/// `MAX_OBSERVERS_PER_ENTITY` (64) of a mod's on one entity; a call that
+/// would go past it fails with none of its commands applied, as the
+/// other limits do.
+#[test]
+fn a_mods_observers_of_one_entity_are_limited() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let base = observers(&mut app);
+    let failed = load_failing(&mut app, &observe_n_times(64));
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(observers(&mut app), base + 64);
+    let mut q = app.world_mut().query::<(Entity, &Health)>();
+    let e = q.iter(app.world()).find(|(_, h)| h.hp == 1.0).unwrap().0;
+    app.world_mut().commands().trigger(Pressed {
+        entity: e,
+        by: e,
+        times: 1,
+    });
+    app.update();
+    assert_eq!(app.world().resource::<Tally>().n, 64, "each runs once");
+
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let base = observers(&mut app);
+    let failed = load_failing(&mut app, &observe_n_times(65));
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0]
+            .error
+            .contains("more than 64 observers on one entity"),
+        "{failed:?}"
+    );
+    assert_eq!(observers(&mut app), base, "none added");
+    assert_eq!(healths(&mut app), 0, "nothing of the call applied");
+}
+
+/// A mod's observers of entities, all together, are limited too
+/// (`MAX_ENTITY_OBSERVERS`, 10,000): a call past the limit fails with
+/// nothing applied; observers despawned with their entities free room.
+#[test]
+fn a_mods_entity_observers_are_limited_and_despawning_frees_room() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let base = observers(&mut app);
+    let failed = load_failing(
+        &mut app,
+        r#"
+fn on_pressed(_pressed: On<Pressed>) {}
+
+fn fill(mut commands: Commands, mut tally: ResMut<Tally>) {
+    if tally.n < 100 || tally.n >= 110 {
+        return;
+    }
+    tally.n += 1;
+    for _ in 0..20 {
+        let e = commands.spawn(Health { hp: 1.0, hits: 0 }).id();
+        for _ in 0..50 {
+            commands.entity(e).observe(on_pressed);
+        }
+    }
+}
+
+fn more(mut commands: Commands, mut tally: ResMut<Tally>) {
+    if tally.n == 1 {
+        tally.n += 1;
+        commands.spawn(Health { hp: 2.0, hits: 0 }).observe(on_pressed);
+    }
+}
+
+fn again(mut commands: Commands, mut tally: ResMut<Tally>) {
+    if tally.n == 3 {
+        tally.n += 1;
+        commands.spawn(Health { hp: 2.0, hits: 0 }).observe(on_pressed);
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, (fill, more, again));
+}
+"#,
+    );
+    assert!(failed.is_empty(), "{failed:?}");
+    // Filled over ten frames (each call's fuel is limited).
+    app.world_mut().resource_mut::<Tally>().n = 100;
+    for _ in 0..10 {
+        app.update();
+    }
+    assert!(failures(&mut app).is_empty());
+    assert_eq!(observers(&mut app), base + 10_000);
+    let run = |app: &mut App, n: u32| {
+        app.world_mut().resource_mut::<Tally>().n = n;
+        app.update();
+        (
+            app.world().resource::<Tally>().n,
+            healths(app),
+            observers(app),
+            failures(app),
+        )
+    };
+    let (tally, n, observing, failed) = run(&mut app, 1);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0]
+            .error
+            .contains("more than 10000 observers of entities at once"),
+        "{failed:?}"
+    );
+    assert_eq!(
+        (tally, n, observing),
+        (1, 200, base + 10_000),
+        "nothing applied"
+    );
+    // An observed entity despawned: its 50 observers go, and their room
+    // with them.
+    let mut q = app.world_mut().query::<(Entity, &Health)>();
+    let e = q.iter(app.world()).next().unwrap().0;
+    app.world_mut().despawn(e);
+    assert_eq!(observers(&mut app), base + 9_950);
+    let (tally, n, observing, failed) = run(&mut app, 3);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!((tally, n, observing), (4, 200, base + 9_951));
+}
+
+/// The game's event about an entity that goes up its `ChildOf`s
+/// (`#[entity_event(propagate, auto_propagate)]`).
+#[derive(EntityEvent, Reflect, Clone)]
+#[entity_event(propagate, auto_propagate)]
+struct Poke {
+    entity: Entity,
+    n: u32,
+}
+
+/// A parent (`hp` 1) and its child (`hp` 2), spawned by the game.
+fn family_game() -> (App, Entity, Entity) {
+    let mut app = game_with(|app| {
+        app.expose_event_to_mods::<Poke>();
+    });
+    let parent = app.world_mut().spawn(Health { hp: 1.0, hits: 0 }).id();
+    let child = app
+        .world_mut()
+        .spawn((Health { hp: 2.0, hits: 0 }, ChildOf(parent)))
+        .id();
+    (app, parent, child)
+}
+
+/// What [`OBSERVE_PARENT`] does, in Rust.
+mod observe_parent_in_rust {
+    use super::*;
+
+    pub fn setup(mut commands: Commands, q: Query<(Entity, &Health)>) {
+        for (e, h) in &q {
+            if h.hp == 1.0 {
+                commands.entity(e).observe(on_poke);
+            }
+        }
+    }
+
+    pub fn on_poke(poke: On<Poke>, mut q: Query<(Entity, &mut Health)>, mut tally: ResMut<Tally>) {
+        tally.n += poke.n;
+        for (e, mut h) in &mut q {
+            if e == poke.entity {
+                h.hits += 1;
+            }
+        }
+    }
+}
+
+const OBSERVE_PARENT: &str = r#"
+fn setup(mut commands: Commands, q: Query<(Entity, &Health)>) {
+    for (e, h) in &q {
+        if h.hp == 1.0 {
+            commands.entity(e).observe(on_poke);
+        }
+    }
+}
+
+fn on_poke(poke: On<Poke>, mut q: Query<(Entity, &mut Health)>, mut tally: ResMut<Tally>) {
+    tally.n += poke.n;
+    for (e, mut h) in &mut q {
+        if e == poke.entity {
+            h.hits += 1;
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#;
+
+/// Pokes the child, then the parent; the tally and each one's hits.
+fn poke_family(app: &mut App, parent: Entity, child: Entity) -> (u32, u32, u32) {
+    for (e, n) in [(child, 1), (parent, 10)] {
+        app.world_mut().commands().trigger(Poke { entity: e, n });
+        app.update();
+    }
+    let hits = |e| app.world().get::<Health>(e).unwrap().hits;
+    (app.world().resource::<Tally>().n, hits(parent), hits(child))
+}
+
+/// A mod's observer of a parent runs for an event that propagates up
+/// from its child, the event's entity then the parent, as in Rust.
+#[test]
+fn a_mods_observer_of_a_parent_runs_for_its_childs_propagating_event() {
+    let (mut rust, parent, child) = family_game();
+    rust.add_systems(bevy_app::Startup, observe_parent_in_rust::setup);
+    rust.update();
+    let expected = poke_family(&mut rust, parent, child);
+    assert_eq!(expected, (11, 2, 0), "Bevy's own run");
+    let (mut app, parent, child) = family_game();
+    let loaded = load(&mut app, OBSERVE_PARENT);
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    assert_eq!(poke_family(&mut app, parent, child), expected);
+    assert!(failures(&mut app).is_empty());
+}
+
+/// What [`OBSERVE_DESPAWN`] does, in Rust: observes `Despawn<Health>` of
+/// one entity it spawns, and of one it despawns in the same go.
+mod observe_despawn_in_rust {
+    use super::*;
+
+    pub fn setup(mut commands: Commands) {
+        commands
+            .spawn(Health { hp: 1.0, hits: 0 })
+            .observe(on_despawn);
+        commands.spawn(Health { hp: 2.0, hits: 0 });
+        let e = commands.spawn(Health { hp: 3.0, hits: 0 }).id();
+        commands.entity(e).observe(on_gone);
+        commands.entity(e).despawn();
+    }
+
+    pub fn on_despawn(_despawn: On<Despawn<Health>>, mut tally: ResMut<Tally>) {
+        tally.n += 1;
+    }
+
+    pub fn on_gone(_despawn: On<Despawn<Health>>, mut tally: ResMut<Tally>) {
+        tally.n += 100;
+    }
+}
+
+const OBSERVE_DESPAWN: &str = r#"
+fn setup(mut commands: Commands) {
+    commands.spawn(Health { hp: 1.0, hits: 0 }).observe(on_despawn);
+    commands.spawn(Health { hp: 2.0, hits: 0 });
+    let e = commands.spawn(Health { hp: 3.0, hits: 0 }).id();
+    commands.entity(e).observe(on_gone);
+    commands.entity(e).despawn();
+}
+
+fn on_despawn(_despawn: On<Despawn<Health>>, mut tally: ResMut<Tally>) {
+    tally.n += 1;
+}
+
+fn on_gone(_despawn: On<Despawn<Health>>, mut tally: ResMut<Tally>) {
+    tally.n += 100;
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#;
+
+/// The tally after startup, then after despawning each `Health` entity
+/// left, by `hp`; and the observers left over the base.
+fn despawn_each(app: &mut App, base: usize) -> (Vec<u32>, usize) {
+    let mut tallies = vec![app.world().resource::<Tally>().n];
+    let mut q = app.world_mut().query::<(Entity, &Health)>();
+    let mut es: Vec<(f32, Entity)> = q.iter(app.world()).map(|(e, h)| (h.hp, e)).collect();
+    es.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, e) in es {
+        app.world_mut().despawn(e);
+        app.update();
+        tallies.push(app.world().resource::<Tally>().n);
+    }
+    (tallies, observers(app) - base)
+}
+
+/// `On<Despawn<C>>` of an observed entity runs when it's despawned, also
+/// when the call that observes it despawns it, and its observer goes with
+/// it, as in Rust.
+#[test]
+fn a_mods_observer_of_one_entity_sees_its_despawn() {
+    let mut rust = game();
+    let base = observers(&mut rust);
+    rust.add_systems(bevy_app::Startup, observe_despawn_in_rust::setup);
+    rust.update();
+    let expected = despawn_each(&mut rust, base);
+    assert_eq!(expected, (vec![100, 101, 101], 0), "Bevy's own run");
+    let mut app = game();
+    let base = observers(&mut app);
+    let loaded = load(&mut app, OBSERVE_DESPAWN);
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    assert_eq!(despawn_each(&mut app, base), expected);
+    assert!(failures(&mut app).is_empty());
+}
+
+/// A game component not given to mods (named in the bindings, not
+/// reflected as a component).
+#[derive(Component)]
+struct Secret;
+
+/// Observing an entity for a lifecycle event of a component the game
+/// keeps from mods is refused, and nothing is observed.
+#[test]
+fn observing_an_entity_for_a_hidden_components_lifecycle_is_refused() {
+    let mut app = game();
+    app.world_mut()
+        .resource_mut::<oxeon::OxeonBindings>()
+        .components
+        .insert("Secret".to_owned(), std::any::TypeId::of::<Secret>());
+    let base = observers(&mut app);
+    let failed = load_failing(
+        &mut app,
+        r#"
+#[derive(Component)]
+struct Secret {
+    n: u32,
+}
+
+fn on_secret(_add: On<Add<Secret>>, mut tally: ResMut<Tally>) {
+    tally.n += 1;
+}
+
+fn setup(mut commands: Commands) {
+    commands.spawn(Health { hp: 1.0, hits: 0 }).observe(on_secret);
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#,
+    );
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0]
+            .error
+            .contains("`Secret` isn't reflected as a component"),
+        "{failed:?}"
+    );
+    assert_eq!(observers(&mut app), base);
+    let mut q = app.world_mut().query_filtered::<Entity, With<Health>>();
+    let es: Vec<Entity> = q.iter(app.world()).collect();
+    for e in es {
+        app.world_mut().entity_mut(e).insert(Secret);
+    }
+    app.update();
+    assert_eq!(app.world().resource::<Tally>().n, 0);
+}
+
+/// A made-up entity (`Entity::PLACEHOLDER`) or one despawned since (an
+/// event's) given to `observe` adds no observer, and nothing panics.
+#[test]
+fn observing_a_made_up_or_despawned_entity_adds_nothing() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let loaded = load(
+        &mut app,
+        r#"
+fn on_pressed(pressed: On<Pressed>, mut commands: Commands) {
+    commands.entity(pressed.by).observe(on_other);
+    commands.entity(Entity::PLACEHOLDER).observe(on_other);
+}
+
+fn on_other(_pressed: On<Pressed>, mut tally: ResMut<Tally>) {
+    tally.n += 1;
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(on_pressed);
+}
+"#,
+    );
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    let base = observers(&mut app);
+    let target = app.world_mut().spawn(Health::default()).id();
+    let gone = app.world_mut().spawn_empty().id();
+    app.world_mut().despawn(gone);
+    app.world_mut().commands().trigger(Pressed {
+        entity: target,
+        by: gone,
+        times: 1,
+    });
+    app.update();
+    assert_eq!(observers(&mut app), base);
+    assert!(failures(&mut app).is_empty());
+    assert_eq!(app.world().resource::<Tally>().n, 0);
+}
+
+/// A mod the failure policy disabled: its observers of entities stop
+/// running.
+#[test]
+fn a_disabled_mods_entity_observers_stop() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableMod));
+    let loaded = load(
+        &mut app,
+        &OBSERVE_ONE.replace(
+            "pub fn plugin(app: &mut App) {",
+            "fn fail(tally: Res<Tally>) {
+    if tally.n == 7 {
+        panic!(\"seven\");
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, fail);",
+        ),
+    );
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    let mut q = app.world_mut().query::<(Entity, &Health)>();
+    let first = q.iter(app.world()).find(|(_, h)| h.hp == 10.0).unwrap().0;
+    let press = |app: &mut App| {
+        app.world_mut().commands().trigger(Pressed {
+            entity: first,
+            by: first,
+            times: 7,
+        });
+        app.update();
+        app.world().resource::<Tally>().n
+    };
+    assert_eq!(press(&mut app), 7);
+    app.update();
+    let failed = failures(&mut app);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(press(&mut app), 7, "the disabled mod's observer didn't run");
+}
+
+/// Two mods observe one entity; one reloads: its old observers go, its
+/// new ones and the other mod's run.
+#[test]
+fn reloading_one_of_two_mods_keeps_the_others_entity_observers() {
+    let source = |n: u32| {
+        format!(
+            r#"
+fn setup(mut commands: Commands, q: Query<(Entity, &Health)>) {{
+    for (e, _) in &q {{
+        commands.entity(e).observe(on_pressed);
+    }}
+}}
+
+fn on_pressed(_pressed: On<Pressed>, mut tally: ResMut<Tally>) {{
+    tally.n += {n};
+}}
+
+pub fn plugin(app: &mut App) {{
+    app.add_systems(Startup, setup);
+}}
+"#
+        )
+    };
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let e = app.world_mut().spawn(Health::default()).id();
+    let base = observers(&mut app);
+    load_as(&mut app, "a.ox", &source(1));
+    load_as(&mut app, "b.ox", &source(10));
+    assert_eq!(observers(&mut app), base + 2);
+    load_as(&mut app, "a.ox", &source(100));
+    assert_eq!(observers(&mut app), base + 2);
+    app.world_mut().commands().trigger(Pressed {
+        entity: e,
+        by: e,
+        times: 1,
+    });
+    app.update();
+    assert_eq!(app.world().resource::<Tally>().n, 110);
+    assert!(failures(&mut app).is_empty());
+}

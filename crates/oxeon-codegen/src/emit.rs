@@ -1320,6 +1320,14 @@ impl Emitter<'_, '_> {
                         self.operand(&args[0])?;
                         self.emit(I::Call(import));
                     }
+                    HostFn::Observe(observer) => {
+                        let index = self.calls.borrow_mut().observed(*observer);
+                        let import = self.calls.borrow_mut().import("observe");
+                        // (entity, the observer's index)
+                        self.operand(&args[0])?;
+                        self.emit(I::I32Const(index as i32));
+                        self.emit(I::Call(import));
+                    }
                     HostFn::LogSave | HostFn::LogRestore => {
                         let name = if matches!(func, HostFn::LogSave) {
                             "log_save"

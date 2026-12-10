@@ -18,7 +18,7 @@ use oxeon_diagnostics::Span;
 pub const SECTION: &str = "oxeon";
 
 /// The section's format; a module of another one isn't loaded.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 /// `compiled`'s module with its metadata, for `bindings` (the host
 /// prelude it was compiled with), in a custom section at its end.
@@ -94,6 +94,7 @@ pub fn embed(compiled: &Compiled, bindings: &str) -> Vec<u8> {
         w.opt_str(m.args.as_deref());
         w.str(&m.ret);
     }
+    w.strs(&compiled.observed);
     w.len(compiled.log_sites.len());
     for site in &compiled.log_sites {
         w.u8(LEVELS.iter().position(|l| *l == site.level).unwrap_or(0) as u8);
@@ -227,6 +228,7 @@ pub fn load(wasm: &[u8], bindings: &str) -> Result<Compiled, String> {
                 ret: r.str()?,
             });
         }
+        let observed = r.strs()?;
         let mut log_sites = Vec::new();
         for _ in 0..r.len()? {
             let level = *LEVELS.get(r.u8()? as usize)?;
@@ -271,6 +273,7 @@ pub fn load(wasm: &[u8], bindings: &str) -> Result<Compiled, String> {
             layouts,
             command_components,
             methods,
+            observed,
             log_sites,
             types,
             tests: Vec::new(),

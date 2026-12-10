@@ -1147,6 +1147,15 @@ fn uninstall(world: &mut World, old: &Installed) {
     for observer in &old.observers {
         world.despawn(*observer);
     }
+    // Those of entities (gone with the entity, if it's gone).
+    // (`None` from now: a call of the old version applying later adds
+    // none.)
+    let observing = old.m.entity_observers.lock().unwrap().take();
+    for observer in observing.into_iter().flatten() {
+        if let Ok(e) = world.get_entity_mut(observer) {
+            e.despawn();
+        }
+    }
     for label in &old.schedules {
         let _ = world.try_schedule_scope(*label, |world, schedule| {
             let _ = schedule.remove_systems_in_set(
@@ -1254,6 +1263,10 @@ fn install(
         systems: compiled.systems.clone(),
         layouts,
         command_components: compiled.command_components,
+        observed: compiled.observed,
+        observes: std::sync::OnceLock::new(),
+        entity_observers: Mutex::new(Some(Vec::new())),
+        observer_counts: Default::default(),
         components: components_used,
         message_fns,
         message_types,
@@ -1273,6 +1286,8 @@ fn install(
         os,
     });
     m.publish(&bridge::Health::default());
+    let observes = events::entity_observers(world, &bindings, &m);
+    let _ = m.observes.set(observes);
     let mut installed = Installed {
         m: m.clone(),
         observers: Vec::new(),
@@ -1335,68 +1350,17 @@ fn install(
     installed
 }
 
-/// Adds the mod's observer `info` for the game's event type it takes.
+/// Adds the mod's observer `info` (one `plugin` adds) for the event type
+/// it takes.
 fn observe(
     world: &mut World,
     bindings: &OxeonBindings,
     m: &Arc<LoadedMod>,
     info: &oxeon_compiler::SystemInfo,
 ) -> Result<Entity, String> {
-    let Some(oxeon_compiler::SystemParam::On { ty, lifecycle }) = info.params.first() else {
-        return Err(format!(
-            "an observer takes `On<E>` as its first parameter (`fn {}(event: On<E>, ..)`)",
-            info.name
-        ));
-    };
-    // Bevy's own lifecycle events, as the compiler found them: a type
-    // of the mod's or the game's named `Add<..>` is an event of its own.
-    if *lifecycle {
-        let (kind, names) = events::lifecycle(ty)
-            .ok_or_else(|| format!("`{ty}` isn't one of Bevy's lifecycle events"))?;
-        // With no component, Bevy would run the observer for every
-        // component added to (or removed from) any entity, the game's
-        // that mods don't see too.
-        if names.is_empty() {
-            return Err(format!(
-                "`{ty}` names no component: an observer of a lifecycle event names the components it's about (`On<{kind:?}<Health>>`)"
-            ));
-        }
-        let registry = world.resource::<AppTypeRegistry>().clone();
-        let registry = registry.read();
-        let mut ids = Vec::new();
-        for name in names {
-            let (_, id) = systems::registered(world, &registry, bindings, m, name)?;
-            ids.push(id);
-        }
-        return Ok(events::observe_lifecycle(
-            world, bindings, m, info, kind, ids,
-        ));
-    }
-    let fns = bindings
-        .events
-        .get(ty)
-        .and_then(|id| {
-            world
-                .get_resource::<events::EventFnsMap>()?
-                .0
-                .get(id)
-                .copied()
-        })
-        .ok_or_else(|| {
-            format!("`{ty}` isn't an event type the game gives mods (`expose_event_to_mods`)")
-        });
-    match fns {
-        Ok(fns) => Ok((fns.observe)(world, bindings, m, info)),
-        // The mod's own event: not one of the game's types.
-        Err(e) if !bindings.components.contains_key(ty) && !bindings.messages.contains_key(ty) => {
-            let layout = m.layout(ty).map_err(|_| e)?;
-            components::own_type(ty, layout)?;
-            let key = messages::ModMessages::key(ty, layout);
-            let observer = systems::own_observer(world, bindings, m, info, key);
-            Ok(world.spawn(observer).id())
-        }
-        Err(e) => Err(e),
-    }
+    let observer =
+        events::Observes::of(world, bindings, m, info)?.observer(world, bindings, m, info);
+    Ok(world.spawn(observer).id())
 }
 
 /// Reports a failure outside a system (in `plugin`), or panics with it.

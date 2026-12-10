@@ -845,6 +845,9 @@ pub enum HostFn {
     Insert(Ty),
     /// `commands.entity(e).despawn()` (args: entity bits).
     Despawn,
+    /// `commands.entity(e).observe(f)`: runs the function `f` as an
+    /// observer of the events targeting the entity (args: entity bits).
+    Observe(DefId),
     /// `writer.write(message)`: sends a message of this type (args: the
     /// message).
     Write(Ty),

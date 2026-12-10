@@ -849,6 +849,39 @@ fn observers() {
     );
 }
 
+/// A function a system observes an entity with
+/// (`commands.entity(e).observe(on_hit)`) is an observer the host adds
+/// when the command applies: [`ENTITY_OBSERVER`], in no schedule, named
+/// in `observed` by the index the `observe` import gets.
+#[test]
+fn entity_observers() {
+    let src = "struct Hit { damage: f32 }\n\
+         struct Health { hp: f32 }\n\
+         struct Entity { bits: u64 }\n\
+         struct Commands { unused: u8 }\n\
+         struct EntityCommands { entity: Entity }\n\
+         impl Commands { fn entity(&mut self, entity: Entity) -> EntityCommands { EntityCommands { entity } } }\n\
+         impl EntityCommands { fn observe<S>(self, observer: S) -> EntityCommands { self } }\n\
+         struct On<E> { event: E }\n\
+         impl<E> On<E> { fn event(&self) -> &E { &self.event } }\n\
+         fn on_hit(hit: On<Hit>, mut q: Query<&mut Health>) {\n\
+             for mut h in &mut q { h.hp -= hit.event().damage; }\n\
+         }\n\
+         fn watch(mut commands: Commands) { commands.entity(Entity { bits: 7 }).observe(on_hit); }";
+    let out = build(src);
+    assert!(
+        out.notes.is_empty(),
+        "{:?}",
+        out.notes.iter().map(|n| &n.message).collect::<Vec<_>>()
+    );
+    let on_hit: Vec<_> = out.systems.iter().filter(|s| s.name == "on_hit").collect();
+    assert_eq!(on_hit.len(), 1);
+    assert_eq!(on_hit[0].schedule.as_deref(), Some(ENTITY_OBSERVER));
+    let watch = out.systems.iter().find(|s| s.name == "watch").unwrap();
+    assert_eq!(watch.schedule.as_deref(), Some("Update"));
+    assert_eq!(out.observed, vec!["on_hit".to_owned()]);
+}
+
 /// Numbers whose address is taken live in the stack frame, so `&x` works
 /// for them too, including parameters.
 #[test]
