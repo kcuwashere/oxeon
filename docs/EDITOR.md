@@ -81,10 +81,10 @@ The API has a level, starting at 0. Until level 1, breaking changes are allowed,
 - The editor and the game are separate processes. The game's Bevy version can differ from the editor's, and an editor crash leaves the game running. The editor speaks each supported Bevy version's BRP and scene format through a small adapter per version.
 - **What the companion plugin adds**, because BRP lacks it:
   - a token, so only the editor that started or was given the game can connect (BRP has no authentication). BRP is plain HTTP on 127.0.0.1, which web pages in the user's browser can reach, so the token is mandatory, requests with a foreign `Host` or `Origin` header are rejected, and there is no fallback to BRP without the token;
-  - access limits: lists of components and resources to hide, and a read-only mode (BRP can only add or replace methods, not remove them, so the companion replaces the writing methods with ones that refuse);
-  - its own time per frame, reported to the editor;
+  - access limits: lists of components and resources to hide, and a read-only mode, checked by the companion's own server before a request reaches BRP (read-only serves a list of reading methods; a request naming a hidden type is refused, and answers that list types leave hidden ones out);
+  - the game's time per frame and BRP's share of it, read by the editor with one call (`session.timing`);
   - stable ids for entities (below).
-- **The companion stays tiny**: the token, stable ids and timing. Everything else is editor-side, so each Bevy version costs one small crate.
+- **The companion stays tiny**: the token, access limits, stable ids and timing. Everything else is editor-side, so each Bevy version costs one small crate.
 - **Access to the game:** full by default; the user restricts it with the companion's limits.
 - **Shipping:** both pieces are off in release builds by default, and listen only on localhost.
 - For an Oxeon game run by `oxeon-game`, the runner adds both, so the game's own code holds none.

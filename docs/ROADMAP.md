@@ -476,6 +476,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 - [x] First thin step: attach to a headless game over BRP with the companion plugin; the command line; one command that reads an entity; tested against dodge, the reference game, with the companion in a build for development (`editor/dodge`)
 - [x] The editor's API spec for the first building blocks: small, documented and versioned ([editor/API.md](editor/API.md))
+- [x] The companion's time per frame (`session.timing`, `:timing`: the frame and BRP's share of it) and the game's access limits (read-only, hidden components and resources), enforced before BRP runs a request
 - [ ] Host events and callbacks: a mod reacts to what the host reports and the host calls back into the mod
 - [ ] Bevy UI components for mods (nodes, text, buttons, layout), enough to build panels
 - [ ] Packages depending on packages, with plugins calling each other's code (the editor's plugins build on one another)

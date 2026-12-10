@@ -102,4 +102,12 @@ fn reads_dodges_score_text_by_stable_id() {
         "{camera}"
     );
     assert_ne!(camera["entity"], score["entity"]);
+
+    // Dodge's time per frame, and the editor's share of it.
+    let timing = editor.run_line("timing").unwrap();
+    assert!(timing["frames"].as_u64().unwrap() > 0, "{timing}");
+    assert!(
+        timing["remote_us"].as_u64().unwrap() <= timing["frame_us"].as_u64().unwrap(),
+        "{timing}"
+    );
 }

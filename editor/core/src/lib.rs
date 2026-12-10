@@ -19,7 +19,11 @@ use std::sync::Arc;
 
 pub use api::*;
 use brp::{BrpFailure, Client};
-use oxeon_editor_protocol::{HELLO_METHOD, Hello, PROTOCOL, STABLE_ID_TYPE_PATH};
+/// `session.timing`'s answer.
+pub use oxeon_editor_protocol::Timing;
+use oxeon_editor_protocol::{
+    HELLO_METHOD, HIDDEN_CODE, Hello, PROTOCOL, READ_ONLY_CODE, STABLE_ID_TYPE_PATH, TIMING_METHOD,
+};
 use serde_json::{Value, json};
 
 /// A command's code: the editor, and one JSON value per argument typed.
@@ -105,6 +109,7 @@ impl Editor {
             id: self.next_session,
             address: addr.to_string(),
             bevy: hello.bevy,
+            read_only: hello.read_only,
             state: SessionState::Attached,
         };
         self.next_session += 1;
@@ -158,10 +163,24 @@ impl Editor {
             BrpFailure::Rpc { code, message } if code == bevy::ENTITY_NOT_FOUND => {
                 ApiError::new("no_entity", message)
             }
+            BrpFailure::Rpc { code, message } if code == i64::from(HIDDEN_CODE) => {
+                ApiError::new("hidden", message)
+            }
+            BrpFailure::Rpc { code, message } if code == i64::from(READ_ONLY_CODE) => {
+                ApiError::new("read_only", message)
+            }
             BrpFailure::Http(message) | BrpFailure::Rpc { message, .. } => {
                 ApiError::new("game_error", format!("{method}: {message}"))
             }
         })
+    }
+
+    /// `session.timing`: the game's time per frame.
+    pub fn timing(&mut self, session: SessionId) -> Result<Timing, ApiError> {
+        let index = self.index(session)?;
+        let timing = self.brp(index, TIMING_METHOD, Value::Null)?;
+        serde_json::from_value(timing)
+            .map_err(|e| ApiError::new("game_error", format!("{TIMING_METHOD}: {e}")))
     }
 
     // Reading the world
@@ -380,6 +399,7 @@ impl Editor {
                 json!({})
             }
             Call::SessionList => to_json(self.sessions()),
+            Call::SessionTiming { session } => to_json(self.timing(session)?),
             Call::WorldGet {
                 session,
                 entity,
@@ -555,7 +575,7 @@ fn core_commands(editor: &mut Editor) {
         summary: summary.to_owned(),
         args,
     };
-    let core: [(CommandSpec, Handler); 5] = [
+    let core: [(CommandSpec, Handler); 6] = [
         (
             command(
                 "attach",
@@ -611,6 +631,20 @@ fn core_commands(editor: &mut Editor) {
                     names => Some(component_names(editor, index, bits, names)?),
                 };
                 Ok(to_json(editor.read(index, &entity, bits, components)?))
+            }),
+        ),
+        (
+            command(
+                "timing",
+                "The game's time per frame (the current game by default), and the editor's share of it.",
+                vec![ArgSpec::new("session", ArgKind::Session).optional()],
+            ),
+            Box::new(|editor, args| {
+                let session = match args.first().and_then(Value::as_u64) {
+                    Some(session) => session as SessionId,
+                    None => editor.current()?,
+                };
+                Ok(to_json(editor.timing(session)?))
             }),
         ),
         (

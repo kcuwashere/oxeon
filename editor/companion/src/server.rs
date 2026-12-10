@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 use async_channel::{Sender, TryRecvError, TrySendError};
 use bevy_remote::{BrpError, BrpMessage, BrpRequest, BrpResponse, error_codes};
 use oxeon_editor_protocol::MAX_REQUEST;
+
+use crate::access::Access;
 use serde_json::Value;
 
 /// Connections served at once; more are closed at once.
@@ -50,6 +52,7 @@ struct Server {
     token: String,
     port: u16,
     limits: Limits,
+    access: Access,
     sender: Sender<BrpMessage>,
     connections: AtomicUsize,
 }
@@ -78,6 +81,7 @@ pub(crate) fn spawn(
     listener: TcpListener,
     token: String,
     limits: Limits,
+    access: Access,
     sender: Sender<BrpMessage>,
 ) -> io::Result<()> {
     let port = listener.local_addr()?.port();
@@ -85,6 +89,7 @@ pub(crate) fn spawn(
         token,
         port,
         limits,
+        access,
         sender,
         connections: AtomicUsize::new(0),
     });
@@ -219,7 +224,13 @@ impl Server {
                         error_codes::INVALID_REQUEST,
                         "watches aren't supported yet".into(),
                     ),
-                    Ok(request) => self.run(request),
+                    // The game's limits, before anything runs in it.
+                    Ok(request) => {
+                        match self.access.check(&request.method, request.params.as_ref()) {
+                            Err(refused) => BrpResponse::new(request.id, Err(refused)),
+                            Ok(()) => self.run(request),
+                        }
+                    }
                 }
             }
         };
@@ -267,7 +278,9 @@ impl Server {
         }
         loop {
             match receiver.try_recv() {
-                Ok(result) => return BrpResponse::new(request.id, result),
+                Ok(result) => {
+                    return BrpResponse::new(request.id, result.map(|v| self.access.clean(v)));
+                }
                 Err(TryRecvError::Closed) => {
                     return error_response(
                         request.id,

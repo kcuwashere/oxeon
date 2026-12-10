@@ -21,7 +21,7 @@ A session is one attached game.
 
 ```text
 SessionId = u32                          // given by the editor; never reused in one run of it
-Session   = { id: SessionId, address: string, bevy: string, state: "attached" | "lost" }
+Session   = { id: SessionId, address: string, bevy: string, read_only: bool, state: "attached" | "lost" }
 ```
 
 | Call | Request | Response | Errors |
@@ -33,6 +33,7 @@ Session   = { id: SessionId, address: string, bevy: string, state: "attached" | 
 - `address` is `host:port`. At level 0 the host must be a loopback address, `127.0.0.1`, `[::1]` or `localhost` (which is `127.0.0.1`), as the companion takes no other `Host`; any other host is `not_local`, and an address that isn't `host:port` is `bad_argument`. The companion listens on IPv4 only for now, so `[::1]` is `unreachable`.
 - `token` is the game's editor token (see "The companion"). Attaching checks it with one request, which also reports the game's Bevy version (`bevy`, as `0.20`); a version the editor has no adapter for is `incompatible`.
 - A session becomes `lost` when the game stops answering: no connection, or no answer within 10 s. It stays listed until detached, so its id is never reused by a plugin by mistake.
+- `read_only` is the game's access limit (see "The companion"): a read-only game refuses every call that would change it, with `read_only`.
 - Detaching leaves the game running and changes nothing in it.
 - Every call that works on a game takes the `session` explicitly. Only the command line has a "current" session: the one attached last that is still attached.
 
@@ -49,11 +50,27 @@ EntityData = { entity: u64, id?: string, components: { <type path>: <value> }, s
 
 | Call | Request | Response | Errors |
 |---|---|---|---|
-| `world.get` | `{ session, entity: EntityRef, components?: [type path] }` | `EntityData` | `no_session`, `lost`, `no_entity`, `ambiguous_id`, `game_error` |
+| `world.get` | `{ session, entity: EntityRef, components?: [type path] }` | `EntityData` | `no_session`, `lost`, `no_entity`, `ambiguous_id`, `hidden`, `game_error` |
 
 - Without `components`, every component of the entity is read. A component the game didn't register for reflection, or one that can't be serialized, is listed in `skipped` with the reason; it never fails the call.
+- A component the game hides (see "The companion") is never listed: reading every component leaves it out, as if the entity didn't have it. Naming it is `hidden`, and nothing is read.
 - `ambiguous_id` means two entities carry the same stable id (the game spawned a copy); the message names both.
 - A read sees the world between two frames: after all of the game's systems, before the next frame.
+
+## The game's time per frame
+
+```text
+Timing = { frames: u64, frame_us: u64, remote_us: u64, frame_total_us: u64, remote_total_us: u64 }
+```
+
+| Call | Request | Response | Errors |
+|---|---|---|---|
+| `session.timing` | `{ session }` | `Timing` | `no_session`, `lost`, `game_error` |
+
+- One call reads it all; the editor asks as often as it shows it.
+- `frame_us` is the last whole frame's wall-clock time, in microseconds: from the start of BRP's schedule in one frame to its start in the next. `remote_us` is the part of it BRP's schedule took (the editor's requests and BRP's own cleanup): the editor's cost to the game. The game's own time is the difference.
+- `frames` counts the frames measured; `frame_total_us` and `remote_total_us` add up their times. Two reads give the averages between them (`(total₂ − total₁) / (frames₂ − frames₁)`), with no state kept in the game for any reader. Before the first whole frame, every field is 0.
+- The call is answered between two frames like any other, so it describes the frame before the one it ran in.
 
 ## Commands and the command line
 
@@ -101,6 +118,7 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 | `core.detach` | `session?` | `session.detach`, the current session by default |
 | `core.sessions` | | `session.list` |
 | `core.get` | `entity`, `component*` | `world.get` on the current session |
+| `core.timing` | `session?` | `session.timing`, the current session by default |
 | `core.help` | `command?` | the command's spec, or every command's name and summary |
 
 ## The companion
@@ -114,7 +132,16 @@ The game-side piece is a Bevy plugin, `OxeonEditorCompanion`, added next to Bevy
 - A request whose `Host` isn't a loopback address with the companion's port, or that has an `Origin` header at all, gets `403`: a web page in the user's browser can reach `127.0.0.1`, and both headers are how a browser's requests show (the editor sends neither `Origin` nor a foreign `Host`).
 - Requests are capped in size (16 KiB of head, 1 MiB of body), and watches (`+watch` methods) are refused until the events block specifies them. A request with `Transfer-Encoding`, or without `Content-Length`, is refused.
 - Time and connections are capped too: a client has 10 s to send its whole request, however slowly it sends it, and the game 10 s to answer it (BRP answers between two frames; a game paused at a breakpoint gets an error instead of holding the connection); both can be changed (`with_request_timeout`, `with_answer_timeout`). At most 8 connections are served at once; more are closed unanswered. One request per connection.
-- It adds one method, `oxeon.hello`, answering `{ "protocol": 0, "bevy": "0.20" }`, and one component, `StableId(String)`, registered for reflection.
+- It adds two methods, `oxeon.hello`, answering `{ "protocol": 0, "bevy": "0.20", "read_only": false }`, and `oxeon.timing`, answering `Timing` (above), and one component, `StableId(String)`, registered for reflection.
+- Timing costs the game two clock reads and a few additions per frame, in two systems of BRP's schedule (`RemoteLast`): one before BRP handles requests, one after its cleanup. Nothing more happens when nobody asks.
+
+### Access limits
+
+Access is full by default. The game restricts it, and the companion enforces the restriction on its own thread, before a request reaches BRP: a refused request never runs in the game.
+
+- **Read-only** (`read_only()`): only methods that read are served: `oxeon.hello`, `oxeon.timing`, `rpc.discover`, `registry.schema`, `world.query`, `world.get_components`, `world.list_components`, `world.get_resources` and `world.list_resources`. Every other method, BRP's writing ones and the game's own included, is refused with the error code -23902 (`read_only` in the API). It is a list of what is allowed, so a method a later Bevy adds is refused until the companion knows it reads.
+- **Hidden types** (`hide_component::<C>()`, `hide_resource::<R>()`, or `hide_type_path(path)`): a request that names a hidden type path anywhere in its parameters (as a string or as an object's key) is refused with the error code -23901 (`hidden` in the API), whatever the method. Answers are cleaned too, for the methods that list types without naming them (`world.list_components`, `world.list_resources`, `world.query` with `option: "all"`, `registry.schema`): a hidden type path is taken out of the answer's lists and objects, down to the components of a query's rows. A hidden component's entity still shows; its value and its name don't.
+- The editor learns `read_only` from `oxeon.hello`; the hidden list stays in the game, as the names are part of what it hides.
 
 ## Not in level 0's first blocks
 

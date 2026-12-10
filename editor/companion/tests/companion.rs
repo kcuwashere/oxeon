@@ -17,22 +17,52 @@ const TOKEN: &str = "test-token-0123456789";
 #[reflect(Component)]
 struct Score(u32);
 
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Secret(u32);
+
+#[derive(Resource, Reflect)]
+#[reflect(Resource)]
+struct Level(u32);
+
+#[derive(Resource, Reflect)]
+#[reflect(Resource)]
+struct Seed(u64);
+
+const SCORE: &str = "companion::Score";
+const SECRET: &str = "companion::Secret";
+const SEED: &str = "companion::Seed";
+
 /// Starts a headless game with the companion on a free port; returns its
 /// address. The game runs until the test process ends.
 fn start_game() -> SocketAddr {
+    start_limited_game(|companion| companion)
+}
+
+/// [`start_game`], with the companion's limits set by `limit`.
+fn start_limited_game(
+    limit: impl FnOnce(OxeonEditorCompanion) -> OxeonEditorCompanion + Send + 'static,
+) -> SocketAddr {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut app = App::new();
         app.add_plugins((
             TaskPoolPlugin::default(),
             ScheduleRunnerPlugin::run_loop(Duration::from_millis(2)),
-            OxeonEditorCompanion::default()
-                .with_port(0)
-                .with_token(TOKEN),
+            limit(
+                OxeonEditorCompanion::default()
+                    .with_port(0)
+                    .with_token(TOKEN),
+            ),
         ));
-        app.register_type::<Score>();
+        app.register_type::<Score>()
+            .register_type::<Secret>()
+            .register_type::<Level>()
+            .register_type::<Seed>()
+            .insert_resource(Level(3))
+            .insert_resource(Seed(42));
         app.world_mut()
-            .spawn((Score(7), StableId("player".to_owned())));
+            .spawn((Score(7), Secret(99), StableId("player".to_owned())));
         app.finish();
         app.cleanup();
         tx.send(app.world().resource::<CompanionAddress>().0)
@@ -90,7 +120,10 @@ fn hello_with_the_token() {
     );
     assert_eq!(status, 200, "{body}");
     let body: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(body["result"], json!({ "protocol": 0, "bevy": "0.20" }));
+    assert_eq!(
+        body["result"],
+        json!({ "protocol": 0, "bevy": "0.20", "read_only": false })
+    );
 }
 
 #[test]
@@ -297,4 +330,142 @@ fn a_slow_client_gets_a_total_deadline() {
         "held for {:?}",
         start.elapsed()
     );
+}
+
+/// Calls `method` with the token; the JSON-RPC answer.
+fn call(addr: SocketAddr, method: &str, params: Value) -> Value {
+    let (status, body) = send(addr, &head(addr, Some(TOKEN), ""), &rpc(method, params));
+    assert_eq!(status, 200, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+fn player(addr: SocketAddr) -> u64 {
+    let rows = call(
+        addr,
+        "world.query",
+        json!({ "data": {}, "filter": { "with": ["oxeon_editor_companion::StableId"] } }),
+    );
+    rows["result"][0]["entity"].as_u64().unwrap()
+}
+
+#[test]
+fn timing_counts_frames_and_brps_share() {
+    let addr = start_game();
+    let start = Instant::now();
+    let timing = loop {
+        let timing = call(addr, "oxeon.timing", json!(null))["result"].clone();
+        if timing["frames"].as_u64().unwrap() >= 3 {
+            break timing;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "{timing}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let field = |name: &str| timing[name].as_u64().unwrap();
+    // The runner waits 2 ms between frames.
+    assert!(field("frame_us") >= 1_000, "{timing}");
+    assert!(field("remote_us") <= field("frame_us"), "{timing}");
+    assert!(field("frame_total_us") >= field("frame_us"), "{timing}");
+    assert!(
+        field("remote_total_us") <= field("frame_total_us"),
+        "{timing}"
+    );
+    let later = call(addr, "oxeon.timing", json!(null))["result"].clone();
+    assert!(
+        later["frames"].as_u64().unwrap() > field("frames"),
+        "{later}"
+    );
+}
+
+#[test]
+fn read_only_serves_reads_and_refuses_the_rest() {
+    let addr = start_limited_game(OxeonEditorCompanion::read_only);
+    let hello = call(addr, "oxeon.hello", json!(null));
+    assert_eq!(hello["result"]["read_only"], json!(true));
+    let entity = player(addr);
+    let read = call(
+        addr,
+        "world.get_components",
+        json!({ "entity": entity, "components": [SCORE] }),
+    );
+    assert_eq!(read["result"]["components"][SCORE], json!(7), "{read}");
+    assert!(call(addr, "oxeon.timing", json!(null))["result"].is_object());
+    assert!(call(addr, "world.list_resources", json!(null))["result"].is_array());
+
+    for (method, params) in [
+        (
+            "world.insert_components",
+            json!({ "entity": entity, "components": { SCORE: 8 } }),
+        ),
+        (
+            "world.mutate_components",
+            json!({ "entity": entity, "component": SCORE, "path": ".0", "value": 8 }),
+        ),
+        ("world.despawn_entity", json!({ "entity": entity })),
+        ("world.spawn_entity", json!({ "components": {} })),
+        (
+            "world.insert_resources",
+            json!({ "resource": SEED, "value": 1 }),
+        ),
+        ("a_method_of_the_game", json!(null)),
+    ] {
+        let answer = call(addr, method, params);
+        assert_eq!(answer["error"]["code"], json!(-23902), "{method}: {answer}");
+    }
+    // Nothing changed.
+    let read = call(
+        addr,
+        "world.get_components",
+        json!({ "entity": entity, "components": [SCORE] }),
+    );
+    assert_eq!(read["result"]["components"][SCORE], json!(7), "{read}");
+}
+
+#[test]
+fn hidden_types_are_refused_and_left_out() {
+    let addr = start_limited_game(|c| c.hide_component::<Secret>().hide_resource::<Seed>());
+    let entity = player(addr);
+    let refused = |method: &str, params: Value| {
+        let answer = call(addr, method, params);
+        assert_eq!(answer["error"]["code"], json!(-23901), "{method}: {answer}");
+    };
+    refused(
+        "world.get_components",
+        json!({ "entity": entity, "components": [SCORE, SECRET] }),
+    );
+    refused(
+        "world.query",
+        json!({ "data": {}, "filter": { "with": [SECRET] } }),
+    );
+    refused(
+        "world.insert_components",
+        json!({ "entity": entity, "components": { SECRET: 1 } }),
+    );
+    refused("world.get_resources", json!({ "resource": SEED }));
+
+    let listed = call(addr, "world.list_components", json!({ "entity": entity }));
+    let listed = listed["result"].as_array().unwrap();
+    assert!(listed.contains(&json!(SCORE)), "{listed:?}");
+    assert!(!listed.contains(&json!(SECRET)), "{listed:?}");
+
+    let resources = call(addr, "world.list_resources", json!(null));
+    let resources = resources["result"].as_array().unwrap();
+    assert!(
+        resources.contains(&json!("companion::Level")),
+        "{resources:?}"
+    );
+    assert!(!resources.contains(&json!(SEED)), "{resources:?}");
+
+    let all = call(
+        addr,
+        "world.query",
+        json!({ "data": { "option": "all" }, "filter": { "with": [SCORE] } }),
+    );
+    let row = &all["result"][0]["components"];
+    assert_eq!(row[SCORE], json!(7), "{all}");
+    assert!(row.get(SECRET).is_none(), "{all}");
+
+    let schema = call(addr, "registry.schema", json!(null));
+    assert!(schema["result"].get(SCORE).is_some());
+    assert!(schema["result"].get(SECRET).is_none());
+    assert!(schema["result"].get(SEED).is_none());
 }

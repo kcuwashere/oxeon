@@ -5,24 +5,33 @@
 //! `RemoteHttpPlugin`: the companion adds Bevy's `RemotePlugin` (BRP) and
 //! serves it itself, on `127.0.0.1` only, refusing every request without the
 //! game's token, with a `Host` that isn't the companion's own loopback
-//! address, or with an `Origin` (a web page's request). It adds one method,
-//! `oxeon.hello`, and one component, [`StableId`]. It is off in release
-//! builds unless [`OxeonEditorCompanion::in_release_builds`] says otherwise.
+//! address, or with an `Origin` (a web page's request). It adds two methods,
+//! `oxeon.hello` and `oxeon.timing` (the game's time per frame), and one
+//! component, [`StableId`]. The game can limit what the editor does
+//! ([`OxeonEditorCompanion::read_only`], [`OxeonEditorCompanion::hide_component`]).
+//! It is off in release builds unless
+//! [`OxeonEditorCompanion::in_release_builds`] says otherwise.
 //!
 //! It stays tiny on purpose: everything else the editor does is on the
 //! editor's side, so each Bevy version costs one small crate.
 
+mod access;
 mod server;
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bevy_app::{App, Plugin, Startup};
 use bevy_ecs::prelude::*;
-use bevy_reflect::Reflect;
-use bevy_remote::{BrpResult, BrpSender, RemoteMethodSystemId, RemoteMethods, RemotePlugin};
-use oxeon_editor_protocol::{DEFAULT_PORT, HELLO_METHOD, Hello, PORT_ENV, PROTOCOL, TOKEN_ENV};
+use bevy_reflect::{Reflect, TypePath};
+use bevy_remote::{
+    BrpResult, BrpSender, RemoteLast, RemoteMethodSystemId, RemoteMethods, RemotePlugin,
+    RemoteSystems,
+};
+use oxeon_editor_protocol::{
+    DEFAULT_PORT, HELLO_METHOD, Hello, PORT_ENV, PROTOCOL, TIMING_METHOD, TOKEN_ENV, Timing,
+};
 use serde_json::Value;
 
 /// The Bevy version this companion is built for, as `oxeon.hello` reports it.
@@ -51,6 +60,7 @@ pub struct OxeonEditorCompanion {
     token: Option<String>,
     in_release: bool,
     limits: server::Limits,
+    access: access::Access,
 }
 
 impl OxeonEditorCompanion {
@@ -85,6 +95,32 @@ impl OxeonEditorCompanion {
         self
     }
 
+    /// Refuses every request that would change the game: only reading
+    /// methods are served (`docs/editor/API.md`, "Access limits").
+    pub fn read_only(mut self) -> Self {
+        self.access.read_only = true;
+        self
+    }
+
+    /// Hides a component from the editor: a request naming it is refused,
+    /// and it is left out of the answers that list components.
+    pub fn hide_component<C: Component + TypePath>(self) -> Self {
+        self.hide_type_path(C::type_path())
+    }
+
+    /// Hides a resource from the editor, as [`Self::hide_component`] does a
+    /// component.
+    pub fn hide_resource<R: Resource + TypePath>(self) -> Self {
+        self.hide_type_path(R::type_path())
+    }
+
+    /// Hides the component or resource of this full type path (for a type
+    /// the game can't name).
+    pub fn hide_type_path(mut self, path: impl Into<String>) -> Self {
+        self.access.hidden.insert(path.into());
+        self
+    }
+
     /// Runs in release builds too (it is off in them by default).
     pub fn in_release_builds(mut self) -> Self {
         self.in_release = true;
@@ -95,7 +131,7 @@ impl OxeonEditorCompanion {
 /// The listener, from `build` to the system that starts serving once BRP's
 /// mailbox exists.
 #[derive(Resource)]
-struct PendingServer(Mutex<Option<(TcpListener, String, server::Limits)>>);
+struct PendingServer(Mutex<Option<(TcpListener, String, server::Limits, access::Access)>>);
 
 impl Plugin for OxeonEditorCompanion {
     fn build(&self, app: &mut App) {
@@ -148,9 +184,19 @@ impl Plugin for OxeonEditorCompanion {
         if !app.is_plugin_added::<RemotePlugin>() {
             app.add_plugins(RemotePlugin::default());
         }
-        let limits = self.limits;
-        app.insert_resource(PendingServer(Mutex::new(Some((listener, token, limits)))))
-            .add_systems(Startup, start_server);
+        let (limits, access) = (self.limits, self.access.clone());
+        app.insert_resource(PendingServer(Mutex::new(Some((
+            listener, token, limits, access,
+        )))))
+        .init_resource::<FrameTimer>()
+        .add_systems(Startup, start_server)
+        .add_systems(
+            RemoteLast,
+            (
+                frame_start.before(RemoteSystems::ProcessRequests),
+                frame_end.after(RemoteSystems::Cleanup),
+            ),
+        );
     }
 
     fn finish(&self, app: &mut App) {
@@ -158,10 +204,19 @@ impl Plugin for OxeonEditorCompanion {
         if !world.contains_resource::<PendingServer>() {
             return;
         }
-        let hello = world.register_system(hello);
-        world
-            .resource_mut::<RemoteMethods>()
-            .insert(HELLO_METHOD, RemoteMethodSystemId::Instant(hello));
+        let read_only = self.access.read_only;
+        let hello = world.register_system(move |In(_): In<Option<Value>>| -> BrpResult {
+            Ok(serde_json::to_value(Hello {
+                protocol: PROTOCOL,
+                bevy: BEVY.to_owned(),
+                read_only,
+            })
+            .expect("Hello serializes"))
+        });
+        let timing = world.register_system(timing);
+        let mut methods = world.resource_mut::<RemoteMethods>();
+        methods.insert(HELLO_METHOD, RemoteMethodSystemId::Instant(hello));
+        methods.insert(TIMING_METHOD, RemoteMethodSystemId::Instant(timing));
     }
 }
 
@@ -196,21 +251,57 @@ fn random_token() -> Option<String> {
 }
 
 fn start_server(pending: Res<PendingServer>, sender: Res<BrpSender>) {
-    let Some((listener, token, limits)) = pending.0.lock().ok().and_then(|mut p| p.take()) else {
+    let Some((listener, token, limits, access)) = pending.0.lock().ok().and_then(|mut p| p.take())
+    else {
         return;
     };
     let sender = (*sender).clone();
-    if let Err(error) = server::spawn(listener, token, limits, sender) {
+    if let Err(error) = server::spawn(listener, token, limits, access, sender) {
         bevy_log::error!("the Oxeon editor's companion is off: {error}");
     }
 }
 
-/// `oxeon.hello`: the editor's first request, checking its token and the
-/// versions.
-fn hello(In(_): In<Option<Value>>) -> BrpResult {
-    Ok(serde_json::to_value(Hello {
-        protocol: PROTOCOL,
-        bevy: BEVY.to_owned(),
-    })
-    .expect("Hello serializes"))
+/// The game's time per frame, measured in BRP's schedule (`RemoteLast`):
+/// two clock reads a frame, whether or not anyone asks.
+#[derive(Resource, Default)]
+struct FrameTimer {
+    /// When this frame's `RemoteLast` started.
+    start: Option<Instant>,
+    /// How long the last frame's `RemoteLast` took.
+    remote: Duration,
+    timing: Timing,
+}
+
+/// Starts a frame's measure, and completes the last frame's: from its
+/// `RemoteLast`'s start to this one's.
+fn frame_start(mut timer: ResMut<FrameTimer>) {
+    let now = Instant::now();
+    if let Some(start) = timer.start {
+        let frame = micros(now.saturating_duration_since(start));
+        let remote = micros(timer.remote);
+        let timing = &mut timer.timing;
+        timing.frames += 1;
+        timing.frame_us = frame;
+        timing.remote_us = remote;
+        timing.frame_total_us = timing.frame_total_us.saturating_add(frame);
+        timing.remote_total_us = timing.remote_total_us.saturating_add(remote);
+    }
+    timer.start = Some(now);
+}
+
+/// Ends the measure of BRP's share of the frame.
+fn frame_end(mut timer: ResMut<FrameTimer>) {
+    if let Some(start) = timer.start {
+        timer.remote = start.elapsed();
+    }
+}
+
+fn micros(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// `oxeon.timing`: the game's time per frame, as [`frame_start`] last
+/// completed it.
+fn timing(In(_): In<Option<Value>>, timer: Res<FrameTimer>) -> BrpResult {
+    Ok(serde_json::to_value(timer.timing).expect("Timing serializes"))
 }
