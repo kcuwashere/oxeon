@@ -24,6 +24,15 @@ pub const PORT_ENV: &str = "OXEON_EDITOR_PORT";
 /// the game's versions ([`Hello`]).
 pub const HELLO_METHOD: &str = "oxeon.hello";
 
+/// The method that reads the game's time per frame ([`Timing`]).
+pub const TIMING_METHOD: &str = "oxeon.timing";
+
+/// The JSON-RPC error code of a request naming a type the game hides.
+pub const HIDDEN_CODE: i16 = -23901;
+
+/// The JSON-RPC error code of a request a read-only game refuses.
+pub const READ_ONLY_CODE: i16 = -23902;
+
 /// The type path of the companion's `StableId` component (scene files keep
 /// it, so the companion's crate keeps its name for every Bevy version).
 pub const STABLE_ID_TYPE_PATH: &str = "oxeon_editor_companion::StableId";
@@ -38,4 +47,23 @@ pub struct Hello {
     pub protocol: u32,
     /// The game's Bevy version, major and minor (`0.20`).
     pub bevy: String,
+    /// Whether the game refuses every request that would change it.
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// `oxeon.timing`'s answer: the game's time per frame, in microseconds
+/// (`docs/editor/API.md`, "The game's time per frame").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timing {
+    /// The frames measured.
+    pub frames: u64,
+    /// The last whole frame's wall-clock time.
+    pub frame_us: u64,
+    /// The part of it BRP's schedule took.
+    pub remote_us: u64,
+    /// Every measured frame's time, added up.
+    pub frame_total_us: u64,
+    /// Every measured frame's BRP time, added up.
+    pub remote_total_us: u64,
 }

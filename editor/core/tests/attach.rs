@@ -19,6 +19,12 @@ const SECRET: &str = "attach::Secret";
 #[reflect(Component)]
 struct Score(u32);
 
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Badge(u32);
+
+const BADGE: &str = "attach::Badge";
+
 /// A component the game doesn't register for reflection.
 #[derive(Component)]
 struct Secret;
@@ -32,19 +38,28 @@ struct Game {
 }
 
 fn start_game() -> Game {
+    start_limited_game(|companion| companion)
+}
+
+/// [`start_game`], with the companion's limits set by `limit`.
+fn start_limited_game(
+    limit: impl FnOnce(OxeonEditorCompanion) -> OxeonEditorCompanion + Send + 'static,
+) -> Game {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut app = App::new();
         app.add_plugins((
             TaskPoolPlugin::default(),
             ScheduleRunnerPlugin::run_loop(Duration::from_millis(2)),
-            OxeonEditorCompanion::default()
-                .with_port(0)
-                .with_token(TOKEN),
+            limit(
+                OxeonEditorCompanion::default()
+                    .with_port(0)
+                    .with_token(TOKEN),
+            ),
         ));
-        app.register_type::<Score>();
+        app.register_type::<Score>().register_type::<Badge>();
         let world = app.world_mut();
-        world.spawn((Score(7), StableId("player".into())));
+        world.spawn((Score(7), Badge(3), StableId("player".into())));
         let other = world.spawn((Score(1), Secret)).id();
         world.spawn(StableId("twin".into()));
         world.spawn(StableId("twin".into()));
@@ -62,7 +77,10 @@ fn start_game() -> Game {
 }
 
 fn attached() -> (Editor, Game) {
-    let game = start_game();
+    attach_to(start_game())
+}
+
+fn attach_to(game: Game) -> (Editor, Game) {
     let mut editor = Editor::new();
     let session = editor
         .run_line(&format!(":attach {} {TOKEN}", game.addr))
@@ -231,6 +249,7 @@ fn short_names_and_namespaces() {
             "core.get",
             "core.help",
             "core.sessions",
+            "core.timing",
             "demo.get"
         ]
     );
@@ -260,4 +279,56 @@ fn a_forbidden_answer_hints_at_the_address() {
         "{}",
         error.message
     );
+}
+
+#[test]
+fn the_games_time_per_frame() {
+    let (mut editor, _game) = attached();
+    let start = std::time::Instant::now();
+    let timing = loop {
+        let timing = editor.run_line("timing").unwrap();
+        if timing["frames"].as_u64().unwrap() > 0 {
+            break timing;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "{timing}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(timing["frame_us"].as_u64().unwrap() > 0, "{timing}");
+    assert!(timing["remote_us"].is_u64(), "{timing}");
+    let message = editor
+        .call_json(json!({ "call": "session.timing", "session": 1 }))
+        .unwrap();
+    assert!(
+        message["frames"].as_u64() >= timing["frames"].as_u64(),
+        "{message}"
+    );
+    assert_eq!(
+        code(editor.call_json(json!({ "call": "session.timing", "session": 9 }))),
+        "no_session"
+    );
+}
+
+#[test]
+fn the_games_limits() {
+    let (mut editor, _game) = attach_to(start_limited_game(|c| {
+        c.read_only().hide_component::<Badge>()
+    }));
+    let sessions = editor.run_line("sessions").unwrap();
+    assert_eq!(sessions[0]["read_only"], json!(true));
+    let player = editor.run_line("get #player").unwrap();
+    assert_eq!(player["components"][SCORE], json!(7), "{player}");
+    assert!(player["components"].get(BADGE).is_none(), "{player}");
+    assert!(player["skipped"].get(BADGE).is_none(), "{player}");
+    assert_eq!(
+        code(editor.run_line(&format!("get #player {BADGE}"))),
+        "hidden"
+    );
+    // Reading and timing are allowed in a read-only game.
+    assert!(editor.run_line("timing").is_ok());
+
+    let (mut editor, _game) = attached();
+    let sessions = editor.run_line("sessions").unwrap();
+    assert_eq!(sessions[0]["read_only"], json!(false));
+    let player = editor.run_line("get #player").unwrap();
+    assert_eq!(player["components"][BADGE], json!(3), "{player}");
 }

@@ -49,6 +49,7 @@ pub struct Session {
     pub address: String,
     /// The game's Bevy version, as `0.20`.
     pub bevy: String,
+    pub read_only: bool,
     pub state: SessionState,
 }
 
@@ -140,6 +141,8 @@ pub enum Call {
     SessionDetach { session: SessionId },
     #[serde(rename = "session.list")]
     SessionList,
+    #[serde(rename = "session.timing")]
+    SessionTiming { session: SessionId },
     #[serde(rename = "world.get")]
     WorldGet {
         session: SessionId,
