@@ -34,6 +34,8 @@ pub struct OxeonBindings {
     pub components: HashMap<String, TypeId>,
     /// Exposed message types by their name in Oxeon.
     pub messages: HashMap<String, TypeId>,
+    /// Exposed event types (for mods' observers) by their name in Oxeon.
+    pub events: HashMap<String, TypeId>,
     /// Asset types the exposed types hold handles to, by their name in
     /// Oxeon: what `AssetServer::load` may load.
     pub assets: HashMap<String, TypeId>,
@@ -59,12 +61,26 @@ pub(crate) struct ExposedTypes(pub Vec<TypeId>);
 #[derive(Resource, Default)]
 pub(crate) struct ExposedMessages(pub Vec<TypeId>);
 
+/// Event types the game opted in with
+/// [`crate::OxeonAppExt::expose_event_to_mods`].
+#[derive(Resource, Default)]
+pub(crate) struct ExposedEvents(pub Vec<TypeId>);
+
+/// What an exposed type is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Data,
+    Message,
+    Event,
+}
+
 /// Builds bindings for `exposed` types. Returns problems with types that
 /// can't be exposed (they're left out).
 pub(crate) fn generate(
     registry: &TypeRegistry,
     exposed: &[TypeId],
     messages: &[TypeId],
+    events: &[TypeId],
     methods: &[Arc<ModMethod>],
 ) -> (OxeonBindings, Vec<String>) {
     let mut bindings = OxeonBindings {
@@ -72,6 +88,7 @@ pub(crate) fn generate(
         declarations: String::new(),
         components: HashMap::new(),
         messages: HashMap::new(),
+        events: HashMap::new(),
         assets: HashMap::new(),
         methods: HashMap::new(),
     };
@@ -79,15 +96,16 @@ pub(crate) fn generate(
     let mut declared = Declared::default();
     let kinds = exposed
         .iter()
-        .map(|id| (id, false))
-        .chain(messages.iter().map(|id| (id, true)));
-    for (id, is_message) in kinds {
+        .map(|id| (id, Kind::Data))
+        .chain(messages.iter().map(|id| (id, Kind::Message)))
+        .chain(events.iter().map(|id| (id, Kind::Event)));
+    for (id, kind) in kinds {
         let Some(registration) = registry.get(*id) else {
             continue;
         };
         let info = registration.type_info();
         let name = info.type_path_table().short_path().to_owned();
-        if !is_message && registration.data::<ReflectComponent>().is_none() {
+        if kind == Kind::Data && registration.data::<ReflectComponent>().is_none() {
             problems.push(format!(
                 "`{name}` is exposed to mods but isn't reflected as a component; add `#[reflect(Component)]`"
             ));
@@ -111,11 +129,11 @@ pub(crate) fn generate(
                 let declaration = format!("{nested}/// The game's `{name}`.\n{text}");
                 bindings.prelude.push_str(&declaration);
                 bindings.declarations.push_str(&declaration);
-                if is_message {
-                    bindings.messages.insert(name, *id);
-                } else {
-                    bindings.components.insert(name, *id);
-                }
+                match kind {
+                    Kind::Message => bindings.messages.insert(name, *id),
+                    Kind::Event => bindings.events.insert(name, *id),
+                    Kind::Data => bindings.components.insert(name, *id),
+                };
             }
             Err(why) => problems.push(format!("`{name}` can't be exposed to mods yet: {why}")),
         }
@@ -926,7 +944,7 @@ mod tests {
             std::any::TypeId::of::<Book>(),
             std::any::TypeId::of::<Queue>(),
         ];
-        let (bindings, problems) = super::generate(&registry, &ids, &[], &[]);
+        let (bindings, problems) = super::generate(&registry, &ids, &[], &[], &[]);
         assert!(
             bindings.declarations.contains(
                 "pub struct Book {\n    pub title: String,\n    pub lines: Vec<Line>,\n    pub pages: Vec<Vec<u8>>,\n    pub note: Option<String>,\n}"

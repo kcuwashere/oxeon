@@ -55,6 +55,7 @@ mod schedule;
 mod threads;
 use candidates::*;
 use instances::*;
+pub use schedule::double_registrations;
 use schedule::*;
 
 use layout::{Class, LayoutCx};
@@ -211,7 +212,18 @@ pub enum SystemParam {
     MessageWriter {
         ty: String,
     },
+    /// `On<E>`, an observer's event: a pointer to the event, an `E` (its
+    /// only field). An observer is added with `app.add_observer`, which
+    /// [`SystemInfo::schedule`] gives as [`OBSERVER`].
+    On {
+        ty: String,
+    },
 }
+
+/// The [`SystemInfo::schedule`] of a function `plugin` adds with
+/// `app.add_observer(..)`: it runs when the game triggers its event, not
+/// in a schedule.
+pub const OBSERVER: &str = "Observer";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryComponent {
@@ -1254,11 +1266,15 @@ fn generate_once(
             let prefix = format!("`{name}` isn't compiled to WebAssembly yet: it ");
             let why = match notes.iter().find_map(|n| n.message.strip_prefix(&prefix)) {
                 Some(reason) => format!("it isn't compiled to WebAssembly yet (it {reason})"),
-                None => "its parameters aren't all system parameters (`Res`, `ResMut`, `Query`, `Commands`, `MessageReader`, `MessageWriter`), or it returns something other than `()` or `Result<(), E>`".to_owned(),
+                None => "its parameters aren't all system parameters (`Res`, `ResMut`, `Query`, `Commands`, `MessageReader`, `MessageWriter`, an observer's `On<E>` first), or it returns something other than `()` or `Result<(), E>`".to_owned(),
+            };
+            let added = match schedule.as_str() {
+                OBSERVER => "added as an observer".to_owned(),
+                _ => format!("added to `{schedule}`"),
             };
             notes.push(
                 Diagnostic::warning(
-                    format!("`{name}` is added to `{schedule}` but won't run: {why}"),
+                    format!("`{name}` is {added} but won't run: {why}"),
                     res.def(def).name_span,
                 )
                 .with_code("system_wont_run"),

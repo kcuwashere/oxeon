@@ -477,8 +477,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] First thin step: attach to a headless game over BRP with the companion plugin; the command line; one command that reads an entity; tested against dodge, the reference game, with the companion in a build for development (`editor/dodge`)
 - [x] The editor's API spec for the first building blocks: small, documented and versioned ([editor/API.md](editor/API.md))
 - [x] The companion's time per frame (`session.timing`, `:timing`: the frame and BRP's share of it) and the game's access limits (read-only, hidden components and resources), enforced before BRP runs a request
+- [x] Host events and callbacks: a mod's observer (`app.add_observer` with a function taking `On<E>`) runs when the game triggers an event it gives mods (`expose_event_to_mods`), the host calling back into the mod with the event's fields
+- [ ] Host events and callbacks, the rest: observing one entity (`commands.entity(e).observe(..)`), Bevy's lifecycle events (`On<Add, T>`), events holding an `Entity`, and mods triggering events and declaring their own
 - [x] Edit log: every live edit of a component recorded in the editor (`world.set`, `:set`), from what to what; reverting one or all, and edits the game overwrites marked so, never shown as applied
-- [ ] Host events and callbacks: a mod reacts to what the host reports and the host calls back into the mod
 - [x] Bevy UI components for mods, enough to build panels: `Node` and its layout types, `Text`, `BackgroundColor`, `BorderColor`, `ChildOf` for nesting, Bevy's constructors and defaults
 - [ ] Bevy UI for mods, the rest: buttons and their presses (`bevy_ui_widgets::Button`, through observers), `Query::get` to find a node by its entity, `with_children` and `children!`, `Node`'s grid fields, `TextFont`, images in nodes
 - [ ] Packages depending on packages, with plugins calling each other's code (the editor's plugins build on one another)

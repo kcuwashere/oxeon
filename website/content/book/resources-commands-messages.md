@@ -152,8 +152,25 @@ pub fn plugin(app: &mut App) {
 
 A mod can declare its own message types with `#[derive(Message)]`. Mods that declare the same message the same way share it, so they can talk to each other.
 
+## Observers
+
+Some things the game reports as events: it triggers one when it happens, and observers run then, before the game goes on. A mod observes one of the game's events with a function whose first parameter is `On<E>`, added with `app.add_observer`:
+
+```oxeon
+fn on_defeated(defeated: On<Defeated>, mut score: ResMut<Score>) {
+    score.points += defeated.points;
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(on_defeated);
+}
+```
+
+`defeated.points` reads the event's field (`On<E>` derefs to the event). After `On<E>`, an observer takes any system parameters. The game names the events mods may observe ([Queries and resources](/docs/latest/queries-and-resources/) has the details).
+
 ## Summary
 
 - `#[derive(Component)]` and `#[derive(Resource)]` declare a mod's own data. Only that mod sees it.
 - `Commands` queues spawning, inserting and despawning, applied after the system returns.
 - `Res` and `ResMut` read and change resources. Methods the game gives a resource (`keys.pressed(..)`) are called on `Res`. `MessageWriter` and `MessageReader` send and read messages.
+- An observer (`fn f(e: On<E>, ..)`, added with `app.add_observer(f)`) runs each time the game triggers an `E`.
