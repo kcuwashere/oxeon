@@ -138,9 +138,45 @@ pub fn plugin(app: &mut App) {
 - **When it runs:** each time the game triggers an `E`, when Bevy runs observers (at once for `world.trigger`, when the commands are applied for `commands.trigger`), so the game's systems after that see what it changed, in the same frame. What it changes through its queries and resources is written at once; its commands are applied at the next flush, as a Rust observer's are.
 - **What it gets:** `On<E>` derefs to the event (`defeated.points`), and `event()` gives it. The event's fields cross as a message's do (numbers, `bool`, `char`, `String`, structs and enums of those, `Option`s and `Vec`s), as a copy, which the observer only reads (there's no `event_mut` yet). After `On<E>` come any system parameters.
 - **Limits and failures:** each call has a system's fuel and time limits, and a failure is reported with the observer's name and handled by the `ModFailurePolicy`, as a system's is. A new version of the mod replaces its observers; unloading it removes them.
-- **What's refused:** `On<E>` anywhere but first, a function taking it added with `add_systems`, and an event type the game hasn't exposed. Each fails with a report saying so.
+- **What's refused:** `On<E>` anywhere but first, a function taking it added with `add_systems`, and a type of the game's it hasn't exposed as an event. Each fails with a report saying so.
 - **Events about entities:** an event holding an `Entity` (Bevy's `EntityEvent`, its target in `entity`, or any other field) gives the mod that `Entity`, which it compares, finds in a query, or passes to `commands.entity(..)`.
-- **Not yet:** observing one entity (`commands.entity(e).observe(..)`), mods triggering events, and mods declaring their own.
+- **Not yet:** observing one entity (`commands.entity(e).observe(..)`).
+
+### Triggering events
+
+A mod triggers an event as Rust does, with `commands.trigger(..)`: one of the game's exposed events, which the game's observers and the mods' see, or one it declares itself with `#[derive(Event)]`:
+
+```oxeon
+#[derive(Event)]
+struct Fainted {
+    entity: Entity,
+}
+
+fn check(mut commands: Commands, q: Query<(Entity, &Health)>) {
+    for (e, health) in &q {
+        if health.current <= 0.0 {
+            commands.trigger(Fainted { entity: e });
+        }
+    }
+}
+
+fn on_fainted(fainted: On<Fainted>, mut commands: Commands, mut score: ResMut<Score>) {
+    score.points += 1;
+    commands.entity(fainted.entity).despawn();
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, check);
+    app.add_observer(on_fainted);
+}
+```
+
+- **When its observers run:** when the system's commands are applied, in order with them (an entity spawned before the trigger is there), as in Rust.
+- **Who hears a mod's own event:** the observers of every mod that declares the same event the same way (its name and layout, all the way down), as for a mod's own messages, so mods can talk to each other. A mod whose `Fainted` is laid out otherwise doesn't hear it. Like a mod's own components and messages, it holds numbers, `bool`, `char`, `Entity`, and structs, enums and `Option`s of those, but no `String` or `Vec` yet.
+- **A mod's own events are global:** every observer of the event runs, wherever its entity is. They don't propagate, and an `Entity` field is plain data, not a target Bevy routes by (no `EntityEvent` of a mod's own yet).
+- **The game's events about entities:** a mod triggers them at any entity in the world, as its `insert` and `despawn` reach any, not only ones it spawned. Every `Entity` in the event must be in the world when it's triggered: one despawned (by the same call's earlier commands, say) or `Entity::PLACEHOLDER` fails the trigger, reported, before any observer runs. The call's commands before it are applied.
+- **Limits:** observers triggering events nest at most 64 deep, a loop through the game's observers too (an observer triggering what it observes never ends; Rust's overflows the stack), and mods together trigger at most 10,000 events a frame. The limit counts triggers, not the work their observers do (each observer call has its own fuel). The call past either limit fails and changes nothing, reported as any failure.
+- **What's refused:** triggering a type of the game's it hasn't exposed as an event (a component, say), and triggering from `plugin`, which has no `Commands` (a mod triggers from its systems and observers). Each fails, saying so.
 
 ### Lifecycle events
 

@@ -53,6 +53,9 @@ pub(crate) struct LoadedMod {
     /// Those of them that are the game's messages, and their types.
     pub message_fns: HashMap<String, MessageFns>,
     pub message_types: HashMap<String, std::any::TypeId>,
+    /// Those of them that are the game's events (it triggers them), with
+    /// their types, or why not (named in the bindings, not exposed).
+    pub event_fns: HashMap<String, Result<(std::any::TypeId, crate::events::EventFns), String>>,
     /// What each of the mod's logging calls says, by index.
     pub log_sites: Vec<oxeon_compiler::format::Site>,
     /// It has a compiled `plugin(app: &mut App)` function, run once before
@@ -307,6 +310,40 @@ pub(crate) fn check_commands(
                     crate::components::own_type(name, layout)?;
                 }
             }
+            HostCall::Trigger { ty, bytes } => {
+                let name = m
+                    .command_components
+                    .get(*ty as usize)
+                    .ok_or("an event of an unknown type")?;
+                let layout = m.layout(name)?;
+                let mut bytes = bytes.clone();
+                let mut passed = passed(name, layout, &mut bytes)?;
+                match m.event_fns.get(name) {
+                    Some(Err(e)) => return Err(e.clone()),
+                    Some(&Ok((type_id, fns))) => {
+                        let registration = registry
+                            .get(type_id)
+                            .ok_or_else(|| format!("`{name}` isn't registered"))?;
+                        resolve_entities(&mut passed, &spawned);
+                        let value =
+                            component_value(registration.type_info(), passed.as_view(), mem)?;
+                        if !(fns.check)(value.as_partial_reflect()) {
+                            return Err(format!("couldn't build a `{name}` event"));
+                        }
+                    }
+                    None if m.message_types.contains_key(name)
+                        || matches!(
+                            m.components.get(name),
+                            Some(Ok(ComponentRef::Host { .. }))
+                        ) =>
+                    {
+                        return Err(format!(
+                            "`{name}` isn't an event type the game gives mods (`expose_event_to_mods`)"
+                        ));
+                    }
+                    None => crate::components::own_type(name, layout)?,
+                }
+            }
             _ => {}
         }
     }
@@ -325,7 +362,14 @@ pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFai
     let result = instance.call("plugin", &[Value::I32(0)]);
     let calls = instance.take_host_calls();
     m.give_back(instance);
-    let result = result.map_err(|e| failure(m, &e, &calls));
+    let mut result = result.map_err(|e| failure(m, &e, &calls));
+    // Bevy's `App` gives no `Commands`: a mod triggers events from its
+    // systems and observers, where the limits on triggers apply.
+    if result.is_ok() && calls.iter().any(|c| matches!(c, HostCall::Trigger { .. })) {
+        result = Err(CallFailure::from(
+            "`plugin` triggers an event: trigger it from a system or an observer, which take `Commands`".to_owned(),
+        ));
+    }
     // Its resources are checked before any is added.
     if result.is_ok() {
         for call in &calls {
@@ -401,13 +445,15 @@ pub(crate) fn failure(m: &LoadedMod, error: &RuntimeError, calls: &[HostCall]) -
 }
 
 /// Applies a system's commands in order, after it returned. Entities it
-/// spawned are known by provisional ids until now.
+/// spawned are known by provisional ids until now. `depth` is how deep in
+/// mods' triggers the system ran ([`crate::events::ModTriggers`]).
 pub(crate) fn apply_commands(
     world: &mut World,
     registry: &TypeRegistry,
     m: &LoadedMod,
     calls: Vec<HostCall>,
     mem: &mut dyn Memory,
+    depth: u32,
 ) -> Result<(), String> {
     refuse_child_of_cycles(world, m, &calls)?;
     let mut spawned: HashMap<u64, Entity> = HashMap::new();
@@ -493,6 +539,60 @@ pub(crate) fn apply_commands(
                         .write(ModMessages::key(name, layout), bytes),
                 }
             }
+            HostCall::Trigger { ty, mut bytes } => {
+                let name = m
+                    .command_components
+                    .get(ty as usize)
+                    .ok_or("an event of an unknown type")?;
+                let layout = m.layout(name)?;
+                let mut value = passed(name, layout, &mut bytes)?;
+                resolve_entities(&mut value, &spawned);
+                // Its observers run now, one level deeper.
+                let outer = world
+                    .get_resource_mut::<crate::events::ModTriggers>()
+                    .map(|mut t| std::mem::replace(&mut t.depth, depth + 1));
+                let triggered = match m.event_fns.get(name) {
+                    Some(Err(e)) => Err(e.clone()),
+                    Some(&Ok((type_id, fns))) => (|| {
+                        // Bevy's observers, the game's among them, act on
+                        // its entities (an `EntityEvent`'s target): each
+                        // must be in the world.
+                        if let Some(field) = stale_entity(&mut value, world) {
+                            return Err(format!(
+                                "`{name}`'s `{field}` isn't in the world (despawned, or `Entity::PLACEHOLDER`): a mod triggers the game's events at live entities"
+                            ));
+                        }
+                        let registration = registry
+                            .get(type_id)
+                            .ok_or_else(|| format!("`{name}` isn't registered"))?;
+                        let value =
+                            component_value(registration.type_info(), value.as_view(), mem)?;
+                        if !(fns.trigger)(world, value.as_partial_reflect()) {
+                            return Err(format!("couldn't build a `{name}` event"));
+                        }
+                        Ok(())
+                    })(),
+                    None => {
+                        world.trigger(crate::events::ModEvent {
+                            key: ModMessages::key(name, layout),
+                            bytes,
+                        });
+                        Ok(())
+                    }
+                };
+                // What its observers queued (the game's observers' triggers
+                // among them) applies now, still one level deeper, as Bevy
+                // flushes after each command: a loop through the game's
+                // observers nests as deep as one within mods.
+                world.flush();
+                if let (Some(outer), Some(mut t)) = (
+                    outer,
+                    world.get_resource_mut::<crate::events::ModTriggers>(),
+                ) {
+                    t.depth = outer;
+                }
+                triggered?;
+            }
             HostCall::Despawn(bits) => {
                 if let Some(e) = resolve(bits, &spawned, world) {
                     world.despawn(e);
@@ -549,6 +649,33 @@ fn resolve_entities(value: &mut ViewMut<'_, '_>, spawned: &HashMap<u64, Entity>)
             slot.copy_from_slice(&e.to_bits().to_le_bytes());
         }
     }
+}
+
+/// The first `Entity` in `value` (by its field's path) that isn't in
+/// `world`, after [`resolve_entities`]: one despawned, or never spawned
+/// (`Entity::PLACEHOLDER`).
+fn stale_entity(value: &mut ViewMut<'_, '_>, world: &World) -> Option<String> {
+    for f in value.layout().fields() {
+        let FieldViewMut::Struct(mut inner) = value.field(f) else {
+            continue;
+        };
+        if f.type_name() != "Entity" {
+            if let Some(path) = stale_entity(&mut inner, world) {
+                return Some(format!("{}.{path}", f.name()));
+            }
+            continue;
+        }
+        let Some(slot) = inner.bytes().get(..8) else {
+            continue;
+        };
+        let bits = u64::from_le_bytes(slot.try_into().expect("8 bytes"));
+        let live = bits & PROVISIONAL == 0
+            && Entity::try_from_bits(bits).is_some_and(|e| world.get_entity(e).is_ok());
+        if !live {
+            return Some(f.name().to_owned());
+        }
+    }
+    None
 }
 
 /// Writes a message the mod logged to Bevy's log; the [`ModLog`] to send
@@ -1295,6 +1422,7 @@ fn spawn(mut commands: Commands) {
             components,
             message_fns: HashMap::new(),
             message_types: HashMap::new(),
+            event_fns: HashMap::new(),
             log_sites: compiled.log_sites,
             has_plugin: false,
             health: Mutex::new(Health::default()),
@@ -1327,6 +1455,7 @@ fn spawn(mut commands: Commands) {
                 bytes,
             }],
             &mut NoMemory,
+            0,
         );
         (world, entity, result)
     }

@@ -38,6 +38,7 @@ use oxeon_runtime::{HostCall, Value};
 use crate::bindings::OxeonBindings;
 use crate::bridge::{self, LoadedMod, align, read_fields, write_fields};
 use crate::components::{ComponentRef, mod_resource};
+use crate::events::{ModEvent, ModTriggers};
 use crate::failures::{CallFailure, ModFailureKind};
 use crate::heap::{Heap, Live, Snapshot};
 use crate::messages::{Cursor, MessageFns, ModMessages};
@@ -516,6 +517,8 @@ struct Call<'a, 'w, 's, 'q, 'r> {
     /// An observer's event.
     event: Option<Fired<'a>>,
     frame: u64,
+    /// The count of mods' triggers, and how deep in them it runs.
+    triggers: Option<(&'a ModTriggers, u32)>,
 }
 
 /// A component's bytes, from a mod component.
@@ -558,6 +561,7 @@ impl Call<'_, '_, '_, '_, '_> {
             assets,
             event,
             frame,
+            triggers,
         } = self;
         let host = |e: String| (CallFailure::from(e), Vec::new());
         // The data goes where the module says (after its stack); pointers
@@ -598,15 +602,19 @@ impl Call<'_, '_, '_, '_, '_> {
                     args.push(Value::I32((base + at) as i32));
                 }
                 Param::Event { layout } => {
-                    let Some(Fired::Event(event)) = event else {
-                        return Err(host("an observer called without its event".into()));
-                    };
                     let layout = layout.get();
-                    let mut bytes = vec![0; layout.size()];
-                    let mut out = layout.view_mut(&mut bytes).expect("its size");
-                    let mut heap =
-                        Heap::new(&mut buf, base, limit).with_handles(&m.handles, registry);
-                    write_fields(event, &mut out, &mut heap).map_err(host)?;
+                    let bytes = match event {
+                        Some(Fired::Event(event)) => {
+                            let mut bytes = vec![0; layout.size()];
+                            let mut out = layout.view_mut(&mut bytes).expect("its size");
+                            let mut heap =
+                                Heap::new(&mut buf, base, limit).with_handles(&m.handles, registry);
+                            write_fields(event, &mut out, &mut heap).map_err(host)?;
+                            bytes
+                        }
+                        Some(Fired::Own(bytes)) if bytes.len() == layout.size() => bytes.to_vec(),
+                        _ => return Err(host("an observer called without its event".into())),
+                    };
                     let at = align(&mut buf, layout.align().max(1));
                     if at + bytes.len() > limit {
                         return Err(host("the event is larger than the mod's memory".into()));
@@ -962,6 +970,15 @@ impl Call<'_, '_, '_, '_, '_> {
             }
             mem.record = true;
             bridge::check_commands(registry, m, &calls, &mut mem)?;
+            // Last, as it counts them: its triggers, within the limits on
+            // mods' triggers.
+            let n = calls
+                .iter()
+                .filter(|c| matches!(c, HostCall::Trigger { .. }))
+                .count();
+            if let Some((triggers, depth)) = triggers {
+                triggers.take(u32::try_from(n).unwrap_or(u32::MAX), depth)?;
+            }
             Ok(writes)
         })();
         let snapshot = std::mem::take(&mut mem.snapshot);
@@ -1132,6 +1149,7 @@ struct Given<'a, 'w, 's, 'q, 'r> {
     policy: &'a ModFailurePolicy,
     frame: u64,
     registry: &'a AppTypeRegistry,
+    triggers: Option<&'a ModTriggers>,
 }
 
 impl Runner {
@@ -1168,6 +1186,8 @@ impl Runner {
             return;
         }
         let registry = given.registry.read();
+        // How deep in mods' triggers it runs.
+        let depth = given.triggers.map_or(0, |t| t.depth);
         let call = Call {
             m,
             system,
@@ -1182,13 +1202,15 @@ impl Runner {
             assets: given.assets,
             event,
             frame,
+            triggers: given.triggers.map(|t| (t, depth)),
         };
         match call.run() {
             Ok((calls, mut snapshot)) => {
                 let m = m.clone();
                 let name = system.name.clone();
-                commands
-                    .queue(move |world: &mut World| apply(world, &m, &name, calls, &mut snapshot));
+                commands.queue(move |world: &mut World| {
+                    apply(world, &m, &name, calls, &mut snapshot, depth)
+                });
             }
             Err((e, calls)) => {
                 // What it logged before failing explains the failure, so
@@ -1252,6 +1274,7 @@ macro_rules! mod_system {
             ParamBuilder,
             ParamBuilder,
             ParamBuilder,
+            ParamBuilder,
         )
             .build_state($world)
             .build_any_system(
@@ -1264,6 +1287,7 @@ macro_rules! mod_system {
                       policy: Res<ModFailurePolicy>,
                       frame: Res<ModFrame>,
                       registry: Res<AppTypeRegistry>,
+                      triggers: Option<Res<ModTriggers>>,
                       mut $commands: Commands| {
                     let $given = Given {
                         ticks: &ticks,
@@ -1274,6 +1298,7 @@ macro_rules! mod_system {
                         policy: &policy,
                         frame: frame.0,
                         registry: &registry,
+                        triggers: triggers.as_deref(),
                     };
                     $body
                 },
@@ -1298,6 +1323,9 @@ pub(crate) fn build(
 pub(crate) enum Fired<'a> {
     Event(&'a dyn PartialReflect),
     Lifecycle(Entity),
+    /// A mod's own event: its bytes, laid out as the observer's (their
+    /// key says so).
+    Own(&'a [u8]),
 }
 
 /// The mod's observer `system` (added with `app.add_observer`) as a Bevy
@@ -1313,6 +1341,25 @@ pub(crate) fn observer<E: Event + Reflect>(
     let (mut runner, specs) = Runner::new(world, bindings, m, system);
     let system = mod_system!(world, specs, |on: On<E>| given, commands => {
         runner.call(given, &mut commands, Some(Fired::Event(on.event().as_partial_reflect())))
+    });
+    Observer::new(system)
+}
+
+/// The mod's observer `system` of a mod's own event, the one `key`
+/// names ([`crate::messages::ModMessages::key`]): a Bevy observer of
+/// every [`ModEvent`], running the mod's for those with its key.
+pub(crate) fn own_observer(
+    world: &mut World,
+    bindings: &OxeonBindings,
+    m: &Arc<LoadedMod>,
+    system: &SystemInfo,
+    key: String,
+) -> Observer {
+    let (mut runner, specs) = Runner::new(world, bindings, m, system);
+    let system = mod_system!(world, specs, |on: On<ModEvent>| given, commands => {
+        if on.event().key == key {
+            runner.call(given, &mut commands, Some(Fired::Own(&on.event().bytes)));
+        }
     });
     Observer::new(system)
 }
@@ -1382,9 +1429,10 @@ fn apply(
     system: &str,
     calls: Vec<HostCall>,
     snapshot: &mut Snapshot,
+    depth: u32,
 ) {
     let registry = world.resource::<AppTypeRegistry>().clone();
-    let result = bridge::apply_commands(world, &registry.read(), m, calls, snapshot);
+    let result = bridge::apply_commands(world, &registry.read(), m, calls, snapshot, depth);
     // Checked when the call returned, so this only fails if something the
     // checks don't cover went wrong: reported like any failure.
     if let Err(e) = result {

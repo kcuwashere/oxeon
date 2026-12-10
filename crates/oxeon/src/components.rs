@@ -93,7 +93,7 @@ impl ComponentRef {
 pub(crate) fn own_type(name: &str, layout: LayoutRef<'_>) -> Result<(), String> {
     if layout.has_heap() {
         return Err(format!(
-            "`{name}` holds a `String` or a `Vec`, which only the game's types can: a mod's own components, resources and messages hold numbers, `bool`, `char`, and structs, enums and `Option`s of those"
+            "`{name}` holds a `String` or a `Vec`, which only the game's types can: a mod's own components, resources, messages and events hold numbers, `bool`, `char`, and structs, enums and `Option`s of those"
         ));
     }
     Ok(())

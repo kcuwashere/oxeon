@@ -1247,10 +1247,13 @@ impl Emitter<'_, '_> {
                         self.emit(I::I32Const(index as i32));
                         self.emit(I::Call(import));
                     }
-                    HostFn::Write(message) | HostFn::InsertResource(message) => {
+                    HostFn::Write(message)
+                    | HostFn::Trigger(message)
+                    | HostFn::InsertResource(message) => {
                         let index = self.calls.borrow_mut().component(message)?;
                         let name = match func {
                             HostFn::Write(_) => "write",
+                            HostFn::Trigger(_) => "trigger",
                             _ => "insert_resource",
                         };
                         let import = self.calls.borrow_mut().import(name);
