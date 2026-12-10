@@ -129,6 +129,31 @@ pub struct LogEntry {
     pub kept: bool,
 }
 
+/// An edit a replay leaves out, and why: `code` is the error it met.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Skipped {
+    pub n: u32,
+    pub code: String,
+    pub message: String,
+}
+
+/// A replay of the edit log, one edit at a time (`log.replay`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Replay {
+    /// The game the edits are replayed into.
+    pub session: SessionId,
+    /// The entries replayed, by number, oldest first.
+    pub edits: Vec<u32>,
+    /// How many of `edits` are applied: the first `at`; 0 is the game as
+    /// built.
+    pub at: u32,
+    /// The last edit applied, `edits[at - 1]`: the current one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<LogEntry>,
+    /// The edits left out, in the order they were met.
+    pub skipped: Vec<Skipped>,
+}
+
 /// A command's arguments' kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -224,6 +249,16 @@ pub enum Call {
     LogRevertAll,
     #[serde(rename = "log.keep")]
     LogKeep { n: u32 },
+    #[serde(rename = "log.replay")]
+    LogReplay { session: SessionId },
+    #[serde(rename = "log.step")]
+    LogStep,
+    #[serde(rename = "log.back")]
+    LogBack,
+    #[serde(rename = "log.replay_state")]
+    LogReplayState,
+    #[serde(rename = "log.replay_end")]
+    LogReplayEnd,
     #[serde(rename = "command.list")]
     CommandList,
     #[serde(rename = "command.run")]
