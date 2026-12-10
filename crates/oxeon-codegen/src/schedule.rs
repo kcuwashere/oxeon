@@ -1,130 +1,147 @@
 //! Systems' schedules and order, and conflicting access between them.
 
 use super::*;
+use oxeon_diagnostics::Span;
 
-/// Which schedule the mod's `plugin` function adds each system to, from
-/// calls like `app.add_systems(Update, (a, b).chain())`. `None` if there's
-/// no `plugin` function.
-pub(crate) fn schedules(items: &[ast::Item], _res: &Resolution) -> Option<HashMap<String, String>> {
-    scan(items).map(|(map, _)| map)
+/// What a mod's `plugin` function adds, as Bevy's `App` would have it:
+/// read from `plugin` and from the functions it calls with the `App`
+/// (`setup(app)`, `common::plugin(app)` from a dependency), each system by
+/// its definition, so `s::tick` in a module is the `tick` there.
+pub(crate) struct Plan {
+    /// The schedule each function is added to (`Update`, `Startup`, ...,
+    /// or [`OBSERVER`]).
+    pub(crate) schedules: HashMap<DefId, String>,
+    /// The systems `add_systems` adds, in the order they're first added:
+    /// each with the path written there (`s::tick`) and where.
+    pub(crate) added: Vec<(DefId, String, Span)>,
+    /// (first, then), from `chain`, `before` and `after`.
+    pub(crate) edges: Vec<(DefId, DefId)>,
+    /// Functions added both as an observer and to a schedule (or as an
+    /// observer twice over with a schedule): one registration would replace
+    /// the other. Each with the path and the span of the second `add_*`
+    /// call.
+    pub(crate) doubles: Vec<(String, Span)>,
+    /// The root's `plugin` function's name.
+    pub(crate) plugin: Span,
 }
 
-/// Functions `plugin` adds both as an observer and to a schedule (or as an
-/// observer twice over with a schedule): one registration would replace
-/// the other, so the mod is refused. Each with the span of the second
-/// `add_*` call.
-pub fn double_registrations(items: &[ast::Item]) -> Vec<(String, oxeon_diagnostics::Span)> {
-    scan(items).map(|(_, c)| c).unwrap_or_default()
-}
-
-type Scan = (
-    HashMap<String, String>,
-    Vec<(String, oxeon_diagnostics::Span)>,
-);
-
-fn scan(items: &[ast::Item]) -> Option<Scan> {
-    use oxeon_syntax::visit::{self, Visitor};
-    let plugin = items.iter().find_map(|i| match &i.kind {
-        ast::ItemKind::Fn(f) if f.sig.name.name == "plugin" => f.body.as_ref(),
-        _ => None,
-    })?;
-    struct AddSystems(
-        HashMap<String, String>,
-        Vec<(String, oxeon_diagnostics::Span)>,
-    );
-    fn names(e: &ast::Expr, out: &mut Vec<String>) {
-        match &e.kind {
-            ExprKind::Path(p) => out.extend(p.segments.last().map(|s| s.ident.name.clone())),
-            ExprKind::Tuple(es) => es.iter().for_each(|e| names(e, out)),
-            // `(a, b).chain()`, `a.run_if(..)`: the systems are the receiver.
-            ExprKind::MethodCall { receiver, .. } => names(receiver, out),
-            ExprKind::Paren(e) => names(e, out),
-            _ => {}
-        }
-    }
-    impl Visitor for AddSystems {
-        fn visit_expr(&mut self, e: &ast::Expr) {
-            if let ExprKind::MethodCall { method, args, .. } = &e.kind
-                && method.name == "add_systems"
-                && let [schedule, systems] = args.as_slice()
-                && let ExprKind::Path(p) = &schedule.kind
-                && let Some(schedule) = p.segments.last()
-            {
-                let mut found = Vec::new();
-                names(systems, &mut found);
-                for name in found {
-                    if self.0.get(&name).is_some_and(|s| s == OBSERVER) {
-                        self.1.push((name.clone(), e.span));
-                    }
-                    self.0.insert(name, schedule.ident.name.clone());
-                }
+impl Plan {
+    /// The systems sorted as their order asks (the order they're added
+    /// where nothing orders them), or `Err` with those in a cycle. Kahn's
+    /// algorithm, taking the earliest added of those ready.
+    pub(crate) fn order(&self) -> std::result::Result<Vec<DefId>, Vec<DefId>> {
+        let mut left: Vec<DefId> = self.added.iter().map(|(d, ..)| *d).collect();
+        let mut sorted = Vec::new();
+        while !left.is_empty() {
+            let ready = left.iter().position(|s| {
+                !self
+                    .edges
+                    .iter()
+                    .any(|(a, b)| b == s && a != s && left.contains(a))
+            });
+            match ready {
+                Some(i) => sorted.push(left.remove(i)),
+                None => return Err(left),
             }
-            // `app.add_observer(on_hit)`: run when its event is triggered.
-            if let ExprKind::MethodCall { method, args, .. } = &e.kind
-                && method.name == "add_observer"
-                && let [observer] = args.as_slice()
-                && let ExprKind::Path(p) = &observer.kind
-                && let Some(name) = p.segments.last()
-            {
-                if self.0.get(&name.ident.name).is_some_and(|s| s != OBSERVER) {
-                    self.1.push((name.ident.name.clone(), e.span));
-                }
-                self.0.insert(name.ident.name.clone(), OBSERVER.to_owned());
-            }
-            visit::walk_expr(self, e);
         }
+        Ok(sorted)
     }
-    let mut v = AddSystems(HashMap::default(), Vec::new());
-    v.visit_block(plugin);
-    Some((v.0, v.1))
+
+    /// The path a system is added by (`s::tick`), for messages.
+    pub(crate) fn path(&self, def: DefId) -> Option<&str> {
+        self.added
+            .iter()
+            .find(|(d, ..)| *d == def)
+            .map(|(_, p, _)| p.as_str())
+    }
 }
 
-/// How a mod's `plugin` function orders its systems, as Bevy orders them:
-/// `(a, b).chain()` runs `a` before `b`, `a.before(b)` and `a.after(b)`
-/// likewise. The systems sorted to fit (the order they're added where
-/// nothing orders them), and the (first, then) pairs. `Err` with the
-/// systems in a cycle, and the `plugin` function's name; `None` without a
-/// `plugin`.
-#[allow(clippy::type_complexity)]
-pub(crate) fn system_order(
-    items: &[ast::Item],
-) -> Option<
-    std::result::Result<
-        (
-            Vec<String>,
-            Vec<(String, String)>,
-            HashMap<String, oxeon_diagnostics::Span>,
-        ),
-        (Vec<String>, oxeon_diagnostics::Span),
-    >,
-> {
+/// The plan of the root's `plugin` function (a function `plugin` among
+/// `items`, not in a module); `None` without one.
+pub(crate) fn plan(items: &[ast::Item], res: &Resolution) -> Option<Plan> {
     use oxeon_syntax::visit::{self, Visitor};
     let plugin = items.iter().find_map(|i| match &i.kind {
         ast::ItemKind::Fn(f) if f.sig.name.name == "plugin" => Some(f),
         _ => None,
     })?;
-    #[derive(Default)]
-    struct Order {
-        /// Each system, in the order it's added.
-        added: Vec<String>,
-        /// (first, then).
-        edges: Vec<(String, String)>,
-        /// Where each is first added.
-        spans: HashMap<String, oxeon_diagnostics::Span>,
+    // Every function with a body, by its definition, to follow calls into.
+    fn collect<'a>(
+        items: &'a [ast::Item],
+        res: &Resolution,
+        out: &mut HashMap<DefId, &'a ast::FnItem>,
+    ) {
+        for item in items {
+            match &item.kind {
+                ast::ItemKind::Fn(f) if f.body.is_some() => {
+                    if let Some(def) = res.def_named(&f.sig.name.name, f.sig.name.span) {
+                        out.insert(def, f);
+                    }
+                }
+                ast::ItemKind::Mod(m) => {
+                    if let Some(items) = &m.items {
+                        collect(items, res, out);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
-    impl Order {
+    let mut fns = HashMap::default();
+    collect(items, res, &mut fns);
+
+    struct Walk<'a> {
+        res: &'a Resolution,
+        fns: HashMap<DefId, &'a ast::FnItem>,
+        app: Option<DefId>,
+        /// The functions followed so far (each once, so recursion ends).
+        seen: std::collections::HashSet<DefId>,
+        plan: Plan,
+    }
+    impl Walk<'_> {
+        /// What a path names, with the path as written.
+        fn def(&self, p: &ast::Path) -> Option<(DefId, String)> {
+            let last = p.segments.last()?;
+            let def = self.res.use_at(last.ident.span.start)?;
+            let text: Vec<&str> = p.segments.iter().map(|s| s.ident.name.as_str()).collect();
+            Some((def, text.join("::")))
+        }
+
+        /// Whether `f` takes the `App` first (`fn setup(app: &mut App)`).
+        fn takes_app(&self, f: &ast::FnItem) -> bool {
+            let Some(first) = f.sig.params.first() else {
+                return false;
+            };
+            let ast::TyKind::Ref {
+                mutability: ast::Mutability::Mut,
+                ty,
+                ..
+            } = &first.ty.kind
+            else {
+                return false;
+            };
+            let ast::TyKind::Path(p) = &ty.kind else {
+                return false;
+            };
+            p.segments.last().is_some_and(|s| {
+                let def = self.res.use_at(s.ident.span.start);
+                match (def, self.app) {
+                    (Some(def), Some(app)) => def == app,
+                    _ => s.ident.name == "App",
+                }
+            })
+        }
+
         /// The systems in `e`, recording how its methods order them.
-        fn group(&mut self, e: &ast::Expr) -> Vec<String> {
+        fn group(&mut self, e: &ast::Expr) -> Vec<DefId> {
             match &e.kind {
                 ExprKind::Path(p) => {
-                    let name = p.segments.last().map(|s| s.ident.name.clone());
-                    if let Some(name) = &name
-                        && !self.added.contains(name)
-                    {
-                        self.added.push(name.clone());
-                        self.spans.insert(name.clone(), e.span);
+                    let Some((def, path)) = self.def(p) else {
+                        return Vec::new();
+                    };
+                    if !self.plan.added.iter().any(|(d, ..)| *d == def) {
+                        self.plan.added.push((def, path, e.span));
                     }
-                    name.into_iter().collect()
+                    vec![def]
                 }
                 ExprKind::Paren(e) => self.group(e),
                 ExprKind::Tuple(es) => es.iter().flat_map(|e| self.group(e)).collect(),
@@ -135,14 +152,14 @@ pub(crate) fn system_order(
                     ..
                 } => match method.name.as_str() {
                     "chain" => {
-                        let parts: Vec<Vec<String>> = match &receiver.kind {
+                        let parts: Vec<Vec<DefId>> = match &receiver.kind {
                             ExprKind::Tuple(es) => es.iter().map(|e| self.group(e)).collect(),
                             _ => vec![self.group(receiver)],
                         };
                         for pair in parts.windows(2) {
                             for a in &pair[0] {
                                 for b in &pair[1] {
-                                    self.edges.push((a.clone(), b.clone()));
+                                    self.plan.edges.push((*a, *b));
                                 }
                             }
                         }
@@ -152,16 +169,16 @@ pub(crate) fn system_order(
                         let group = self.group(receiver);
                         let mut others = Vec::new();
                         for a in args {
-                            names_in(a, &mut others);
+                            self.names_in(a, &mut others);
                         }
                         for g in &group {
                             for o in &others {
                                 let edge = if method.name == "before" {
-                                    (g.clone(), o.clone())
+                                    (*g, *o)
                                 } else {
-                                    (o.clone(), g.clone())
+                                    (*o, *g)
                                 };
-                                self.edges.push(edge);
+                                self.plan.edges.push(edge);
                             }
                         }
                         group
@@ -172,44 +189,95 @@ pub(crate) fn system_order(
                 _ => Vec::new(),
             }
         }
-    }
-    fn names_in(e: &ast::Expr, out: &mut Vec<String>) {
-        match &e.kind {
-            ExprKind::Path(p) => out.extend(p.segments.last().map(|s| s.ident.name.clone())),
-            ExprKind::Tuple(es) => es.iter().for_each(|e| names_in(e, out)),
-            ExprKind::Paren(e) => names_in(e, out),
-            _ => {}
+
+        /// The systems named in `before(..)` and `after(..)`.
+        fn names_in(&self, e: &ast::Expr, out: &mut Vec<DefId>) {
+            match &e.kind {
+                ExprKind::Path(p) => out.extend(self.def(p).map(|(d, _)| d)),
+                ExprKind::Tuple(es) => es.iter().for_each(|e| self.names_in(e, out)),
+                ExprKind::Paren(e) => self.names_in(e, out),
+                _ => {}
+            }
         }
     }
-    impl Visitor for Order {
+    impl Visitor for Walk<'_> {
         fn visit_expr(&mut self, e: &ast::Expr) {
             if let ExprKind::MethodCall { method, args, .. } = &e.kind
                 && method.name == "add_systems"
-                && let [_, systems] = args.as_slice()
+                && let [schedule, systems] = args.as_slice()
+                && let ExprKind::Path(p) = &schedule.kind
+                && let Some(schedule) = p.segments.last()
             {
-                self.group(systems);
+                for def in self.group(systems) {
+                    if self.plan.schedules.get(&def).is_some_and(|s| s == OBSERVER) {
+                        let path = self.plan.path(def).unwrap_or_default().to_owned();
+                        self.plan.doubles.push((path, e.span));
+                    }
+                    self.plan.schedules.insert(def, schedule.ident.name.clone());
+                }
+            }
+            // `app.add_observer(on_hit)`: run when its event is triggered.
+            if let ExprKind::MethodCall { method, args, .. } = &e.kind
+                && method.name == "add_observer"
+                && let [observer] = args.as_slice()
+                && let ExprKind::Path(p) = &observer.kind
+                && let Some((def, path)) = self.def(p)
+            {
+                if self.plan.schedules.get(&def).is_some_and(|s| s != OBSERVER) {
+                    self.plan.doubles.push((path, e.span));
+                }
+                self.plan.schedules.insert(def, OBSERVER.to_owned());
+            }
+            // `setup(app)`, `common::plugin(app)`: what it adds is added.
+            if let ExprKind::Call { func, .. } = &e.kind
+                && let ExprKind::Path(p) = &func.kind
+                && let Some((def, _)) = self.def(p)
+                && let Some(&f) = self.fns.get(&def)
+                && self.takes_app(f)
+                && self.seen.insert(def)
+                && let Some(body) = &f.body
+            {
+                self.visit_block(body);
             }
             visit::walk_expr(self, e);
         }
     }
-    let mut order = Order::default();
-    order.visit_block(plugin.body.as_ref()?);
-    // Kahn's algorithm, taking the earliest added of those ready.
-    let mut left = order.added.clone();
-    let mut sorted = Vec::new();
-    while !left.is_empty() {
-        let ready = left.iter().position(|s| {
-            !order
-                .edges
-                .iter()
-                .any(|(a, b)| b == s && a != s && left.contains(a))
+    let plugin_def = res.def_named(&plugin.sig.name.name, plugin.sig.name.span);
+    let mut walk = Walk {
+        res,
+        fns,
+        app: res.lang(oxeon_types::LangItem::App),
+        seen: plugin_def.into_iter().collect(),
+        plan: Plan {
+            schedules: HashMap::default(),
+            added: Vec::new(),
+            edges: Vec::new(),
+            doubles: Vec::new(),
+            plugin: plugin.sig.name.span,
+        },
+    };
+    walk.visit_block(plugin.body.as_ref()?);
+    Some(walk.plan)
+}
+
+/// Functions `plugin` adds both as an observer and to a schedule (see
+/// [`Plan::doubles`]), for the compiler to refuse.
+pub fn double_registrations(items: &[ast::Item], res: &Resolution) -> Vec<(String, Span)> {
+    plan(items, res).map(|p| p.doubles).unwrap_or_default()
+}
+
+/// The functions in a dependency (in the module of the program's
+/// dependencies, `#[oxeon_extern(..)]`): where that module is.
+pub(crate) fn dependencies(items: &[ast::Item]) -> Option<Span> {
+    items.iter().find_map(|i| {
+        let extern_ = i.attrs.iter().any(|a| {
+            a.path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident.name == "oxeon_extern")
         });
-        match ready {
-            Some(i) => sorted.push(left.remove(i)),
-            None => return Some(Err((left, plugin.sig.name.span))),
-        }
-    }
-    Some(Ok((sorted, order.edges, order.spans)))
+        (matches!(i.kind, ast::ItemKind::Mod(_)) && extern_).then_some(i.span)
+    })
 }
 
 /// What a system parameter uses, to find systems that conflict as Bevy
@@ -274,10 +342,12 @@ pub(crate) fn uses(s: &SystemInfo) -> Vec<Use<'_>> {
 
 /// Warnings for two systems in the same schedule that use the same data,
 /// one of them changing it, with no order between them: Bevy may run them
-/// in either order (Bevy's "system order ambiguity").
+/// in either order (Bevy's "system order ambiguity"). `added` gives each
+/// system (by its export name) as `plugin` adds it: the path written
+/// there, and where.
 pub(crate) fn ambiguities(
     systems: &[SystemInfo],
-    spans: &HashMap<String, oxeon_diagnostics::Span>,
+    added: &HashMap<String, (String, Span)>,
 ) -> Vec<Diagnostic> {
     // Whether `a` runs after `b`, through any chain of `after`.
     let after = |a: &str, b: &str| -> bool {
@@ -336,18 +406,23 @@ pub(crate) fn ambiguities(
             if shared.is_empty() {
                 continue;
             }
-            let (Some(&span_a), Some(&span_b)) = (spans.get(&a.name), spans.get(&b.name)) else {
+            let (Some((path_a, span_a)), Some((path_b, span_b))) =
+                (added.get(&a.name), added.get(&b.name))
+            else {
                 continue;
             };
             let (first, second, span, other) = if span_a.start <= span_b.start {
-                (&a.name, &b.name, span_b, span_a)
+                (path_a, path_b, *span_b, *span_a)
             } else {
-                (&b.name, &a.name, span_a, span_b)
+                (path_b, path_a, *span_a, *span_b)
             };
             let what: Vec<String> = shared
                 .iter()
                 .map(|(data, changer)| match changer {
-                    Some(c) => format!("{data} (`{c}` changes it)"),
+                    Some(c) => {
+                        let c = added.get(*c).map_or(*c, |(p, _)| p.as_str());
+                        format!("{data} (`{c}` changes it)")
+                    }
                     None => format!("{data} (both change it)"),
                 })
                 .collect();

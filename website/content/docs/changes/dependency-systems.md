@@ -1,0 +1,1 @@
+- Mods: `plugin` adds systems from modules (`app.add_systems(Update, s::tick)`) and through the functions it calls with the `App` (`setup(app)`, a dependency's `common::plugin(app)`), each system found by its definition rather than its name.

@@ -453,7 +453,28 @@ fn generate_once(
     let mut candidates = Vec::new();
     let mut generic_fns = HashMap::default();
     collect_fns(&file.items, "", &fns_cx, &mut candidates, &mut generic_fns);
-    let schedules = schedules(&file.items, res);
+    // What `plugin` adds, each function by its export name (`s::tick`).
+    let plan = plan(&file.items, res);
+    let export_name = |def: DefId| -> String {
+        candidates
+            .iter()
+            .find(|c| c.def == def)
+            .map_or_else(|| res.def(def).name.clone(), |c| c.export_name.clone())
+    };
+    let schedules: Option<HashMap<String, String>> = plan.as_ref().map(|p| {
+        p.schedules
+            .iter()
+            .map(|(def, s)| (export_name(*def), s.clone()))
+            .collect()
+    });
+    // A dependency's functions are systems only when a `plugin` adds them.
+    let dependencies = dependencies(&file.items);
+    let in_dependency = |c: &Candidate| {
+        dependencies.is_some_and(|d| {
+            c.item
+                .is_some_and(|f| d.start <= f.sig.name.span.start && f.sig.name.span.end <= d.end)
+        })
+    };
 
     // Compile the ordinary functions, and each generic instance a call needs
     // (found while compiling, so the list grows). When something fails, drop
@@ -1228,8 +1249,12 @@ fn generate_once(
         };
         let schedule = match &schedules {
             Some(map) => map.get(&c.export_name).cloned(),
+            None if in_dependency(c) => None,
             None => Some("Update".to_owned()),
         };
+        if schedule.is_none() && in_dependency(c) {
+            continue;
+        }
         if schedule.is_none() {
             notes.push(Diagnostic::note(
                 format!(
@@ -1248,21 +1273,18 @@ fn generate_once(
     }
     // A function `plugin` adds to a schedule that can't run as a system: a
     // warning, not just a note, since the mod otherwise silently does less.
-    if let Some(map) = &schedules {
-        let mut added: Vec<(&String, &String)> = map.iter().collect();
+    if let Some(plan) = &plan {
+        let mut added: Vec<(String, DefId, &String)> = plan
+            .schedules
+            .iter()
+            .map(|(def, s)| (export_name(*def), *def, s))
+            .collect();
         added.sort();
-        for (name, schedule) in added {
-            if systems.iter().any(|s| &s.name == name) {
+        for (export, def, schedule) in added {
+            if systems.iter().any(|s| s.name == export) || res.def(def).kind != DefKind::Function {
                 continue;
             }
-            let Some(def) = res
-                .defs
-                .iter()
-                .position(|d| d.kind == DefKind::Function && d.parent.is_none() && &d.name == name)
-                .map(|i| DefId(i as u32))
-            else {
-                continue;
-            };
+            let name = &res.def(def).name;
             let prefix = format!("`{name}` isn't compiled to WebAssembly yet: it ");
             let why = match notes.iter().find_map(|n| n.message.strip_prefix(&prefix)) {
                 Some(reason) => format!("it isn't compiled to WebAssembly yet (it {reason})"),
@@ -1274,7 +1296,10 @@ fn generate_once(
             };
             notes.push(
                 Diagnostic::warning(
-                    format!("`{name}` is {added} but won't run: {why}"),
+                    format!(
+                        "`{}` is {added} but won't run: {why}",
+                        plan.path(def).unwrap_or(name)
+                    ),
                     res.def(def).name_span,
                 )
                 .with_code("system_wont_run"),
@@ -1283,14 +1308,20 @@ fn generate_once(
     }
     // How `add_systems` orders them: sorted so (with no cycle) a system
     // comes after those it runs after, and each knows which those are.
-    match system_order(&file.items) {
-        Some(Ok((order, edges, spans))) => {
+    match plan.as_ref().map(|p| (p, p.order())) {
+        Some((plan, Ok(order))) => {
+            let order: Vec<String> = order.into_iter().map(export_name).collect();
             systems.sort_by_key(|s| {
                 order
                     .iter()
                     .position(|n| *n == s.name)
                     .unwrap_or(usize::MAX)
             });
+            let edges: Vec<(String, String)> = plan
+                .edges
+                .iter()
+                .map(|(a, b)| (export_name(*a), export_name(*b)))
+                .collect();
             for s in &mut systems {
                 for (first, then) in &edges {
                     if *then == s.name && *first != s.name && !s.after.contains(first) {
@@ -1298,16 +1329,25 @@ fn generate_once(
                     }
                 }
             }
-            notes.extend(ambiguities(&systems, &spans));
+            let added: HashMap<String, (String, oxeon_diagnostics::Span)> = plan
+                .added
+                .iter()
+                .map(|(def, path, span)| (export_name(*def), (path.clone(), *span)))
+                .collect();
+            notes.extend(ambiguities(&systems, &added));
         }
-        Some(Err((cycle, span))) => {
+        Some((plan, Err(cycle))) => {
+            let cycle: Vec<&str> = cycle
+                .iter()
+                .map(|d| plan.path(*d).unwrap_or_default())
+                .collect();
             notes.push(
                 Diagnostic::warning(
                     format!(
                         "the systems' order has a cycle (`{}`): none of the order is kept, so they run in any order",
                         cycle.join("`, `")
                     ),
-                    span,
+                    plan.plugin,
                 )
                 .with_code("system_order_cycle"),
             );

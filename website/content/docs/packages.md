@@ -225,7 +225,7 @@ kind = "mod"
 common = { path = "../common" }
 ```
 
-`oxeon build` compiles the mod and its dependencies into one module, `target/heal.wasm`, which the game loads as it loads any mod compiled ahead of time (`OxeonMod(assets.load("mods/heal.wasm"))`, see [Mods compiled ahead of time](/docs/latest/webassembly/#mods-compiled-ahead-of-time)). A dependency's functions, types and components are in the module, and a dependency naming the operating system is refused as the mod itself would be. Not yet: the systems a dependency's own `plugin` adds (only the mod's own `plugin` adds systems), and resources and components shared between two loaded mods (each mod's copy of a library's type is its own).
+`oxeon build` compiles the mod and its dependencies into one module, `target/heal.wasm`, which the game loads as it loads any mod compiled ahead of time (`OxeonMod(assets.load("mods/heal.wasm"))`, see [Mods compiled ahead of time](/docs/latest/webassembly/#mods-compiled-ahead-of-time)). A dependency's functions, types and components are in the module, and a dependency naming the operating system is refused as the mod itself would be. A dependency's systems run when the mod's `plugin` calls the dependency's, as a Rust plugin calls another's (`common::plugin(app);`); a dependency's function that no `plugin` adds isn't a system of the mod. Not yet: `app.add_plugins(common::plugin)` (call it instead), and resources and components shared between two loaded mods (each mod's copy of a library's type is its own).
 
 ## Host extensions
 

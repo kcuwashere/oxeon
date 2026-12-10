@@ -927,7 +927,7 @@ fn compile_file(
     }
     // A function added as an observer and to a schedule would lose one.
     if matches!(options.target, Target::Mod | Target::Game) {
-        for (name, span) in oxeon_codegen::double_registrations(&file.items) {
+        for (name, span) in oxeon_codegen::double_registrations(&file.items, &resolution) {
             if (span.start as usize) < own_len {
                 diagnostics.push(
                     Diagnostic::error(
