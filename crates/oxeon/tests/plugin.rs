@@ -2108,6 +2108,54 @@ fn a_mods_dependencies_run_in_its_module() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A dependency's `plugin` that adds a function both as an observer and to
+/// a schedule is refused, as the mod's own would be.
+#[test]
+fn a_dependencys_double_registration_is_refused() {
+    let dir = std::env::temp_dir().join(format!("oxeon-mod-deps-double-{}", std::process::id()));
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "common/src/lib.ox",
+        "fn f(q: Query<&Health>) {}\n\n\
+         pub fn plugin(app: &mut App) {\n    app.add_observer(f);\n    app.add_systems(Update, f);\n}\n",
+    );
+    write(
+        "heal/src/lib.ox",
+        "pub fn plugin(app: &mut App) {\n    common::plugin(app);\n}\n",
+    );
+    let app = game(dir.to_str().unwrap());
+    let prelude = app
+        .world()
+        .resource::<oxeon::OxeonBindings>()
+        .prelude
+        .clone();
+    use oxeon_compiler::sources::{Crate, Disk, load as load_crates};
+    let mut heal = Crate::new("heal", dir.join("heal/src/lib.ox"));
+    heal.deps = vec![("common".to_owned(), 1)];
+    let program = load_crates(
+        &[heal, Crate::new("common", dir.join("common/src/lib.ox"))],
+        &Disk,
+    );
+    let options = oxeon_compiler::Options {
+        target: oxeon_compiler::Target::Mod,
+        ..Default::default()
+    };
+    let result = oxeon_compiler::compile_program_with(&program, &prelude, &options);
+    std::fs::remove_dir_all(&dir).ok();
+    let errors = result.err().expect("the double registration is refused");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message == "`f` is added both as an observer and to a schedule"),
+        "{:?}",
+        errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+    );
+}
+
 /// Systems in a module (`s::tick`, or `double` imported from it) and
 /// systems added by a function `plugin` calls with the `App`
 /// (`setup(app)`) run, in the order asked for, as in a Rust Bevy app.

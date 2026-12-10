@@ -453,20 +453,18 @@ fn generate_once(
     let mut candidates = Vec::new();
     let mut generic_fns = HashMap::default();
     collect_fns(&file.items, "", &fns_cx, &mut candidates, &mut generic_fns);
-    // What `plugin` adds, each function by its export name (`s::tick`).
+    // What `plugin` adds, each function by its definition (so `s::tick` is
+    // never the root's `tick`).
     let plan = plan(&file.items, res);
-    let export_name = |def: DefId| -> String {
-        candidates
-            .iter()
-            .find(|c| c.def == def)
-            .map_or_else(|| res.def(def).name.clone(), |c| c.export_name.clone())
+    // The schedules `plugin` adds a compiled function to: only a function's
+    // own body (not a closure's, a generic instance's or a static's).
+    let schedules_of = |c: &Candidate| -> Option<&Vec<String>> {
+        let plan = plan.as_ref()?;
+        if c.closure.is_some() || !c.subst.is_empty() || c.static_init {
+            return None;
+        }
+        plan.schedules.get(&c.def)
     };
-    let schedules: Option<HashMap<String, String>> = plan.as_ref().map(|p| {
-        p.schedules
-            .iter()
-            .map(|(def, s)| (export_name(*def), s.clone()))
-            .collect()
-    });
     // A dependency's functions are systems only when a `plugin` adds them.
     let dependencies = dependencies(&file.items);
     let in_dependency = |c: &Candidate| {
@@ -540,9 +538,7 @@ fn generate_once(
                 && (!params.is_empty()
                     || c.export_name == "main"
                     || options.tests.contains(&c.export_name)
-                    || schedules
-                        .as_ref()
-                        .is_some_and(|map| map.contains_key(&c.export_name)))
+                    || schedules_of(c).is_some())
             {
                 let key = (Callee::System(c.def), Vec::new());
                 if !skipped.contains_key(&key) {
@@ -584,9 +580,7 @@ fn generate_once(
                     c.system = c.fallible_system.take();
                     // A program's `main` isn't a system: it's called as one
                     // is, and reports its `Err` to whoever runs it.
-                    let added = schedules
-                        .as_ref()
-                        .is_some_and(|map| map.contains_key(&c.export_name));
+                    let added = schedules_of(&c).is_some();
                     let reports = c.export_name == "main" || options.tests.contains(&c.export_name);
                     if reports && c.params.is_empty() && !added {
                         c.system = None;
@@ -1228,6 +1222,8 @@ fn generate_once(
     ));
 
     let mut systems = Vec::new();
+    // The systems' export names, by definition.
+    let mut system_names: HashMap<DefId, String> = HashMap::default();
     for c in &compiled {
         // A function without parameters is a system too when `plugin` adds
         // it to a schedule (`fn tick() { .. }`).
@@ -1239,23 +1235,22 @@ fn generate_once(
                 && c.closure.is_none()
                 && c.subst.is_empty()
                 && own(c)
-                && schedules
-                    .as_ref()
-                    .is_some_and(|map| map.contains_key(&c.export_name)) =>
+                && schedules_of(c).is_some() =>
             {
                 &no_params
             }
             None => continue,
         };
-        let schedule = match &schedules {
-            Some(map) => map.get(&c.export_name).cloned(),
-            None if in_dependency(c) => None,
-            None => Some("Update".to_owned()),
+        let schedules: Vec<String> = match (&plan, schedules_of(c)) {
+            (Some(_), Some(s)) => s.clone(),
+            (Some(_), None) => Vec::new(),
+            (None, _) if in_dependency(c) => Vec::new(),
+            (None, _) => vec!["Update".to_owned()],
         };
-        if schedule.is_none() && in_dependency(c) {
+        if schedules.is_empty() && in_dependency(c) {
             continue;
         }
-        if schedule.is_none() {
+        if schedules.is_empty() {
             notes.push(Diagnostic::note(
                 format!(
                     "`{}` is a system, but `plugin` doesn't add it to a schedule, so it won't run",
@@ -1264,24 +1259,34 @@ fn generate_once(
                 res.def(c.def).name_span,
             ));
         }
-        systems.push(SystemInfo {
-            name: c.export_name.clone(),
-            schedule,
-            params: params.clone(),
-            after: Vec::new(),
-        });
+        // One for each schedule (`Startup` and `Update` both run it).
+        let schedules: Vec<Option<String>> = match schedules.is_empty() {
+            true => vec![None],
+            false => schedules.into_iter().map(Some).collect(),
+        };
+        for schedule in schedules {
+            systems.push(SystemInfo {
+                name: c.export_name.clone(),
+                schedule,
+                params: params.clone(),
+                after: Vec::new(),
+            });
+        }
+        if own(c) && c.closure.is_none() && c.subst.is_empty() {
+            system_names.insert(c.def, c.export_name.clone());
+        }
     }
     // A function `plugin` adds to a schedule that can't run as a system: a
     // warning, not just a note, since the mod otherwise silently does less.
     if let Some(plan) = &plan {
-        let mut added: Vec<(String, DefId, &String)> = plan
+        let mut added: Vec<(DefId, &String)> = plan
             .schedules
             .iter()
-            .map(|(def, s)| (export_name(*def), *def, s))
+            .flat_map(|(def, s)| s.iter().map(|s| (*def, s)))
             .collect();
-        added.sort();
-        for (export, def, schedule) in added {
-            if systems.iter().any(|s| s.name == export) || res.def(def).kind != DefKind::Function {
+        added.sort_by_key(|(def, s)| (def.0, *s));
+        for (def, schedule) in added {
+            if system_names.contains_key(&def) || res.def(def).kind != DefKind::Function {
                 continue;
             }
             let name = &res.def(def).name;
@@ -1310,7 +1315,8 @@ fn generate_once(
     // comes after those it runs after, and each knows which those are.
     match plan.as_ref().map(|p| (p, p.order())) {
         Some((plan, Ok(order))) => {
-            let order: Vec<String> = order.into_iter().map(export_name).collect();
+            let export_name = |def: &DefId| system_names.get(def).cloned();
+            let order: Vec<String> = order.iter().filter_map(export_name).collect();
             systems.sort_by_key(|s| {
                 order
                     .iter()
@@ -1320,7 +1326,7 @@ fn generate_once(
             let edges: Vec<(String, String)> = plan
                 .edges
                 .iter()
-                .map(|(a, b)| (export_name(*a), export_name(*b)))
+                .filter_map(|(a, b)| Some((export_name(a)?, export_name(b)?)))
                 .collect();
             for s in &mut systems {
                 for (first, then) in &edges {
@@ -1332,7 +1338,7 @@ fn generate_once(
             let added: HashMap<String, (String, oxeon_diagnostics::Span)> = plan
                 .added
                 .iter()
-                .map(|(def, path, span)| (export_name(*def), (path.clone(), *span)))
+                .filter_map(|(def, path, span)| Some((export_name(def)?, (path.clone(), *span))))
                 .collect();
             notes.extend(ambiguities(&systems, &added));
         }

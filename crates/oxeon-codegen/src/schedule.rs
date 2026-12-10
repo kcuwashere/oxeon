@@ -8,9 +8,10 @@ use oxeon_diagnostics::Span;
 /// (`setup(app)`, `common::plugin(app)` from a dependency), each system by
 /// its definition, so `s::tick` in a module is the `tick` there.
 pub(crate) struct Plan {
-    /// The schedule each function is added to (`Update`, `Startup`, ...,
-    /// or [`OBSERVER`]).
-    pub(crate) schedules: HashMap<DefId, String>,
+    /// The schedules each function is added to (`Update`, `Startup`, ...,
+    /// or [`OBSERVER`]), in the order it's added to them: one added to two
+    /// runs in both, as in Bevy.
+    pub(crate) schedules: HashMap<DefId, Vec<String>>,
     /// The systems `add_systems` adds, in the order they're first added:
     /// each with the path written there (`s::tick`) and where.
     pub(crate) added: Vec<(DefId, String, Span)>,
@@ -209,11 +210,14 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution) -> Option<Plan> {
                 && let Some(schedule) = p.segments.last()
             {
                 for def in self.group(systems) {
-                    if self.plan.schedules.get(&def).is_some_and(|s| s == OBSERVER) {
-                        let path = self.plan.path(def).unwrap_or_default().to_owned();
+                    let path = self.plan.path(def).unwrap_or_default().to_owned();
+                    let added = self.plan.schedules.entry(def).or_default();
+                    if added.iter().any(|s| s == OBSERVER) {
                         self.plan.doubles.push((path, e.span));
                     }
-                    self.plan.schedules.insert(def, schedule.ident.name.clone());
+                    if !added.contains(&schedule.ident.name) {
+                        added.push(schedule.ident.name.clone());
+                    }
                 }
             }
             // `app.add_observer(on_hit)`: run when its event is triggered.
@@ -223,12 +227,17 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution) -> Option<Plan> {
                 && let ExprKind::Path(p) = &observer.kind
                 && let Some((def, path)) = self.def(p)
             {
-                if self.plan.schedules.get(&def).is_some_and(|s| s != OBSERVER) {
+                let added = self.plan.schedules.entry(def).or_default();
+                if added.iter().any(|s| s != OBSERVER) {
                     self.plan.doubles.push((path, e.span));
                 }
-                self.plan.schedules.insert(def, OBSERVER.to_owned());
+                if !added.iter().any(|s| s == OBSERVER) {
+                    added.push(OBSERVER.to_owned());
+                }
             }
             // `setup(app)`, `common::plugin(app)`: what it adds is added.
+            // Wherever the call is (under `if`, `match` or in a loop: it's
+            // followed as if it always ran), and each function once.
             if let ExprKind::Call { func, .. } = &e.kind
                 && let ExprKind::Path(p) = &func.kind
                 && let Some((def, _)) = self.def(p)
