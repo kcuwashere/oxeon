@@ -795,6 +795,20 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
     );
     let s = state.clone();
     add(
+        "trigger",
+        Closure::<dyn FnMut(u32, u32, u32)>::new(move |ty, ptr, len| {
+            let mut state = s.borrow_mut();
+            if !state.record(len as usize) {
+                return;
+            }
+            if let Some(bytes) = state.copy_out(ptr, len) {
+                state.calls.push(HostCall::Trigger { ty, bytes });
+            }
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
         "load_asset",
         Closure::<dyn FnMut(u32, u32, u32) -> u64>::new(move |ty, ptr, len| {
             let mut state = s.borrow_mut();

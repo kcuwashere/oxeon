@@ -170,10 +170,32 @@ pub fn plugin(app: &mut App) {
 
 Bevy's lifecycle events need nothing from the game: `fn on_add(add: On<Add<Health>>, ..)` runs each time a `Health` is added to an entity, `add.entity`. `Insert`, `Discard`, `Remove` and `Despawn` work the same way, for the game's components and the mod's own.
 
+A mod triggers events too, with `commands.trigger(..)`: the game's, or its own, declared with `#[derive(Event)]`. Mods that declare the same event the same way hear each other's, as with messages:
+
+```oxeon
+#[derive(Event)]
+struct Ping {
+    n: u32,
+}
+
+fn send(mut commands: Commands) {
+    commands.trigger(Ping { n: 2 });
+}
+
+fn on_ping(ping: On<Ping>, mut score: ResMut<Score>) {
+    score.points += ping.n;
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, send);
+    app.add_observer(on_ping);
+}
+```
+
 ## Summary
 
 - `#[derive(Component)]` and `#[derive(Resource)]` declare a mod's own data. Only that mod sees it.
 - `Commands` queues spawning, inserting and despawning, applied after the system returns.
 - `Res` and `ResMut` read and change resources. Methods the game gives a resource (`keys.pressed(..)`) are called on `Res`. `MessageWriter` and `MessageReader` send and read messages.
-- An observer (`fn f(e: On<E>, ..)`, added with `app.add_observer(f)`) runs each time the game triggers an `E`.
+- An observer (`fn f(e: On<E>, ..)`, added with `app.add_observer(f)`) runs each time the game or a mod triggers an `E`. `commands.trigger(..)` triggers one; `#[derive(Event)]` declares a mod's own.
 - `On<Add<T>>` (and `Insert`, `Discard`, `Remove`, `Despawn`) runs when a `T` is added to an entity (and so on): `add.entity`.

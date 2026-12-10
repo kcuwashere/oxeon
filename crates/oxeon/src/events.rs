@@ -3,14 +3,17 @@
 //! the game triggers one, as Bevy calls a Rust observer.
 //!
 //! Bevy keeps observers per event type, which only a typed function can
-//! name, so exposing an event type captures one ([`EventFns`]).
+//! name, so exposing an event type captures one ([`EventFns`]). Events a
+//! mod declares itself are all one Rust type, [`ModEvent`], told apart by
+//! name and layout as mods' own messages are.
 
 use std::any::TypeId;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use bevy_ecs::prelude::*;
-use bevy_reflect::Reflect;
+use bevy_reflect::{FromReflect, PartialReflect, Reflect};
 use oxeon_compiler::SystemInfo;
 
 use crate::bindings::OxeonBindings;
@@ -21,16 +24,88 @@ use crate::bridge::LoadedMod;
 pub(crate) struct EventFns {
     /// Spawns a mod's observer of this event type; its entity.
     pub observe: fn(&mut World, &OxeonBindings, &Arc<LoadedMod>, &SystemInfo) -> Entity,
+    /// Whether `trigger` would work: the value makes an event.
+    pub check: fn(&dyn PartialReflect) -> bool,
+    /// Triggers an event built from a reflected value (a mod's
+    /// `commands.trigger(..)`); false if it doesn't convert.
+    pub trigger: fn(&mut World, &dyn PartialReflect) -> bool,
 }
 
 impl EventFns {
-    pub fn of<E: Event + Reflect>() -> Self {
+    pub fn of<E>() -> Self
+    where
+        E: for<'a> Event<Trigger<'a>: Default> + Reflect + FromReflect,
+    {
         EventFns {
             observe: |world, bindings, m, system| {
                 let observer = crate::systems::observer::<E>(world, bindings, m, system);
                 world.spawn(observer).id()
             },
+            check: |value| E::from_reflect(value).is_some(),
+            trigger: |world, value| match E::from_reflect(value) {
+                Some(event) => {
+                    world.trigger(event);
+                    true
+                }
+                None => false,
+            },
         }
+    }
+}
+
+/// An event a mod declared itself (`#[derive(Event)] struct Ping { .. }`),
+/// as it crosses: the mod's bytes, keyed as mods' own messages are
+/// ([`crate::messages::ModMessages::key`]), so every mod that declares the
+/// same event, laid out the same, observes it.
+#[derive(Event)]
+pub(crate) struct ModEvent {
+    pub key: String,
+    pub bytes: Vec<u8>,
+}
+
+/// How deep mods' triggers may nest: an observer triggering an event
+/// whose observer triggers one, and so on. One that triggers what it
+/// observes would never end (Rust's overflows the stack).
+pub(crate) const MAX_TRIGGER_DEPTH: u32 = 64;
+
+/// How many events mods may trigger in a frame, all together: an
+/// observer triggering two events for each it observes would double
+/// them at each level, within [`MAX_TRIGGER_DEPTH`].
+pub(crate) const MAX_TRIGGERS_PER_FRAME: u32 = 10_000;
+
+/// Where mods' triggers are: how deep the one running now is nested,
+/// and how many there were this frame.
+#[derive(Resource, Default)]
+pub(crate) struct ModTriggers {
+    /// 0 outside events mods triggered; 1 inside the observers of one; ..
+    pub depth: u32,
+    count: AtomicU32,
+}
+
+impl ModTriggers {
+    /// Starts a frame's count.
+    pub fn new_frame(&mut self) {
+        *self.count.get_mut() = 0;
+    }
+
+    /// Takes `n` triggers out of the frame's; why not, past the limits.
+    /// `depth` is where the call that triggers them ran.
+    pub fn take(&self, n: u32, depth: u32) -> Result<(), String> {
+        if n == 0 {
+            return Ok(());
+        }
+        if depth >= MAX_TRIGGER_DEPTH {
+            return Err(format!(
+                "triggers an event from observers nested {MAX_TRIGGER_DEPTH} deep: an observer that triggers what it observes never ends"
+            ));
+        }
+        let before = self.count.fetch_add(n, Ordering::Relaxed);
+        if before.saturating_add(n) > MAX_TRIGGERS_PER_FRAME {
+            return Err(format!(
+                "triggers more than {MAX_TRIGGERS_PER_FRAME} events in a frame, with the other mods' triggers"
+            ));
+        }
+        Ok(())
     }
 }
 

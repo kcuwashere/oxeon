@@ -223,6 +223,7 @@ fn terminator_str(t: &Terminator, res: &Resolution) -> String {
                 crate::HostFn::Insert(t) => format!("host::insert::<{}>", t.display(res)),
                 crate::HostFn::Despawn => "host::despawn".to_owned(),
                 crate::HostFn::Write(t) => format!("host::write::<{}>", t.display(res)),
+                crate::HostFn::Trigger(t) => format!("host::trigger::<{}>", t.display(res)),
                 crate::HostFn::LoadAsset(t) => format!("host::load_asset::<{}>", t.display(res)),
                 crate::HostFn::Method { name, args, ret } => format!(
                     "host::call_method::<{}, {}>({name:?})",

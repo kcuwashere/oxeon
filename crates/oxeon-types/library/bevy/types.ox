@@ -92,6 +92,10 @@ impl Commands {
     pub fn spawn<B>(&mut self, bundle: B) -> EntityCommands { panic!() }
     /// Commands for an existing entity.
     pub fn entity(&mut self, entity: Entity) -> EntityCommands { EntityCommands { entity } }
+    /// Triggers `event`: its observers run when the commands apply (the
+    /// game's for an event type it gives mods, and those of every mod
+    /// that declares the same event, by name and layout, for a mod's own).
+    pub fn trigger<E>(&mut self, event: E) { panic!() }
 }
 
 impl EntityCommands {

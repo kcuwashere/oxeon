@@ -3,7 +3,7 @@
 use super::*;
 
 impl Builder<'_> {
-    /// `Commands::spawn`, `EntityCommands::insert`,
+    /// `Commands::spawn`, `Commands::trigger`, `EntityCommands::insert`,
     /// `EntityCommands::despawn`, `MessageWriter::write` and `App`'s
     /// methods: done by the host, not compiled.
     pub(super) fn host_method(&self, def: DefId) -> Option<&'static str> {
@@ -11,6 +11,7 @@ impl Builder<'_> {
         let owner = self.res.def(d.parent?).name.as_str();
         match (owner, d.name.as_str()) {
             ("Commands", "spawn") => Some("spawn"),
+            ("Commands", "trigger") => Some("trigger"),
             ("EntityCommands", "insert") => Some("insert"),
             ("EntityCommands", "despawn") => Some("despawn"),
             ("MessageWriter", "write") => Some("write"),
@@ -213,11 +214,16 @@ impl Builder<'_> {
                     Ok(Operand::Copy(ec))
                 }
             }
-            "write" => {
-                let message = args.first().ok_or("writes no message")?;
-                let ty = self.ty(message)?;
-                let place = self.place_or_temp(message)?;
-                self.host_call(HostFn::Write(ty), vec![Operand::Copy(place)], Ty::Unit);
+            "write" | "trigger" => {
+                let value = args.first().ok_or_else(|| format!("{host}s nothing"))?;
+                let ty = self.ty(value)?;
+                let place = self.place_or_temp(value)?;
+                let func = if host == "write" {
+                    HostFn::Write(ty)
+                } else {
+                    HostFn::Trigger(ty)
+                };
+                self.host_call(func, vec![Operand::Copy(place)], Ty::Unit);
                 Ok(Operand::unit())
             }
             _ => unreachable!("host_method only returns these"),
