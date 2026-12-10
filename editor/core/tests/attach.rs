@@ -4,7 +4,7 @@
 use std::net::{SocketAddr, TcpListener};
 use std::time::Duration;
 
-use bevy_app::{App, ScheduleRunnerPlugin, TaskPoolPlugin};
+use bevy_app::{App, ScheduleRunnerPlugin, TaskPoolPlugin, Update};
 use bevy_ecs::prelude::*;
 use bevy_reflect::Reflect;
 use oxeon_editor::{ApiError, ArgKind, ArgSpec, CommandSpec, Editor};
@@ -24,6 +24,25 @@ struct Score(u32);
 struct Badge(u32);
 
 const BADGE: &str = "attach::Badge";
+
+/// The game's own system: every frame, each badge is 3 again (as physics or
+/// animation write over what the editor writes).
+fn keep_badges(mut badges: Query<&mut Badge>) {
+    for mut badge in &mut badges {
+        if badge.0 != 3 {
+            badge.0 = 3;
+        }
+    }
+}
+
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Place {
+    x: f32,
+    at: [u32; 2],
+}
+
+const PLACE: &str = "attach::Place";
 
 /// A component the game doesn't register for reflection.
 #[derive(Component)]
@@ -57,9 +76,17 @@ fn start_limited_game(
                     .with_token(TOKEN),
             ),
         ));
-        app.register_type::<Score>().register_type::<Badge>();
+        app.register_type::<Score>()
+            .register_type::<Badge>()
+            .register_type::<Place>()
+            .add_systems(Update, keep_badges);
         let world = app.world_mut();
-        world.spawn((Score(7), Badge(3), StableId("player".into())));
+        world.spawn((
+            Score(7),
+            Badge(3),
+            Place { x: 0.5, at: [1, 2] },
+            StableId("player".into()),
+        ));
         let other = world.spawn((Score(1), Secret)).id();
         world.spawn(StableId("twin".into()));
         world.spawn(StableId("twin".into()));
@@ -248,7 +275,11 @@ fn short_names_and_namespaces() {
             "core.detach",
             "core.get",
             "core.help",
+            "core.log",
+            "core.revert",
+            "core.revert_all",
             "core.sessions",
+            "core.set",
             "core.timing",
             "demo.get"
         ]
@@ -331,4 +362,135 @@ fn the_games_limits() {
     assert_eq!(sessions[0]["read_only"], json!(false));
     let player = editor.run_line("get #player").unwrap();
     assert_eq!(player["components"][BADGE], json!(3), "{player}");
+}
+
+#[test]
+fn an_edit_and_its_revert() {
+    let (mut editor, _game) = attached();
+    let entry = editor.run_line("set #player Score 9").unwrap();
+    assert_eq!(entry["n"], json!(1));
+    assert_eq!(entry["id"], json!("player"));
+    assert_eq!(entry["component"], json!(SCORE));
+    assert_eq!(entry["old"], json!(7));
+    assert_eq!(entry["new"], json!(9));
+    assert_eq!(entry["state"], json!("applied"));
+    assert!(entry.get("field").is_none(), "{entry}");
+    let player = editor.run_line("get #player Score").unwrap();
+    assert_eq!(player["components"][SCORE], json!(9));
+    assert_eq!(editor.run_line("log").unwrap(), json!([entry]));
+
+    let reverted = editor.run_line("revert 1").unwrap();
+    assert_eq!(reverted["state"], json!("reverted"));
+    let player = editor.run_line("get #player Score").unwrap();
+    assert_eq!(player["components"][SCORE], json!(7));
+    assert_eq!(code(editor.run_line("revert 1")), "reverted");
+    assert_eq!(code(editor.run_line("revert 2")), "no_edit");
+    assert_eq!(code(editor.run_line("revert 0")), "no_edit");
+}
+
+#[test]
+fn an_edit_of_a_field() {
+    let (mut editor, game) = attached();
+    let entry = editor.run_line("set #player Place.at.1 5").unwrap();
+    assert_eq!(entry["field"], json!("at.1"));
+    assert_eq!((&entry["old"], &entry["new"]), (&json!(2), &json!(5)));
+    assert_eq!(entry["state"], json!("applied"));
+    // An integer for an `f32` is applied: `1` is `1.0`.
+    let x = editor.run_line("set #player Place.x 1").unwrap();
+    assert_eq!(x["state"], json!("applied"), "{x}");
+    let place = editor.run_line("get #player Place").unwrap();
+    assert_eq!(
+        place["components"][PLACE],
+        json!({ "x": 1.0, "at": [1, 5] })
+    );
+    assert_eq!(code(editor.run_line("set #player Place.y 1")), "no_field");
+    assert_eq!(
+        code(editor.run_line("set #player Place.at.2 1")),
+        "no_field"
+    );
+    // The other entity has no `Place`; entries name it by its bits alone.
+    assert_eq!(
+        code(editor.run_line(&format!("set {} Place.x 1", game.other))),
+        "bad_argument"
+    );
+    let other = editor
+        .run_line(&format!("set {} Score 4", game.other))
+        .unwrap();
+    assert!(other.get("id").is_none(), "{other}");
+    assert_eq!(other["n"], json!(3));
+
+    // The same call as a message.
+    let message = editor
+        .call_json(json!({
+            "call": "world.set", "session": 1, "entity": { "id": "player" },
+            "component": PLACE, "field": "x", "value": 0.25,
+        }))
+        .unwrap();
+    assert_eq!(
+        (&message["old"], &message["new"]),
+        (&json!(1.0), &json!(0.25))
+    );
+    assert_eq!(
+        code(editor.call_json(json!({
+            "call": "world.set", "session": 1, "entity": { "id": "player" },
+            "component": "attach::Nothing", "value": 0,
+        }))),
+        "no_component"
+    );
+    let log = editor.call_json(json!({ "call": "log.list" })).unwrap();
+    assert_eq!(log.as_array().unwrap().len(), 4, "{log}");
+}
+
+#[test]
+fn an_edit_the_game_overwrites() {
+    let (mut editor, _game) = attached();
+    let entry = editor.run_line("set #player Badge 8").unwrap();
+    assert_eq!((&entry["old"], &entry["new"]), (&json!(3), &json!(8)));
+    assert_eq!(entry["state"], json!("overwritten"));
+    // Not in the game: nothing to revert, and reverting all skips it.
+    assert_eq!(code(editor.run_line("revert 1")), "overwritten");
+    assert_eq!(editor.run_line("revert_all").unwrap(), json!([]));
+    assert_eq!(
+        editor.run_line("log").unwrap()[0]["state"],
+        json!("overwritten")
+    );
+}
+
+#[test]
+fn reverting_in_order() {
+    let (mut editor, _game) = attached();
+    editor.run_line("set #player Score 9").unwrap();
+    editor.run_line("set #player Score 10").unwrap();
+    editor.run_line("set #player Place.x 2").unwrap();
+    assert_eq!(code(editor.run_line("revert 1")), "later_edit");
+    let reverted = editor
+        .call_json(json!({ "call": "log.revert_all" }))
+        .unwrap();
+    let order: Vec<&Value> = reverted
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["n"])
+        .collect();
+    assert_eq!(order, [&json!(3), &json!(2), &json!(1)]);
+    let player = editor.run_line("get #player Score Place").unwrap();
+    assert_eq!(player["components"][SCORE], json!(7));
+    assert_eq!(player["components"][PLACE]["x"], json!(0.5));
+    let log = editor.run_line("log").unwrap();
+    assert!(
+        log.as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["state"] == json!("reverted")),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_read_only_game_refuses_edits() {
+    let (mut editor, _game) = attach_to(start_limited_game(|c| c.read_only()));
+    assert_eq!(code(editor.run_line("set #player Score 9")), "read_only");
+    assert_eq!(editor.run_line("log").unwrap(), json!([]));
+    let player = editor.run_line("get #player Score").unwrap();
+    assert_eq!(player["components"][SCORE], json!(7));
 }

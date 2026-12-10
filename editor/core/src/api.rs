@@ -74,6 +74,37 @@ pub struct EntityData {
     pub skipped: Map<String, Value>,
 }
 
+/// What became of an edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EditState {
+    /// In the game: the value read back after the next frame was the new one.
+    Applied,
+    /// The game's own systems wrote over it.
+    Overwritten,
+    /// Undone by `log.revert`.
+    Reverted,
+}
+
+/// One entry of the edit log: what `world.set` changed, from what, to what.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LogEntry {
+    /// From 1, never reused in one run of the editor.
+    pub n: u32,
+    pub session: SessionId,
+    pub entity: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The component's full type path.
+    pub component: String,
+    /// The path into the component's value, `.`-separated; none for all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    pub old: Value,
+    pub new: Value,
+    pub state: EditState,
+}
+
 /// A command's arguments' kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -150,6 +181,21 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         components: Option<Vec<String>>,
     },
+    #[serde(rename = "world.set")]
+    WorldSet {
+        session: SessionId,
+        entity: EntityRef,
+        component: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+        value: Value,
+    },
+    #[serde(rename = "log.list")]
+    LogList,
+    #[serde(rename = "log.revert")]
+    LogRevert { n: u32 },
+    #[serde(rename = "log.revert_all")]
+    LogRevertAll,
     #[serde(rename = "command.list")]
     CommandList,
     #[serde(rename = "command.run")]

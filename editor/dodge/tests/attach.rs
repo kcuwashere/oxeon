@@ -111,3 +111,70 @@ fn reads_dodges_score_text_by_stable_id() {
         "{timing}"
     );
 }
+
+/// Edits through the edit log: the score text's place, which nothing in
+/// dodge moves, is applied and reverted; its text, which dodge writes every
+/// frame, is overwritten by the game.
+#[test]
+fn edits_dodges_score_text() {
+    const TRANSFORM: &str = "bevy_transform::components::transform::Transform";
+    const TEXT: &str = "bevy_sprite::text2d::Text2d";
+    let port = free_port();
+    let _game = start_dodge(port);
+    let mut editor = Editor::new();
+    attach(&mut editor, port);
+
+    let entry = editor
+        .run_line("set #score Transform.translation.1 100")
+        .unwrap();
+    assert_eq!(entry["id"], json!("score"));
+    assert_eq!(entry["component"], json!(TRANSFORM));
+    assert_eq!((&entry["old"], &entry["new"]), (&json!(280.0), &json!(100)));
+    assert_eq!(entry["state"], json!("applied"), "{entry}");
+    let score = editor.run_line("get #score Transform").unwrap();
+    assert_eq!(
+        score["components"][TRANSFORM]["translation"],
+        json!([0.0, 100.0, 1.0])
+    );
+
+    let reverted = editor.run_line("revert 1").unwrap();
+    assert_eq!(reverted["state"], json!("reverted"));
+    let score = editor.run_line("get #score Transform").unwrap();
+    assert_eq!(
+        score["components"][TRANSFORM]["translation"],
+        json!([0.0, 280.0, 1.0])
+    );
+
+    // dodge's `show_score` writes the text every frame it differs.
+    let entry = editor
+        .run_line("set #score Text2d \"hello there\"")
+        .unwrap();
+    assert_eq!(entry["component"], json!(TEXT));
+    assert_eq!(entry["new"], json!("hello there"));
+    assert!(
+        entry["old"].as_str().unwrap().starts_with("score "),
+        "{entry}"
+    );
+    assert_eq!(entry["state"], json!("overwritten"), "{entry}");
+    assert_eq!(code_of(editor.run_line("revert 2")), "overwritten");
+    let text = editor.run_line("get #score Text2d").unwrap();
+    assert!(
+        text["components"][TEXT]
+            .as_str()
+            .unwrap()
+            .starts_with("score "),
+        "{text}"
+    );
+    let log = editor.run_line("log").unwrap();
+    let states: Vec<&Value> = log
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["state"])
+        .collect();
+    assert_eq!(states, [&json!("reverted"), &json!("overwritten")]);
+}
+
+fn code_of(result: Result<Value, oxeon_editor::ApiError>) -> String {
+    result.expect_err("an error").code
+}
