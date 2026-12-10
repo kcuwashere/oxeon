@@ -1,0 +1,14 @@
+order = 13
+slug = "async"
+title = "Async and await"
+file = "examples/syntax/10_async.ox"
+summary = "async functions, .await on host operations and background tasks in Oxeon mods, driven by the game's executor."
+status = "planned"
+works = "Planned. Async functions don't compile yet, and the `oxeon::assets` and `oxeon::net` APIs shown here are placeholders for the mod standard library."
+body = '''
+`async fn` and `async` blocks are planned to compile to state machines, as in Rust. When a mod awaits a host operation, such as reading an asset, the mod is suspended and the game's executor does the work. By default that's `bevy_tasks`, and a tokio adapter is planned.
+
+Network access needs the `net` capability. A mod gets no capabilities unless the game grants them.
+
+`commands.spawn_task` runs an async block in the background.
+'''

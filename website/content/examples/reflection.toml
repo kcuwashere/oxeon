@@ -1,0 +1,12 @@
+order = 15
+slug = "reflection"
+title = "Reflection"
+file = "examples/syntax/12_reflection.ox"
+summary = "Field access by name and runtime trait queries through bevy_reflect in an Oxeon mod."
+status = "planned"
+works = "Planned. Oxeon already uses `bevy_reflect` inside the host to generate bindings and to move component data in and out of mods, but mods can't call the reflection API yet."
+body = '''
+Oxeon uses Bevy's own reflection, `bevy_reflect`. A mod can read and write a field by name (`get_field_mut`), walk a struct's fields generically, and ask at run time whether a value implements a trait marked `#[reflect_trait]`.
+
+Reflection is also how the host works: Oxeon generates bindings from the game's `TypeRegistry` and converts component data through reflection, because Rust's memory layout isn't stable. Hot reloading is planned to use it as well, carrying a mod's state across versions by matching fields by name.
+'''

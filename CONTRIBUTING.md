@@ -116,7 +116,7 @@ The documentation is tested, so it can't drift from what the compiler does:
 
 - Every code block marked `oxeon,program` in the book (`website/content/book/`) is compiled and run, and its output must match the `text,output` block after it (`crates/oxeon-runner/tests/book.rs`). Blocks marked `oxeon,fail` must fail with the error in the `text,error` block after them.
 - The docs' code blocks are compiled against an example game (`crates/oxeon/tests/docs.rs`).
-- Each example game runs its mod (`crates/oxeon/tests/examples.rs`). An example marked `works` in `website/content/examples.toml` must compile completely, and one marked `partial` must name each function that doesn't compile yet (`crates/oxeon-cli/tests/website_examples.rs`).
+- Each example game runs its mod (`crates/oxeon/tests/examples.rs`). An example marked `works` in `website/content/examples/<name>.toml` must compile completely, and one marked `partial` must name each function that doesn't compile yet (`crates/oxeon-cli/tests/website_examples.rs`).
 
 ## Docs, examples and the roadmap
 

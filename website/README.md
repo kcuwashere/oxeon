@@ -16,7 +16,7 @@ The pages use root-relative paths (`/style.css`), so preview them through a serv
 | `logo.svg`, `favicon.svg`, `apple-touch-icon.png` | Brand mark and icons, shared with the VS Code extension |
 | `og.png` | Preview image for links shared on social media and chat |
 | `content/guide.md` | Source of the language guide (`/learn/`) |
-| `content/examples.toml` | Source of the example pages (`/examples/`): explanation and status for each example; the code comes from the `.ox` files in the repo |
+| `content/examples/*.toml` | Source of the example pages, one file each (`/examples/`): explanation and status for each example; the code comes from the `.ox` files in the repo |
 | `index.html`, `learn/`, `examples/`, `book/`, `docs/latest/`, `llms.txt`, `llms-full.txt`, `sitemap.xml`, `robots.txt` | **Generated** by `scripts/build-website.py` from `content/` and the example `.ox` files. Not in git: CI and `deploy-website.sh` build them |
 | `docs/<version>/` | Each release's docs as released: written by the release's pull request and committed |
 | `play/` | **Built** by `scripts/build-playground.sh` from `playground/` (the game, the language server and the page). Not in git: build it before deploying, which `deploy-website.sh` checks |
