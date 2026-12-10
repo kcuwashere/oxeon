@@ -129,10 +129,13 @@ fn in_package(path: &Path, files: &Overlay) -> Option<View> {
             // A game's code has Bevy's built-ins bound, and its program is
             // the game's root module.
             // A mod package's code has Bevy's types and the game's
-            // bindings (found above it), or the games' common prelude
-            // without them, as `oxeon build` compiles it.
+            // bindings, found as `oxeon build` finds them (the bindings
+            // file in its folder or the one above, not the game's Rust
+            // source), or the games' common prelude without them.
             let target = if is_mod {
-                match crate::game_bindings(path) {
+                let bindings = oxeon_package::package_bindings(&package.dir)
+                    .and_then(|f| std::fs::read_to_string(f).ok());
+                match bindings {
                     Some(bindings) => {
                         prelude.push_str(oxeon_types::prelude::bevy_prelude());
                         prelude.push_str(&bindings);

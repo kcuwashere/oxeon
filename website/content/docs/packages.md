@@ -214,7 +214,7 @@ The language server never fetches: it reads what `oxeon` fetched, and says when 
 
 ### Mod packages
 
-A package with `kind = "mod"` is a mod a game loads, and it can use other packages as any package does. Its root is `src/lib.ox`, with the mod's `plugin(app: &mut App)`; it has Bevy's names and the game's types from the game's bindings file, `oxeon-bindings.ox` (written by the game's plugin), found in the package's folder or a folder above it, or given with `--bindings`. Without one, it has Bevy's names and the built-ins a game may expose. The language server analyzes its files the same way.
+A package with `kind = "mod"` is a mod a game loads, and it can use other packages as any package does. Its root is `src/lib.ox`, with the mod's `plugin(app: &mut App)`; it has Bevy's names and the game's types from the game's bindings file, `oxeon-bindings.ox` (written by the game's plugin), found in the package's folder or the one just above it (no further up; `oxeon` prints `note: using bindings from <path>`), or given with `--bindings`. Without one, it has Bevy's names and the built-ins a game may expose. The language server analyzes its files the same way, with the same file. A mod's `Oxeon.toml` can't have `[extensions]` or grant the system in `[sandbox]` (`env`, `fs`, `net`, `threads`, `process`): a mod's limits are the game's. A dependency is compiled as the mod's code, so its own `[sandbox]` gives the mod nothing, and one with `[extensions]` is refused.
 
 ```toml
 [package]

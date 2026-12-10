@@ -997,6 +997,45 @@ fn mod_package_has_bevy_and_the_games_bindings() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// A mod package is analyzed with the bindings file `oxeon build` uses,
+/// even when the game's Rust source is newer: the editor and the CLI agree.
+#[test]
+fn mod_package_uses_the_bindings_file_as_the_cli_does() {
+    let root = std::env::temp_dir().join(format!("oxeon-lsp-mod-cli-{}", std::process::id()));
+    let heal = root.join("heal");
+    std::fs::create_dir_all(heal.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let bindings = root.join("oxeon-bindings.ox");
+    std::fs::write(&bindings, "pub struct Health {\n    pub current: f32,\n}\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&bindings)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+        .unwrap();
+    // The game's Rust source, newer, exposes something else.
+    std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"game\"\n").unwrap();
+    std::fs::write(
+        root.join("src/main.rs"),
+        "use bevy::prelude::*;\n#[derive(Component, Reflect)]\n#[reflect(Component)]\nstruct Mana { points: f32 }\nfn main() {\n    App::new().expose_to_mods::<Mana>();\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        heal.join("Oxeon.toml"),
+        "[package]\nname = \"heal\"\nkind = \"mod\"\n",
+    )
+    .unwrap();
+    let src = "fn heal(mut q: Query<&mut Health>) {\n    for mut h in &mut q {\n        h.current += 1.0;\n    }\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, heal);\n}\n";
+    let path = heal.join("src").join("lib.ox");
+    std::fs::write(&path, src).unwrap();
+
+    let client = Client::start();
+    client.open(&file_uri(&path), src);
+    let diagnostics = client.diagnostics();
+    assert!(no_errors(&diagnostics), "{diagnostics:?}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// Borrow checker errors appear as you type, once the file type-checks.
 #[test]
 fn borrow_errors_are_published() {

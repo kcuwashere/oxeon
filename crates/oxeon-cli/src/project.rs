@@ -287,11 +287,12 @@ fn compiler_target(
     package: &PackageInfo,
     target: Target,
     bindings: Option<&Path>,
+    note: bool,
 ) -> Result<(oxeon_compiler::Target, String), String> {
     Ok(if is_mod(package) {
         (
             oxeon_compiler::Target::Mod,
-            mod_prelude(&package.dir, bindings)?,
+            mod_prelude(&package.dir, bindings, note)?,
         )
     } else if package.game().is_some() {
         // (Its library too has Bevy's types, for the game's code it holds.)
@@ -315,14 +316,19 @@ fn is_mod(p: &PackageInfo) -> bool {
 
 /// A mod package's host prelude: Bevy's types, then the game's from
 /// `bindings`, or else from the bindings file the game writes
-/// (`oxeon-bindings.ox`) in the package's folder or one above it, as the
-/// language server finds a mod's. Without one, Bevy's built-ins, as a
+/// (`oxeon-bindings.ox`) in the package's folder or the one above it, as
+/// the language server finds a mod package's ([`oxeon_package::package_bindings`]),
+/// with a note naming it if `note`. Without one, Bevy's built-ins, as a
 /// game's own code has them.
-fn mod_prelude(dir: &Path, bindings: Option<&Path>) -> Result<String, String> {
-    let Some(path) = bindings
-        .map(Path::to_path_buf)
-        .or_else(|| oxeon_package::bindings_above(dir))
-    else {
+fn mod_prelude(dir: &Path, bindings: Option<&Path>, note: bool) -> Result<String, String> {
+    let found = || {
+        let path = oxeon_package::package_bindings(dir)?;
+        if note {
+            eprintln!("note: using bindings from {}", path.display());
+        }
+        Some(path)
+    };
+    let Some(path) = bindings.map(Path::to_path_buf).or_else(found) else {
         return Ok(oxeon_compiler::game_prelude());
     };
     let text = std::fs::read_to_string(&path)
@@ -352,8 +358,8 @@ fn compile_for(
         .map(|(c, _)| c)
         .unwrap_or_default();
     let options = crate::program_options(&config, &project.experimental(index));
-    let (compiler_target, prelude) = compiler_target(&project.packages[index], target, bindings)
-        .map_err(|message| {
+    let (compiler_target, prelude) =
+        compiler_target(&project.packages[index], target, bindings, true).map_err(|message| {
             eprintln!("error: {message}");
             ExitCode::FAILURE
         })?;
@@ -464,7 +470,7 @@ pub fn build(
             let written = if is_mod(p) {
                 // The module the game loads, with its dependencies' code, and
                 // the game's types it was compiled with.
-                let prelude = match compiler_target(p, Target::Lib, bindings) {
+                let prelude = match compiler_target(p, Target::Lib, bindings, false) {
                     Ok((_, prelude)) => prelude,
                     Err(message) => {
                         eprintln!("error: {message}");

@@ -137,7 +137,7 @@ enum Command {
         /// For a mod (a file, or a package with `kind = "mod"`): the game's
         /// bindings file (`oxeon-bindings.ox`), so the module uses its types
         /// and loads in that game without compiling [default for a package:
-        /// `oxeon-bindings.ox` in its folder or one above]
+        /// `oxeon-bindings.ox` in its folder or the one above]
         #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
         bindings: Option<PathBuf>,
         /// For a file: print the module as WebAssembly text instead of

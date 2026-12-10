@@ -887,3 +887,116 @@ fn git_dependencies() {
         "{err}"
     );
 }
+
+/// A mod package's bindings file is found in its folder or the one above,
+/// and no further up (a file left in a home or temporary folder isn't
+/// used); the one used is named.
+#[test]
+fn a_mod_packages_bindings_are_found_one_folder_up_at_most() {
+    let d = fresh("mod-bindings-near");
+    let bindings = "pub struct Health {\n    pub current: f32,\n}\n";
+    write(&d.join("oxeon-bindings.ox"), bindings);
+    let heal = d.join("mods").join("heal");
+    write(
+        &heal.join("Oxeon.toml"),
+        "[package]\nname = \"heal\"\nkind = \"mod\"\n",
+    );
+    write(
+        &heal.join("src/lib.ox"),
+        "fn heal(mut q: Query<&mut Health>) {\n    for mut h in &mut q {\n        h.current += 1.0;\n    }\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, heal);\n}\n",
+    );
+    // Two folders up: not used.
+    let (ok, _, err) = oxeon(&heal, &["check"]);
+    assert!(!ok);
+    assert!(err.contains("cannot find type `Health`"), "{err}");
+    assert!(!err.contains("using bindings"), "{err}");
+    // One folder up: used, and named.
+    write(&d.join("mods").join("oxeon-bindings.ox"), bindings);
+    let (ok, _, err) = oxeon(&heal, &["check"]);
+    assert!(ok, "{err}");
+    let used = d.join("mods").join("oxeon-bindings.ox");
+    assert!(
+        err.contains(&format!("note: using bindings from {}", used.display())),
+        "{err}"
+    );
+    // `--bindings` naming a file that can't be read.
+    let (ok, _, err) = oxeon(&heal, &["build", "--bindings", "missing.ox"]);
+    assert!(!ok);
+    assert!(err.contains("error: could not read missing.ox"), "{err}");
+}
+
+/// A mod never reaches the operating system: its manifest can't name host
+/// extensions or grant it the system, and a dependency's `[sandbox]` gives
+/// it nothing (the dependency is compiled as the mod's code).
+#[test]
+fn a_mod_package_gets_no_system_access() {
+    let d = fresh("mod-no-system");
+    write(&d.join("oxeon-bindings.ox"), "");
+    let heal = d.join("heal");
+    write(
+        &heal.join("src/lib.ox"),
+        "pub fn plugin(app: &mut App) {\n    let _ = util::twice(1.0);\n}\n",
+    );
+    for (extra, refusal) in [
+        (
+            "[extensions]\nsqlite = { path = \"../ext\" }\n",
+            "a mod can't use host extensions: remove `[extensions]`",
+        ),
+        (
+            "[sandbox]\nfs = { read = [\".\"] }\n",
+            "a mod can't be granted `fs` in `[sandbox]`",
+        ),
+        (
+            "[sandbox]\nenv = [\"HOME\"]\n",
+            "a mod can't be granted `env` in `[sandbox]`",
+        ),
+    ] {
+        write(
+            &heal.join("Oxeon.toml"),
+            &format!("[package]\nname = \"heal\"\nkind = \"mod\"\n\n{extra}"),
+        );
+        let (ok, _, err) = oxeon(&heal, &["check"]);
+        assert!(!ok);
+        assert!(err.contains(refusal), "{err}");
+        assert!(err.contains("Oxeon.toml"), "{err}");
+    }
+    // A program dependency granted the environment: compiled as the mod's
+    // code, it can't use it.
+    write(
+        &heal.join("Oxeon.toml"),
+        "[package]\nname = \"heal\"\nkind = \"mod\"\n\n[dependencies]\nutil = { path = \"../util\" }\n",
+    );
+    write(
+        &d.join("util/Oxeon.toml"),
+        "[package]\nname = \"util\"\nkind = \"program\"\n\n[sandbox]\nenv = [\"HOME\"]\n",
+    );
+    write(
+        &d.join("util/src/lib.ox"),
+        "pub fn twice(x: f32) -> f32 {\n    x * 2.0\n}\n",
+    );
+    let (ok, _, err) = oxeon(&heal, &["build"]);
+    assert!(ok, "{err}");
+    write(
+        &d.join("util/src/lib.ox"),
+        "pub fn twice(x: f32) -> f32 {\n    x * std::env::var(\"HOME\").map_or(1.0, |_| 2.0)\n}\n",
+    );
+    let (ok, _, err) = oxeon(&heal, &["build"]);
+    assert!(!ok, "{err}");
+    // A dependency with host extensions is refused.
+    write(
+        &d.join("util/Oxeon.toml"),
+        &format!(
+            "[package]\nname = \"util\"\n\n[extensions]\ntest = {{ path = \"{}\" }}\n",
+            std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxeon-ext-test"))
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "\\\\")
+        ),
+    );
+    let (ok, _, err) = oxeon(&heal, &["check"]);
+    assert!(!ok);
+    assert!(
+        err.contains("`util` uses host extensions (`[extensions]`)"),
+        "{err}"
+    );
+}

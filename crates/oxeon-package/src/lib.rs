@@ -82,10 +82,14 @@ pub fn manifest_in(dir: &Path) -> Result<Option<PathBuf>, Error> {
 /// types it exposes to mods), for the mods and editors near it.
 pub const BINDINGS_FILE: &str = "oxeon-bindings.ox";
 
-/// The game's bindings for the mod in `dir`: [`BINDINGS_FILE`] there or in
-/// a folder above it.
-pub fn bindings_above(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors()
+/// The game's bindings for the mod package in `dir`: [`BINDINGS_FILE`]
+/// there or in the folder just above it, and no further, so a file left in
+/// a home or temporary folder isn't picked up. The CLI and the language
+/// server both find a mod package's bindings this way.
+pub fn package_bindings(dir: &Path) -> Option<PathBuf> {
+    [Some(dir), dir.parent()]
+        .into_iter()
+        .flatten()
         .map(|d| d.join(BINDINGS_FILE))
         .find(|f| f.is_file())
 }
@@ -695,6 +699,9 @@ impl Manifest {
         for name in manifest.extensions.keys() {
             check_extension_name(name)?;
         }
+        if let Some(message) = mod_problem(&manifest) {
+            return Err(message);
+        }
         if !manifest.extensions.is_empty() && manifest.package.is_none() {
             return Err("`[extensions]` are a package's: it needs a `[package]`".to_owned());
         }
@@ -717,6 +724,35 @@ impl Manifest {
             .map_err(|e| Error::at(path, format!("could not read it: {e}")))?;
         Manifest::parse(&text).map_err(|message| Error::at(path, message))
     }
+}
+
+/// Why a mod's manifest can't be: a mod reaches the game through its
+/// systems, never the operating system, so it has no host extensions and
+/// no `[sandbox]` grants of the system (the game's sandbox is the mod's).
+fn mod_problem(manifest: &Manifest) -> Option<String> {
+    if manifest.package.as_ref()?.kind != Kind::Mod {
+        return None;
+    }
+    if !manifest.extensions.is_empty() {
+        return Some(
+            "a mod can't use host extensions: remove `[extensions]` (a mod reaches the game through its systems, never the operating system)"
+                .to_owned(),
+        );
+    }
+    let sandbox = &manifest.sandbox;
+    let grant = [
+        ("env", sandbox.env.is_some()),
+        ("fs", sandbox.fs.is_some()),
+        ("net", sandbox.net.is_some()),
+        ("threads", sandbox.threads.is_some()),
+        ("process", sandbox.process.is_some()),
+    ]
+    .into_iter()
+    .find(|(_, set)| *set)?
+    .0;
+    Some(format!(
+        "a mod can't be granted `{grant}` in `[sandbox]`: remove it (a mod's limits are the game's, and it never reaches the operating system)"
+    ))
 }
 
 /// Why a manifest with `[game]` can't have it: a game is a package's
