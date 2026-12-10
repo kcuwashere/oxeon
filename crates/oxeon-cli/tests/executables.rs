@@ -48,6 +48,22 @@ fn output(cmd: &mut Command) -> std::process::Output {
     panic!("the executable stayed busy")
 }
 
+/// Removes an executable that just exited. Windows can keep the image of a
+/// finished process locked for a moment (and a virus scanner opening it
+/// too): "in use by another process" (os error 32) or "access denied" (5)
+/// goes away on its own, so those are retried for a few seconds.
+fn remove_file(path: &Path) {
+    for _ in 0..200 {
+        match std::fs::remove_file(path) {
+            Err(e) if matches!(e.raw_os_error(), Some(32 | 5)) && cfg!(windows) => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            result => return result.unwrap(),
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
 /// What a run gave: its status, output and errors.
 type Ran = (Option<i32>, String, String);
 
@@ -74,7 +90,7 @@ fn build_and_run(oxeon: &Path, pkg: &Path, args: &[&str], input: &str) -> (Strin
         .write_all(input.as_bytes())
         .unwrap();
     let out = child.wait_with_output().unwrap();
-    std::fs::remove_file(&exe).unwrap();
+    remove_file(&exe);
     (
         notes,
         (
@@ -501,7 +517,7 @@ fn bundled_files_go_with_the_executable() {
             shown.contains("files:    2 files (12 bytes), read-only in assets"),
             "{shown}"
         );
-        std::fs::remove_file(&exe).unwrap();
+        remove_file(&exe);
     }
 }
 
