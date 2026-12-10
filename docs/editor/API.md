@@ -1,6 +1,6 @@
-# The editor's API, level 0: sessions, commands, reading an entity
+# The editor's API, level 0: sessions, commands, reading and editing an entity
 
-Status: the spec of the first building blocks, before their code. The rest of the API (edits, events, keymaps, UI, theme, storage) gets a spec of its own before it is built. The design behind it is [EDITOR.md](../EDITOR.md).
+Status: the spec of the first building blocks, before their code. The rest of the API (events, keymaps, UI, theme, storage) gets a spec of its own before it is built. The design behind it is [EDITOR.md](../EDITOR.md).
 
 This is API level 0: breaking changes are allowed, each with a migration note in the changelog. Level 1 is the first stable one.
 
@@ -72,6 +72,36 @@ Timing = { frames: u64, frame_us: u64, remote_us: u64, frame_total_us: u64, remo
 - `frames` counts the frames measured; `frame_total_us` and `remote_total_us` add up their times. Two reads give the averages between them (`(total₂ − total₁) / (frames₂ − frames₁)`), with no state kept in the game for any reader. Before the first whole frame, every field is 0.
 - The call is answered between two frames like any other, so it describes the frame before the one it ran in.
 
+## Editing the world: the edit log
+
+Every change the editor makes to a game's world goes through one call, `world.set`, and is recorded in the edit log. The log lives in the editor, not in the game: the game gains nothing for it.
+
+```text
+LogEntry = { n: u32, session: SessionId, entity: u64, id?: string, component: string, field?: string,
+             old: <value>, new: <value>, state: "applied" | "overwritten" | "reverted" | "unverified",
+             warning?: string }
+```
+
+| Call | Request | Response | Errors |
+|---|---|---|---|
+| `world.set` | `{ session, entity: EntityRef, component: type path, field?: string, value }` | `LogEntry` | `no_session`, `lost`, `read_only`, `no_entity`, `ambiguous_id`, `hidden`, `no_component`, `no_field`, `game_error` |
+| `log.list` | `{}` | `[LogEntry]`, oldest first | |
+| `log.revert` | `{ n }` | `LogEntry` | `no_edit`, `later_edit`, `overwritten`, `reverted`, and `world.set`'s |
+| `log.revert_all` | `{}` | `[LogEntry]`, the entries it changed, newest first | |
+
+- `world.set` writes one component of one entity: the whole value, or one `field` of it. An entity without the component (or with one the game can't serialize) is `no_component`; a field the value doesn't have, `no_field`. `field` is a path into the component's value as `world.get` shows it: keys and array indices separated by `.` (`translation.1` is a `Transform`'s y). Values are in the same JSON as `world.get`'s.
+- Before writing, the editor reads the component, and the entry records the old value and the new one, at `field` (or whole). The write itself is only the edited field (BRP's `world.mutate_components` at the field's path), so a field the game changes between the read and the write is not undone; the whole value is read for the log alone.
+- `n` numbers the entries from 1, never reused in one run of the editor. Entries name the entity by its bits and, where it has one, its stable id; entries of a session that is detached stay listed.
+- **Overwritten by the game.** After writing, the editor waits for the game's next whole frame (it reads `session.timing` until `frames` grows) and reads the value back. If it isn't the new value (or the entity or the component is gone), the game's own systems wrote over it, and the entry is `overwritten`, never `applied`. The entry is recorded as soon as the write is done, so an edit stays in the log even if the game is lost before the check. If the game stops before the check can finish, the write stands and the entry is `unverified`, with a `warning` saying why (the call still returns the entry); an `unverified` entry can be reverted like an `applied` one. Numbers compare as numbers (`100` is `100.0`). Most of a game's numbers are `f32`, so a value that survives a trip through `f32` (the game's echo) matches what was written when both are the same `f32`: `0.1` matches `0.10000000149011612`. When neither side survives the trip (an `f64` field), or an integer `f32` can't hold meets a fraction, they must be exactly equal: `f64` drift is a change.
+- **Reverting** an `applied` (or `unverified`) entry writes its old value back at the same `field`, and the entry is `reverted`. Reverting is not itself an entry. Two checks come first:
+  - a later `applied` entry of the same entity and component must be reverted before it (the call fails with `later_edit`, naming it), so that edits undo in order;
+  - the value must still be the entry's new value. If it isn't (or the entity or the component is gone), the game changed it since: nothing is written, the entry becomes `overwritten`, and the call fails with `overwritten`.
+- An `overwritten` entry isn't in the game any more, so reverting it writes nothing and fails with `overwritten`; a `reverted` one fails with `reverted`; a number no entry has, with `no_edit`.
+- `log.revert_all` reverts every `applied` entry, newest first, so the game is back as built. An entry it finds changed is marked `overwritten` and left; the call fails only for an error of the game's or the session's, and then the error's `data` is `{ "reverted": [LogEntry] }`: what it reverted before it.
+- A read-only session refuses `world.set` (and reverting) with `read_only`, before anything is read or written. The companion refuses every write of a read-only game as well.
+- Pause and step (to come) set Bevy's virtual time. They are resource writes underneath but stay out of the log: "revert all" shouldn't unpause the game.
+- At level 0 the log is in memory: it ends with the editor. Keeping edits (in the scene file) and replaying them come later.
+
 ## Commands and the command line
 
 A command is a named action for people: typed on the command line, and later bound to keys. It calls the API like any plugin code.
@@ -107,7 +137,7 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
   - `entity`: `12v0`, Bevy's own display of an `Entity` (index `v` generation), or `#player` for a stable id;
   - `session`: its number;
   - `integer`, `string`: as written.
-- In a command that reads components, a component is named by its full type path, or by the last part of it (`Transform`) when only one of the entity's components has that name.
+- In a command that reads or writes components, a component is named by its full type path, or by the last part of it (`Transform`) when only one of the entity's components has that name.
 - An error shows on the line, with its code; the editor never stops on a bad line.
 
 ### Level 0's core commands
@@ -118,6 +148,10 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 | `core.detach` | `session?` | `session.detach`, the current session by default |
 | `core.sessions` | | `session.list` |
 | `core.get` | `entity`, `component*` | `world.get` on the current session |
+| `core.set` | `entity`, `component`, `value` | `world.set` on the current session; `component` is a component's name with `.field` after it, if any (`Transform.translation.1`); `value` is JSON, or a string when it isn't JSON (`hello` is `"hello"`) |
+| `core.log` | | `log.list` |
+| `core.revert` | `n` | `log.revert` |
+| `core.revert_all` | | `log.revert_all` |
 | `core.timing` | `session?` | `session.timing`, the current session by default |
 | `core.help` | `command?` | the command's spec, or every command's name and summary |
 
@@ -146,4 +180,4 @@ Access is full by default. The game restricts it, and the companion enforces the
 
 ## Not in level 0's first blocks
 
-Starting a game, watches, events, edits and the edit log, keymaps, UI, theme and storage. Each gets a spec like this one before its code.
+Starting a game, watches, events, edits of resources and assets, keeping and replaying the edit log, keymaps, UI, theme and storage. Each gets a spec like this one before its code.
