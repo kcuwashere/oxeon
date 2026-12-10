@@ -205,6 +205,15 @@ jobs:
         working-directory: crates/oxeon-game
       - run: cargo test --locked
         working-directory: crates/oxeon-game
+      # Its harness alone, as a game's Rust build has it; and `dodge`'s Rust
+      # build, in the runner's build folder (its Bevy the runner's), which
+      # the games' tests below build too.
+      - run: cargo clippy --no-default-features --all-targets --locked -- -D warnings
+        working-directory: crates/oxeon-game
+      - run: cargo fmt --check
+        working-directory: examples/programs/dodge
+      - run: cargo clippy --locked --target-dir ../../../crates/oxeon-game/target -- -D warnings
+        working-directory: examples/programs/dodge
       # As it's released, without the compiler (the tests' build has it,
       # for their games), for `oxeon run` and `oxeon build` below.
       - run: scripts/check-game-runner.sh

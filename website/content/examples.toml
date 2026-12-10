@@ -130,6 +130,31 @@ Raw mode (`crossterm::terminal`, behind the `terminal` grant) delivers keys as t
 '''
 
 [[example]]
+slug = "games"
+title = "A game in a window"
+summary = "Dodge, a 2D Bevy game written in Oxeon: sprites, keyboard input, collisions, a score as text and the best score in a file, run with `oxeon run` and built into an executable with `oxeon build`."
+status = "works"
+works = "All of it runs today, on `oxeon-game`, the runner with Bevy's 2D engine. The same source builds as a Rust Bevy app with Cargo, and Oxeon's tests run the three builds (`oxeon run`, `oxeon build`'s executable, Cargo's) headless for 1200 frames of a recorded game and check that the world is the same at every frame (`crates/oxeon-cli/tests/games.rs`)."
+files = [
+  "examples/programs/dodge/src/main.ox",
+  "examples/programs/dodge/Oxeon.toml",
+  "examples/programs/dodge/Cargo.toml",
+]
+body = '''
+A package with `[game]` in its `Oxeon.toml` is a game: its `src/main.ox` has `pub fn plugin(app: &mut App)` instead of `main`, and it's written as a Bevy plugin is. `oxeon run` in its folder opens its window, and runs it again when its source changes; `oxeon build` makes an executable of it. The runner, `oxeon-game`, isn't released yet: build it from a checkout of Oxeon with `cargo install --locked --path crates/oxeon-game`.
+
+`[game]` in `Oxeon.toml` gives the window's title and size, and `[sandbox]` what the game reaches of the operating system: the clock, the variable `DODGE_SEED`, and the `data` folder. With `allow`, it also lists the mod capabilities the game uses: printing, `Commands`, and its own resource.
+
+`Cargo.toml` builds the same `src/main.ox` as a Rust Bevy app, on Bevy and `oxeon-game`'s harness (without the runner), whose `harness::run` opens the same window. Headless, both builds take the same recorded keys and print the same snapshots of the world, each entity's position and text: `OXEON_GAME_HEADLESS=1200 OXEON_GAME_KEYS="40-90:ArrowLeft 400:Space" OXEON_GAME_SNAPSHOTS=10`.
+
+## main.ox: the game
+
+A square the arrow keys move along the bottom of the window, and blocks falling faster as the score grows. A block that reaches the square ends the round, and `Space` starts the next. It uses what most small 2D games do: `Camera2d`, `Sprite::from_color`, `Transform`, `Text2d` for the score, `Res<ButtonInput<KeyCode>>` and its `pressed` and `just_pressed`, `Res<Time>`, `Commands` spawning and despawning, and queries with `With` and `Without`. The round's state is a resource of its own, with an enum for where the round is. The best score is kept in `data/best.txt` with `std::fs`, as a Rust game would, which only a game can: a mod never reaches files. Its random numbers come from a small xorshift generator of its own, seeded from the clock, or from `DODGE_SEED`.
+
+The last lines are for Rust only: `#[cfg(not(oxeon))]` keeps `main` out of the Oxeon build, where `plugin` is the entry.
+'''
+
+[[example]]
 slug = "basics"
 title = "Basics"
 file = "examples/syntax/01_basics.ox"

@@ -79,6 +79,14 @@ game_dir="${CARGO_TARGET_DIR:-$PWD/target}/game"
 step "game runner: fmt" cargo fmt --manifest-path "$game" --check
 step "game runner: clippy" "${pin[@]}" cargo clippy --manifest-path "$game" --target-dir "$game_dir" \
     --all-targets --locked "${jobs[@]}" -- -D warnings
+# Its harness alone, as a game's Rust build has it; and that build of
+# `dodge`, in the same build folder (its Bevy the runner's).
+step "game harness: clippy" "${pin[@]}" cargo clippy --manifest-path "$game" --target-dir "$game_dir" \
+    --no-default-features --all-targets --locked "${jobs[@]}" -- -D warnings
+dodge=examples/programs/dodge/Cargo.toml
+step "dodge (Rust build): fmt" cargo fmt --manifest-path "$dodge" --check
+step "dodge (Rust build): clippy" "${pin[@]}" cargo clippy --manifest-path "$dodge" --target-dir "$game_dir" \
+    --locked "${jobs[@]}" -- -D warnings
 step "game runner: tests" "${pin[@]}" cargo test --manifest-path "$game" --target-dir "$game_dir" \
     --locked "${jobs[@]}" "${threads[@]}"
 # As it's released, without the compiler (the tests' build has it, for

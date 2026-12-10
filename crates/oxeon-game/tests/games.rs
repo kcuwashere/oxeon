@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use oxeon_game::harness::{Harness, Keys};
 use oxeon_game::{GameRun, Mode, RunKey};
 use oxeon_runtime::{DirGrant, OsGrants, Runtime, RuntimeConfig};
 
@@ -140,7 +141,13 @@ fn runner(file: &Path, frames: u64) -> Command {
 #[test]
 fn the_runner_has_the_builtins_games_are_compiled_with() {
     let dir = folder("builtins");
-    let mut app = oxeon_game::app(game(&dir, FALL).into(), Mode::Headless { frames: 1 }, None);
+    let harness = Harness {
+        mode: Mode::Headless { frames: 1 },
+        keys: Keys::default(),
+        snapshots: None,
+        started: false,
+    };
+    let mut app = oxeon_game::app(game(&dir, FALL).into(), harness, None);
     app.finish();
     app.cleanup();
     let code = |text: &str| -> Vec<String> {

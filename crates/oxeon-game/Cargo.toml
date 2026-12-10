@@ -19,9 +19,9 @@ authors = ["The Oxeon Project Developers"]
 # (`os`); the mods it may load later, never.
 # Without the compiler: the game's module comes compiled ahead of time, to
 # native code, from `oxeon run` or `oxeon build`.
-oxeon = { path = "../oxeon", version = "0.0.14", default-features = false, features = ["os"] }
+oxeon = { path = "../oxeon", version = "0.0.14", default-features = false, features = ["os"], optional = true }
 # The file `oxeon run` hands the game over in.
-oxeon-standalone = { path = "../oxeon-standalone", version = "0.0.14" }
+oxeon-standalone = { path = "../oxeon-standalone", version = "0.0.14", optional = true }
 # Bevy 2D: a window, the renderer, sprites, text and input. Not audio,
 # gamepads, scenes, picking or the clipboard, which mods can't use yet.
 bevy = { version = "0.20", default-features = false, features = [
@@ -41,11 +41,24 @@ oxeon-compiler = { path = "../oxeon-compiler", version = "0.0.14" }
 oxeon-runtime = { path = "../oxeon-runtime", version = "0.0.14", features = ["compiler", "wasi"] }
 
 [features]
+default = ["runner"]
+# The runner: games written in Oxeon, on the mods' plugin. Without it, the
+# crate is its harness alone (`oxeon_game::harness`), on Bevy, for a game's
+# Rust build (examples/programs/dodge).
+runner = ["dep:oxeon", "dep:oxeon-standalone"]
 # Mods a game loads of its own, compiled as they load: Oxeon's compiler
 # and Wasmtime's (Cranelift), 12.2 MB more (51.7 MB, against 39.5 MB on
 # Linux, stripped, `runner` profile). No game loads mods yet, so
 # released runners are built without it.
-compiler = ["oxeon/compiler"]
+compiler = ["runner", "oxeon/compiler"]
+
+[[bin]]
+name = "oxeon-game"
+required-features = ["runner"]
+
+[[test]]
+name = "games"
+required-features = ["runner"]
 
 # As the workspace's: small runners (`cargo build --profile runner`).
 [profile.runner]

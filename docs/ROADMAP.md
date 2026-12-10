@@ -284,11 +284,12 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Games as packages (section 8, step 5): `[game]` in `Oxeon.toml` (`title`, `width`, `height`, `assets`), its root module's `plugin(app)` with Bevy's built-ins and the program's grants, checked by `oxeon check` and the editor, tested by `oxeon test`
 - [x] The `oxeon-game` runner (Bevy 2D and `OxeonPlugin`) for `[game]` packages (section 8, step 6): `oxeon run` opens the game's window and reloads it when its source changes, headless with `OXEON_GAME_HEADLESS`
 - [x] `oxeon build` for games (section 8, step 7): an executable on `oxeon-game` with the game's assets bundled and its code compiled ahead of time, `--target` with a given runner, and `oxeon-game` without the compiler (39.5 MB, from 51.7 MB)
-- [ ] Program 8: `dodge`, a 2D game in Oxeon, run headless in CI with scripted keys and compared with its Rust build (`oxeon-shim`)
+- [x] Program 8: `dodge`, a 2D game in Oxeon (section 8, step 8), plays frame for frame as its Rust build does: `oxeon run`, `oxeon build`'s executable and Cargo's build run headless in CI with recorded keys (`OXEON_GAME_KEYS`) and the world compared at every frame (`OXEON_GAME_SNAPSHOTS`), all three on `oxeon-game`'s harness (`oxeon_game::harness::run` for a Rust build)
 - [ ] `oxeon-game` released for each platform beside `oxeon-standalone` (the Runners workflow, digests in `runners.toml`), downloaded by `oxeon run` and `oxeon build --target`
 - [ ] More for games: threads and host extensions in a game's own module, sounds (`AudioPlayer`), and mods a game loads, which see the game's own types as bindings read from its Oxeon source
 - [ ] More of Bevy's built-ins: `Visibility` (enums as components), `TextFont`, conversions between color spaces (`to_srgba`), Bevy's CSS palettes
 - [ ] More of the game's methods: results that are structs, enums or `String`s, handles as arguments, `&mut self` methods (on `ResMut`), methods of components; and the language server reading `expose_method_to_mods` from the game's source (today only from the bindings file)
+- [ ] `app.init_resource::<R>()` for a resource with its own `impl Default` (today only a derived one: the host adds it all zeros), as `dodge` would have written it
 - [ ] Host extensions a dependency names (a library over an extension), and extensions from crates.io with packages from a registry (after the editor)
 - [ ] Backtraces for caught panics (a joined thread's), as Rust's panic hook prints them, and DWARF for debugging (after the editor)
 
