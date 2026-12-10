@@ -108,7 +108,7 @@ An edit has to name the same entity tomorrow as today, but an `Entity` id change
 
 - **Data** (entities, component and resource values, assets) can be edited live in any game.
 - **Behaviour** is live through Oxeon mods, for games that use `OxeonPlugin`. For Rust code, live editing is up to the game's own build; Rust hot patching may be looked at later.
-- The edit log lives in the editor, not in the game. Before each write, the editor reads the old value, so every entry records what changed, from what, to what. The log can revert one edit or all of them ("revert all" is the game as built), replay them one at a time to find the one behind a bug, and keep them. Entries name entities by their stable id where they have one.
+- The edit log lives in the editor, not in the game. Before each write, the editor reads the old value, so every entry records what changed, from what, to what. The log can revert one edit or all of them ("revert all" is the game as built), replay them one at a time to find the one behind a bug (from all reverted, a step forward or back at a time, into this run of the game or the next one by stable id; an edit it can't make is skipped and listed, never dropped silently), and keep them. Entries name entities by their stable id where they have one.
 - Some edits the game overwrites (physics, animation, its own systems). After the next frame the editor reads the value back and, if it differs, marks the edit "overwritten by the game" and offers to pause or disable the writing system. Such an entry is never shown as applied.
 - Pause and step set Bevy's virtual time. They're resource edits underneath, but they stay out of the log: "revert all" shouldn't unpause the game.
 

@@ -102,7 +102,32 @@ LogEntry = { n: u32, session: SessionId, entity: u64, id?: string, component: st
 - `log.revert_all` reverts every `applied` entry, newest first, so the game is back as built. An entry it finds changed is marked `overwritten` and left; the call fails only for an error of the game's or the session's, and then the error's `data` is `{ "reverted": [LogEntry] }`: what it reverted before it.
 - A read-only session refuses `world.set` (and reverting) with `read_only`, before anything is read or written. The companion refuses every write of a read-only game as well.
 - Pause and step (to come) set Bevy's virtual time. They are resource writes underneath but stay out of the log: "revert all" shouldn't unpause the game.
-- The log is in memory: it ends with the editor. An edit outlives it only kept, in the scene file (below). Replaying edits comes later.
+- The log is in memory: it ends with the editor. An edit outlives it only kept, in the scene file (below).
+
+## Replaying the log, one edit at a time
+
+To find the edit behind a bug, the log's edits are replayed into the game one at a time: all reverted first, then applied again in order, a step forward or back at a time, until the bug shows.
+
+```text
+Replay  = { session: SessionId, edits: [u32], at: u32, current?: LogEntry, skipped: [Skipped] }
+Skipped = { n: u32, code: string, message: string }
+```
+
+| Call | Request | Response | Errors |
+|---|---|---|---|
+| `log.replay` | `{ session }` | `Replay`, with `at` 0 | `replaying`, `no_session`, `lost`, `read_only`, `game_error` |
+| `log.step` | `{}` | `Replay` | `no_replay`, `at_end`, `no_session`, `lost`, `read_only` |
+| `log.back` | `{}` | `Replay` | `no_replay`, `at_start`, `later_edit`, `no_session`, `lost`, `read_only`, `game_error` |
+| `log.replay_state` | `{}` | `Replay`, or `null` when none runs | |
+| `log.replay_end` | `{}` | `Replay`, as it ended | `no_replay` |
+
+- **Starting.** `log.replay` takes the log's live entries (`applied` or `unverified`), oldest first, as the replay's `edits`, and reverts the ones of `session`'s game, newest first, as `log.revert_all` does: the replay starts from the game as built. Entries already `overwritten` or `reverted` aren't in the game, so they aren't replayed. If an error of the game's or the session's stops the start, no replay runs, and the error's `data` is `{ "reverted": [LogEntry] }`.
+- **`edits[..at]` are applied**, the rest reverted; `current` is the last one applied, the edit the game is at. Every call returns the whole `Replay`, so the command line always shows where it is.
+- **`log.step`** applies the next edit: it reads the value at the entry's field, writes the entry's `new` value, and checks it after the next frame as `world.set` does (it may become `overwritten` and still be the current edit). The entry's `old` becomes the value it replaced, so stepping back writes that. **`log.back`** reverts the current edit, as `log.revert` does.
+- **Skipped, never silently.** An edit the replay can't make is left out of `edits` and listed in `skipped`, with the error it met, and the replay goes on: at the start, one the game changed since (`overwritten`); on a step, one whose entity or component is gone or can't be written here (`no_entity`, `ambiguous_id`, `no_component`, `no_field`, `hidden`, `game_error`), after which the step applies the next edit; on a step back, one the game changed since (`overwritten`, the entry marked so). A step that skips every edit left returns the replay at its end. Errors of the session (`lost`, `no_session`) stop the call and change nothing in the replay.
+- **Into the next run of the game.** Entries of another session (the game ran again and was attached anew, or another game) are replayed by stable id: the entity with the entry's id in `session`'s game. Their own game isn't changed: nothing is reverted there. An entry of another session whose entity has no stable id is live only: nothing names it in this run, so it's skipped with `no_stable_id`. A replayed entry becomes `session`'s, with its entity there.
+- **A replay runs alone in its game.** While it runs, `world.set`, `log.revert` and `log.revert_all` of its session's game are refused with `replaying` (`log.revert_all` everywhere), and so is a second `log.replay`: the game changes by the replay's steps only, so its edits undo in order. `log.keep` is allowed.
+- **Ending** leaves the game as it is, `edits[..at]` applied: step to the end first to have every edit back. The entries keep their states, so `log.revert` and `log.revert_all` work on them as before.
 
 ## Keeping edits: the scene file
 
@@ -172,6 +197,10 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 | `core.revert` | `n` | `log.revert` |
 | `core.revert_all` | | `log.revert_all` |
 | `core.keep` | `n` | `log.keep` |
+| `core.replay` | `session?` | `log.replay`, into the current session by default |
+| `core.step` | | `log.step` |
+| `core.back` | | `log.back` |
+| `core.replay_end` | | `log.replay_end` |
 | `core.scene` | `path` | `session.scene` on the current session |
 | `core.timing` | `session?` | `session.timing`, the current session by default |
 | `core.help` | `command?` | the command's spec, or every command's name and summary |
@@ -201,4 +230,4 @@ Access is full by default. The game restricts it, and the companion enforces the
 
 ## Not in level 0's first blocks
 
-Starting a game, watches, events, edits of resources and assets, replaying the edit log, moving entities into the scene file, keymaps, UI, theme and storage. Each gets a spec like this one before its code.
+Starting a game, watches, events, edits of resources and assets, moving entities into the scene file, keymaps, UI, theme and storage. Each gets a spec like this one before its code.
