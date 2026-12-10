@@ -111,9 +111,9 @@ fn count(mut texts: Query<&mut Text, With<Counter>>) {
 }
 ```
 
-The components Bevy requires come with them (a `Text` gets its `Node`, `TextFont`, ...), and Bevy lays the nodes out. `ChildOf` is immutable in Bevy, so a query can't take `&mut ChildOf` (the mod doesn't load, as rustc wouldn't compile it): insert a new one to move a node.
+The components Bevy requires come with them (a `Text` gets its `Node`, `TextFont`, ...), and Bevy lays the nodes out. `ChildOf` is immutable in Bevy, so a query can't take `&mut ChildOf` (the mod doesn't load, as rustc wouldn't compile it): insert a new one to move a node. A `ChildOf` naming the entity itself or one that's gone is removed, as Bevy does (with Bevy's warning); one that would make an entity its own ancestor (A under B, B under A) is refused: the system's call fails with a mod error and changes nothing, and the game keeps running. A mod can put any entity it can name under another, the game's too, as it can despawn any.
 
-Not yet: `Node`'s grid fields (`grid_template_columns`, `grid_row`, ...; Bevy's default is used), buttons and their presses (Bevy 0.20's `Button` and `Interaction` are deprecated; the new `bevy_ui_widgets::Button` reports presses to observers), `TextFont`, `with_children` and `children!`, `Query::get` (finding a node by its entity), images in nodes, and scrolling.
+Not yet: `Node`'s grid fields (`grid_template_columns`, `grid_row`, ...), buttons and their presses (Bevy 0.20's `Button` and `Interaction` are deprecated; the new `bevy_ui_widgets::Button` reports presses to observers), `TextFont`, `with_children` and `children!`, `Query::get` (finding a node by its entity), images in nodes, and scrolling. A mod changing a node through `&mut Node` keeps the game's grid fields, but a mod inserting a whole `Node` (spawning one, or `insert` on an entity that has one) sets them to Bevy's defaults.
 
 ## A mod's own components
 

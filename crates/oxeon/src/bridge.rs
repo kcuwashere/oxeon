@@ -409,6 +409,7 @@ pub(crate) fn apply_commands(
     calls: Vec<HostCall>,
     mem: &mut dyn Memory,
 ) -> Result<(), String> {
+    refuse_child_of_cycles(world, m, &calls)?;
     let mut spawned: HashMap<u64, Entity> = HashMap::new();
     let resolve = |bits: u64, spawned: &HashMap<u64, Entity>, world: &World| -> Option<Entity> {
         let entity = if bits & PROVISIONAL != 0 {
@@ -767,6 +768,86 @@ pub(crate) fn argument_values(
         .zip(infos)
         .map(|((f, bytes), info)| field_value(Some(info), layout, f.name(), bytes, mem))
         .collect()
+}
+
+/// Refuses a call whose `ChildOf`s would make an entity its own ancestor
+/// (A under B, B under A): Bevy doesn't check, and a cycle hangs the
+/// game's UI layout and transform propagation. Checked before any command
+/// is applied, so the call changes nothing. (Bevy removes a `ChildOf`
+/// naming the entity itself or one that's gone, with a warning.)
+fn refuse_child_of_cycles(world: &World, m: &LoadedMod, calls: &[HostCall]) -> Result<(), String> {
+    use bevy_ecs::hierarchy::ChildOf;
+    // Each entity's parent as the call's `ChildOf`s leave it, by bits
+    // (a provisional id for an entity the call spawned).
+    let mut parents: HashMap<u64, u64> = HashMap::new();
+    let parent_of = |bits: u64, parents: &HashMap<u64, u64>| -> Option<u64> {
+        if let Some(&p) = parents.get(&bits) {
+            return Some(p);
+        }
+        if bits & PROVISIONAL != 0 {
+            return None;
+        }
+        let e = Entity::try_from_bits(bits)?;
+        Some(world.get::<ChildOf>(e)?.parent().to_bits())
+    };
+    for call in calls {
+        let HostCall::Insert {
+            entity,
+            component,
+            bytes,
+        } = call
+        else {
+            continue;
+        };
+        let Some(name) = m.command_components.get(*component as usize) else {
+            continue;
+        };
+        let Ok(ComponentRef::Host { type_id, .. }) = m.component(name) else {
+            continue;
+        };
+        if *type_id != std::any::TypeId::of::<ChildOf>() {
+            continue;
+        }
+        let Some(parent) = bytes.get(..8) else {
+            continue;
+        };
+        let parent = u64::from_le_bytes(parent.try_into().expect("8 bytes"));
+        if parent == *entity {
+            // Bevy removes it.
+            continue;
+        }
+        // The parent's chain: reaching the child is a cycle. (`seen` ends
+        // a cycle the game made itself.)
+        let mut seen = HashSet::new();
+        let mut at = Some(parent);
+        while let Some(bits) = at {
+            if bits == *entity {
+                return Err(format!(
+                    "a `ChildOf` would make {} its own ancestor: Bevy's hierarchy can't hold a cycle",
+                    describe(*entity, parent)
+                ));
+            }
+            if !seen.insert(bits) {
+                break;
+            }
+            at = parent_of(bits, &parents);
+        }
+        parents.insert(*entity, parent);
+    }
+    Ok(())
+}
+
+/// `{child} (under {parent})`, by Bevy's names for them (a provisional id
+/// as `a new entity`).
+fn describe(child: u64, parent: u64) -> String {
+    let name = |bits: u64| {
+        if bits & PROVISIONAL != 0 {
+            "a new entity".to_owned()
+        } else {
+            Entity::try_from_bits(bits).map_or_else(|| format!("{bits:#x}"), |e| format!("{e}"))
+        }
+    };
+    format!("entity {} (put under {})", name(child), name(parent))
 }
 
 /// Whether the game's field is an `Entity` (a mod's `Entity { bits }`).
