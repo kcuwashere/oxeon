@@ -14,7 +14,8 @@ use serde_json::Value;
 const READING_METHODS: &[&str] = &[
     HELLO_METHOD,
     TIMING_METHOD,
-    // Translations: they read the type registry, nothing of the world.
+    // Translations: they read the type registry, a component, and the
+    // asset server's handles (starting no load).
     TO_RON_METHOD,
     FROM_RON_METHOD,
     "rpc.discover",

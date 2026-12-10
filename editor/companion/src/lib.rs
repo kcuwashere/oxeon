@@ -20,15 +20,23 @@
 mod access;
 mod server;
 
+use std::any::TypeId;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use bevy_app::{App, Plugin, Startup};
+use bevy_asset::{
+    AssetId, AssetPath, AssetServer, EphemeralHandleBehavior, HandleDeserializeProcessor,
+    HandleSerializeProcessor, LoadFromPath, ReflectHandle, UntypedHandle,
+};
 use bevy_ecs::prelude::*;
 use bevy_ecs::reflect::AppTypeRegistry;
-use bevy_reflect::serde::{TypedReflectDeserializer, TypedReflectSerializer};
-use bevy_reflect::{Reflect, TypePath, TypeRegistration, TypeRegistry};
+use bevy_ecs::reflect::ReflectComponent;
+use bevy_reflect::serde::{
+    ReflectSerializerProcessor, TypedReflectDeserializer, TypedReflectSerializer,
+};
+use bevy_reflect::{PartialReflect, Reflect, TypePath, TypeRegistration, TypeRegistry};
 use bevy_remote::error_codes::INVALID_PARAMS;
 use bevy_remote::{
     BrpError, BrpResult, BrpSender, RemoteLast, RemoteMethodSystemId, RemoteMethods, RemotePlugin,
@@ -370,24 +378,44 @@ fn timing(In(_): In<Option<Value>>, timer: Res<FrameTimer>) -> BrpResult {
     Ok(serde_json::to_value(timer.timing).expect("Timing serializes"))
 }
 
-/// `oxeon.to_ron`: a value, as BRP's JSON, in the RON of the game's scene
-/// files (`bevy_world_serialization`'s own style: two-space indents).
-fn to_ron(In(params): In<Option<Value>>, registry: Res<AppTypeRegistry>) -> BrpResult {
-    let registry = registry.read();
-    let (registration, value) = translation(&registry, params.as_ref(), "value")?;
-    let reflected = TypedReflectDeserializer::new(registration, &registry)
-        .deserialize(value)
-        .map_err(|e| {
-            invalid(format!(
-                "the value isn't a `{}`: {e}",
-                type_path(registration)
-            ))
-        })?;
+/// `oxeon.to_ron`: a value in the RON of the game's scene files
+/// (`bevy_world_serialization`'s own style: two-space indents). The value
+/// is `value`, as BRP's JSON, or the live component `type_path` of
+/// `entity`. Handles are written as Bevy's scene writer writes them: by
+/// asset path (`Path("ship.png")`); one with no path is refused.
+fn to_ron(In(params): In<Option<Value>>, world: &World) -> BrpResult {
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let entity = params.as_ref().and_then(|p| p.get("entity"));
+    let field = if entity.is_some() { "entity" } else { "value" };
+    let (registration, value) = translation(&registry, params.as_ref(), field)?;
+    let owned;
+    let reflected: &dyn PartialReflect = match entity {
+        Some(bits) => live(world, registration, bits)?,
+        None => {
+            let mut assets = LiveAssets::new(world);
+            owned = TypedReflectDeserializer::with_processor(
+                registration,
+                &registry,
+                &mut HandleDeserializeProcessor {
+                    load_from_path: &mut assets,
+                },
+            )
+            .deserialize(value)
+            .map_err(|e| {
+                invalid(format!(
+                    "the value isn't a `{}`: {e}",
+                    type_path(registration)
+                ))
+            })?;
+            assets.check()?;
+            owned.as_partial_reflect()
+        }
+    };
     let config = ron::ser::PrettyConfig::default()
         .indentor("  ".to_owned())
         .new_line("\n".to_owned());
     ron::ser::to_string_pretty(
-        &TypedReflectSerializer::new(reflected.as_partial_reflect(), &registry),
+        &TypedReflectSerializer::with_processor(reflected, &registry, &Handles),
         config,
     )
     .map(Value::String)
@@ -399,29 +427,39 @@ fn to_ron(In(params): In<Option<Value>>, registry: Res<AppTypeRegistry>) -> BrpR
     })
 }
 
-/// `oxeon.from_ron`: a value, as a scene file's RON, in BRP's JSON.
-fn from_ron(In(params): In<Option<Value>>, registry: Res<AppTypeRegistry>) -> BrpResult {
-    let registry = registry.read();
+/// `oxeon.from_ron`: a value, as a scene file's RON, in BRP's JSON. A
+/// handle is written as its reference, `{ "Path": "ship.png" }`.
+fn from_ron(In(params): In<Option<Value>>, world: &World) -> BrpResult {
+    let registry = world.resource::<AppTypeRegistry>().read();
     let (registration, text) = translation(&registry, params.as_ref(), "ron")?;
     let text = text
         .as_str()
         .ok_or_else(|| invalid("`ron` must be a string".to_owned()))?;
     let mut deserializer = ron::de::Deserializer::from_str(text)
         .map_err(|e| invalid(format!("the RON doesn't parse: {e}")))?;
-    let reflected = TypedReflectDeserializer::new(registration, &registry)
-        .deserialize(&mut deserializer)
-        .map_err(|e| {
-            invalid(format!(
-                "the RON isn't a `{}`: {e}",
-                type_path(registration)
-            ))
-        })?;
+    let mut assets = LiveAssets::new(world);
+    let reflected = TypedReflectDeserializer::with_processor(
+        registration,
+        &registry,
+        &mut HandleDeserializeProcessor {
+            load_from_path: &mut assets,
+        },
+    )
+    .deserialize(&mut deserializer)
+    .map_err(|e| {
+        invalid(format!(
+            "the RON isn't a `{}`: {e}",
+            type_path(registration)
+        ))
+    })?;
     deserializer
         .end()
         .map_err(|e| invalid(format!("the RON goes on after the value: {e}")))?;
-    serde_json::to_value(TypedReflectSerializer::new(
+    assets.check()?;
+    serde_json::to_value(TypedReflectSerializer::with_processor(
         reflected.as_partial_reflect(),
         &registry,
+        &Handles,
     ))
     .map_err(|e| {
         invalid(format!(
@@ -429,6 +467,117 @@ fn from_ron(In(params): In<Option<Value>>, registry: Res<AppTypeRegistry>) -> Br
             type_path(registration)
         ))
     })
+}
+
+/// The live component `registration` of the entity `bits`.
+fn live<'w>(
+    world: &'w World,
+    registration: &TypeRegistration,
+    bits: &Value,
+) -> Result<&'w dyn PartialReflect, BrpError> {
+    let entity = bits
+        .as_u64()
+        .and_then(Entity::try_from_bits)
+        .ok_or_else(|| invalid("`entity` must be an entity's bits".to_owned()))?;
+    let entity = world.get_entity(entity).map_err(|e| BrpError {
+        code: bevy_remote::error_codes::ENTITY_NOT_FOUND,
+        message: e.to_string(),
+        data: None,
+    })?;
+    let component = registration.data::<ReflectComponent>().ok_or_else(|| {
+        invalid(format!(
+            "`{}` isn't registered as a component",
+            type_path(registration)
+        ))
+    })?;
+    component
+        .reflect(entity)
+        .map(|c| c.as_partial_reflect())
+        .ok_or_else(|| {
+            invalid(format!(
+                "{} has no `{}`",
+                entity.id(),
+                type_path(registration)
+            ))
+        })
+}
+
+/// Bevy's handle writer, refusing a handle with no asset path (an asset
+/// the game made at run time), which Bevy's would write as the default
+/// handle: the next run would have a different asset.
+struct Handles;
+
+impl ReflectSerializerProcessor for Handles {
+    fn try_serialize<S: serde::Serializer>(
+        &self,
+        value: &dyn PartialReflect,
+        registry: &TypeRegistry,
+        serializer: S,
+    ) -> Result<Result<S::Ok, S>, S::Error> {
+        let handle = value.try_as_reflect().and_then(|value| {
+            let reflect = registry.get(value.type_id())?.data::<ReflectHandle>()?;
+            Some((reflect, reflect.downcast_handle_untyped(value.as_any())?))
+        });
+        if let Some((reflect, handle @ UntypedHandle::Strong(_))) = &handle
+            && handle.path().is_none()
+        {
+            let asset = registry
+                .get(reflect.asset_type_id())
+                .map_or("an asset", |r| r.type_info().type_path());
+            return Err(serde::ser::Error::custom(format!(
+                "it holds a handle to a `{asset}` the game made at run time, which has no asset path: a scene file can only name an asset loaded from a path"
+            )));
+        }
+        HandleSerializeProcessor {
+            ephemeral_handle_behavior: EphemeralHandleBehavior::Error,
+        }
+        .try_serialize(value, registry, serializer)
+    }
+}
+
+/// Handles by path to the assets the game has: a translation reads, so it
+/// starts no load. A path the game hasn't is an error once the value is
+/// read ([`LiveAssets::check`]): the deserializer can't return one.
+struct LiveAssets<'w> {
+    server: Option<&'w AssetServer>,
+    missing: Option<AssetPath<'static>>,
+}
+
+impl<'w> LiveAssets<'w> {
+    fn new(world: &'w World) -> Self {
+        LiveAssets {
+            server: world.get_resource::<AssetServer>(),
+            missing: None,
+        }
+    }
+
+    fn check(self) -> Result<(), BrpError> {
+        match self.missing {
+            None => Ok(()),
+            Some(path) => Err(invalid(format!(
+                "the asset `{path}` isn't loaded in the game: a handle is translated only to an asset the game has"
+            ))),
+        }
+    }
+}
+
+impl LoadFromPath for LiveAssets<'_> {
+    fn load_from_path_erased(
+        &mut self,
+        type_id: TypeId,
+        path: AssetPath<'static>,
+    ) -> UntypedHandle {
+        let handle = self
+            .server
+            .and_then(|server| server.get_path_and_type_id_handle(&path, type_id));
+        handle.unwrap_or_else(|| {
+            self.missing.get_or_insert(path);
+            UntypedHandle::Uuid {
+                type_id,
+                uuid: AssetId::<()>::DEFAULT_UUID,
+            }
+        })
+    }
 }
 
 /// A translation's parameters: `type_path`, and the value's field.
