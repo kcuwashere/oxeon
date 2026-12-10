@@ -44,6 +44,24 @@ const LOOK: &str = "scene::Look";
 #[reflect(Resource)]
 struct Speed(f32);
 
+/// A resource the game's code inserts, which the scene file doesn't have
+/// until an edit of it is kept.
+#[derive(Resource, Reflect)]
+#[reflect(Resource)]
+struct Rules {
+    lives: u32,
+    title: String,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Rules {
+            lives: 3,
+            title: "dodge".to_owned(),
+        }
+    }
+}
+
 /// The scene file as the game's developer wrote it: Bevy's format, with a
 /// resource, two entities with stable ids, and comments.
 const LEVEL: &str = r#"(
@@ -132,6 +150,8 @@ fn start_game_with(assets: &Path, read_only: bool) -> Game {
         app.register_type::<Transform>()
             .register_type::<Look>()
             .register_type::<Speed>()
+            .register_type::<Rules>()
+            .init_resource::<Rules>()
             .insert_resource(Stop(flag.clone()))
             .add_systems(
                 Startup,
@@ -416,4 +436,118 @@ fn keeping_in_a_read_only_session() {
     // No edit was made, so none can be kept; the file is as it was.
     assert_eq!(code(editor.run_line("keep 1")), "no_edit");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), LEVEL);
+}
+
+/// A resource's edit is logged like a component's, reverted and replayed
+/// like one, and kept in the file's resources: the next run starts with
+/// it, Bevy's loader putting it over the value the game's code inserted.
+#[test]
+fn a_kept_resource_edit_is_in_the_next_run() {
+    let (assets, file) = level("resource");
+    let game = start_game(&assets);
+    let mut editor = attach(&game, &file);
+
+    assert_eq!(
+        editor.run_line("resource Speed").unwrap(),
+        json!({ "resource": "scene::Speed", "value": 2.5 })
+    );
+    let entry = editor.run_line("set_resource Speed 4").unwrap();
+    assert_eq!(
+        entry,
+        json!({
+            "n": 1, "session": 1, "resource": "scene::Speed",
+            "old": 2.5, "new": 4, "state": "applied",
+        })
+    );
+    // Replayed (reverted first) and reverted like a component's edit.
+    editor.run_line("replay").unwrap();
+    assert_eq!(
+        editor.run_line("resource Speed").unwrap()["value"],
+        json!(2.5)
+    );
+    let replay = editor.run_line("step").unwrap();
+    assert_eq!(replay["current"]["state"], json!("applied"), "{replay}");
+    editor.run_line("replay_end").unwrap();
+    assert_eq!(
+        editor.run_line("resource Speed").unwrap()["value"],
+        json!(4.0)
+    );
+    editor.run_line("revert 1").unwrap();
+    assert_eq!(
+        editor.run_line("resource Speed").unwrap()["value"],
+        json!(2.5)
+    );
+    assert_eq!(code(editor.run_line("keep 1")), "reverted");
+    editor.run_line("set_resource Speed 4").unwrap();
+    assert_eq!(
+        editor.run_line("resource Speed").unwrap()["value"],
+        json!(4.0)
+    );
+
+    // A field of a resource the file doesn't have: the game's whole value
+    // is written.
+    editor.run_line("set_resource Rules.lives 7").unwrap();
+    editor.run_line("keep 2").unwrap();
+    editor.run_line("keep 3").unwrap();
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        written.starts_with(
+            r#"(
+  resources: {
+    "scene::Rules": (
+      lives: 7,
+      title: "dodge",
+    ),
+    "scene::Speed": (4.0),
+  },
+  entities: {
+    3: (
+"#
+        ),
+        "{written}"
+    );
+    drop(game);
+
+    let game = start_game(&assets);
+    let mut editor = attach(&game, &file);
+    assert_eq!(
+        editor.run_line("resource Speed").unwrap()["value"],
+        json!(4.0)
+    );
+    assert_eq!(
+        editor.run_line("resource Rules").unwrap()["value"],
+        json!({ "lives": 7, "title": "dodge" })
+    );
+}
+
+#[test]
+fn resource_errors() {
+    let (assets, file) = level("resource-errors");
+    let game = start_game(&assets);
+    let mut editor = attach(&game, &file);
+    assert_eq!(code(editor.run_line("resource Nope")), "bad_argument");
+    let missing = json!({ "call": "world.get_resource", "session": 1, "resource": "scene::Nope" });
+    assert_eq!(code(editor.call_json(missing)), "no_resource");
+    let set = json!({ "call": "world.set", "session": 1, "resource": "scene::Nope", "value": 1 });
+    assert_eq!(code(editor.call_json(set)), "no_resource");
+    assert_eq!(
+        code(editor.run_line("set_resource Rules.lifes 1")),
+        "no_field"
+    );
+    // Both an entity's component and a resource, or neither.
+    let both = json!({
+        "call": "world.set", "session": 1, "entity": { "id": "ball" },
+        "component": TRANSFORM, "resource": "scene::Speed", "value": 1,
+    });
+    assert_eq!(code(editor.call_json(both)), "bad_call");
+    let neither = json!({ "call": "world.set", "session": 1, "value": 1 });
+    assert_eq!(code(editor.call_json(neither)), "bad_call");
+    assert!(
+        editor
+            .run_line("log")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }

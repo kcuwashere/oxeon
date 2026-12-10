@@ -82,6 +82,15 @@ pub struct EntityData {
     pub skipped: Map<String, Value>,
 }
 
+/// A resource, as `world.get_resource` reads it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResourceData {
+    /// Its full type path.
+    pub resource: String,
+    /// As Bevy's reflection serializes it.
+    pub value: Value,
+}
+
 impl EditState {
     /// An edit that may still be in the game: `applied` or `unverified`.
     pub fn is_live(self) -> bool {
@@ -105,16 +114,23 @@ pub enum EditState {
 }
 
 /// One entry of the edit log: what `world.set` changed, from what, to what.
+/// An edit of a component has `entity` and `component`; one of a resource,
+/// `resource`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogEntry {
     /// From 1, never reused in one run of the editor.
     pub n: u32,
     pub session: SessionId,
-    pub entity: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// The component's full type path.
-    pub component: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
+    /// The resource's full type path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
     /// The path into the component's value, `.`-separated; none for all of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
@@ -232,11 +248,21 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         components: Option<Vec<String>>,
     },
+    #[serde(rename = "world.get_resource")]
+    WorldGetResource {
+        session: SessionId,
+        resource: String,
+    },
+    /// An entity's component (`entity` and `component`), or a resource.
     #[serde(rename = "world.set")]
     WorldSet {
         session: SessionId,
-        entity: EntityRef,
-        component: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entity: Option<EntityRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        component: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resource: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         field: Option<String>,
         value: Value,

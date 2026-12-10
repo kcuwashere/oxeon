@@ -115,6 +115,7 @@ An edit has to name the same entity tomorrow as today, but an `Entity` id change
 ## Phasing in
 
 - **Kept data edits** are written into the game's scene file: Bevy's `.scn.ron` (`bevy_world_serialization` in Bevy 0.20), which the game loads at startup with Bevy's own loader (`DynamicWorldRoot`), so the game needs nothing of the editor's to read it. The editor writes the file itself, on its side: entities by stable id, components and resources sorted by type path, so diffs stay small. (Bevy's newer scene format, BSN, has no file format yet in 0.20.)
+- **A kept edit to a resource** goes into the file's resources. Bevy's loader puts each over the game's own when the file loads, so the game's code still inserts its default first: the file's value holds from the frame the scene is loaded on. A resource needs no stable id, as a game has one of each type.
 - **A kept edit to an entity the game's code spawns** can't go into the scene, because the code would still spawn the old one. The editor offers two ways: move the entity into the scene (the editor writes it there, and the user removes the spawning code, which the editor opens at its line), or keep the edit live only.
 - **Kept behaviour**, for an Oxeon mod, means its source moving into the game: into `src/` for an Oxeon game, or compiled as a plain Bevy plugin with `oxeon-shim` for a Rust one.
 - Code is written in the user's own editor. The editor opens a file at a line, and saving reloads it. The language server serves every editor that speaks LSP.

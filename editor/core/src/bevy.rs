@@ -8,6 +8,10 @@ pub const SUPPORTED: &[&str] = &["0.20"];
 /// BRP's error code for an entity that doesn't exist.
 pub const ENTITY_NOT_FOUND: i64 = -23401;
 
+/// BRP's error codes for a resource it can't reflect or find, and for one
+/// the world doesn't have.
+pub const RESOURCE_ERRORS: [i64; 2] = [-23501, -23502];
+
 /// An entity's bits (`Entity::to_bits`) from Bevy's display of it,
 /// `<index>v<generation>`. Bevy 0.20 keeps the index as a `NonMaxU32`,
 /// stored as `index ^ u32::MAX`, in the low 32 bits.
