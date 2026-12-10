@@ -66,10 +66,11 @@ struct Replaying {
 
 /// The errors of one edit that leave it out of a replay rather than stop
 /// it: the edit can't be made in this game, but the next one may be.
-const SKIPPABLE: [&str; 6] = [
+const SKIPPABLE: [&str; 7] = [
     "no_entity",
     "ambiguous_id",
     "no_component",
+    "no_resource",
     "no_field",
     "hidden",
     "game_error",
@@ -200,6 +201,9 @@ impl Editor {
             BrpFailure::Rpc { code, message } if code == bevy::ENTITY_NOT_FOUND => {
                 ApiError::new("no_entity", message)
             }
+            BrpFailure::Rpc { code, message } if bevy::RESOURCE_ERRORS.contains(&code) => {
+                ApiError::new("no_resource", message)
+            }
             BrpFailure::Rpc { code, message } if code == i64::from(HIDDEN_CODE) => {
                 ApiError::new("hidden", message)
             }
@@ -233,6 +237,34 @@ impl Editor {
         let index = self.index(session)?;
         let bits = self.resolve(index, entity)?;
         self.read(index, entity, bits, components)
+    }
+
+    /// `world.get_resource`: a resource, by full type path.
+    pub fn get_resource(
+        &mut self,
+        session: SessionId,
+        resource: &str,
+    ) -> Result<ResourceData, ApiError> {
+        let index = self.index(session)?;
+        self.resource(index, resource)
+    }
+
+    fn resource(&mut self, index: usize, resource: &str) -> Result<ResourceData, ApiError> {
+        let mut read = self.brp(
+            index,
+            "world.get_resources",
+            json!({ "resource": resource }),
+        )?;
+        Ok(ResourceData {
+            resource: resource.to_owned(),
+            value: read["value"].take(),
+        })
+    }
+
+    /// The type paths of the game's resources.
+    fn resource_paths(&mut self, index: usize) -> Result<Vec<String>, ApiError> {
+        let list = self.brp(index, "world.list_resources", Value::Null)?;
+        Ok(serde_json::from_value(list).unwrap_or_default())
     }
 
     /// An entity's bits, finding a stable id among the game's entities.
@@ -345,21 +377,61 @@ impl Editor {
         let index = self.writable(session)?;
         self.not_replaying(session)?;
         let bits = self.resolve(index, entity)?;
-        let (data, mut whole) = self.component(index, entity, bits, component)?;
+        let (data, whole) = self.component(index, entity, bits, component)?;
+        let place = Place::Component {
+            bits,
+            component: component.to_owned(),
+        };
+        self.edit(index, session, place, data.id, whole, field, value)
+    }
+
+    /// `world.set` of a resource: as [`Editor::set`].
+    pub fn set_resource(
+        &mut self,
+        session: SessionId,
+        resource: &str,
+        field: Option<&str>,
+        value: Value,
+    ) -> Result<LogEntry, ApiError> {
+        let index = self.writable(session)?;
+        self.not_replaying(session)?;
+        let whole = self.resource(index, resource)?.value;
+        let place = Place::Resource(resource.to_owned());
+        self.edit(index, session, place, None, whole, field, value)
+    }
+
+    /// Writes `value` at `field` of `whole`, the value at `place`, and
+    /// records the edit.
+    #[allow(clippy::too_many_arguments)]
+    fn edit(
+        &mut self,
+        index: usize,
+        session: SessionId,
+        place: Place,
+        id: Option<String>,
+        mut whole: Value,
+        field: Option<&str>,
+        value: Value,
+    ) -> Result<LogEntry, ApiError> {
         let old = at(&mut whole, field)?.clone();
         // Only the edited field is written, so a field the game changes
         // meanwhile isn't undone; the whole value was read for the log.
         let paths = brp_paths(&mut whole, field)?;
-        self.write(index, bits, component, &paths, value.clone())?;
+        self.write(index, &place, &paths, value.clone())?;
         // Recorded once written, so that a game lost after the write still
         // has its edit in the log.
         let k = self.log.len();
+        let (entity, component, resource) = match place {
+            Place::Component { bits, component } => (Some(bits), Some(component), None),
+            Place::Resource(resource) => (None, None, Some(resource)),
+        };
         self.log.push(LogEntry {
             n: k as u32 + 1,
             session,
-            entity: bits,
-            id: data.id,
-            component: component.to_owned(),
+            entity,
+            id,
+            component,
+            resource,
             field: field.map(str::to_owned),
             old,
             new: value,
@@ -376,24 +448,16 @@ impl Editor {
     /// the game removed since counts as overwritten too. If the check
     /// itself fails, the write stands but is unverified.
     fn check(&mut self, k: usize, index: usize) {
-        let (bits, component, field) = {
-            let e = &self.log[k];
-            (e.entity, e.component.clone(), e.field.clone())
-        };
+        let place = Place::of(&self.log[k]);
+        let field = self.log[k].field.clone();
         let field = field.as_deref();
-        let component = component.as_str();
-        let checked = self.next_frame(index).and_then(|()| {
-            let reference = EntityRef::Entity { entity: bits };
-            match self.component(index, &reference, bits, component) {
-                Ok((_, mut read)) => {
-                    Ok(at(&mut read, field).is_ok_and(|v| same(v, &self.log[k].new)))
-                }
-                Err(error) if matches!(error.code.as_str(), "no_entity" | "no_component") => {
-                    Ok(false)
-                }
+        let checked = self
+            .next_frame(index)
+            .and_then(|()| match self.value_at(index, &place) {
+                Ok(mut read) => Ok(at(&mut read, field).is_ok_and(|v| same(v, &self.log[k].new))),
+                Err(error) if gone(&error) => Ok(false),
                 Err(error) => Err(error),
-            }
-        });
+            });
         match checked {
             Ok(true) => {}
             Ok(false) => self.log[k].state = EditState::Overwritten,
@@ -443,23 +507,27 @@ impl Editor {
                 && e.session == entry.session
                 && e.entity == entry.entity
                 && e.component == entry.component
+                && e.resource == entry.resource
         }) {
             return Err(ApiError::new(
                 "later_edit",
                 format!(
-                    "edit {} changed the same component later: revert it first",
-                    later.n
+                    "edit {} changed the same {} later: revert it first",
+                    later.n,
+                    if entry.resource.is_some() {
+                        "resource"
+                    } else {
+                        "component"
+                    }
                 ),
             ));
         }
         let index = self.writable(entry.session)?;
-        let reference = EntityRef::Entity {
-            entity: entry.entity,
-        };
+        let place = Place::of(&entry);
         let field = entry.field.as_deref();
-        let mut whole = match self.component(index, &reference, entry.entity, &entry.component) {
-            Ok((_, whole)) => Some(whole),
-            Err(error) if matches!(error.code.as_str(), "no_entity" | "no_component") => None,
+        let mut whole = match self.value_at(index, &place) {
+            Ok(whole) => Some(whole),
+            Err(error) if gone(&error) => None,
             Err(error) => return Err(error),
         };
         let still = whole
@@ -474,7 +542,7 @@ impl Editor {
             ));
         };
         let paths = brp_paths(&mut whole, field)?;
-        self.write(index, entry.entity, &entry.component, &paths, entry.old)?;
+        self.write(index, &place, &paths, entry.old)?;
         self.log[k].state = EditState::Reverted;
         self.log[k].warning = None;
         Ok(self.log[k].clone())
@@ -530,15 +598,16 @@ impl Editor {
                 ));
             }
         }
-        let Some(id) = &entry.id else {
+        let place = Place::of(&entry);
+        if let (Place::Component { bits, .. }, None) = (&place, &entry.id) {
             return Err(ApiError::new(
                 "no_stable_id",
                 format!(
                     "edit {n} is of {}, which has no stable id: the game's code spawns it, and nothing names it in the next run, so its edits are live only",
-                    bevy::display(entry.entity)
+                    bevy::display(*bits)
                 ),
             ));
-        };
+        }
         let index = self.writable(entry.session)?;
         let Some(path) = self.sessions[index].session.scene.clone() else {
             return Err(ApiError::new(
@@ -552,48 +621,51 @@ impl Editor {
         let path = Path::new(&path);
         let scene_error = |e: String| ApiError::new("scene_error", e);
         let mut scene = Scene::read(path).map_err(scene_error)?;
-        let number = scene
-            .entity_with_id(id)
-            .map_err(|e| scene_error(format!("{}: {e}", path.display())))?
-            .ok_or_else(|| {
-                ApiError::new(
-                    "not_in_scene",
-                    format!(
-                        "`#{id}` isn't in the scene file {}: the game's code spawns it, so the scene can't keep its edits (it would spawn it twice); they are live only",
-                        path.display()
-                    ),
-                )
-            })?;
+        // The entity's number in the file; none for a resource.
+        let number = match &entry.id {
+            Some(id) if entry.resource.is_none() => Some(scene
+                .entity_with_id(id)
+                .map_err(|e| scene_error(format!("{}: {e}", path.display())))?
+                .ok_or_else(|| {
+                    ApiError::new(
+                        "not_in_scene",
+                        format!(
+                            "`#{id}` isn't in the scene file {}: the game's code spawns it, so the scene can't keep its edits (it would spawn it twice); they are live only",
+                            path.display()
+                        ),
+                    )
+                })?),
+            _ => None,
+        };
+        let type_path = place.type_path().to_owned();
+        let values = match number {
+            Some(number) => scene.entities.get_mut(&number).expect("found above"),
+            None => &mut scene.resources,
+        };
         // The file's value with the edit made in it; the game's whole value
-        // if the file's entity hasn't the component.
-        let mut value = match scene.entities[&number].get(&entry.component) {
+        // if the file hasn't the component or resource.
+        let mut value = match values.get(&type_path) {
             Some(text) => self.brp(
                 index,
                 FROM_RON_METHOD,
-                json!({ "type_path": entry.component, "ron": text }),
+                json!({ "type_path": type_path, "ron": text }),
             )?,
-            None => {
-                let reference = EntityRef::Entity {
-                    entity: entry.entity,
-                };
-                self.component(index, &reference, entry.entity, &entry.component)?
-                    .1
-            }
+            None => self.value_at(index, &place)?,
         };
         *at(&mut value, entry.field.as_deref())? = entry.new.clone();
         let ron = self.brp(
             index,
             TO_RON_METHOD,
-            json!({ "type_path": entry.component, "value": value }),
+            json!({ "type_path": type_path, "value": value }),
         )?;
         let ron = ron
             .as_str()
             .ok_or_else(|| ApiError::new("game_error", format!("{TO_RON_METHOD}: not a string")))?;
-        scene
-            .entities
-            .get_mut(&number)
-            .expect("found above")
-            .insert(entry.component.clone(), ron.to_owned());
+        let values = match number {
+            Some(number) => scene.entities.get_mut(&number).expect("found above"),
+            None => &mut scene.resources,
+        };
+        values.insert(type_path, ron.to_owned());
         scene.write(path).map_err(scene_error)?;
         self.log[k].kept = true;
         Ok(self.log[k].clone())
@@ -614,14 +686,14 @@ impl Editor {
         let mut edits = Vec::new();
         let mut skipped = Vec::new();
         for e in self.log.iter().filter(|e| e.state.is_live()) {
-            if e.session != session && e.id.is_none() {
+            if let (Some(bits), None, true) = (e.entity, &e.id, e.session != session) {
                 skipped.push(Skipped {
                     n: e.n,
                     code: "no_stable_id".to_owned(),
                     message: format!(
                         "edit {} is of {} in session {}, which has no stable id: nothing names it in session {session}",
                         e.n,
-                        bevy::display(e.entity),
+                        bevy::display(bits),
                         e.session
                     ),
                 });
@@ -694,21 +766,27 @@ impl Editor {
     fn reapply(&mut self, n: u32, session: SessionId, index: usize) -> Result<(), ApiError> {
         let k = n as usize - 1;
         let entry = self.log[k].clone();
-        let reference = match &entry.id {
-            Some(id) if entry.session != session => EntityRef::Id { id: id.clone() },
-            _ => EntityRef::Entity {
-                entity: entry.entity,
-            },
+        let place = match Place::of(&entry) {
+            Place::Component { bits, component } => {
+                let reference = match &entry.id {
+                    Some(id) if entry.session != session => EntityRef::Id { id: id.clone() },
+                    _ => EntityRef::Entity { entity: bits },
+                };
+                let bits = self.resolve(index, &reference)?;
+                Place::Component { bits, component }
+            }
+            resource => resource,
         };
         let field = entry.field.as_deref();
-        let bits = self.resolve(index, &reference)?;
-        let (_, mut whole) = self.component(index, &reference, bits, &entry.component)?;
+        let mut whole = self.value_at(index, &place)?;
         let old = at(&mut whole, field)?.clone();
         let paths = brp_paths(&mut whole, field)?;
-        self.write(index, bits, &entry.component, &paths, entry.new)?;
+        self.write(index, &place, &paths, entry.new)?;
         let e = &mut self.log[k];
         e.session = session;
-        e.entity = bits;
+        if let Place::Component { bits, .. } = place {
+            e.entity = Some(bits);
+        }
         e.old = old;
         e.state = EditState::Applied;
         e.warning = None;
@@ -837,23 +915,40 @@ impl Editor {
         }
     }
 
-    /// Writes a value at a reflect path of a component (BRP's mutation: the
-    /// component is changed in place, not removed and inserted). The first
-    /// of `paths` the game accepts is used.
+    /// The whole value at a place: a component of an entity, or a resource.
+    fn value_at(&mut self, index: usize, place: &Place) -> Result<Value, ApiError> {
+        match place {
+            Place::Component { bits, component } => {
+                let reference = EntityRef::Entity { entity: *bits };
+                Ok(self.component(index, &reference, *bits, component)?.1)
+            }
+            Place::Resource(resource) => Ok(self.resource(index, resource)?.value),
+        }
+    }
+
+    /// Writes a value at a reflect path of a component or a resource (BRP's
+    /// mutation: the value is changed in place, not removed and inserted).
+    /// The first of `paths` the game accepts is used.
     fn write(
         &mut self,
         index: usize,
-        bits: u64,
-        component: &str,
+        place: &Place,
         paths: &[String],
         value: Value,
     ) -> Result<(), ApiError> {
         let mut first = None;
         for path in paths {
-            let params = json!({
-                "entity": bits, "component": component, "path": path, "value": value,
-            });
-            match self.brp(index, "world.mutate_components", params) {
+            let (method, params) = match place {
+                Place::Component { bits, component } => (
+                    "world.mutate_components",
+                    json!({ "entity": bits, "component": component, "path": path, "value": value }),
+                ),
+                Place::Resource(resource) => (
+                    "world.mutate_resources",
+                    json!({ "resource": resource, "path": path, "value": value }),
+                ),
+            };
+            match self.brp(index, method, params) {
                 Ok(_) => return Ok(()),
                 Err(error) if error.code == "game_error" => {
                     first.get_or_insert(error);
@@ -999,13 +1094,30 @@ impl Editor {
                 entity,
                 components,
             } => to_json(self.get(session, &entity, components)?),
+            Call::WorldGetResource { session, resource } => {
+                to_json(self.get_resource(session, &resource)?)
+            }
             Call::WorldSet {
                 session,
                 entity,
                 component,
+                resource,
                 field,
                 value,
-            } => to_json(self.set(session, &entity, &component, field.as_deref(), value)?),
+            } => to_json(match (entity, component, resource) {
+                (Some(entity), Some(component), None) => {
+                    self.set(session, &entity, &component, field.as_deref(), value)?
+                }
+                (None, None, Some(resource)) => {
+                    self.set_resource(session, &resource, field.as_deref(), value)?
+                }
+                _ => {
+                    return Err(ApiError::new(
+                        "bad_call",
+                        "`world.set` takes an `entity` and its `component`, or a `resource`",
+                    ));
+                }
+            }),
             Call::LogList => to_json(self.log()),
             Call::LogRevert { n } => to_json(self.revert(n)?),
             Call::LogRevertAll => to_json(self.revert_all()?),
@@ -1027,6 +1139,40 @@ fn replaying(session: SessionId) -> ApiError {
         format!(
             "a replay of the edit log runs in session {session}: only its steps change the game until `log.replay_end`"
         ),
+    )
+}
+
+/// Where an edit is: a component of an entity, or a resource.
+enum Place {
+    Component { bits: u64, component: String },
+    Resource(String),
+}
+
+impl Place {
+    fn of(entry: &LogEntry) -> Place {
+        match (&entry.resource, entry.entity, &entry.component) {
+            (Some(resource), _, _) => Place::Resource(resource.clone()),
+            (None, Some(bits), Some(component)) => Place::Component {
+                bits,
+                component: component.clone(),
+            },
+            _ => unreachable!("the log's entries are of a component or a resource"),
+        }
+    }
+
+    fn type_path(&self) -> &str {
+        match self {
+            Place::Component { component, .. } => component,
+            Place::Resource(resource) => resource,
+        }
+    }
+}
+
+/// The edit's entity, component or resource is gone from the game.
+fn gone(error: &ApiError) -> bool {
+    matches!(
+        error.code.as_str(),
+        "no_entity" | "no_component" | "no_resource"
     )
 }
 
@@ -1068,7 +1214,7 @@ fn at<'v>(value: &'v mut Value, field: Option<&str>) -> Result<&'v mut Value, Ap
         here = next.ok_or_else(|| {
             ApiError::new(
                 "no_field",
-                format!("the component has no field `{field}` (`{key}` isn't in it)"),
+                format!("the value has no field `{field}` (`{key}` isn't in it)"),
             )
         })?;
     }
@@ -1290,6 +1436,35 @@ fn component_names(
         .collect()
 }
 
+/// The full type path of the resource named `name`: a full path, or the
+/// last part of one of the game's.
+fn resource_name(editor: &mut Editor, index: usize, name: &str) -> Result<String, ApiError> {
+    if name.contains("::") {
+        return Ok(name.to_owned());
+    }
+    let suffix = format!("::{name}");
+    let paths = editor.resource_paths(index)?;
+    let found: Vec<&String> = paths.iter().filter(|p| p.ends_with(&suffix)).collect();
+    match found[..] {
+        [one] => Ok(one.clone()),
+        [] => Err(ApiError::new(
+            "bad_argument",
+            format!("the game has no resource `{name}`"),
+        )),
+        _ => Err(ApiError::new(
+            "bad_argument",
+            format!(
+                "`{name}` is {}: name one in full",
+                found
+                    .iter()
+                    .map(|p| p.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
+}
+
 /// A component typed with a field after it (`Transform.translation.1`):
 /// the field starts at the first `.` after the type path's last `::`.
 fn split_field(typed: &str) -> (&str, Option<&str>) {
@@ -1307,7 +1482,7 @@ fn core_commands(editor: &mut Editor) {
         summary: summary.to_owned(),
         args,
     };
-    let core: [(CommandSpec, Handler); 16] = [
+    let core: [(CommandSpec, Handler); 18] = [
         (
             command(
                 "attach",
@@ -1387,6 +1562,41 @@ fn core_commands(editor: &mut Editor) {
                 let value = serde_json::from_str(word).unwrap_or_else(|_| json!(word));
                 Ok(to_json(
                     editor.set(session, &entity, &component, field, value)?,
+                ))
+            }),
+        ),
+        (
+            command(
+                "resource",
+                "Read a resource of the current game.",
+                vec![ArgSpec::new("resource", ArgKind::String)],
+            ),
+            Box::new(|editor, args| {
+                let session = editor.current()?;
+                let index = editor.index(session)?;
+                let name = args[0].as_str().unwrap_or_default();
+                let resource = resource_name(editor, index, name)?;
+                Ok(to_json(editor.resource(index, &resource)?))
+            }),
+        ),
+        (
+            command(
+                "set_resource",
+                "Change a resource of the current game, or a field of it (`Rules.lives`), recorded in the edit log.",
+                vec![
+                    ArgSpec::new("resource", ArgKind::String),
+                    ArgSpec::new("value", ArgKind::String),
+                ],
+            ),
+            Box::new(|editor, args| {
+                let session = editor.current()?;
+                let index = editor.index(session)?;
+                let (name, field) = split_field(args[0].as_str().unwrap_or_default());
+                let resource = resource_name(editor, index, name)?;
+                let word = args[1].as_str().unwrap_or_default();
+                let value = serde_json::from_str(word).unwrap_or_else(|_| json!(word));
+                Ok(to_json(
+                    editor.set_resource(session, &resource, field, value)?,
                 ))
             }),
         ),
@@ -1564,9 +1774,10 @@ mod tests {
         editor.log.push(LogEntry {
             n: 1,
             session: 1,
-            entity: 0,
+            entity: Some(0),
             id: Some("a".to_owned()),
-            component: "x::C".to_owned(),
+            component: Some("x::C".to_owned()),
+            resource: None,
             field: None,
             old: json!(1),
             new: json!(2),

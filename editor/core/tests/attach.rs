@@ -330,11 +330,13 @@ fn short_names_and_namespaces() {
             "core.log",
             "core.replay",
             "core.replay_end",
+            "core.resource",
             "core.revert",
             "core.revert_all",
             "core.scene",
             "core.sessions",
             "core.set",
+            "core.set_resource",
             "core.step",
             "core.timing",
             "demo.get"

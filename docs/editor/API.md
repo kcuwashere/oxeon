@@ -59,6 +59,18 @@ EntityData = { entity: u64, id?: string, components: { <type path>: <value> }, s
 - `ambiguous_id` means two entities carry the same stable id (the game spawned a copy); the message names both.
 - A read sees the world between two frames: after all of the game's systems, before the next frame.
 
+## Reading a resource
+
+```text
+ResourceData = { resource: string, value: <value> }
+```
+
+| Call | Request | Response | Errors |
+|---|---|---|---|
+| `world.get_resource` | `{ session, resource: type path }` | `ResourceData` | `no_session`, `lost`, `no_resource`, `hidden`, `game_error` |
+
+- `resource` is the resource's full type path; `value` is in the same JSON as a component's. A resource the game doesn't have, or didn't register for reflection, is `no_resource`; a hidden one, `hidden`.
+
 ## The game's time per frame
 
 ```text
@@ -79,19 +91,19 @@ Timing = { frames: u64, frame_us: u64, remote_us: u64, frame_total_us: u64, remo
 Every change the editor makes to a game's world goes through one call, `world.set`, and is recorded in the edit log. The log lives in the editor, not in the game: the game gains nothing for it.
 
 ```text
-LogEntry = { n: u32, session: SessionId, entity: u64, id?: string, component: string, field?: string,
+LogEntry = { n: u32, session: SessionId, entity?: u64, id?: string, component?: string, resource?: string, field?: string,
              old: <value>, new: <value>, state: "applied" | "overwritten" | "reverted" | "unverified",
              warning?: string, kept?: bool }
 ```
 
 | Call | Request | Response | Errors |
 |---|---|---|---|
-| `world.set` | `{ session, entity: EntityRef, component: type path, field?: string, value }` | `LogEntry` | `no_session`, `lost`, `read_only`, `no_entity`, `ambiguous_id`, `hidden`, `no_component`, `no_field`, `game_error` |
+| `world.set` | `{ session, entity: EntityRef, component: type path, field?: string, value }` or `{ session, resource: type path, field?: string, value }` | `LogEntry` | `no_session`, `lost`, `read_only`, `no_entity`, `ambiguous_id`, `hidden`, `no_component`, `no_resource`, `no_field`, `game_error` |
 | `log.list` | `{}` | `[LogEntry]`, oldest first | |
 | `log.revert` | `{ n }` | `LogEntry` | `no_edit`, `later_edit`, `overwritten`, `reverted`, and `world.set`'s |
 | `log.revert_all` | `{}` | `[LogEntry]`, the entries it changed, newest first | |
 
-- `world.set` writes one component of one entity: the whole value, or one `field` of it. An entity without the component (or with one the game can't serialize) is `no_component`; a field the value doesn't have, `no_field`. `field` is a path into the component's value as `world.get` shows it: keys and array indices separated by `.` (`translation.1` is a `Transform`'s y). Values are in the same JSON as `world.get`'s.
+- `world.set` writes one component of one entity, or one resource (`resource` in place of `entity` and `component`; a call with both, or neither, is `bad_call`): the whole value, or one `field` of it. A resource's edit is an entry like a component's, with `resource` in place of `entity`, `id` and `component`; everything below holds for it, with "the resource" for "the entity's component" (a resource the game removed since counts as overwritten), and a resource needs no stable id: every run of the game has the one resource of its type. A resource the game doesn't have is `no_resource`. An entity without the component (or with one the game can't serialize) is `no_component`; a field the value doesn't have, `no_field`. `field` is a path into the component's value as `world.get` shows it: keys and array indices separated by `.` (`translation.1` is a `Transform`'s y). Values are in the same JSON as `world.get`'s.
 - Before writing, the editor reads the component, and the entry records the old value and the new one, at `field` (or whole). The write itself is only the edited field (BRP's `world.mutate_components` at the field's path), so a field the game changes between the read and the write is not undone; the whole value is read for the log alone.
 - `n` numbers the entries from 1, never reused in one run of the editor. Entries name the entity by its bits and, where it has one, its stable id; entries of a session that is detached stay listed.
 - **Overwritten by the game.** After writing, the editor waits for the game's next whole frame (it reads `session.timing` until `frames` grows) and reads the value back. If it isn't the new value (or the entity or the component is gone), the game's own systems wrote over it, and the entry is `overwritten`, never `applied`. The entry is recorded as soon as the write is done, so an edit stays in the log even if the game is lost before the check. If the game stops before the check can finish, the write stands and the entry is `unverified`, with a `warning` saying why (the call still returns the entry); an `unverified` entry can be reverted like an `applied` one. Numbers compare as numbers (`100` is `100.0`). Most of a game's numbers are `f32`, so a value that survives a trip through `f32` (the game's echo) matches what was written when both are the same `f32`: `0.1` matches `0.10000000149011612`. When neither side survives the trip (an `f64` field), or an integer `f32` can't hold meets a fraction, they must be exactly equal: `f64` drift is a change.
@@ -124,8 +136,8 @@ Skipped = { n: u32, code: string, message: string }
 - **Starting.** `log.replay` takes the log's live entries (`applied` or `unverified`), oldest first, as the replay's `edits`, and reverts the ones of `session`'s game, newest first, as `log.revert_all` does: the replay starts from the game as built. Entries already `overwritten` or `reverted` aren't in the game, so they aren't replayed. If an error of the game's or the session's stops the start, no replay runs, and the error's `data` is `{ "reverted": [LogEntry] }`.
 - **`edits[..at]` are applied**, the rest reverted; `current` is the last one applied, the edit the game is at. Every call returns the whole `Replay`, so the command line always shows where it is.
 - **`log.step`** applies the next edit: it reads the value at the entry's field, writes the entry's `new` value, and checks it after the next frame as `world.set` does (it may become `overwritten` and still be the current edit). The entry's `old` becomes the value it replaced, so stepping back writes that. **`log.back`** reverts the current edit, as `log.revert` does.
-- **Skipped, never silently.** An edit the replay can't make is left out of `edits` and listed in `skipped`, with the error it met, and the replay goes on: at the start, one the game changed since (`overwritten`); on a step, one whose entity or component is gone or can't be written here (`no_entity`, `ambiguous_id`, `no_component`, `no_field`, `hidden`, `game_error`), after which the step applies the next edit; on a step back, one the game changed since (`overwritten`, the entry marked so). A step that skips every edit left returns the replay at its end. Errors of the session (`lost`, `no_session`) stop the call and change nothing in the replay.
-- **Into the next run of the game.** Entries of another session (the game ran again and was attached anew, or another game) are replayed by stable id: the entity with the entry's id in `session`'s game. Their own game isn't changed: nothing is reverted there. An entry of another session whose entity has no stable id is live only: nothing names it in this run, so it's skipped with `no_stable_id`. A replayed entry becomes `session`'s, with its entity there.
+- **Skipped, never silently.** An edit the replay can't make is left out of `edits` and listed in `skipped`, with the error it met, and the replay goes on: at the start, one the game changed since (`overwritten`); on a step, one whose entity or component is gone or can't be written here (`no_entity`, `ambiguous_id`, `no_component`, `no_resource`, `no_field`, `hidden`, `game_error`), after which the step applies the next edit; on a step back, one the game changed since (`overwritten`, the entry marked so). A step that skips every edit left returns the replay at its end. Errors of the session (`lost`, `no_session`) stop the call and change nothing in the replay.
+- **Into the next run of the game.** A resource's entries of another session are replayed into `session`'s resource of the same type. Entries of another session (the game ran again and was attached anew, or another game) are replayed by stable id: the entity with the entry's id in `session`'s game. Their own game isn't changed: nothing is reverted there. An entry of another session whose entity has no stable id is live only: nothing names it in this run, so it's skipped with `no_stable_id`. A replayed entry becomes `session`'s, with its entity there.
 - **A replay runs alone in its game.** While it runs, `world.set`, `log.revert` and `log.revert_all` of its session's game are refused with `replaying` (`log.revert_all` everywhere), and so is a second `log.replay`: the game changes by the replay's steps only, so its edits undo in order. `log.keep` is allowed.
 - **Ending** leaves the game as it is, `edits[..at]` applied: step to the end first to have every edit back. The entries keep their states, so `log.revert` and `log.revert_all` work on them as before.
 
@@ -137,6 +149,7 @@ An edit is live: the game loses it when it stops. Keeping one writes it into the
 |---|---|---|---|
 | `log.keep` | `{ n }` | `LogEntry`, with `kept: true` | `no_edit`, `overwritten`, `reverted`, `no_stable_id`, `no_scene`, `not_in_scene`, `scene_error`, `no_field`, `no_session`, `lost`, `game_error` |
 
+- A resource's edit is kept in the file's `resources`, by its type path: every resource the file holds is put over the game's own when Bevy loads it (after the game's code inserted its own, a few frames after the start while the file loads; resources come after the file's entities). A resource the file doesn't have gets the whole value the game holds now, as below for a component.
 - Only an entity of the scene file can have an edit kept: one the file gives a stable id (its `StableId` component), found in the file by the entry's id. An entity without a stable id is the game's code's, and nothing names it in the next run: its edits are live only (`no_stable_id`). An entity with a stable id the file doesn't have (`not_in_scene`) is spawned by the game's code too, which names it: writing it into the file would make the next run spawn it twice. Moving such an entity into the scene comes later.
 - What is written is the entry's new value at its field, into the component's value as the file holds it: a field the game changed live is not written with it. An entity of the file without the component gets the whole value the game holds now. The edit's state in the game doesn't matter beyond `applied` or `unverified`: an `overwritten` or `reverted` entry is refused with its state's code.
 - Keeping is editor-side: the editor reads the file, changes the one component and writes it back whole (to a new file, renamed over the old one). It needs the session still attached: the game translates the component's value between `world.get`'s JSON and the file's RON (the companion's `oxeon.to_ron` and `oxeon.from_ron`, below), because the RON keeps what the JSON loses (a tuple from a list, a struct from a map, `None` from a unit) and a type with its own serialization (`Vec3`) is known only to the game's Bevy.
@@ -192,6 +205,8 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 | `core.detach` | `session?` | `session.detach`, the current session by default |
 | `core.sessions` | | `session.list` |
 | `core.get` | `entity`, `component*` | `world.get` on the current session |
+| `core.resource` | `resource` | `world.get_resource` on the current session; `resource` is a full type path or the last part of one of the game's resources (`Speed`) |
+| `core.set_resource` | `resource`, `value` | `world.set` of a resource on the current session; `resource` as for `core.resource`, with `.field` after it, if any (`Rules.lives`); `value` as for `core.set` |
 | `core.set` | `entity`, `component`, `value` | `world.set` on the current session; `component` is a component's name with `.field` after it, if any (`Transform.translation.1`); `value` is JSON, or a string when it isn't JSON (`hello` is `"hello"`) |
 | `core.log` | | `log.list` |
 | `core.revert` | `n` | `log.revert` |
@@ -230,4 +245,4 @@ Access is full by default. The game restricts it, and the companion enforces the
 
 ## Not in level 0's first blocks
 
-Starting a game, watches, events, edits of resources and assets, moving entities into the scene file, keymaps, UI, theme and storage. Each gets a spec like this one before its code.
+Starting a game, watches, events, edits of assets, moving entities into the scene file, keeping values that hold asset handles, keymaps, UI, theme and storage. Each gets a spec like this one before its code.
