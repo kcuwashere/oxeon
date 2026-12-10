@@ -496,3 +496,54 @@ fn a_hidden_type_is_left_out_under_its_rust_name_too() {
         "{listed:?}"
     );
 }
+
+/// `oxeon.to_ron` and `oxeon.from_ron` with `type_path` and the value.
+fn translate(addr: SocketAddr, method: &str, type_path: &str, field: &str, value: Value) -> Value {
+    call(
+        addr,
+        method,
+        json!({ "type_path": type_path, field: value }),
+    )
+}
+
+#[test]
+fn ron_translations() {
+    let addr = start_game();
+    let ron = translate(addr, "oxeon.to_ron", SCORE, "value", json!(7));
+    assert_eq!(ron["result"], json!("(7)"), "{ron}");
+    let back = translate(addr, "oxeon.from_ron", SCORE, "ron", json!("(7)"));
+    assert_eq!(back["result"], json!(7), "{back}");
+    let invalid = -32602;
+    for (method, field, value) in [
+        ("oxeon.from_ron", "ron", json!("(7")),
+        ("oxeon.from_ron", "ron", json!("(7) 8")),
+        ("oxeon.from_ron", "ron", json!(7)),
+        ("oxeon.to_ron", "value", json!("seven")),
+    ] {
+        let answer = translate(addr, method, SCORE, field, value.clone());
+        assert_eq!(answer["error"]["code"], json!(invalid), "{value}: {answer}");
+    }
+    let unknown = translate(addr, "oxeon.to_ron", "no::Such", "value", json!(1));
+    assert_eq!(unknown["error"]["code"], json!(invalid), "{unknown}");
+}
+
+#[test]
+fn ron_translations_in_a_read_only_game() {
+    let addr = start_limited_game(OxeonEditorCompanion::read_only);
+    let ron = translate(addr, "oxeon.to_ron", SCORE, "value", json!(7));
+    assert_eq!(ron["result"], json!("(7)"), "{ron}");
+    let back = translate(addr, "oxeon.from_ron", SCORE, "ron", json!("(7)"));
+    assert_eq!(back["result"], json!(7), "{back}");
+}
+
+#[test]
+fn ron_translations_refuse_hidden_types() {
+    let addr = start_limited_game(|c| c.hide_component::<Secret>());
+    for (method, field, value) in [
+        ("oxeon.to_ron", "value", json!(1)),
+        ("oxeon.from_ron", "ron", json!("(1)")),
+    ] {
+        let answer = translate(addr, method, SECRET, field, value);
+        assert_eq!(answer["error"]["code"], json!(-23901), "{method}: {answer}");
+    }
+}

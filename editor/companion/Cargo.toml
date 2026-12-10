@@ -17,6 +17,10 @@ bevy_remote.workspace = true
 async-channel.workspace = true
 serde_json.workspace = true
 getrandom.workspace = true
+# The scene files' format, for `oxeon.to_ron` and `oxeon.from_ron`: Bevy's
+# own `bevy_world_serialization` writes and reads them with this version.
+ron = { version = "0.12", default-features = false }
+serde.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

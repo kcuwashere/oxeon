@@ -56,6 +56,9 @@ pub struct Session {
     pub bevy: String,
     pub read_only: bool,
     pub state: SessionState,
+    /// The game's scene file, where kept edits go (`session.scene`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
 }
 
 /// An entity: for this session only (`Entity::to_bits`, as BRP sends it),
@@ -121,6 +124,9 @@ pub struct LogEntry {
     /// Why the state is `unverified`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// Written into the scene file by `log.keep`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub kept: bool,
 }
 
 /// A command's arguments' kinds.
@@ -190,6 +196,8 @@ pub enum Call {
     SessionDetach { session: SessionId },
     #[serde(rename = "session.list")]
     SessionList,
+    #[serde(rename = "session.scene")]
+    SessionScene { session: SessionId, path: String },
     #[serde(rename = "session.timing")]
     SessionTiming { session: SessionId },
     #[serde(rename = "world.get")]
@@ -214,6 +222,8 @@ pub enum Call {
     LogRevert { n: u32 },
     #[serde(rename = "log.revert_all")]
     LogRevertAll,
+    #[serde(rename = "log.keep")]
+    LogKeep { n: u32 },
     #[serde(rename = "command.list")]
     CommandList,
     #[serde(rename = "command.run")]

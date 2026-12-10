@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 
 use bevy_remote::BrpError;
-use oxeon_editor_protocol::{HELLO_METHOD, HIDDEN_CODE, READ_ONLY_CODE, TIMING_METHOD};
+use oxeon_editor_protocol::{
+    FROM_RON_METHOD, HELLO_METHOD, HIDDEN_CODE, READ_ONLY_CODE, TIMING_METHOD, TO_RON_METHOD,
+};
 use serde_json::Value;
 
 /// The methods a read-only game serves: a list of what is allowed, so a
@@ -12,6 +14,9 @@ use serde_json::Value;
 const READING_METHODS: &[&str] = &[
     HELLO_METHOD,
     TIMING_METHOD,
+    // Translations: they read the type registry, nothing of the world.
+    TO_RON_METHOD,
+    FROM_RON_METHOD,
     "rpc.discover",
     "registry.schema",
     "world.query",

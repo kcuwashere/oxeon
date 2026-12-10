@@ -21,7 +21,7 @@ A session is one attached game.
 
 ```text
 SessionId = u32                          // given by the editor; never reused in one run of it
-Session   = { id: SessionId, address: string, bevy: string, read_only: bool, state: "attached" | "lost" }
+Session   = { id: SessionId, address: string, bevy: string, read_only: bool, state: "attached" | "lost", scene?: string }
 ```
 
 | Call | Request | Response | Errors |
@@ -29,12 +29,14 @@ Session   = { id: SessionId, address: string, bevy: string, read_only: bool, sta
 | `session.attach` | `{ address, token }` | `Session` | `refused` (wrong token), `unreachable`, `not_local`, `incompatible`, `bad_argument` |
 | `session.detach` | `{ session }` | `{}` | `no_session` |
 | `session.list` | `{}` | `[Session]`, oldest first | |
+| `session.scene` | `{ session, path }` | `Session` | `no_session` |
 
 - `address` is `host:port`. At level 0 the host must be a loopback address, `127.0.0.1`, `[::1]` or `localhost` (which is `127.0.0.1`), as the companion takes no other `Host`; any other host is `not_local`, and an address that isn't `host:port` is `bad_argument`. The companion listens on IPv4 only for now, so `[::1]` is `unreachable`.
 - `token` is the game's editor token (see "The companion"). Attaching checks it with one request, which also reports the game's Bevy version (`bevy`, as `0.20`); a version the editor has no adapter for is `incompatible`.
 - A session becomes `lost` when the game stops answering: no connection, or no answer within 10 s. It stays listed until detached, so its id is never reused by a plugin by mistake.
 - `read_only` is the game's access limit (see "The companion"): a read-only game refuses every call that would change it, with `read_only`.
 - Detaching leaves the game running and changes nothing in it.
+- `scene` is the game's scene file, where kept edits go (see "Keeping edits"). The editor's user names it with `session.scene`, as a path on this machine (relative paths are the editor's); the game never does, so a game can't make the editor write anywhere. Naming it reads nothing yet.
 - Every call that works on a game takes the `session` explicitly. Only the command line has a "current" session: the one attached last that is still attached.
 
 ## Reading an entity
@@ -79,7 +81,7 @@ Every change the editor makes to a game's world goes through one call, `world.se
 ```text
 LogEntry = { n: u32, session: SessionId, entity: u64, id?: string, component: string, field?: string,
              old: <value>, new: <value>, state: "applied" | "overwritten" | "reverted" | "unverified",
-             warning?: string }
+             warning?: string, kept?: bool }
 ```
 
 | Call | Request | Response | Errors |
@@ -100,7 +102,24 @@ LogEntry = { n: u32, session: SessionId, entity: u64, id?: string, component: st
 - `log.revert_all` reverts every `applied` entry, newest first, so the game is back as built. An entry it finds changed is marked `overwritten` and left; the call fails only for an error of the game's or the session's, and then the error's `data` is `{ "reverted": [LogEntry] }`: what it reverted before it.
 - A read-only session refuses `world.set` (and reverting) with `read_only`, before anything is read or written. The companion refuses every write of a read-only game as well.
 - Pause and step (to come) set Bevy's virtual time. They are resource writes underneath but stay out of the log: "revert all" shouldn't unpause the game.
-- At level 0 the log is in memory: it ends with the editor. Keeping edits (in the scene file) and replaying them come later.
+- The log is in memory: it ends with the editor. An edit outlives it only kept, in the scene file (below). Replaying edits comes later.
+
+## Keeping edits: the scene file
+
+An edit is live: the game loses it when it stops. Keeping one writes it into the game's scene file, which the game loads at its start, so the next run starts with it. The file is Bevy's own `.scn.ron` (in Bevy 0.20, `bevy_world_serialization`'s `DynamicWorld`, which a game loads with `DynamicWorldRoot`): the game needs nothing of the editor's to read it, and the editor is not needed to run it.
+
+| Call | Request | Response | Errors |
+|---|---|---|---|
+| `log.keep` | `{ n }` | `LogEntry`, with `kept: true` | `no_edit`, `overwritten`, `reverted`, `no_stable_id`, `no_scene`, `not_in_scene`, `scene_error`, `no_field`, `no_session`, `lost`, `game_error` |
+
+- Only an entity of the scene file can have an edit kept: one the file gives a stable id (its `StableId` component), found in the file by the entry's id. An entity without a stable id is the game's code's, and nothing names it in the next run: its edits are live only (`no_stable_id`). An entity with a stable id the file doesn't have (`not_in_scene`) is spawned by the game's code too, which names it: writing it into the file would make the next run spawn it twice. Moving such an entity into the scene comes later.
+- What is written is the entry's new value at its field, into the component's value as the file holds it: a field the game changed live is not written with it. An entity of the file without the component gets the whole value the game holds now. The edit's state in the game doesn't matter beyond `applied` or `unverified`: an `overwritten` or `reverted` entry is refused with its state's code.
+- Keeping is editor-side: the editor reads the file, changes the one component and writes it back whole (to a new file, renamed over the old one). It needs the session still attached: the game translates the component's value between `world.get`'s JSON and the file's RON (the companion's `oxeon.to_ron` and `oxeon.from_ron`, below), because the RON keeps what the JSON loses (a tuple from a list, a struct from a map, `None` from a unit) and a type with its own serialization (`Vec3`) is known only to the game's Bevy.
+- The file is written as Bevy writes one (read from `bevy_world_serialization` 0.20: its builder keeps entities in a map by `Entity`, so they come out by their number, and components are sorted by type path): two-space indents, entities by their number in the file, each entity's components by type path, resources by type path (Bevy orders resources by registration, which the file doesn't hold, so a file written by Bevy may have its resources reordered by the first kept edit). The file is not reordered otherwise: entities keep their numbers and places. Comments between entries are not kept. The component an edit is kept in is written again whole, by the game's Bevy: its other fields are re-formatted (`1` becomes `1.0`) and comments inside it are lost; every other component is copied as it was. Keeping the same edit twice writes the same bytes.
+- The write goes to a new file of its own name in the same folder (`<name>.oxeon-editor-<pid>-<n>.tmp`), renamed over the scene file, so two writes never use each other's file and a failed one leaves the old file. A scene file that is a symbolic link is replaced by a regular file: the link goes, the file it pointed to is left as it was.
+- Reverting a kept entry changes the game only: the value stays in the file until another kept edit replaces it. A kept entry is still `applied`, and can be kept again.
+- `scene_error` is a file that can't be read, isn't a scene file or can't be written; the message says which, and where. Nothing is written then.
+- Values holding asset handles can't be kept yet: the game refuses to translate them (`game_error`).
 
 ## Commands and the command line
 
@@ -131,7 +150,7 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 :attach 127.0.0.1:15702 "the token"
 ```
 
-- A line is a command name and its arguments, separated by spaces. A leading `:` is allowed and ignored. An argument with spaces is quoted with `"`; `\"` and `\\` escape inside quotes.
+- A line is a command name and its arguments, separated by spaces. A leading `:` is allowed and ignored. An argument with spaces is quoted with `"`; inside quotes only `\"` and `\\` escape; any other backslash is literal, so a Windows path is typed as it is (`:scene "C:\games\level.scn.ron"`). A path ending in a backslash writes it twice (`"C:\dir\\"`), as `\"` would be a quote.
 - A command can be named in full (`core.get`) or by its name alone (`get`) when only one namespace has a command of that name. When more than one does, the line fails with `ambiguous_command`, listing the full names.
 - Argument kinds as typed:
   - `entity`: `12v0`, Bevy's own display of an `Entity` (index `v` generation), or `#player` for a stable id;
@@ -152,6 +171,8 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 | `core.log` | | `log.list` |
 | `core.revert` | `n` | `log.revert` |
 | `core.revert_all` | | `log.revert_all` |
+| `core.keep` | `n` | `log.keep` |
+| `core.scene` | `path` | `session.scene` on the current session |
 | `core.timing` | `session?` | `session.timing`, the current session by default |
 | `core.help` | `command?` | the command's spec, or every command's name and summary |
 
@@ -166,18 +187,18 @@ The game-side piece is a Bevy plugin, `OxeonEditorCompanion`, added next to Bevy
 - A request whose `Host` isn't a loopback address with the companion's port, or that has an `Origin` header at all, gets `403`: a web page in the user's browser can reach `127.0.0.1`, and both headers are how a browser's requests show (the editor sends neither `Origin` nor a foreign `Host`).
 - Requests are capped in size (16 KiB of head, 1 MiB of body), and watches (`+watch` methods) are refused until the events block specifies them. A request with `Transfer-Encoding`, or without `Content-Length`, is refused.
 - Time and connections are capped too: a client has 10 s to send its whole request, however slowly it sends it, and the game 10 s to answer it (BRP answers between two frames; a game paused at a breakpoint gets an error instead of holding the connection); both can be changed (`with_request_timeout`, `with_answer_timeout`). At most 8 connections are served at once; more are closed unanswered. One request per connection.
-- It adds two methods, `oxeon.hello`, answering `{ "protocol": 0, "bevy": "0.20", "read_only": false }`, and `oxeon.timing`, answering `Timing` (above), and one component, `StableId(String)`, registered for reflection.
+- It adds four methods, `oxeon.hello`, answering `{ "protocol": 0, "bevy": "0.20", "read_only": false }`, `oxeon.timing`, answering `Timing` (above), `oxeon.to_ron` (`{ type_path, value }`: the value, as `world.get`'s JSON, in RON as the game's scene files have it, a string) and `oxeon.from_ron` (`{ type_path, ron }`: the other way), and one component, `StableId(String)`, registered for reflection. The two translations read nothing of the world: they use the game's type registry only.
 - Timing costs the game two clock reads and a few additions per frame, in two systems of BRP's schedule (`RemoteLast`): one before BRP handles requests, one after its cleanup. Nothing more happens when nobody asks.
 
 ### Access limits
 
 Access is full by default. The game restricts it, and the companion enforces the restriction on its own thread, before a request reaches BRP: a refused request never runs in the game.
 
-- **Read-only** (`read_only()`): only methods that read are served: `oxeon.hello`, `oxeon.timing`, `rpc.discover`, `registry.schema`, `world.query`, `world.get_components`, `world.list_components`, `world.get_resources` and `world.list_resources`. Every other method, BRP's writing ones and the game's own included, is refused with the error code -23902 (`read_only` in the API). It is a list of what is allowed, so a method a later Bevy adds is refused until the companion knows it reads.
+- **Read-only** (`read_only()`): only methods that read are served: `oxeon.hello`, `oxeon.timing`, `oxeon.to_ron`, `oxeon.from_ron`, `rpc.discover`, `registry.schema`, `world.query`, `world.get_components`, `world.list_components`, `world.get_resources` and `world.list_resources`. Every other method, BRP's writing ones and the game's own included, is refused with the error code -23902 (`read_only` in the API). It is a list of what is allowed, so a method a later Bevy adds is refused until the companion knows it reads.
 - **Hidden types** (`hide_component::<C>()`, `hide_resource::<R>()`, or `hide_type_path(path)`): a request that names a hidden type path anywhere in its parameters (as a string or as an object's key) is refused with the error code -23901 (`hidden` in the API), whatever the method. Answers are cleaned too, for the methods that list types without naming them (`world.list_components`, `world.list_resources`, `world.query` with `option: "all"`, `registry.schema`): a hidden type path is taken out of the answer's lists and objects, down to the components of a query's rows. A hidden component's entity still shows; its value and its name don't. A path no registered type has is warned about at startup. `world.list_components` with an entity lists Rust type names, so the companion hides a type under its Rust type name as well as its type path.
 - **A known gap:** `registry.schema` still names a hidden type inside other types' `$ref` and `typePath` strings (a field of that type, say): names and structure, never values.
 - The editor learns `read_only` from `oxeon.hello`; the hidden list stays in the game, as the names are part of what it hides.
 
 ## Not in level 0's first blocks
 
-Starting a game, watches, events, edits of resources and assets, keeping and replaying the edit log, keymaps, UI, theme and storage. Each gets a spec like this one before its code.
+Starting a game, watches, events, edits of resources and assets, replaying the edit log, moving entities into the scene file, keymaps, UI, theme and storage. Each gets a spec like this one before its code.
