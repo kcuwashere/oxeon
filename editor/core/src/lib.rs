@@ -47,6 +47,8 @@ pub struct Editor {
     sessions: Vec<Attached>,
     next_session: SessionId,
     commands: BTreeMap<String, Command>,
+    /// The edit log, oldest first.
+    log: Vec<LogEntry>,
 }
 
 impl Default for Editor {
@@ -62,6 +64,7 @@ impl Editor {
             sessions: Vec::new(),
             next_session: 1,
             commands: BTreeMap::new(),
+            log: Vec::new(),
         };
         core_commands(&mut editor);
         editor
@@ -291,6 +294,261 @@ impl Editor {
         })
     }
 
+    // Editing the world: the edit log
+
+    /// `world.set`: writes one component of an entity, or one field of it,
+    /// and records the edit in the log. After the game's next frame the
+    /// value is read back: if the game wrote over it, the entry is
+    /// `overwritten`.
+    pub fn set(
+        &mut self,
+        session: SessionId,
+        entity: &EntityRef,
+        component: &str,
+        field: Option<&str>,
+        value: Value,
+    ) -> Result<LogEntry, ApiError> {
+        let index = self.writable(session)?;
+        let bits = self.resolve(index, entity)?;
+        let (data, mut whole) = self.component(index, entity, bits, component)?;
+        let old = at(&mut whole, field)?.clone();
+        // Only the edited field is written, so a field the game changes
+        // meanwhile isn't undone; the whole value was read for the log.
+        let paths = brp_paths(&mut whole, field)?;
+        self.write(index, bits, component, &paths, value.clone())?;
+        // Recorded once written, so that a game lost after the write still
+        // has its edit in the log.
+        let k = self.log.len();
+        self.log.push(LogEntry {
+            n: k as u32 + 1,
+            session,
+            entity: bits,
+            id: data.id,
+            component: component.to_owned(),
+            field: field.map(str::to_owned),
+            old,
+            new: value,
+            state: EditState::Applied,
+            warning: None,
+        });
+        // An entity or a component the game removed since counts as
+        // overwritten too. If the check itself fails, the write stands but
+        // is unverified.
+        let checked = self.next_frame(index).and_then(|()| {
+            let reference = EntityRef::Entity { entity: bits };
+            match self.component(index, &reference, bits, component) {
+                Ok((_, mut read)) => {
+                    Ok(at(&mut read, field).is_ok_and(|v| same(v, &self.log[k].new)))
+                }
+                Err(error) if matches!(error.code.as_str(), "no_entity" | "no_component") => {
+                    Ok(false)
+                }
+                Err(error) => Err(error),
+            }
+        });
+        match checked {
+            Ok(true) => {}
+            Ok(false) => self.log[k].state = EditState::Overwritten,
+            Err(error) => {
+                self.log[k].state = EditState::Unverified;
+                self.log[k].warning = Some(format!(
+                    "written, but not checked after the game's next frame: {error}"
+                ));
+            }
+        }
+        Ok(self.log[k].clone())
+    }
+
+    /// `log.list`, oldest first.
+    pub fn log(&self) -> Vec<LogEntry> {
+        self.log.clone()
+    }
+
+    /// `log.revert`: writes an applied edit's old value back, if the value
+    /// is still the edit's.
+    pub fn revert(&mut self, n: u32) -> Result<LogEntry, ApiError> {
+        let k = (n as usize)
+            .checked_sub(1)
+            .filter(|&k| k < self.log.len())
+            .ok_or_else(|| ApiError::new("no_edit", format!("no edit {n}")))?;
+        let entry = self.log[k].clone();
+        match entry.state {
+            EditState::Applied | EditState::Unverified => {}
+            EditState::Overwritten => {
+                return Err(ApiError::new(
+                    "overwritten",
+                    format!("edit {n} was overwritten by the game: it isn't in the game to revert"),
+                ));
+            }
+            EditState::Reverted => {
+                return Err(ApiError::new(
+                    "reverted",
+                    format!("edit {n} is reverted already"),
+                ));
+            }
+        }
+        if let Some(later) = self.log[k + 1..].iter().rev().find(|e| {
+            e.state.is_live()
+                && e.session == entry.session
+                && e.entity == entry.entity
+                && e.component == entry.component
+        }) {
+            return Err(ApiError::new(
+                "later_edit",
+                format!(
+                    "edit {} changed the same component later: revert it first",
+                    later.n
+                ),
+            ));
+        }
+        let index = self.writable(entry.session)?;
+        let reference = EntityRef::Entity {
+            entity: entry.entity,
+        };
+        let field = entry.field.as_deref();
+        let mut whole = match self.component(index, &reference, entry.entity, &entry.component) {
+            Ok((_, whole)) => Some(whole),
+            Err(error) if matches!(error.code.as_str(), "no_entity" | "no_component") => None,
+            Err(error) => return Err(error),
+        };
+        let still = whole
+            .as_mut()
+            .and_then(|w| at(w, field).ok())
+            .is_some_and(|v| same(v, &entry.new));
+        let Some(mut whole) = whole.filter(|_| still) else {
+            self.log[k].state = EditState::Overwritten;
+            return Err(ApiError::new(
+                "overwritten",
+                format!("the game changed the value of edit {n} since: nothing was written"),
+            ));
+        };
+        let paths = brp_paths(&mut whole, field)?;
+        self.write(index, entry.entity, &entry.component, &paths, entry.old)?;
+        self.log[k].state = EditState::Reverted;
+        self.log[k].warning = None;
+        Ok(self.log[k].clone())
+    }
+
+    /// `log.revert_all`: reverts every applied edit, newest first; the
+    /// entries it changed. One the game changed since is marked
+    /// `overwritten` and left.
+    pub fn revert_all(&mut self) -> Result<Vec<LogEntry>, ApiError> {
+        let applied: Vec<u32> = self
+            .log
+            .iter()
+            .rev()
+            .filter(|e| e.state.is_live())
+            .map(|e| e.n)
+            .collect();
+        let mut changed = Vec::new();
+        for n in applied {
+            match self.revert(n) {
+                Ok(entry) => changed.push(entry),
+                Err(error) if error.code == "overwritten" => {
+                    changed.push(self.log[n as usize - 1].clone())
+                }
+                Err(mut error) => {
+                    error.data = Some(json!({ "reverted": changed }));
+                    return Err(error);
+                }
+            }
+        }
+        Ok(changed)
+    }
+
+    /// A session's index, if the game may be changed.
+    fn writable(&self, session: SessionId) -> Result<usize, ApiError> {
+        let index = self.index(session)?;
+        let session = &self.sessions[index].session;
+        if session.read_only {
+            return Err(ApiError::new(
+                "read_only",
+                format!(
+                    "session {} is read-only: the game allows no edits",
+                    session.id
+                ),
+            ));
+        }
+        Ok(index)
+    }
+
+    /// One component of an entity: the entity's data, and the value.
+    fn component(
+        &mut self,
+        index: usize,
+        entity: &EntityRef,
+        bits: u64,
+        component: &str,
+    ) -> Result<(EntityData, Value), ApiError> {
+        // The stable id too, for the log's entries.
+        let mut paths = vec![component.to_owned()];
+        if component != STABLE_ID_TYPE_PATH {
+            paths.push(STABLE_ID_TYPE_PATH.to_owned());
+        }
+        let mut data = self.read(index, entity, bits, Some(paths))?;
+        match data.components.remove(component) {
+            Some(value) => Ok((data, value)),
+            None => {
+                let reason = data.skipped.get(component).and_then(Value::as_str);
+                Err(ApiError::new(
+                    "no_component",
+                    format!(
+                        "{} has no component `{component}` the editor can read{}",
+                        bevy::display(bits),
+                        reason.map(|r| format!(": {r}")).unwrap_or_default()
+                    ),
+                ))
+            }
+        }
+    }
+
+    /// Writes a value at a reflect path of a component (BRP's mutation: the
+    /// component is changed in place, not removed and inserted). The first
+    /// of `paths` the game accepts is used.
+    fn write(
+        &mut self,
+        index: usize,
+        bits: u64,
+        component: &str,
+        paths: &[String],
+        value: Value,
+    ) -> Result<(), ApiError> {
+        let mut first = None;
+        for path in paths {
+            let params = json!({
+                "entity": bits, "component": component, "path": path, "value": value,
+            });
+            match self.brp(index, "world.mutate_components", params) {
+                Ok(_) => return Ok(()),
+                Err(error) if error.code == "game_error" => {
+                    first.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(first.expect("a write has a path"))
+    }
+
+    /// Waits until the game has run a whole frame after this call.
+    fn next_frame(&mut self, index: usize) -> Result<(), ApiError> {
+        let frames = |editor: &mut Editor| -> Result<u64, ApiError> {
+            let timing = editor.brp(index, TIMING_METHOD, Value::Null)?;
+            Ok(timing["frames"].as_u64().unwrap_or(0))
+        };
+        let start = frames(self)?;
+        // Each request is answered between two frames, so this takes one
+        // or two.
+        for _ in 0..100 {
+            if frames(self)? > start {
+                return Ok(());
+            }
+        }
+        Err(ApiError::new(
+            "game_error",
+            "the game ran no frame while the editor waited for one",
+        ))
+    }
+
     // Commands
 
     /// Registers a command. Its name must be `namespace.name`, and new.
@@ -405,6 +663,16 @@ impl Editor {
                 entity,
                 components,
             } => to_json(self.get(session, &entity, components)?),
+            Call::WorldSet {
+                session,
+                entity,
+                component,
+                field,
+                value,
+            } => to_json(self.set(session, &entity, &component, field.as_deref(), value)?),
+            Call::LogList => to_json(self.log()),
+            Call::LogRevert { n } => to_json(self.revert(n)?),
+            Call::LogRevertAll => to_json(self.revert_all()?),
             Call::CommandList => to_json(self.commands()),
             Call::CommandRun { line } => self.run_line(&line)?,
         })
@@ -423,6 +691,101 @@ fn lost(session: &Session) -> ApiError {
             session.id, session.address
         ),
     )
+}
+
+/// The value at `field` in a component's value: keys and array indices
+/// separated by `.`; all of it without a field.
+fn at<'v>(value: &'v mut Value, field: Option<&str>) -> Result<&'v mut Value, ApiError> {
+    let Some(field) = field else {
+        return Ok(value);
+    };
+    let mut here = value;
+    for key in field.split('.') {
+        let next = match here {
+            Value::Object(map) => map.get_mut(key),
+            Value::Array(items) => key.parse::<usize>().ok().and_then(|i| items.get_mut(i)),
+            _ => None,
+        };
+        here = next.ok_or_else(|| {
+            ApiError::new(
+                "no_field",
+                format!("the component has no field `{field}` (`{key}` isn't in it)"),
+            )
+        })?;
+    }
+    Ok(here)
+}
+
+/// BRP reflect paths for `field` of a component's value: `.key` for a
+/// key, `[i]` for an array index (the second path names a vector's `x`,
+/// `y`, `z`, `w` instead, for a type that reflects as a struct but shows as
+/// an array). All of it is the empty path.
+fn brp_paths(whole: &mut Value, field: Option<&str>) -> Result<Vec<String>, ApiError> {
+    let Some(field) = field else {
+        return Ok(vec![String::new()]);
+    };
+    at(whole, Some(field))?;
+    let (mut index, mut named) = (String::new(), String::new());
+    let mut here = &*whole;
+    for key in field.split('.') {
+        match here {
+            Value::Array(items) => {
+                let i: usize = key.parse().expect("`at` checked the index");
+                index.push_str(&format!("[{i}]"));
+                named.push_str(&match ["x", "y", "z", "w"].get(i) {
+                    Some(name) if items.len() <= 4 => format!(".{name}"),
+                    _ => format!("[{i}]"),
+                });
+                here = &items[i];
+            }
+            _ => {
+                index.push_str(&format!(".{key}"));
+                named.push_str(&format!(".{key}"));
+                here = &here[key];
+            }
+        }
+    }
+    let mut paths = vec![index];
+    if named != paths[0] {
+        paths.push(named);
+    }
+    Ok(paths)
+}
+
+/// Two values from the game are the same. Numbers compare as numbers
+/// (`100` is `100.0`). Most of a game's numbers are `f32`, so a number the
+/// game echoes after rounding to `f32` (one that survives a trip through
+/// `f32`) matches the `f32` of what was written: `0.1` is the game's
+/// `0.10000000149011612`. When neither side survives the trip (an `f64`
+/// field), or an integer that `f32` can't hold meets a fraction, they must
+/// be equal exactly: `f64` drift is a change.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            // Two integers are equal as they are; with a fraction, as numbers.
+            if !x.is_f64() && !y.is_f64() {
+                return x == y;
+            }
+            let fits = |v: f64| f64::from(v as f32) == v;
+            match (x.as_f64(), y.as_f64()) {
+                (Some(a), Some(b)) if a == b => true,
+                (Some(a), Some(b)) => {
+                    // An integer must be exact in `f32`; a fraction needs
+                    // one side that already is.
+                    let ints_fit = (x.is_f64() || fits(a)) && (y.is_f64() || fits(b));
+                    ints_fit && (fits(a) || fits(b)) && a as f32 == b as f32
+                }
+                _ => false,
+            }
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same(x, y))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
+        }
+        _ => a == b,
+    }
 }
 
 /// A `StableId`'s string, however the game's reflection writes it.
@@ -568,6 +931,16 @@ fn component_names(
         .collect()
 }
 
+/// A component typed with a field after it (`Transform.translation.1`):
+/// the field starts at the first `.` after the type path's last `::`.
+fn split_field(typed: &str) -> (&str, Option<&str>) {
+    let start = typed.rfind("::").map_or(0, |i| i + 2);
+    match typed[start..].find('.') {
+        Some(dot) => (&typed[..start + dot], Some(&typed[start + dot + 1..])),
+        None => (typed, None),
+    }
+}
+
 /// Level 0's core commands (`docs/editor/API.md`).
 fn core_commands(editor: &mut Editor) {
     let command = |name: &str, summary: &str, args: Vec<ArgSpec>| CommandSpec {
@@ -575,7 +948,7 @@ fn core_commands(editor: &mut Editor) {
         summary: summary.to_owned(),
         args,
     };
-    let core: [(CommandSpec, Handler); 6] = [
+    let core: [(CommandSpec, Handler); 10] = [
         (
             command(
                 "attach",
@@ -635,6 +1008,56 @@ fn core_commands(editor: &mut Editor) {
         ),
         (
             command(
+                "set",
+                "Change a component of an entity of the current game, or a field of it (`Transform.translation.1`), recorded in the edit log.",
+                vec![
+                    ArgSpec::new("entity", ArgKind::Entity),
+                    ArgSpec::new("component", ArgKind::String),
+                    ArgSpec::new("value", ArgKind::String),
+                ],
+            ),
+            Box::new(|editor, args| {
+                let session = editor.current()?;
+                let index = editor.index(session)?;
+                let entity = entity_arg(&args[0]);
+                let bits = editor.resolve(index, &entity)?;
+                let typed = args[1].as_str().unwrap_or_default();
+                let (name, field) = split_field(typed);
+                let component = component_names(editor, index, bits, &[json!(name)])?.remove(0);
+                let word = args[2].as_str().unwrap_or_default();
+                let value = serde_json::from_str(word).unwrap_or_else(|_| json!(word));
+                Ok(to_json(
+                    editor.set(session, &entity, &component, field, value)?,
+                ))
+            }),
+        ),
+        (
+            command("log", "The edit log, oldest first.", vec![]),
+            Box::new(|editor, _| Ok(to_json(editor.log()))),
+        ),
+        (
+            command(
+                "revert",
+                "Undo an edit of the log, by its number.",
+                vec![ArgSpec::new("n", ArgKind::Integer)],
+            ),
+            Box::new(|editor, args| {
+                let n = args[0].as_u64().and_then(|n| u32::try_from(n).ok());
+                let n =
+                    n.ok_or_else(|| ApiError::new("no_edit", format!("no edit {}", args[0])))?;
+                Ok(to_json(editor.revert(n)?))
+            }),
+        ),
+        (
+            command(
+                "revert_all",
+                "Undo every edit in the game, newest first: the game as built.",
+                vec![],
+            ),
+            Box::new(|editor, _| Ok(to_json(editor.revert_all()?))),
+        ),
+        (
+            command(
                 "timing",
                 "The game's time per frame (the current game by default), and the editor's share of it.",
                 vec![ArgSpec::new("session", ArgKind::Session).optional()],
@@ -672,5 +1095,34 @@ fn core_commands(editor: &mut Editor) {
         editor
             .register(spec, handler)
             .expect("the core's commands are valid");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_compare_by_the_precision_they_have() {
+        // An integer is a float of the same value.
+        assert!(same(&json!(100), &json!(100.0)));
+        // An `f32` echoed by the game is the `f32` of what was typed.
+        assert!(same(&json!(0.1), &json!(f64::from(0.1_f32))));
+        // `f64` drift is a change, as is an integer `f32` can't hold.
+        assert!(!same(&json!(0.1), &json!(0.1 + 1e-12)));
+        assert!(!same(&json!(16_777_217), &json!(16_777_216.0)));
+        assert!(!same(&json!(3), &json!(3.5)));
+        assert!(same(&json!([1, 0.5]), &json!([1.0, 0.5])));
+    }
+
+    #[test]
+    fn paths_into_a_value() {
+        let mut v = json!({ "at": [1, 2], "p": { "q": 1 } });
+        assert_eq!(
+            brp_paths(&mut v, Some("at.1")).unwrap(),
+            [".at[1]", ".at.y"]
+        );
+        assert_eq!(brp_paths(&mut v, Some("p.q")).unwrap(), [".p.q"]);
+        assert_eq!(brp_paths(&mut v, None).unwrap(), [""]);
     }
 }
