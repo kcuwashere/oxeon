@@ -491,6 +491,6 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Edit log, replayed one at a time (`log.replay`, `:replay`, `:step`, `:back`, `:replay_end`): from all reverted, one edit forward or back, the current one shown; into the next run of the game by stable id; edits it can't make skipped and listed with why
 - [x] Resource edits: read and changed (`world.get_resource`, `world.set` with `resource`; `:resource`, `:set_resource`), logged, reverted and replayed like a component's, and kept in the scene file's resources
 - [x] Moving an entity the game's code spawns into the scene file (`scene.move`, `:move`): written under a stable id with every component the game can serialize, the rest listed; the user removes the spawning code
-- [ ] Scene writing to `.scn.ron`, the rest: values holding asset handles
+- [x] Scene writing to `.scn.ron`, the rest: values holding asset handles, kept by their asset path (`Path("ship.png")`), as Bevy writes them; a handle to an asset made at run time refused, with the reason
 - [ ] Examples and theming: the panels it comes with as plugins to copy and change
 - [ ] The oxeon.dev/editor/ section

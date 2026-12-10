@@ -28,11 +28,14 @@ pub const HELLO_METHOD: &str = "oxeon.hello";
 pub const TIMING_METHOD: &str = "oxeon.timing";
 
 /// The method that translates a value from `world.get`'s JSON to the RON of
-/// the game's scene files: `{ type_path, value }`, answered with a string.
+/// the game's scene files: `{ type_path, value }`, or `{ type_path, entity }`
+/// for the entity's live component, answered with a string. A handle is
+/// written by its asset path, as Bevy's scene files have it.
 pub const TO_RON_METHOD: &str = "oxeon.to_ron";
 
 /// The method that translates a value from a scene file's RON to
-/// `world.get`'s JSON: `{ type_path, ron }`.
+/// `world.get`'s JSON: `{ type_path, ron }`. A handle is answered as its
+/// reference, `{ "Path": "ship.png" }`.
 pub const FROM_RON_METHOD: &str = "oxeon.from_ron";
 
 /// The JSON-RPC error code of a request naming a type the game hides.
