@@ -28,6 +28,8 @@ The examples are what an ecosystem starts from, so they are rich and varied, not
 
 The dodge game (`examples/programs/dodge`) is the reference target. It runs headless, is deterministic, and is tested in CI on Linux and Windows. Each editor step is done when a headless test performs it against dodge.
 
+The editor's tests run dodge as a game's developer would run it with the editor: `editor/dodge` builds dodge's own source, unchanged, with the companion and stable ids for the entities the tests read, added by a plugin of that build's own (a build for development; dodge's `Cargo.toml`, `oxeon run` and their comparison don't change). `editor/dodge/tests/attach.rs` starts it headless and attaches the editor, which reads dodge's score text by its stable id.
+
 ## Theming
 
 Plugins from different authors have to look like one editor, so theming is part of the API, and every plugin, the examples included, follows its rules:

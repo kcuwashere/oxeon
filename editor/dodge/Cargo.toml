@@ -1,0 +1,26 @@
+[package]
+name = "oxeon-editor-dodge"
+description = "The editor's reference game: dodge (examples/programs/dodge) with the editor's companion added, as a game's developer adds it to a build for development."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dodge-dev"
+path = "src/main.rs"
+
+[dependencies]
+oxeon-editor-companion.workspace = true
+# As dodge's own Rust build (examples/programs/dodge/Cargo.toml): Bevy with
+# `oxeon-game`'s features, on its harness.
+bevy = { version = "0.20", default-features = false }
+oxeon-game = { path = "../../crates/oxeon-game", default-features = false }
+
+[dev-dependencies]
+oxeon-editor = { path = "../core" }
+serde_json.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(oxeon)"] }

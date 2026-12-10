@@ -1,10 +1,11 @@
 # The editor (docs/EDITOR.md): a workspace of its own, with its own lock
 # file, so the main workspace doesn't build what the editor needs (Bevy's
 # remote protocol pulls in Bevy's audio, UI and dev tools). CI builds it in
-# `.github/workflows/editor.yml`, only when `editor/` changes.
+# `.github/workflows/editor.yml`, only when `editor/` changes (or dodge, the
+# reference game its tests run, and `oxeon-game`, the harness dodge runs on).
 [workspace]
 resolver = "3"
-members = ["protocol", "companion", "core"]
+members = ["protocol", "companion", "core", "dodge"]
 
 [workspace.package]
 version = "0.0.0"

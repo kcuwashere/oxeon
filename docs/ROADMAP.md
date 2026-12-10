@@ -474,7 +474,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 > A minimal editor for Bevy games, built with Bevy and extended by plugins written in Oxeon ([EDITOR.md](EDITOR.md)).
 
-- [x] First thin step: attach to a headless game over BRP with the companion plugin; the command line; one command that reads an entity
+- [x] First thin step: attach to a headless game over BRP with the companion plugin; the command line; one command that reads an entity; tested against dodge, the reference game, with the companion in a build for development (`editor/dodge`)
 - [x] The editor's API spec for the first building blocks: small, documented and versioned ([editor/API.md](editor/API.md))
 - [ ] Host events and callbacks: a mod reacts to what the host reports and the host calls back into the mod
 - [ ] Bevy UI components for mods (nodes, text, buttons, layout), enough to build panels

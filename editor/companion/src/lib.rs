@@ -22,7 +22,7 @@ use bevy_app::{App, Plugin, Startup};
 use bevy_ecs::prelude::*;
 use bevy_reflect::Reflect;
 use bevy_remote::{BrpResult, BrpSender, RemoteMethodSystemId, RemoteMethods, RemotePlugin};
-use oxeon_editor_protocol::{DEFAULT_PORT, HELLO_METHOD, Hello, PROTOCOL, TOKEN_ENV};
+use oxeon_editor_protocol::{DEFAULT_PORT, HELLO_METHOD, Hello, PORT_ENV, PROTOCOL, TOKEN_ENV};
 use serde_json::Value;
 
 /// The Bevy version this companion is built for, as `oxeon.hello` reports it.
@@ -45,30 +45,20 @@ pub struct StableId(pub String);
 pub struct CompanionAddress(pub SocketAddr);
 
 /// The companion plugin. See the crate's docs.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct OxeonEditorCompanion {
-    port: u16,
+    port: Option<u16>,
     token: Option<String>,
     in_release: bool,
     limits: server::Limits,
 }
 
-impl Default for OxeonEditorCompanion {
-    fn default() -> Self {
-        OxeonEditorCompanion {
-            port: DEFAULT_PORT,
-            token: None,
-            in_release: false,
-            limits: server::Limits::default(),
-        }
-    }
-}
-
 impl OxeonEditorCompanion {
-    /// The port on `127.0.0.1` to listen on (15702 by default; 0 for any
-    /// free one, then read [`CompanionAddress`]).
+    /// The port on `127.0.0.1` to listen on (0 for any free one, then read
+    /// [`CompanionAddress`]). Without one, it is `OXEON_EDITOR_PORT`, or
+    /// 15702.
     pub fn with_port(mut self, port: u16) -> Self {
-        self.port = port;
+        self.port = Some(port);
         self
     }
 
@@ -144,13 +134,11 @@ impl Plugin for OxeonEditorCompanion {
         };
         // A taken port leaves the game running without the companion: the
         // editor must never be why a game doesn't start.
-        let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, self.port)) {
+        let port = self.port.unwrap_or_else(port_from_env);
+        let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
             Ok(listener) => listener,
             Err(error) => {
-                bevy_log::error!(
-                    "the Oxeon editor's companion is off: 127.0.0.1:{}: {error}",
-                    self.port
-                );
+                bevy_log::error!("the Oxeon editor's companion is off: 127.0.0.1:{port}: {error}");
                 return;
             }
         };
@@ -185,6 +173,19 @@ fn report_error(message: &str) {
 
 fn token_from_env() -> Option<String> {
     std::env::var(TOKEN_ENV).ok()
+}
+
+/// `OXEON_EDITOR_PORT`'s port, or the default one.
+fn port_from_env() -> u16 {
+    match std::env::var(PORT_ENV) {
+        Ok(text) => text.trim().parse().unwrap_or_else(|_| {
+            report_error(&format!(
+                "{PORT_ENV} is a port, not `{text}`; using {DEFAULT_PORT}"
+            ));
+            DEFAULT_PORT
+        }),
+        Err(_) => DEFAULT_PORT,
+    }
 }
 
 /// 128 bits from the operating system's random source, in hex.
