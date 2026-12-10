@@ -1,0 +1,16 @@
+order = 10
+slug = "error-handling"
+title = "Error handling"
+file = "examples/syntax/07_error_handling.ox"
+summary = "Result, Option, the ? operator, custom error enums and panics in Oxeon, where a panic stops only the mod."
+status = "works"
+works = "`Option`, `Result`, their methods, `?` and `panic!` compile today. Closures work with them too, as in `ok_or_else` and `map_err`. `&str`, `String` and `parse` work too. `.into()`, `?` converting errors with `From`, and `assert!` work too."
+body = '''
+Errors are values, as in Rust. A function that can fail returns `Result<T, E>`, and a value that may be missing is an `Option<T>`. Both are ordinary generic enums, defined in Oxeon in a small prelude that's compiled with every mod.
+
+`?` returns early: on an `Err` or `None` it returns that from the function, and otherwise it unwraps the value.
+
+A custom error type is usually an enum, and implementing `Display` describes it for people.
+
+`panic!` and failed assertions trap the mod. The game disables that one mod and keeps running, so a bug in a mod can't take the game down.
+'''

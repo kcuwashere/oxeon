@@ -1,0 +1,16 @@
+order = 8
+slug = "ownership"
+title = "Ownership and borrowing"
+file = "examples/syntax/05_ownership.ox"
+summary = "Moves, borrows, lifetimes and Drop in Oxeon, which follows Rust's ownership rules."
+status = "works"
+works = "The borrow checker enforces these rules today: moves, `Copy` types, `&` and `&mut`, and conflicting borrows, with non-lexical lifetimes. The functions here compile, `String`s and slices of text (`&self.src[self.pos..]`) included. Lifetimes in signatures are checked: at calls, and in each function's body. `Drop` runs where Rust runs it."
+body = '''
+Oxeon follows Rust's ownership model, checked at compile time. Passing a `String` by value moves it: after `let b = a;`, using `a` is an error. `&T` borrows a value to read it, and `&mut T` borrows it exclusively to change it.
+
+Lifetimes connect borrows. In `longest`, `'a` says the result borrows from the inputs, so it can't outlive them. A struct can hold borrows too (`Parser<'src>`).
+
+`Drop` runs code when a value goes out of scope, at a predictable point.
+
+The borrow checker uses non-lexical lifetimes, as Rust's does, and runs on Oxeon's MIR: a borrow lasts until its last use, not to the end of its scope.
+'''

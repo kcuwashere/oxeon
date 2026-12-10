@@ -1,0 +1,48 @@
+order = 2
+slug = "programs"
+title = "Programs that run today"
+summary = "Standalone programs run with `oxeon run` or built with `oxeon build`: counting words, searching files, a to-do list kept in a JSON file, a game in the terminal, running other programs, and integer overflow that panics as in Rust's debug builds."
+status = "works"
+works = "Every program here compiles and runs today, with the grants in its `Oxeon.toml`. Each is also valid Rust: Oxeon's tests build it with rustc and check that both print the same and exit the same way (`crates/oxeon-cli/tests/programs.rs`)."
+files = [
+  "examples/programs/wc/wc.ox",
+  "examples/programs/wc/Oxeon.toml",
+  "examples/programs/grep/grep.ox",
+  "examples/programs/census/census.ox",
+  "examples/programs/census/Oxeon.toml",
+  "examples/programs/todo/todo.ox",
+  "examples/programs/todo/Oxeon.toml",
+  "examples/programs/tally/tally.ox",
+  "examples/programs/tally/Oxeon.toml",
+  "examples/programs/runner/runner.ox",
+  "examples/programs/runner/Oxeon.toml",
+  "examples/programs/snake/snake.ox",
+  "examples/programs/snake/Oxeon.toml",
+]
+body = '''
+A program is a crate with a `main`, and an `Oxeon.toml` that lists what it may reach. Nothing is granted by default: `wc` may read standard input, its arguments and the files under `data`, and nothing else. `oxeon run wc.ox -- data/poem.txt` runs it, and `oxeon build` makes an executable.
+
+## wc.ox and grep.ox: files and arguments
+
+`wc` counts the lines, words and bytes of the files named on the command line, or of standard input. `grep` walks a directory tree and prints the lines that contain a word. Both use `std::env`, `std::fs` and `std::io` with Rust's paths, and exit with a status as Rust programs do.
+
+## census.ox: threads and channels
+
+Counts the words in the files named on the command line with a thread for each file (`thread::spawn`). Each thread sends its file's counts over an `mpsc` channel and adds its words to one `Arc<Mutex<HashMap>>`; `main` joins the threads, sorts what it received and prints the totals, so the output is the same on every run. Threads are a grant: `threads = 8` in its `Oxeon.toml` caps them.
+
+## todo.ox: a JSON file between runs
+
+A to-do list kept in `data/todo.json`: `add`, `list`, `done`, `remove` and `tags` subcommands. It has a small JSON reader and writer of its own (an enum for a value, a parser that reports the byte where it failed), and `std::fs` to read and write the file. Its `Oxeon.toml` grants only `data` for reading and writing, so it can't touch anything else. A bad task number or subcommand exits with status 1, as the same source does built with rustc; the tests run one session of commands under both and compare each step's output and status.
+
+## tally.ox: integer overflow
+
+Adds numbers in a `u8`. A plain `+` that overflows panics with `attempt to add with overflow` and its place, as in a Rust debug build; `checked_add` returns `None` instead, and `wrapping_add` wraps. `[profile] overflow-checks = false` in `Oxeon.toml` makes `+` wrap, as a release build does.
+
+## runner.ox: running another program
+
+`std::process::Command` starts a child, here `rustc --version`, and `output()` collects its exit status and both streams. The program reports the status, how much the child printed and its first word. A tool that doesn't exist is `NotFound`. Nothing may be run by default: `process = ["rustc", "no-such-tool"]` in `Oxeon.toml` names each program that may be started, found on the host's `PATH`, and asking for anything else (`cargo`, say) fails with `PermissionDenied`. There is no shell, so arguments reach the child as given.
+
+## snake.ox: a game in the terminal
+
+Raw mode (`crossterm::terminal`, behind the `terminal` grant) delivers keys as they're pressed, a thread reads them, and the clock paces the ticks. It runs for as long as it's played.
+'''

@@ -1,0 +1,71 @@
+order = 1
+slug = "mods"
+title = "Mods that run today"
+summary = "Complete Oxeon mods that run in a Bevy game today: health regeneration, Commands, query filters, resources, messages, Bevy's sprites and keyboard, components defined by a mod, enums, closures, and what happens when a mod loops forever or has a type error."
+status = "works"
+works = "Every mod on this page runs in Bevy today, in the game shown with it. Each pair is a Cargo example (`cargo run -p oxeon --example commands`), and Oxeon's tests run them all. Each mod is Rust too: its game compiles it with rustc as one of its modules, and runs it that way with `--native`."
+files = [
+  "crates/oxeon/examples/assets/mods/regen.ox",
+  "crates/oxeon/examples/assets/mods/commands.ox",
+  "crates/oxeon/examples/assets/mods/changes.ox",
+  "crates/oxeon/examples/assets/mods/messages.ox",
+  "crates/oxeon/examples/assets/mods/poison.ox",
+  "crates/oxeon/examples/assets/mods/tiers.ox",
+  "crates/oxeon/examples/assets/mods/option.ox",
+  "crates/oxeon/examples/assets/mods/terrain.ox",
+  "crates/oxeon/examples/assets/mods/badges.ox",
+  "crates/oxeon/examples/assets/mods/sprites.ox",
+  "crates/oxeon/examples/assets/mods/spin.ox",
+  "crates/oxeon/examples/assets/mods/broken.ox",
+]
+body = '''
+Each mod comes with the game it runs in: the **Oxeon** tab is the mod, and the **Rust** tab is the Bevy app that loads it. In each game, `Health`, `Regen`, `Score`, `Hit` and `Scored` are the game's own types. It makes components and resources available to mods with `app.expose_to_mods::<T>()`, and message types with `app.expose_message_to_mods::<M>()`, then loads the mod by spawning `OxeonMod` with an asset handle. These games are headless and print what happens; in a game with a window, `DefaultPlugins` replaces their plugins.
+
+## regen.ox: the demo
+
+Heals every entity that has both `Health` and `Regen`, scaled by the frame time and capped at `max`. The query only matches entities with both components, so the demo's statue, which has no `Regen`, isn't touched. With `--features hot-reload`, changing the mod while the demo runs takes effect within a frame.
+
+## commands.ox: spawning and despawning
+
+`Commands` spawns entities, from one component or a tuple, and `.insert(..)` adds components to them. Queries take filters such as `Without<Regen>`, and `Entity` in a query gives each entity's ID, which `commands.entity(entity).despawn()` uses. Commands are applied after the system returns, as in Bevy.
+
+## changes.ox: resources and change detection
+
+`ResMut<Score>` changes a game resource, and `Res<Score>` reads one. `Changed<Health>` and `Added<Health>` filters match only entities whose component changed or was added since the system last ran. Oxeon only writes back values that actually changed, so a system that takes `&mut Health` without changing it doesn't trigger `Changed`.
+
+## messages.ox: messages
+
+`MessageReader<Hit>` reads the game's messages, and `MessageWriter<Scored>` sends one back. `Killed` is a message type the mod declares itself, to pass kills from one of its systems to another. Mods that declare the same message type the same way share it.
+
+## poison.ox: a component the mod defines
+
+`Poisoned` is declared in the mod with `#[derive(Component)]`. Oxeon registers it as a dynamic Bevy component named after the mod, so it lives in the game's world like any other component, can be inserted with `Commands` and queried, and survives a hot reload as long as its fields don't change. The query in `infect` combines filters in a tuple: `(With<Health>, Without<Poisoned>)`.
+
+## tiers.ox: enums and match in a system
+
+`tier` returns an enum whose variants carry data, and the system matches on it. Enums live in the mod's linear memory, and the compiler passes them between functions by value.
+
+## option.ox: Option and a closure
+
+`Option` and its methods, such as `map` and `unwrap_or`, come with the language. They're written in Oxeon in a small prelude that's compiled with every mod. The closure passed to `map` captures `scale` by value.
+
+## terrain.ox: the game's methods
+
+`Terrain` is a resource of the game's that the mod can't look into. The game lends it two methods with `app.expose_method_to_mods("height", &["x", "y"], |t: &Terrain, x: u32, y: u32| ..)`, and the mod calls `terrain.width()` and `terrain.height(x, y)` on its `Res<Terrain>` as it would in Rust. The game's closure runs on a copy of the resource (so it must be `Clone`) that is made again only when the resource changes. Arguments and results are limited: up to four arguments, and a number, `bool`, `char` or nothing coming back. Methods that take `&mut self` aren't supported yet.
+
+## badges.ox: asset handles
+
+`Res<AssetServer>` and `assets.load("silver.pic")` give a `Handle<Picture>`, which a mod can store in a game component's field (`Badge.picture`) or compare with another. The same path gives an equal handle, so the one the mod loads is the game's own handle for that path. The game's side here has no asset loader: the example only shows handles and their paths. The `assets` capability (on by default) allows loading, and only asset types that the game's exposed types hold handles to can be loaded. Paths that escape the asset folder are refused.
+
+## sprites.ox: Bevy's own types
+
+The game gives mods Bevy's 2D built-ins with one call, `app.expose_bevy_to_mods()`: `Transform`, `Sprite`, `Camera2d`, `Text2d`, `TextColor`, the types their fields use (`Color`, `Handle<Image>`), and `pressed`, `just_pressed` and `just_released` on `ButtonInput<KeyCode>` and `ButtonInput<MouseButton>`. The mod uses them with Bevy's names and constructors: it spawns a `Camera2d`, a `Sprite::from_color(..)` for the player and a `Text2d`, moves the player with the arrow keys (`keys.pressed(KeyCode::ArrowLeft)`) and fires a shot sprite on `keys.just_pressed(KeyCode::Space)`. The game here has no window, so a system in it plays the keys; with `DefaultPlugins` the sprites are drawn and the keys are the player's.
+
+## spin.ox: a mod that never returns
+
+The `loop` never exits. Each call into a mod gets a fuel budget, so this one runs out of fuel and traps. Oxeon disables the mod and writes nothing back from the failed call, and the game keeps running.
+
+## broken.ox: a type error
+
+`hp.0 += true` adds a `bool` to an `f32`. The compiler rejects the mod with a rustc-style error that points at the expression, and the mod never runs. During hot reload, a version with errors leaves the previous version running.
+'''
