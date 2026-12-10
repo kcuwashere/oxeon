@@ -28,8 +28,8 @@ if [ "${1:-}" = "size" ]; then
     exe=$dir/runner/oxeon-game
     size=$(wc -c <"$exe")
     echo "oxeon-game: $size bytes"
-    # 39.5 MB on Linux (51.7 MB with the compiler): the budget leaves
-    # room, not a compiler.
+    # 43.2 MB on Linux with Bevy UI (39.5 MB before it, 51.7 MB with the
+    # compiler): the budget leaves room, not a compiler.
     if [ "$size" -gt 45000000 ]; then
         echo "error: oxeon-game is over 45 MB" >&2
         exit 1

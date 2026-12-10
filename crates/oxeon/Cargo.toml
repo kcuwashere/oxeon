@@ -37,12 +37,13 @@ rand.workspace = true
 bevy_math.workspace = true
 serde_json.workspace = true
 bevy_transform.workspace = true
-# Bevy's 2D built-ins, which mods get when the game exposes them.
+# Bevy's 2D and UI built-ins, which mods get when the game exposes them.
 bevy_camera.workspace = true
 bevy_color.workspace = true
 bevy_image.workspace = true
 bevy_sprite.workspace = true
 bevy_text.workspace = true
+bevy_ui.workspace = true
 
 # `rand`'s randomness in the browser, where clippy checks the examples too.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
