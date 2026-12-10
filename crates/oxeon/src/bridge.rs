@@ -706,6 +706,9 @@ fn field_value(
     let info = || info.ok_or_else(|| format!("`{}.{name}` has no type information", owner.name()));
     match bytes {
         FieldView::Scalar(s, b) => crate::values::read(s, b),
+        FieldView::Struct(inner) if is_entity(info()?) => entity(inner)
+            .map(|e| Box::new(e) as Box<dyn PartialReflect>)
+            .map_err(|e| format!("`{}.{name}`: {e}", owner.name())),
         FieldView::Struct(inner) | FieldView::Enum(inner) => component_value(info()?, inner, mem),
         FieldView::Handle(id, _) => mem
             .handle(id, info()?)
@@ -764,6 +767,25 @@ pub(crate) fn argument_values(
         .zip(infos)
         .map(|((f, bytes), info)| field_value(Some(info), layout, f.name(), bytes, mem))
         .collect()
+}
+
+/// Whether the game's field is an `Entity` (a mod's `Entity { bits }`).
+fn is_entity(info: &TypeInfo) -> bool {
+    info.type_id() == std::any::TypeId::of::<Entity>()
+}
+
+/// The entity a mod's `Entity` names: one of the world's ids (a new
+/// entity's provisional id is resolved before, see [`resolve_entities`]).
+fn entity(value: View<'_, '_>) -> Result<Entity, String> {
+    let bits = value
+        .bytes()
+        .get(..8)
+        .map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")))
+        .ok_or("an `Entity` holds 8 bytes")?;
+    if bits & PROVISIONAL != 0 {
+        return Err("an entity spawned by another call, before it was applied".to_owned());
+    }
+    Entity::try_from_bits(bits).ok_or_else(|| "not an entity".to_owned())
 }
 
 fn field<'a>(value: &'a dyn PartialReflect, name: &str) -> Option<&'a dyn PartialReflect> {
@@ -851,6 +873,14 @@ fn write_view(
     what: &dyn Fn() -> String,
 ) -> Result<(), String> {
     match out {
+        FieldViewMut::Struct(mut inner) if let Some(e) = v.try_downcast_ref::<Entity>() => {
+            inner
+                .bytes()
+                .get_mut(..8)
+                .ok_or_else(|| format!("`{}` isn't an `Entity`", what()))?
+                .copy_from_slice(&e.to_bits().to_le_bytes());
+            Ok(())
+        }
         FieldViewMut::Struct(mut inner) | FieldViewMut::Enum(mut inner) => {
             write_fields(v, &mut inner, heap)
         }
@@ -912,6 +942,9 @@ fn write_view(
 pub(crate) fn check_values(info: &'static TypeInfo, value: View<'_, '_>) -> Result<(), String> {
     let layout = value.layout();
     let check = |nested: Option<&'static TypeInfo>, f: Field<'_>, bytes| match bytes {
+        FieldView::Struct(inner) if nested.is_some_and(is_entity) => entity(inner)
+            .map(|_| ())
+            .map_err(|e| format!("`{}.{}`: {e}", layout.name(), f.name())),
         FieldView::Struct(inner) | FieldView::Enum(inner) => {
             let nested = nested.ok_or_else(|| {
                 format!("`{}.{}` has no type information", layout.name(), f.name())
@@ -1056,6 +1089,10 @@ fn read_field(
             .map_err(|_| format!("`{}.{}` is of another type", layout.name(), f.name()));
     }
     match bytes {
+        FieldView::Struct(inner) if let Some(e) = v.try_downcast_mut::<Entity>() => {
+            *e = entity(inner).map_err(|e| format!("`{}.{}`: {e}", layout.name(), f.name()))?;
+            Ok(())
+        }
         FieldView::Struct(inner) | FieldView::Enum(inner) => read_fields(v, inner, patches),
         FieldView::Scalar(s, b) => crate::values::read_into(s, b, v).map_err(|e| {
             format!(

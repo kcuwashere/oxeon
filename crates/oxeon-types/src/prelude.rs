@@ -66,11 +66,38 @@ pub mod bevy_builtins {
     pub const TEXT2D: &str = include_str!("../library/bevy/text2d.ox");
     /// `TextColor`.
     pub const TEXT_COLOR: &str = include_str!("../library/bevy/text_color.ox");
+    /// Bevy UI's `Val`, and its functions (`px`, `percent`, ...).
+    pub const VAL: &str = include_str!("../library/bevy/val.ox");
+    /// Bevy UI's `UiRect`.
+    pub const UI_RECT: &str = include_str!("../library/bevy/ui_rect.ox");
+    /// Bevy UI's `CornerRadius`.
+    pub const CORNER_RADIUS: &str = include_str!("../library/bevy/corner_radius.ox");
+    /// Bevy UI's `BorderRadius`.
+    pub const BORDER_RADIUS: &str = include_str!("../library/bevy/border_radius.ox");
+    /// Bevy UI's `BackgroundColor`.
+    pub const BACKGROUND_COLOR: &str = include_str!("../library/bevy/background_color.ox");
+    /// Bevy UI's `BorderColor`.
+    pub const BORDER_COLOR: &str = include_str!("../library/bevy/border_color.ox");
+    /// Bevy UI's `Text`.
+    pub const TEXT: &str = include_str!("../library/bevy/text.ox");
+    /// `ChildOf`, which puts an entity under another (UI nodes in panels).
+    pub const CHILD_OF: &str = include_str!("../library/bevy/child_of.ox");
     /// Every built-in's declaration as a game that calls
     /// `expose_bevy_to_mods` gives them, for editors and `oxeon check`,
     /// which don't run the game. The `oxeon` crate's tests generate it from
     /// Bevy's types (`scripts/gen-library.sh` rewrites it).
     pub const DECLARATIONS: &str = include_str!("../library/bevy/builtins.gen.ox");
     /// The components `expose_bevy_to_mods` exposes, by name.
-    pub const COMPONENTS: &[&str] = &["Transform", "Sprite", "Camera2d", "Text2d", "TextColor"];
+    pub const COMPONENTS: &[&str] = &[
+        "Transform",
+        "Sprite",
+        "Camera2d",
+        "Text2d",
+        "TextColor",
+        "Node",
+        "Text",
+        "BackgroundColor",
+        "BorderColor",
+        "ChildOf",
+    ];
 }

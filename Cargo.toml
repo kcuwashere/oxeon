@@ -75,6 +75,7 @@ bevy_color = "0.20"
 bevy_image = { version = "0.20", default-features = false, features = ["bevy_reflect"] }
 bevy_sprite = { version = "0.20", default-features = false, features = ["bevy_text"] }
 bevy_text = { version = "0.20", default-features = false }
+bevy_ui = { version = "0.20", default-features = false }
 
 # CLI
 clap = { version = "4", features = ["derive"] }

@@ -59,6 +59,11 @@ fn game() -> App {
     .register_type::<Camera2d>()
     .register_type::<Text2d>()
     .register_type::<TextColor>()
+    // And Bevy UI's, as its plugin registers them.
+    .register_type::<bevy_ui::Node>()
+    .register_type::<bevy_ui::widget::Text>()
+    .register_type::<bevy_ui::BackgroundColor>()
+    .register_type::<bevy_ui::BorderColor>()
     .expose_bevy_to_mods()
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
         16,
