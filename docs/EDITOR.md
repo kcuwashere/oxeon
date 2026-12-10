@@ -136,7 +136,7 @@ On the website: until the editor's first working step, only its roadmap mileston
 Language and package work, which becomes roadmap items, in this order:
 
 - events and callbacks in a host API;
-- mods building UI through the bridge (Bevy UI components exposed to mods);
+- mods building UI through the bridge (Bevy UI components exposed to mods; nodes, text, colors and nesting are in, buttons come with observers);
 - packages that depend on other packages, and plugins calling each other's code;
 - grants for editor plugins, reusing the programs' `[sandbox]`.
 
