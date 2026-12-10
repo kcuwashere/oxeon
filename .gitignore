@@ -38,3 +38,4 @@ examples/programs/pick/Oxeon.lock
 /CLAUDE.local.md
 __pycache__/
 /crates/oxeon-game/target
+/.track

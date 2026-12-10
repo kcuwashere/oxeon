@@ -64,7 +64,7 @@ Pages under `website/` are generated from `website/content/` (the home page is `
 ## Working as an agent
 
 - `.claude/queue.md` (not in git) is the queue of branches and next steps; a new session is shown it. Keep it current, one line per branch.
-- `scripts/wt.sh <branch>` makes a worktree in `~/oxeon-wt/` with its own `target/wt/<branch>`. Never copy a build directory: test binaries keep the path of the worktree they were built in.
+- `scripts/wt.sh <branch>` makes a worktree in `~/oxeon-wt/` with its own `target/wt/<branch>`. Never copy a build directory: test binaries keep the path of the worktree they were built in. A track keeps one worktree and build dir: `scripts/wt.sh --track <letter> <branch>` marks it, and `scripts/tidy.sh` then only deletes the merged branch.
 - `scripts/probe.sh` runs a program through `rustc` and `oxeon`. `scripts/pr.sh` squashes, pushes and opens the pull request. `scripts/merge.sh <pr>` merges now or by auto-merge, then `scripts/tidy.sh` cleans up.
 - Bring a branch up to date with `scripts/update-branch.sh`, never `git rebase`.
 - Skills: `feature-pr` before a pull request, `probe-gap` to find and fix what doesn't work like Rust, `merge-queue` for several open pull requests, `security-review` for the changes the Principles name.

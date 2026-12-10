@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Removes what's left of branches whose pull requests were merged: the
 # worktree, the local branch and its build directory (target/wt/<branch>),
-# and fast-forwards main. Worktrees on a detached HEAD are left alone.
+# and fast-forwards main. Worktrees on a detached HEAD are left alone, and so
+# is a worktree with a `.track` file (see wt.sh --track): only its branch goes.
 #
 #     scripts/tidy.sh
 set -euo pipefail
@@ -18,6 +19,14 @@ for branch in $(git for-each-ref --format='%(refname:short)' refs/heads/); do
         continue
     fi
     worktree=$(git worktree list --porcelain | awk -v b="refs/heads/$branch" '/^worktree /{w=substr($0, 10)} $0 == "branch " b {print w}')
+    if [ -n "$worktree" ] && [ -f "$worktree/.track" ]; then
+        # A track's worktree (scripts/wt.sh --track) and build directory stay:
+        # the worktree moves to main's commit and the branch goes.
+        git -C "$worktree" checkout -q --detach origin/main
+        git branch -q -D "$branch"
+        echo "removed $branch; kept track $(cat "$worktree/.track") worktree $worktree and its build directory"
+        continue
+    fi
     if [ -n "$worktree" ]; then
         git worktree remove --force "$worktree"
     fi

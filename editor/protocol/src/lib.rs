@@ -16,6 +16,10 @@ pub const DEFAULT_PORT: u16 = 15702;
 /// The environment variable a game's editor token comes from.
 pub const TOKEN_ENV: &str = "OXEON_EDITOR_TOKEN";
 
+/// The environment variable the companion's port comes from, when the game
+/// doesn't set one ([`DEFAULT_PORT`] without either; 0 for any free one).
+pub const PORT_ENV: &str = "OXEON_EDITOR_PORT";
+
 /// The method the editor attaches with: it checks the token and reports
 /// the game's versions ([`Hello`]).
 pub const HELLO_METHOD: &str = "oxeon.hello";

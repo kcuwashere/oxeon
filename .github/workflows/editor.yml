@@ -6,9 +6,9 @@ name: Editor
 on:
   push:
     branches: [main]
-    paths: ["editor/**", ".github/workflows/editor.yml", "scripts/check.sh"]
+    paths: ["editor/**", "examples/programs/dodge/**", "crates/oxeon-game/**", ".github/workflows/editor.yml", "scripts/check.sh"]
   pull_request:
-    paths: ["editor/**", ".github/workflows/editor.yml", "scripts/check.sh"]
+    paths: ["editor/**", "examples/programs/dodge/**", "crates/oxeon-game/**", ".github/workflows/editor.yml", "scripts/check.sh"]
   workflow_dispatch:
 
 env:
@@ -38,7 +38,7 @@ jobs:
       # Bevy's audio (BRP depends on Bevy's dev tools, which depend on it)
       # links ALSA on Linux.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libwayland-dev libxkbcommon-dev
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
