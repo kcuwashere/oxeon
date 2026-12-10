@@ -848,6 +848,9 @@ pub enum HostFn {
     /// `writer.write(message)`: sends a message of this type (args: the
     /// message).
     Write(Ty),
+    /// `commands.trigger(event)`: triggers an event of this type (args:
+    /// the event).
+    Trigger(Ty),
     /// `asset_server.load::<A>(path)`: starts loading the asset at the
     /// path, as an `A` (args: the path's address and length); returns the
     /// handle's id.

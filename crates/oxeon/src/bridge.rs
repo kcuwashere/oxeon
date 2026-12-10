@@ -53,6 +53,9 @@ pub(crate) struct LoadedMod {
     /// Those of them that are the game's messages, and their types.
     pub message_fns: HashMap<String, MessageFns>,
     pub message_types: HashMap<String, std::any::TypeId>,
+    /// Those of them that are the game's events (it triggers them), with
+    /// their types.
+    pub event_fns: HashMap<String, (std::any::TypeId, crate::events::EventFns)>,
     /// What each of the mod's logging calls says, by index.
     pub log_sites: Vec<oxeon_compiler::format::Site>,
     /// It has a compiled `plugin(app: &mut App)` function, run once before
@@ -307,6 +310,39 @@ pub(crate) fn check_commands(
                     crate::components::own_type(name, layout)?;
                 }
             }
+            HostCall::Trigger { ty, bytes } => {
+                let name = m
+                    .command_components
+                    .get(*ty as usize)
+                    .ok_or("an event of an unknown type")?;
+                let layout = m.layout(name)?;
+                let mut bytes = bytes.clone();
+                let mut passed = passed(name, layout, &mut bytes)?;
+                match m.event_fns.get(name) {
+                    Some(&(type_id, fns)) => {
+                        let registration = registry
+                            .get(type_id)
+                            .ok_or_else(|| format!("`{name}` isn't registered"))?;
+                        resolve_entities(&mut passed, &spawned);
+                        let value =
+                            component_value(registration.type_info(), passed.as_view(), mem)?;
+                        if !(fns.check)(value.as_partial_reflect()) {
+                            return Err(format!("couldn't build a `{name}` event"));
+                        }
+                    }
+                    None if m.message_types.contains_key(name)
+                        || matches!(
+                            m.components.get(name),
+                            Some(Ok(ComponentRef::Host { .. }))
+                        ) =>
+                    {
+                        return Err(format!(
+                            "`{name}` isn't an event type the game gives mods (`expose_event_to_mods`)"
+                        ));
+                    }
+                    None => crate::components::own_type(name, layout)?,
+                }
+            }
             _ => {}
         }
     }
@@ -401,13 +437,15 @@ pub(crate) fn failure(m: &LoadedMod, error: &RuntimeError, calls: &[HostCall]) -
 }
 
 /// Applies a system's commands in order, after it returned. Entities it
-/// spawned are known by provisional ids until now.
+/// spawned are known by provisional ids until now. `depth` is how deep in
+/// mods' triggers the system ran ([`crate::events::ModTriggers`]).
 pub(crate) fn apply_commands(
     world: &mut World,
     registry: &TypeRegistry,
     m: &LoadedMod,
     calls: Vec<HostCall>,
     mem: &mut dyn Memory,
+    depth: u32,
 ) -> Result<(), String> {
     refuse_child_of_cycles(world, m, &calls)?;
     let mut spawned: HashMap<u64, Entity> = HashMap::new();
@@ -492,6 +530,46 @@ pub(crate) fn apply_commands(
                         .get_resource_or_init::<ModMessages>()
                         .write(ModMessages::key(name, layout), bytes),
                 }
+            }
+            HostCall::Trigger { ty, mut bytes } => {
+                let name = m
+                    .command_components
+                    .get(ty as usize)
+                    .ok_or("an event of an unknown type")?;
+                let layout = m.layout(name)?;
+                let mut value = passed(name, layout, &mut bytes)?;
+                resolve_entities(&mut value, &spawned);
+                // Its observers run now, one level deeper.
+                let outer = world
+                    .get_resource_mut::<crate::events::ModTriggers>()
+                    .map(|mut t| std::mem::replace(&mut t.depth, depth + 1));
+                let triggered = match m.event_fns.get(name) {
+                    Some(&(type_id, fns)) => (|| {
+                        let registration = registry
+                            .get(type_id)
+                            .ok_or_else(|| format!("`{name}` isn't registered"))?;
+                        let value =
+                            component_value(registration.type_info(), value.as_view(), mem)?;
+                        if !(fns.trigger)(world, value.as_partial_reflect()) {
+                            return Err(format!("couldn't build a `{name}` event"));
+                        }
+                        Ok(())
+                    })(),
+                    None => {
+                        world.trigger(crate::events::ModEvent {
+                            key: ModMessages::key(name, layout),
+                            bytes,
+                        });
+                        Ok(())
+                    }
+                };
+                if let (Some(outer), Some(mut t)) = (
+                    outer,
+                    world.get_resource_mut::<crate::events::ModTriggers>(),
+                ) {
+                    t.depth = outer;
+                }
+                triggered?;
             }
             HostCall::Despawn(bits) => {
                 if let Some(e) = resolve(bits, &spawned, world) {
@@ -1295,6 +1373,7 @@ fn spawn(mut commands: Commands) {
             components,
             message_fns: HashMap::new(),
             message_types: HashMap::new(),
+            event_fns: HashMap::new(),
             log_sites: compiled.log_sites,
             has_plugin: false,
             health: Mutex::new(Health::default()),
@@ -1327,6 +1406,7 @@ fn spawn(mut commands: Commands) {
                 bytes,
             }],
             &mut NoMemory,
+            0,
         );
         (world, entity, result)
     }

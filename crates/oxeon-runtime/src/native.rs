@@ -1321,6 +1321,19 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
     )?;
     linker.func_wrap(
         "oxeon",
+        "trigger",
+        |mut caller: Caller<'_, HostState>, ty: u32, ptr: u32, len: u32| -> wasmtime::Result<()> {
+            record(&mut caller, len as usize)?;
+            let bytes = copy_out(&mut caller, ptr, len)?;
+            caller
+                .data_mut()
+                .calls
+                .push(HostCall::Trigger { ty, bytes });
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
         "load_asset",
         |mut caller: Caller<'_, HostState>, ty: u32, ptr: u32, len: u32| -> wasmtime::Result<u64> {
             record(&mut caller, len as usize)?;

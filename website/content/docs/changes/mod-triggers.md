@@ -1,0 +1,3 @@
+- Mods trigger events with `commands.trigger(..)`, as in Rust: the game's exposed events, which its own observers and mods' hear, and events a mod declares itself with `#[derive(Event)]`, heard by every mod that declares the same event the same way (name and layout), as mods' own messages are.
+- Observers triggering events nest at most 64 deep, and mods trigger at most 10,000 events a frame together: the call past a limit fails and changes nothing.
+- `expose_event_to_mods::<E>()` now needs `E: FromReflect` (which `#[derive(Reflect)]` gives) and an event with a default trigger (any `#[derive(Event)]` or `#[derive(EntityEvent)]`).

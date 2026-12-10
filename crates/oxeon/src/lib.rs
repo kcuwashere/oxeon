@@ -193,6 +193,7 @@ impl Plugin for OxeonPlugin {
             .init_resource::<PendingMods>()
             .init_resource::<systems::ModFrame>()
             .init_resource::<messages::ModMessages>()
+            .init_resource::<events::ModTriggers>()
             .init_resource::<SourceMods>()
             .init_asset::<OxeonSource>()
             .register_asset_loader(OxeonSourceLoader)
@@ -300,9 +301,17 @@ pub trait OxeonAppExt {
     /// Lets mods observe an event type: a mod's `plugin` adds a function
     /// taking `On<E>` first with `app.add_observer(..)`, and the host calls
     /// it each time the game triggers an `E` (`commands.trigger(..)`),
-    /// when Bevy runs observers, as it would a Rust observer. Its fields
-    /// cross as a message's do, and it needs `#[derive(Reflect)]`.
-    fn expose_event_to_mods<E: Event + Reflect + GetTypeRegistration + TypePath>(
+    /// when Bevy runs observers, as it would a Rust observer. Mods trigger
+    /// it too (`commands.trigger(..)`), for the game's observers and
+    /// theirs. Its fields cross as a message's do, and it needs
+    /// `#[derive(Reflect)]`.
+    fn expose_event_to_mods<
+        E: for<'a> Event<Trigger<'a>: Default>
+            + Reflect
+            + bevy_reflect::FromReflect
+            + GetTypeRegistration
+            + TypePath,
+    >(
         &mut self,
     ) -> &mut Self;
 
@@ -513,7 +522,13 @@ impl OxeonAppExt for App {
         self
     }
 
-    fn expose_event_to_mods<E: Event + Reflect + GetTypeRegistration + TypePath>(
+    fn expose_event_to_mods<
+        E: for<'a> Event<Trigger<'a>: Default>
+            + Reflect
+            + bevy_reflect::FromReflect
+            + GetTypeRegistration
+            + TypePath,
+    >(
         &mut self,
     ) -> &mut Self {
         self.register_type::<E>();
@@ -1064,9 +1079,14 @@ fn compile_mods(
 }
 
 /// Counts frames, and starts the mods' messages' frame.
-fn new_frame(mut frame: ResMut<systems::ModFrame>, mut messages: ResMut<messages::ModMessages>) {
+fn new_frame(
+    mut frame: ResMut<systems::ModFrame>,
+    mut messages: ResMut<messages::ModMessages>,
+    mut triggers: ResMut<events::ModTriggers>,
+) {
     frame.0 += 1;
     messages.new_frame();
+    triggers.new_frame();
 }
 
 /// Loads what [`compile_mods`] compiled: removes the previous version's
@@ -1169,7 +1189,18 @@ fn install(
     let mut components_used = HashMap::new();
     let mut message_fns = HashMap::new();
     let mut message_types = HashMap::new();
+    let mut event_fns = HashMap::new();
     for name in &compiled.command_components {
+        // The game's events it triggers.
+        if let Some(type_id) = bindings.events.get(name) {
+            if let Some(fns) = world
+                .get_resource::<events::EventFnsMap>()
+                .and_then(|f| f.0.get(type_id).copied())
+            {
+                event_fns.insert(name.clone(), (*type_id, fns));
+            }
+            continue;
+        }
         if let Some(&type_id) = bindings.messages.get(name) {
             message_types.insert(name.clone(), type_id);
             if let Some(fns) = world
@@ -1222,6 +1253,7 @@ fn install(
         components: components_used,
         message_fns,
         message_types,
+        event_fns,
         log_sites: compiled.log_sites,
         has_plugin: compiled
             .functions
@@ -1348,8 +1380,19 @@ fn observe(
         })
         .ok_or_else(|| {
             format!("`{ty}` isn't an event type the game gives mods (`expose_event_to_mods`)")
-        })?;
-    Ok((fns.observe)(world, bindings, m, info))
+        });
+    match fns {
+        Ok(fns) => Ok((fns.observe)(world, bindings, m, info)),
+        // The mod's own event: not one of the game's types.
+        Err(e) if !bindings.components.contains_key(ty) && !bindings.messages.contains_key(ty) => {
+            let layout = m.layout(ty).map_err(|_| e)?;
+            components::own_type(ty, layout)?;
+            let key = messages::ModMessages::key(ty, layout);
+            let observer = systems::own_observer(world, bindings, m, info, key);
+            Ok(world.spawn(observer).id())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Reports a failure outside a system (in `plugin`), or panics with it.

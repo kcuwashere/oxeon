@@ -261,6 +261,16 @@ pub const IMPORTS: &[Import] = &[
         "`MessageWriter`",
         true,
     ),
+    // event type index, address, size
+    f(
+        O,
+        "trigger",
+        &[I32, I32, I32],
+        &[],
+        Need::Capability(Capability::Commands),
+        COMMANDS,
+        true,
+    ),
     f(
         O,
         "insert_resource",

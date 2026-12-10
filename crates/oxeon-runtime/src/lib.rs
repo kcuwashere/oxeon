@@ -536,6 +536,12 @@ pub enum HostCall {
         ty: u32,
         bytes: Vec<u8>,
     },
+    /// `commands.trigger(event)`: triggers an event of the type with index
+    /// `ty` (in the module's list).
+    Trigger {
+        ty: u32,
+        bytes: Vec<u8>,
+    },
     /// Adds the mod's resource of the type with index `ty`, all zeros,
     /// unless it exists.
     InitResource {
