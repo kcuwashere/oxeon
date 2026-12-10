@@ -914,9 +914,15 @@ fn a_mod_packages_bindings_are_found_one_folder_up_at_most() {
     write(&d.join("mods").join("oxeon-bindings.ox"), bindings);
     let (ok, _, err) = oxeon(&heal, &["check"]);
     assert!(ok, "{err}");
-    let used = d.join("mods").join("oxeon-bindings.ox");
-    assert!(
-        err.contains(&format!("note: using bindings from {}", used.display())),
+    // Compared as files, not text: the temporary folder may be named
+    // differently (a short name, `\\?\`) than the CLI prints it.
+    let used = err
+        .lines()
+        .find_map(|l| l.strip_prefix("note: using bindings from "))
+        .unwrap_or_else(|| panic!("{err}"));
+    assert_eq!(
+        std::fs::canonicalize(used).unwrap(),
+        std::fs::canonicalize(d.join("mods").join("oxeon-bindings.ox")).unwrap(),
         "{err}"
     );
     // `--bindings` naming a file that can't be read.
