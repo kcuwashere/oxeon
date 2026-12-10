@@ -145,6 +145,23 @@ pub struct LogEntry {
     pub kept: bool,
 }
 
+/// An entity moved into the scene file (`scene.move`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Moved {
+    pub session: SessionId,
+    /// The entity in the game.
+    pub entity: u64,
+    /// Its stable id, in the file and in the game.
+    pub id: String,
+    /// Its number in the file.
+    pub number: u64,
+    /// The components written, by full type path.
+    pub components: Vec<String>,
+    /// The components left out, with the reason: the game's code still has
+    /// to give them.
+    pub left: Map<String, Value>,
+}
+
 /// An edit a replay leaves out, and why: `code` is the error it met.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skipped {
@@ -285,6 +302,13 @@ pub enum Call {
     LogReplayState,
     #[serde(rename = "log.replay_end")]
     LogReplayEnd,
+    #[serde(rename = "scene.move")]
+    SceneMove {
+        session: SessionId,
+        entity: EntityRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     #[serde(rename = "command.list")]
     CommandList,
     #[serde(rename = "command.run")]

@@ -102,7 +102,7 @@ The API has a level, starting at 0. Until level 1, breaking changes are allowed,
 An edit has to name the same entity tomorrow as today, but an `Entity` id changes from run to run. So:
 
 - entities that come from the editor's scene file carry a stable id, saved in the file. It's part of the game's data, present with or without the editor;
-- entities the game's code spawns are live-only unless the code names them: they are known for the session only (by `Entity`, shown with their `Name` where they have one). For these, an edit can't be kept in the scene and can't be replayed across restarts, because nothing tells the editor which entity the next run means.
+- entities the game's code spawns are live-only unless the code names them: they are known for the session only (by `Entity`, shown with their `Name` where they have one). For these, an edit can't be kept in the scene and can't be replayed across restarts, because nothing tells the editor which entity the next run means. Moving one into the scene file gives it a stable id (below).
 
 ## Live editing and the edit log
 
@@ -116,7 +116,7 @@ An edit has to name the same entity tomorrow as today, but an `Entity` id change
 
 - **Kept data edits** are written into the game's scene file: Bevy's `.scn.ron` (`bevy_world_serialization` in Bevy 0.20), which the game loads at startup with Bevy's own loader (`DynamicWorldRoot`), so the game needs nothing of the editor's to read it. The editor writes the file itself, on its side: entities by stable id, components and resources sorted by type path, so diffs stay small. (Bevy's newer scene format, BSN, has no file format yet in 0.20.)
 - **A kept edit to a resource** goes into the file's resources. Bevy's loader puts each over the game's own when the file loads, so the game's code still inserts its default first: the file's value holds from the frame the scene is loaded on. A resource needs no stable id, as a game has one of each type.
-- **A kept edit to an entity the game's code spawns** can't go into the scene, because the code would still spawn the old one. The editor offers two ways: move the entity into the scene (the editor writes it there, and the user removes the spawning code, which the editor opens at its line), or keep the edit live only.
+- **A kept edit to an entity the game's code spawns** can't go into the scene, because the code would still spawn the old one. The editor offers two ways: move the entity into the scene (the editor writes it there under a stable id, and the user removes the spawning code), or keep the edit live only. The next run doesn't match the file's entity to the code's: a merge would have the companion change the world as the file loads, so the game would need the editor to read its own scene file, and an entity would hold values from two places. Removing the code keeps the file plain Bevy and each entity in one place; what the file can't hold (components the game doesn't reflect, asset handles for now) the move lists, for the code to keep giving. Opening the spawning code at its line comes with opening code at all.
 - **Kept behaviour**, for an Oxeon mod, means its source moving into the game: into `src/` for an Oxeon game, or compiled as a plain Bevy plugin with `oxeon-shim` for a Rust one.
 - Code is written in the user's own editor. The editor opens a file at a line, and saving reloads it. The language server serves every editor that speaks LSP.
 

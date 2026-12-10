@@ -328,6 +328,7 @@ fn short_names_and_namespaces() {
             "core.help",
             "core.keep",
             "core.log",
+            "core.move",
             "core.replay",
             "core.replay_end",
             "core.resource",

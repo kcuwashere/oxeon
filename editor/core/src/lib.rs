@@ -610,13 +610,7 @@ impl Editor {
         }
         let index = self.writable(entry.session)?;
         let Some(path) = self.sessions[index].session.scene.clone() else {
-            return Err(ApiError::new(
-                "no_scene",
-                format!(
-                    "session {} has no scene file: name it with `session.scene` (`:scene <path>`)",
-                    entry.session
-                ),
-            ));
+            return Err(no_scene(entry.session));
         };
         let path = Path::new(&path);
         let scene_error = |e: String| ApiError::new("scene_error", e);
@@ -669,6 +663,143 @@ impl Editor {
         scene.write(path).map_err(scene_error)?;
         self.log[k].kept = true;
         Ok(self.log[k].clone())
+    }
+
+    /// `scene.move`: writes an entity the game's code spawns into the
+    /// scene file, under a stable id (`id`, or the one the code gave it),
+    /// and gives the entity that id in the game too. The game's code is
+    /// then to stop spawning it: the next run has it from the file.
+    pub fn move_to_scene(
+        &mut self,
+        session: SessionId,
+        entity: &EntityRef,
+        id: Option<String>,
+    ) -> Result<Moved, ApiError> {
+        let index = self.writable(session)?;
+        let bits = self.resolve(index, entity)?;
+        let data = self.read(index, entity, bits, None)?;
+        let own = data
+            .components
+            .get(STABLE_ID_TYPE_PATH)
+            .and_then(stable_id)
+            .map(str::to_owned);
+        let id = match (own.clone(), id) {
+            (_, Some(id)) if id.is_empty() => {
+                return Err(ApiError::new("bad_argument", "a stable id can't be empty"));
+            }
+            (Some(own), Some(id)) if own != id => {
+                return Err(ApiError::new(
+                    "bad_argument",
+                    format!(
+                        "{} has the stable id `{own}` from the game's code: it moves with that one",
+                        bevy::display(bits)
+                    ),
+                ));
+            }
+            (Some(id), _) | (None, Some(id)) => id,
+            (None, None) => {
+                return Err(ApiError::new(
+                    "no_stable_id",
+                    format!(
+                        "{} has no stable id: name one (`:move {} <id>`)",
+                        bevy::display(bits),
+                        bevy::display(bits)
+                    ),
+                ));
+            }
+        };
+        if own.is_none() {
+            // The id is to name this entity only.
+            match self.resolve(index, &EntityRef::Id { id: id.clone() }) {
+                Err(error) if error.code == "no_entity" => {}
+                Err(error) => return Err(error),
+                Ok(other) => {
+                    return Err(ApiError::new(
+                        "ambiguous_id",
+                        format!("{} has the stable id `{id}` already", bevy::display(other)),
+                    ));
+                }
+            }
+        }
+        let Some(path) = self.sessions[index].session.scene.clone() else {
+            return Err(no_scene(session));
+        };
+        let path = Path::new(&path);
+        let scene_error = |e: String| ApiError::new("scene_error", e);
+        let mut scene = Scene::read(path).map_err(scene_error)?;
+        if let Some(number) = scene
+            .entity_with_id(&id)
+            .map_err(|e| scene_error(format!("{}: {e}", path.display())))?
+        {
+            return Err(ApiError::new(
+                "in_scene",
+                format!(
+                    "the scene file {} has `#{id}` already (its entity {number})",
+                    path.display()
+                ),
+            ));
+        }
+        let mut components = data.components;
+        components.insert(STABLE_ID_TYPE_PATH.to_owned(), json!(id));
+        let mut left = data.skipped;
+        let mut written = BTreeMap::new();
+        for (type_path, value) in components {
+            if let Some((_, why)) = LEFT_OUT.iter().find(|(path, _)| *path == type_path) {
+                left.insert(type_path, json!(why));
+                continue;
+            }
+            let ron = self.brp(
+                index,
+                TO_RON_METHOD,
+                json!({ "type_path": type_path, "value": value }),
+            );
+            match ron {
+                Ok(Value::String(ron)) => {
+                    written.insert(type_path, ron);
+                }
+                Ok(_) => {
+                    return Err(ApiError::new(
+                        "game_error",
+                        format!("{TO_RON_METHOD}: not a string"),
+                    ));
+                }
+                Err(error) if error.code == "game_error" => {
+                    left.insert(type_path, json!(error.message));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let number = match scene.entities.keys().next_back() {
+            None => 0,
+            Some(last) => last.checked_add(1).ok_or_else(|| {
+                scene_error(format!("{}: no entity number is free", path.display()))
+            })?,
+        };
+        let names: Vec<String> = written.keys().cloned().collect();
+        scene.entities.insert(number, written);
+        scene.write(path).map_err(scene_error)?;
+        if own.is_none() {
+            self.brp(
+                index,
+                "world.insert_components",
+                json!({ "entity": bits, "components": { STABLE_ID_TYPE_PATH: id } }),
+            )?;
+        }
+        // The log's entries of the entity name it from now on: they can be
+        // kept, and replayed into the next run.
+        for entry in &mut self.log {
+            if entry.session == session && entry.entity == Some(bits) && entry.id.is_none() {
+                entry.id = Some(id.clone());
+            }
+        }
+        Ok(Moved {
+            session,
+            entity: bits,
+            id,
+            number,
+            components: names,
+            left,
+        })
     }
 
     // Replaying the edit log
@@ -1127,11 +1258,46 @@ impl Editor {
             Call::LogBack => to_json(self.back()?),
             Call::LogReplayState => to_json(self.replay_state()),
             Call::LogReplayEnd => to_json(self.replay_end()?),
+            Call::SceneMove {
+                session,
+                entity,
+                id,
+            } => to_json(self.move_to_scene(session, &entity, id)?),
             Call::CommandList => to_json(self.commands()),
             Call::CommandRun { line } => self.run_line(&line)?,
         })
     }
 }
+
+fn no_scene(session: SessionId) -> ApiError {
+    ApiError::new(
+        "no_scene",
+        format!(
+            "session {session} has no scene file: name it with `session.scene` (`:scene <path>`)"
+        ),
+    )
+}
+
+/// The components `scene.move` leaves out, with why: Bevy's hierarchy,
+/// whose entities the file doesn't have, and what Bevy computes from other
+/// components (each one the required component of one the file holds, so
+/// the loader adds it back).
+const LEFT_OUT: [(&str, &str); 6] = [
+    ("bevy_ecs::hierarchy::ChildOf", HIERARCHY),
+    ("bevy_ecs::hierarchy::Children", HIERARCHY),
+    (
+        "bevy_transform::components::global_transform::GlobalTransform",
+        COMPUTED,
+    ),
+    (
+        "bevy_transform::components::transform::TransformTreeChanged",
+        COMPUTED,
+    ),
+    ("bevy_camera::visibility::InheritedVisibility", COMPUTED),
+    ("bevy_camera::visibility::ViewVisibility", COMPUTED),
+];
+const HIERARCHY: &str = "it names other entities, which the scene file doesn't have";
+const COMPUTED: &str = "Bevy computes it";
 
 fn replaying(session: SessionId) -> ApiError {
     ApiError::new(
@@ -1482,7 +1648,7 @@ fn core_commands(editor: &mut Editor) {
         summary: summary.to_owned(),
         args,
     };
-    let core: [(CommandSpec, Handler); 18] = [
+    let core: [(CommandSpec, Handler); 19] = [
         (
             command(
                 "attach",
@@ -1667,6 +1833,25 @@ fn core_commands(editor: &mut Editor) {
                 vec![],
             ),
             Box::new(|editor, _| Ok(to_json(editor.replay_end()?))),
+        ),
+        (
+            command(
+                "move",
+                "Move an entity the game's code spawns into the scene file, under a stable id (its own, or `id`).",
+                vec![
+                    ArgSpec::new("entity", ArgKind::Entity),
+                    ArgSpec::new("id", ArgKind::String).optional(),
+                ],
+            ),
+            Box::new(|editor, args| {
+                let session = editor.current()?;
+                let id = args.get(1).and_then(Value::as_str).map(str::to_owned);
+                Ok(to_json(editor.move_to_scene(
+                    session,
+                    &entity_arg(&args[0]),
+                    id,
+                )?))
+            }),
         ),
         (
             command(
