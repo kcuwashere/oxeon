@@ -21,14 +21,11 @@ pub fn words(line: &str) -> Result<Vec<String>, ApiError> {
                 match chars.next() {
                     None => return Err(ApiError::new("bad_argument", "a quote isn't closed")),
                     Some('"') => break,
-                    Some('\\') => match chars.next() {
-                        Some(c @ ('"' | '\\')) => word.push(c),
-                        _ => {
-                            return Err(ApiError::new(
-                                "bad_argument",
-                                "only `\\\"` and `\\\\` escape inside quotes",
-                            ));
-                        }
+                    // A backslash is literal unless it escapes `"` or `\`
+                    // (Windows paths: `"C:\a\b"`).
+                    Some('\\') => match chars.next_if(|&c| c == '"' || c == '\\') {
+                        Some(c) => word.push(c),
+                        None => word.push('\\'),
                     },
                     Some(c) => word.push(c),
                 }
@@ -78,7 +75,13 @@ mod tests {
         assert!(words(":").unwrap().is_empty());
         assert_eq!(words(r#"say "open"#).unwrap_err().code, "bad_argument");
         assert_eq!(words(r#"say "a"b"#).unwrap_err().code, "bad_argument");
-        assert_eq!(words(r#"say "\n""#).unwrap_err().code, "bad_argument");
+        // Any other backslash is literal.
+        assert_eq!(words(r#"say "a\nb""#).unwrap(), ["say", r"a\nb"]);
+        assert_eq!(
+            words(r#":scene "C:\a\b.scn.ron""#).unwrap(),
+            ["scene", r"C:\a\b.scn.ron"]
+        );
+        assert_eq!(words(r#"say "C:\a\\""#).unwrap(), ["say", r"C:\a\"]);
     }
 
     #[test]

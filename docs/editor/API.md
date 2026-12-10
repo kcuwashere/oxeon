@@ -150,7 +150,7 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 :attach 127.0.0.1:15702 "the token"
 ```
 
-- A line is a command name and its arguments, separated by spaces. A leading `:` is allowed and ignored. An argument with spaces is quoted with `"`; `\"` and `\\` escape inside quotes.
+- A line is a command name and its arguments, separated by spaces. A leading `:` is allowed and ignored. An argument with spaces is quoted with `"`; inside quotes only `\"` and `\\` escape; any other backslash is literal, so a Windows path is typed as it is (`:scene "C:\games\level.scn.ron"`). A path ending in a backslash writes it twice (`"C:\dir\\"`), as `\"` would be a quote.
 - A command can be named in full (`core.get`) or by its name alone (`get`) when only one namespace has a command of that name. When more than one does, the line fails with `ambiguous_command`, listing the full names.
 - Argument kinds as typed:
   - `entity`: `12v0`, Bevy's own display of an `Entity` (index `v` generation), or `#player` for a stable id;
