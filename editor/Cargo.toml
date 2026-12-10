@@ -24,6 +24,8 @@ bevy_app = { version = "0.20", default-features = false, features = ["std", "bev
 bevy_ecs = { version = "0.20", default-features = false, features = ["std", "bevy_reflect"] }
 bevy_reflect = { version = "0.20", default-features = false, features = ["std"] }
 bevy_log = { version = "0.20", default-features = false }
+# Handles in scene files: Bevy's own (de)serialization of them.
+bevy_asset = { version = "0.20", default-features = false }
 # Without its HTTP server: the companion serves BRP itself, checking each
 # request first.
 bevy_remote = { version = "0.20", default-features = false }

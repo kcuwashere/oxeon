@@ -9,9 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bevy_app::{App, AppExit, ScheduleRunnerPlugin, Startup, TaskPoolPlugin, Update};
-use bevy_asset::{AssetPlugin, AssetServer};
+use bevy_asset::{AssetApp, AssetPlugin, AssetServer, Assets};
 use bevy_ecs::prelude::*;
+use bevy_image::Image;
 use bevy_reflect::Reflect;
+use bevy_sprite::Sprite;
 use bevy_transform::components::Transform;
 use bevy_world_serialization::{DynamicWorldRoot, WorldSerializationPlugin};
 use oxeon_editor::{ApiError, Editor};
@@ -106,6 +108,10 @@ struct Game {
     /// The entity the game's code spawns without a stable id, as Bevy
     /// displays it.
     unnamed: String,
+    /// Two sprites the game's code spawns: one whose image it loads from
+    /// `ship.png`, one whose image it makes at run time.
+    ship: String,
+    drawn: String,
 }
 
 impl Drop for Game {
@@ -166,6 +172,8 @@ fn start(assets: &Path, read_only: bool, spawn_unnamed: bool) -> Game {
             .register_type::<Look>()
             .register_type::<Speed>()
             .register_type::<Rules>()
+            .register_type::<Sprite>()
+            .init_asset::<Image>()
             .init_resource::<Rules>()
             .insert_resource(Stop(flag.clone()))
             .add_systems(
@@ -177,6 +185,15 @@ fn start(assets: &Path, read_only: bool, spawn_unnamed: bool) -> Game {
             .add_systems(Update, stop);
         let world = app.world_mut();
         world.spawn((Transform::default(), StableId("coded".into())));
+        let (ship, drawn) = if spawn_unnamed {
+            let image = world.resource::<AssetServer>().load::<Image>("ship.png");
+            let ship = world.spawn(Sprite::from_image(image)).id().to_string();
+            let image = world.resource_mut::<Assets<Image>>().add(Image::default());
+            let drawn = world.spawn(Sprite::from_image(image)).id().to_string();
+            (ship, drawn)
+        } else {
+            Default::default()
+        };
         let unnamed = if spawn_unnamed {
             let look = Look {
                 size: (1, 2),
@@ -197,6 +214,8 @@ fn start(assets: &Path, read_only: bool, spawn_unnamed: bool) -> Game {
             addr,
             stop: flag,
             unnamed,
+            ship,
+            drawn,
         })
         .unwrap();
         app.run();
@@ -604,10 +623,7 @@ fn a_moved_entity_is_in_the_next_run() {
     // Computed by Bevy (here when the build registers it for reflection).
     let global = "bevy_transform::components::global_transform::GlobalTransform";
     if let Some(why) = moved["left"].get(global) {
-        assert!(
-            why == "Bevy computes it" || why.as_str().unwrap().contains("Unknown"),
-            "{moved}"
-        );
+        assert_eq!(why, "Bevy computes it", "{moved}");
     }
     let written = std::fs::read_to_string(&file).unwrap();
     // The file's own entities as they were (but sorted); the moved one
@@ -753,4 +769,109 @@ fn move_errors() {
         "read_only"
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), LEVEL);
+}
+
+const SPRITE: &str = "bevy_sprite::sprite::Sprite";
+
+/// Waits for the entity with stable id `id` to be spawned from the scene
+/// file, and reads it.
+fn wait_for(editor: &mut Editor, id: &str) -> Value {
+    let start = Instant::now();
+    loop {
+        match editor.run_line(&format!("get #{id}")) {
+            Ok(read) => return read,
+            Err(e) if e.code == "no_entity" && start.elapsed() < Duration::from_secs(30) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("#{id}: {} ({})", e.message, e.code),
+        }
+    }
+}
+
+/// A value holding an asset handle is kept by the handle's asset path, as
+/// Bevy's own scene writer does (`Path("ship.png")`), and the next run's
+/// loader loads the image from it. A handle to an image the game made at
+/// run time has no path: its component is left out, and says why.
+#[test]
+fn handles_are_kept_by_their_path() {
+    let (assets, file) = level("handles");
+    let game = start_game(&assets);
+    let mut editor = attach(&game, &file);
+
+    // The editor reads a handle as the reference the file will have.
+    let ship = editor.run_line(&format!("get {}", game.ship)).unwrap();
+    assert_eq!(
+        ship["components"][SPRITE]["image"],
+        json!({ "Path": "ship.png" }),
+        "{ship}"
+    );
+    let drawn = editor.run_line(&format!("get {}", game.drawn)).unwrap();
+    let why = drawn["skipped"][SPRITE].as_str().unwrap_or_default();
+    assert!(why.contains("no asset path"), "{drawn}");
+
+    let moved = editor
+        .run_line(&format!("move {} ship", game.ship))
+        .unwrap();
+    assert!(
+        moved["components"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(SPRITE)),
+        "{moved}"
+    );
+    assert!(moved["left"].get(SPRITE).is_none(), "{moved}");
+    // An edit of the sprite, kept: the file's handle stays as it was.
+    editor.run_line("set #ship Sprite.flip_y true").unwrap();
+    editor.run_line("keep 1").unwrap();
+    let written = std::fs::read_to_string(&file).unwrap();
+    let sprite = written
+        .split_once(&format!("\"{SPRITE}\": "))
+        .map(|(_, rest)| &rest[..rest.find("\n        ),\n").unwrap() + 10])
+        .unwrap_or_else(|| panic!("{written}"));
+    assert_eq!(
+        sprite,
+        r#"(
+          image: Path("ship.png"),
+          texture_atlas: None,
+          color: LinearRgba((
+            red: 1.0,
+            green: 1.0,
+            blue: 1.0,
+            alpha: 1.0,
+          )),
+          flip_x: false,
+          flip_y: true,
+          custom_size: None,
+          rect: None,
+          image_mode: Auto,
+          alpha_mode: Blend,
+        )"#
+    );
+
+    // A runtime-made image: the rest of the entity moves, its sprite is
+    // left, with the reason.
+    let moved = editor
+        .run_line(&format!("move {} drawn", game.drawn))
+        .unwrap();
+    let why = moved["left"][SPRITE].as_str().unwrap_or_default();
+    assert!(why.contains("no asset path"), "{moved}");
+    // Nothing stands in for the image (Bevy's writer puts the default
+    // handle, `Uuid(..)`).
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(!written.contains("Uuid("), "{written}");
+    drop(game);
+
+    // The next run loads the sprite from the file, its image from the
+    // same path.
+    let game = start_game_moved(&assets);
+    let mut editor = attach(&game, &file);
+    let ship = wait_for(&mut editor, "ship");
+    assert_eq!(
+        ship["components"][SPRITE]["image"],
+        json!({ "Path": "ship.png" }),
+        "{ship}"
+    );
+    assert_eq!(ship["components"][SPRITE]["flip_y"], json!(true), "{ship}");
+    let drawn = wait_for(&mut editor, "drawn");
+    assert!(drawn["components"].get(SPRITE).is_none(), "{drawn}");
 }

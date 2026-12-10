@@ -328,7 +328,8 @@ impl Editor {
             Value::Object(map) => map,
             _ => Default::default(),
         };
-        let skipped = match read["errors"].take() {
+        let mut components = components;
+        let mut skipped: serde_json::Map<String, Value> = match read["errors"].take() {
             Value::Object(map) => map
                 .into_iter()
                 .map(|(path, error)| {
@@ -341,6 +342,37 @@ impl Editor {
                 .collect(),
             _ => Default::default(),
         };
+        // What BRP's JSON can't hold (a handle), the game translates with
+        // its scene files' rules: a handle as its asset path.
+        for (path, reason) in &mut skipped {
+            let read = self
+                .brp(
+                    index,
+                    TO_RON_METHOD,
+                    json!({ "type_path": path, "entity": bits }),
+                )
+                .and_then(|ron| {
+                    self.brp(
+                        index,
+                        FROM_RON_METHOD,
+                        json!({ "type_path": path, "ron": ron }),
+                    )
+                });
+            match read {
+                Ok(value) => {
+                    components.insert(path.clone(), value);
+                }
+                Err(error) if error.code == "game_error" => {
+                    let message = error.message;
+                    *reason = Value::String(match message.split_once(": ") {
+                        Some((method, rest)) if method == TO_RON_METHOD => rest.to_owned(),
+                        _ => message,
+                    });
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        skipped.retain(|path, _| !components.contains_key(path));
         let id = stable_id(
             &components
                 .get(STABLE_ID_TYPE_PATH)
@@ -742,6 +774,11 @@ impl Editor {
         let mut components = data.components;
         components.insert(STABLE_ID_TYPE_PATH.to_owned(), json!(id));
         let mut left = data.skipped;
+        for (path, why) in LEFT_OUT {
+            if let Some(reason) = left.get_mut(path) {
+                *reason = json!(why);
+            }
+        }
         let mut written = BTreeMap::new();
         for (type_path, value) in components {
             if let Some((_, why)) = LEFT_OUT.iter().find(|(path, _)| *path == type_path) {

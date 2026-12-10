@@ -1,0 +1,1 @@
+- Editor: values holding asset handles are kept in the scene file by their asset path (`image: Path("ship.png")`), as Bevy's own scene writer does, and the next run loads them from there; `:keep` and `:move` refuse a handle to an asset the game made at run time, saying why. `get` reads a handle as `{ "Path": "ship.png" }`, so a sprite's other fields can be edited and kept.

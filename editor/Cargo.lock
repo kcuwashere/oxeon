@@ -3901,7 +3901,9 @@ dependencies = [
  "bevy_app",
  "bevy_asset",
  "bevy_ecs",
+ "bevy_image",
  "bevy_reflect",
+ "bevy_sprite",
  "bevy_transform",
  "bevy_world_serialization",
  "oxeon-editor-companion",
@@ -3916,6 +3918,7 @@ version = "0.0.0"
 dependencies = [
  "async-channel",
  "bevy_app",
+ "bevy_asset",
  "bevy_ecs",
  "bevy_log",
  "bevy_reflect",
