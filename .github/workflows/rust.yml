@@ -68,6 +68,17 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
 
+  playground-lock:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # playground/Cargo.lock is separate from the workspace's: a dependency
+      # change in a crate the playground uses must update it too.
+      - run: cargo metadata --locked --format-version 1 --manifest-path playground/Cargo.toml > /dev/null
+
   clippy:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}

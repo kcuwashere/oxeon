@@ -61,6 +61,8 @@ Only what plugins can't do for themselves, and what an ecosystem needs to form:
 | Theme | The theme's tokens, which every plugin's UI uses (see "Theming") |
 | Storage | Scene files, the game's assets, and each plugin's own state |
 
+Each block gets a short spec before its code: the first ones (sessions, commands and the command line, reading an entity) are in [editor/API.md](editor/API.md), which also fixes how commands and events are named (`namespace.name`, the namespace being the plugin's package).
+
 The API has a level, starting at 0. Until level 1, breaking changes are allowed, each with a migration note. From level 1, a change that breaks plugins needs a new level and a deprecation period. The API is made of plain, serializable calls and messages, so that it could be reached over RPC later without a redesign; nothing promises that yet.
 
 ## Plugins
@@ -148,6 +150,5 @@ The first thin step needs none of them: its core is Rust. The first plugin needs
 ## Open questions
 
 - How stable BRP's schema output and the `.scn.ron` format are across Bevy versions, which decides how much each version's adapter must do.
-- How plugins find each other's events and commands (names, namespaces).
 - Rust hot patching for live behaviour edits in Rust games.
 - Whether BRP's queries include disabled entities (Bevy's `Disabled`), and how the editor shows them.
