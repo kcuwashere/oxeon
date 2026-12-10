@@ -16,6 +16,7 @@ mod server;
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use bevy_app::{App, Plugin, Startup};
 use bevy_ecs::prelude::*;
@@ -26,6 +27,8 @@ use serde_json::Value;
 
 /// The Bevy version this companion is built for, as `oxeon.hello` reports it.
 const BEVY: &str = "0.20";
+/// The shortest token the companion takes: shorter ones are guessable.
+pub const MIN_TOKEN_LEN: usize = 16;
 
 /// An entity's id that stays the same from run to run: the editor's scene
 /// file gives one to each entity it owns.
@@ -47,6 +50,7 @@ pub struct OxeonEditorCompanion {
     port: u16,
     token: Option<String>,
     in_release: bool,
+    limits: server::Limits,
 }
 
 impl Default for OxeonEditorCompanion {
@@ -55,6 +59,7 @@ impl Default for OxeonEditorCompanion {
             port: DEFAULT_PORT,
             token: None,
             in_release: false,
+            limits: server::Limits::default(),
         }
     }
 }
@@ -67,10 +72,26 @@ impl OxeonEditorCompanion {
         self
     }
 
-    /// The token the editor must send. Without one, it is
-    /// `OXEON_EDITOR_TOKEN`, or a random one, logged once.
+    /// The token the editor must send, at least [`MIN_TOKEN_LEN`]
+    /// characters. Without one, it is `OXEON_EDITOR_TOKEN`, or a random one,
+    /// printed once; a shorter one is refused for a random one.
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
+        self
+    }
+
+    /// How long a client may take to send its whole request (10 s by
+    /// default), however slowly it sends it.
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
+        self.limits.request = timeout;
+        self
+    }
+
+    /// How long the game may take to answer a request (10 s by default):
+    /// BRP answers between two frames, so a game that stops running its
+    /// schedule (a breakpoint, a long load) gets an error instead.
+    pub fn with_answer_timeout(mut self, timeout: Duration) -> Self {
+        self.limits.answer = timeout;
         self
     }
 
@@ -84,7 +105,7 @@ impl OxeonEditorCompanion {
 /// The listener, from `build` to the system that starts serving once BRP's
 /// mailbox exists.
 #[derive(Resource)]
-struct PendingServer(Mutex<Option<(TcpListener, String)>>);
+struct PendingServer(Mutex<Option<(TcpListener, String, server::Limits)>>);
 
 impl Plugin for OxeonEditorCompanion {
     fn build(&self, app: &mut App) {
@@ -95,20 +116,31 @@ impl Plugin for OxeonEditorCompanion {
             );
             return;
         }
-        let token = match self.token.clone().or_else(token_from_env) {
-            Some(token) if !token.is_empty() => token,
-            _ => match random_token() {
-                Some(token) => {
-                    bevy_log::info!("Oxeon editor token: {token}");
-                    token
+        let given = self.token.clone().or_else(token_from_env);
+        let token = match given {
+            Some(token) if token.chars().count() >= MIN_TOKEN_LEN => token,
+            given => {
+                if given.is_some_and(|t| !t.is_empty()) {
+                    report_error(&format!(
+                        "the Oxeon editor's token is shorter than {MIN_TOKEN_LEN} characters; using a random one"
+                    ));
                 }
-                None => {
-                    bevy_log::error!(
-                        "the Oxeon editor's companion is off: no random source for its token; set {TOKEN_ENV}"
-                    );
-                    return;
+                match random_token() {
+                    Some(token) => {
+                        // Printed as well as logged: a game without
+                        // `LogPlugin` shows no log.
+                        eprintln!("Oxeon editor token: {token}");
+                        bevy_log::info!("Oxeon editor token: {token}");
+                        token
+                    }
+                    None => {
+                        report_error(&format!(
+                            "the Oxeon editor's companion is off: no random source for its token; set {TOKEN_ENV}"
+                        ));
+                        return;
+                    }
                 }
-            },
+            }
         };
         // A taken port leaves the game running without the companion: the
         // editor must never be why a game doesn't start.
@@ -128,7 +160,8 @@ impl Plugin for OxeonEditorCompanion {
         if !app.is_plugin_added::<RemotePlugin>() {
             app.add_plugins(RemotePlugin::default());
         }
-        app.insert_resource(PendingServer(Mutex::new(Some((listener, token)))))
+        let limits = self.limits;
+        app.insert_resource(PendingServer(Mutex::new(Some((listener, token, limits)))))
             .add_systems(Startup, start_server);
     }
 
@@ -144,6 +177,12 @@ impl Plugin for OxeonEditorCompanion {
     }
 }
 
+/// An error the user must see, also without `LogPlugin`.
+fn report_error(message: &str) {
+    eprintln!("error: {message}");
+    bevy_log::error!("{message}");
+}
+
 fn token_from_env() -> Option<String> {
     std::env::var(TOKEN_ENV).ok()
 }
@@ -156,11 +195,11 @@ fn random_token() -> Option<String> {
 }
 
 fn start_server(pending: Res<PendingServer>, sender: Res<BrpSender>) {
-    let Some((listener, token)) = pending.0.lock().ok().and_then(|mut p| p.take()) else {
+    let Some((listener, token, limits)) = pending.0.lock().ok().and_then(|mut p| p.take()) else {
         return;
     };
     let sender = (*sender).clone();
-    if let Err(error) = server::spawn(listener, token, sender) {
+    if let Err(error) = server::spawn(listener, token, limits, sender) {
         bevy_log::error!("the Oxeon editor's companion is off: {error}");
     }
 }

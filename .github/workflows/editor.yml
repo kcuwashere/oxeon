@@ -6,9 +6,9 @@ name: Editor
 on:
   push:
     branches: [main]
-    paths: ["editor/**", ".github/workflows/editor.yml"]
+    paths: ["editor/**", ".github/workflows/editor.yml", "scripts/check.sh"]
   pull_request:
-    paths: ["editor/**", ".github/workflows/editor.yml"]
+    paths: ["editor/**", ".github/workflows/editor.yml", "scripts/check.sh"]
   workflow_dispatch:
 
 env:

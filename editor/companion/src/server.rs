@@ -10,9 +10,9 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use async_channel::Sender;
+use async_channel::{Sender, TryRecvError, TrySendError};
 use bevy_remote::{BrpError, BrpMessage, BrpRequest, BrpResponse, error_codes};
 use oxeon_editor_protocol::MAX_REQUEST;
 use serde_json::Value;
@@ -21,26 +21,70 @@ use serde_json::Value;
 const MAX_CONNECTIONS: usize = 8;
 /// The most a request line and its headers may take.
 const MAX_HEAD: u64 = 16 * 1024;
-/// How long a client may take to send its request.
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long to wait after a failed `accept` (out of file descriptors, say)
+/// before the next, so a failure doesn't spin.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+/// How often to look for the game's answer while it hasn't come.
+const ANSWER_POLL: Duration = Duration::from_millis(1);
+
+/// How long a connection may hold one of the [`MAX_CONNECTIONS`] slots.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// For the client to send its whole request (and for the server to
+    /// read what it sends after a refusal), in total.
+    pub(crate) request: Duration,
+    /// For the game to answer, between two of its frames.
+    pub(crate) answer: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            request: Duration::from_secs(10),
+            answer: Duration::from_secs(10),
+        }
+    }
+}
 
 struct Server {
     token: String,
     port: u16,
+    limits: Limits,
     sender: Sender<BrpMessage>,
     connections: AtomicUsize,
+}
+
+/// A stream whose reads all end by one deadline: each read waits only for
+/// the time left, so a client sending a byte at a time can't hold a
+/// connection past it.
+struct Deadline {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl Read for Deadline {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
 }
 
 /// Starts serving `listener` on a thread of its own.
 pub(crate) fn spawn(
     listener: TcpListener,
     token: String,
+    limits: Limits,
     sender: Sender<BrpMessage>,
 ) -> io::Result<()> {
     let port = listener.local_addr()?.port();
     let server = Arc::new(Server {
         token,
         port,
+        limits,
         sender,
         connections: AtomicUsize::new(0),
     });
@@ -48,7 +92,10 @@ pub(crate) fn spawn(
         .name("oxeon-editor-companion".into())
         .spawn(move || {
             for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
+                let Ok(stream) = stream else {
+                    std::thread::sleep(ACCEPT_BACKOFF);
+                    continue;
+                };
                 if server.connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                     server.connections.fetch_sub(1, Ordering::SeqCst);
                     continue;
@@ -82,12 +129,12 @@ struct Head {
 
 impl Server {
     fn serve(&self, stream: TcpStream) {
-        let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
+        let deadline = Instant::now() + self.limits.request;
+        let _ = stream.set_write_timeout(Some(self.limits.request));
         let Ok(write_half) = stream.try_clone() else {
             return;
         };
-        let mut reader = BufReader::new(stream);
+        let mut reader = BufReader::new(Deadline { stream, deadline });
         let (status, body) = match self.handle(&mut reader) {
             Ok(body) => (200, body),
             Err(status) => (status, String::new()),
@@ -95,12 +142,12 @@ impl Server {
         respond(write_half, status, &body);
         // Read what the client still sends (a refused request's body)
         // before closing, so the close doesn't reset the connection before
-        // the client reads the answer.
+        // the client reads the answer; by the same deadline as the request.
         let _ = io::copy(&mut reader.take(MAX_REQUEST as u64), &mut io::sink());
     }
 
     /// The response body, or the status a refused request gets.
-    fn handle(&self, reader: &mut BufReader<TcpStream>) -> Result<String, u16> {
+    fn handle(&self, reader: &mut BufReader<Deadline>) -> Result<String, u16> {
         let head = read_head(reader)?;
         if head.method != "POST" {
             return Err(405);
@@ -115,9 +162,13 @@ impl Server {
         if head.transfer_encoding {
             return Err(400);
         }
-        let length: usize = match head.content_length.as_deref().map(str::parse) {
-            Some(Ok(length)) => length,
-            _ => return Err(411),
+        // Digits only: `usize::from_str` also takes a leading `+`.
+        let length: usize = match head.content_length.as_deref() {
+            None => return Err(411),
+            Some(digits) if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => {
+                digits.parse().map_err(|_| 413u16)?
+            }
+            Some(_) => return Err(400),
         };
         if length > MAX_REQUEST {
             return Err(413);
@@ -175,23 +226,61 @@ impl Server {
         serde_json::to_string(&response).unwrap_or_default()
     }
 
+    /// Hands `request` to the game and waits for its answer, until
+    /// `limits.answer`: a game that doesn't run its schedule (paused at a
+    /// breakpoint, stuck in a load) mustn't hold a connection forever.
     fn run(&self, request: BrpRequest) -> BrpResponse {
+        let deadline = Instant::now() + self.limits.answer;
+        let late = |id| {
+            error_response(
+                id,
+                error_codes::INTERNAL_ERROR,
+                format!(
+                    "the game didn't run its schedule within {} s",
+                    self.limits.answer.as_secs_f32()
+                ),
+            )
+        };
         let (sender, receiver) = async_channel::bounded(1);
-        let message = BrpMessage {
+        let mut message = BrpMessage {
             method: request.method,
             params: request.params,
             sender,
         };
-        if self.sender.send_blocking(message).is_err() {
-            return error_response(
-                request.id,
-                error_codes::INTERNAL_ERROR,
-                "the game stopped".into(),
-            );
+        // BRP's mailbox is bounded: it fills up while the game doesn't run.
+        loop {
+            match self.sender.try_send(message) {
+                Ok(()) => break,
+                Err(TrySendError::Closed(_)) => {
+                    return error_response(
+                        request.id,
+                        error_codes::INTERNAL_ERROR,
+                        "the game stopped".into(),
+                    );
+                }
+                Err(TrySendError::Full(back)) => message = back,
+            }
+            if Instant::now() >= deadline {
+                return late(request.id);
+            }
+            std::thread::sleep(ANSWER_POLL);
         }
-        match receiver.recv_blocking() {
-            Ok(result) => BrpResponse::new(request.id, result),
-            Err(_) => error_response(request.id, error_codes::INTERNAL_ERROR, "no answer".into()),
+        loop {
+            match receiver.try_recv() {
+                Ok(result) => return BrpResponse::new(request.id, result),
+                Err(TryRecvError::Closed) => {
+                    return error_response(
+                        request.id,
+                        error_codes::INTERNAL_ERROR,
+                        "no answer".into(),
+                    );
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+            if Instant::now() >= deadline {
+                return late(request.id);
+            }
+            std::thread::sleep(ANSWER_POLL);
         }
     }
 }
@@ -208,7 +297,7 @@ fn error_response(id: Option<Value>, code: i16, message: String) -> BrpResponse 
 }
 
 /// Reads the request line and the headers.
-fn read_head(reader: &mut BufReader<TcpStream>) -> Result<Head, u16> {
+fn read_head(reader: &mut BufReader<Deadline>) -> Result<Head, u16> {
     let mut limited = reader.by_ref().take(MAX_HEAD);
     let mut line = String::new();
     let mut next_line = |line: &mut String| -> Result<(), u16> {

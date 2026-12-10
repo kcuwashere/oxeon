@@ -75,6 +75,14 @@ impl Editor {
             .map_err(|f| match f {
                 BrpFailure::Refused => ApiError::new("refused", "the game refused the token"),
                 BrpFailure::Unreachable(e) => ApiError::new("unreachable", format!("{addr}: {e}")),
+                // The companion answers 403 to a request whose `Host` isn't
+                // its own address: another server, or the wrong port.
+                BrpFailure::Http(e) if e == "HTTP 403" => ApiError::new(
+                    "incompatible",
+                    format!(
+                        "{addr} refused the request (HTTP 403): the address may not be the companion's; check the game's port"
+                    ),
+                ),
                 BrpFailure::Http(e) | BrpFailure::Rpc { message: e, .. } => ApiError::new(
                     "incompatible",
                     format!("{addr} isn't a game with the Oxeon editor's companion: {e}"),

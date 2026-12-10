@@ -235,3 +235,29 @@ fn short_names_and_namespaces() {
         ]
     );
 }
+
+#[test]
+fn a_forbidden_answer_hints_at_the_address() {
+    // Something else on the port, refusing like a companion that doesn't
+    // take this Host: the code stays `incompatible`, the message says why.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0; 4096];
+        let _ = stream.read(&mut buf);
+        let _ = stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    });
+    let error = Editor::new()
+        .attach(&addr.to_string(), TOKEN)
+        .expect_err("a 403 doesn't attach");
+    assert_eq!(error.code, "incompatible");
+    assert!(error.message.contains("403"), "{}", error.message);
+    assert!(
+        error.message.contains("may not be the companion's"),
+        "{}",
+        error.message
+    );
+}

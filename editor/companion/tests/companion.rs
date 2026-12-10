@@ -3,7 +3,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bevy_app::{App, ScheduleRunnerPlugin, TaskPoolPlugin};
 use bevy_ecs::prelude::*;
@@ -185,4 +185,116 @@ fn watches_and_batches_are_refused() {
     let (status, body) = send(addr, &head(addr, Some(TOKEN), ""), &batch);
     assert_eq!(status, 200);
     assert!(body.contains("\"error\""), "{body}");
+}
+
+#[test]
+fn content_length_is_digits_only() {
+    let addr = start_game();
+    let hello = rpc("oxeon.hello", json!(null));
+    // `usize::from_str` takes a leading `+`; HTTP doesn't.
+    let plus = format!(
+        "{}\r\nContent-Length: +{}\r\nConnection: close\r\n\r\n{hello}",
+        head(addr, Some(TOKEN), ""),
+        hello.len()
+    );
+    assert_eq!(send_raw(addr, &plus).0, 400);
+    let missing = format!(
+        "{}\r\nConnection: close\r\n\r\n{hello}",
+        head(addr, Some(TOKEN), "")
+    );
+    assert_eq!(send_raw(addr, &missing).0, 411);
+}
+
+#[test]
+fn a_short_token_is_refused() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            ScheduleRunnerPlugin::run_loop(Duration::from_millis(2)),
+            OxeonEditorCompanion::default()
+                .with_port(0)
+                .with_token("short"),
+        ));
+        app.finish();
+        app.cleanup();
+        tx.send(app.world().resource::<CompanionAddress>().0)
+            .unwrap();
+        app.run();
+    });
+    let addr = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    // The companion runs, with a random token instead.
+    let hello = rpc("oxeon.hello", json!(null));
+    assert_eq!(send(addr, &head(addr, Some("short"), ""), &hello).0, 401);
+}
+
+#[test]
+fn a_game_that_stops_its_schedule_answers_in_time() {
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        OxeonEditorCompanion::default()
+            .with_port(0)
+            .with_token(TOKEN)
+            .with_answer_timeout(Duration::from_millis(500)),
+    ));
+    app.finish();
+    app.cleanup();
+    // One frame starts the server; then the game stops running frames.
+    app.update();
+    let addr = app.world().resource::<CompanionAddress>().0;
+    let start = Instant::now();
+    let (status, body) = send(
+        addr,
+        &head(addr, Some(TOKEN), ""),
+        &rpc("oxeon.hello", json!(null)),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("didn't run its schedule within"), "{body}");
+    assert!(start.elapsed() < Duration::from_secs(10));
+    drop(app);
+}
+
+#[test]
+fn a_slow_client_gets_a_total_deadline() {
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        OxeonEditorCompanion::default()
+            .with_port(0)
+            .with_token(TOKEN)
+            .with_request_timeout(Duration::from_secs(1)),
+    ));
+    app.finish();
+    app.cleanup();
+    app.update();
+    let addr = app.world().resource::<CompanionAddress>().0;
+    let request = format!(
+        "{}\r\nContent-Length: 2\r\n\r\n{{}}",
+        head(addr, Some(TOKEN), "")
+    );
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    let mut reader = stream.try_clone().unwrap();
+    // One byte every 100 ms: each read is quick, the request never ends
+    // in time.
+    std::thread::spawn(move || {
+        for byte in request.bytes().cycle() {
+            if stream.write_all(&[byte]).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let start = Instant::now();
+    let mut response = Vec::new();
+    let _ = reader.read_to_end(&mut response);
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "held for {:?}",
+        start.elapsed()
+    );
 }
