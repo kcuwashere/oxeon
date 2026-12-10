@@ -148,9 +148,14 @@ An edit is live: the game loses it when it stops. Keeping one writes it into the
 | Call | Request | Response | Errors |
 |---|---|---|---|
 | `log.keep` | `{ n }` | `LogEntry`, with `kept: true` | `no_edit`, `overwritten`, `reverted`, `no_stable_id`, `no_scene`, `not_in_scene`, `scene_error`, `no_field`, `no_session`, `lost`, `game_error` |
+| `scene.move` | `{ session, entity, id? }` | `Moved` | `no_stable_id`, `ambiguous_id`, `in_scene`, `no_scene`, `scene_error`, `read_only`, `no_entity`, `no_session`, `lost`, `game_error` |
+
+```text
+Moved = { session: SessionId, entity: u64, id: string, number: u64, components: [string], left: { "<type path>": string } }
+```
 
 - A resource's edit is kept in the file's `resources`, by its type path: every resource the file holds is put over the game's own when Bevy loads it (after the game's code inserted its own, a few frames after the start while the file loads; resources come after the file's entities). A resource the file doesn't have gets the whole value the game holds now, as below for a component.
-- Only an entity of the scene file can have an edit kept: one the file gives a stable id (its `StableId` component), found in the file by the entry's id. An entity without a stable id is the game's code's, and nothing names it in the next run: its edits are live only (`no_stable_id`). An entity with a stable id the file doesn't have (`not_in_scene`) is spawned by the game's code too, which names it: writing it into the file would make the next run spawn it twice. Moving such an entity into the scene comes later.
+- Only an entity of the scene file can have an edit kept: one the file gives a stable id (its `StableId` component), found in the file by the entry's id. An entity without a stable id is the game's code's, and nothing names it in the next run: its edits are live only (`no_stable_id`). An entity with a stable id the file doesn't have (`not_in_scene`) is spawned by the game's code too, which names it: writing it into the file would make the next run spawn it twice. Such an entity is moved into the scene first (`scene.move`, below); then its edits can be kept.
 - What is written is the entry's new value at its field, into the component's value as the file holds it: a field the game changed live is not written with it. An entity of the file without the component gets the whole value the game holds now. The edit's state in the game doesn't matter beyond `applied` or `unverified`: an `overwritten` or `reverted` entry is refused with its state's code.
 - Keeping is editor-side: the editor reads the file, changes the one component and writes it back whole (to a new file, renamed over the old one). It needs the session still attached: the game translates the component's value between `world.get`'s JSON and the file's RON (the companion's `oxeon.to_ron` and `oxeon.from_ron`, below), because the RON keeps what the JSON loses (a tuple from a list, a struct from a map, `None` from a unit) and a type with its own serialization (`Vec3`) is known only to the game's Bevy.
 - The file is written as Bevy writes one (read from `bevy_world_serialization` 0.20: its builder keeps entities in a map by `Entity`, so they come out by their number, and components are sorted by type path): two-space indents, entities by their number in the file, each entity's components by type path, resources by type path (Bevy orders resources by registration, which the file doesn't hold, so a file written by Bevy may have its resources reordered by the first kept edit). The file is not reordered otherwise: entities keep their numbers and places. Comments between entries are not kept. The component an edit is kept in is written again whole, by the game's Bevy: its other fields are re-formatted (`1` becomes `1.0`) and comments inside it are lost; every other component is copied as it was. Keeping the same edit twice writes the same bytes.
@@ -158,6 +163,16 @@ An edit is live: the game loses it when it stops. Keeping one writes it into the
 - Reverting a kept entry changes the game only: the value stays in the file until another kept edit replaces it. A kept entry is still `applied`, and can be kept again.
 - `scene_error` is a file that can't be read, isn't a scene file or can't be written; the message says which, and where. Nothing is written then.
 - Values holding asset handles can't be kept yet: the game refuses to translate them (`game_error`).
+
+### Moving an entity into the scene file
+
+`scene.move` makes an entity the game's code spawns one of the scene file's: the editor writes it into the file under a stable id, and the user removes the code that spawns it. From the next run on, the file spawns it, and its edits can be kept.
+
+- **The stable id** is `id`, or the one the game's code gave the entity (its `StableId`). An entity with neither is refused with `no_stable_id`; one whose code gave it another id than `id`, with `bad_argument` (the code's id names it in every run, so it moves with that one). An `id` another entity of the game has is `ambiguous_id`; one the file has already, `in_scene` (the entity, or another one, was moved before).
+- **What is written** is a new entity at the end of the file, numbered one past the file's last, with every component of the entity the game can translate to RON (`oxeon.to_ron`), its live values included, and its `StableId`. The rest are listed in `left`, with the reason: components the game doesn't register for reflection (a game's private markers, often), values holding asset handles (not yet), components hidden by the game's access limits (not listed: the editor doesn't see them), and Bevy's hierarchy (`ChildOf`, `Children`), as the file doesn't have the other entities. The game's code has to keep giving what is left, to the entity with the stable id; or the entity is moved without it. Components Bevy computes from others are left out too (`GlobalTransform`, `TransformTreeChanged`, `InheritedVisibility`, `ViewVisibility`): each is required by one the file holds, so the loader adds it back, and the game computes its value.
+- **In the game,** the entity gets its `StableId` too, if it had none, so it's found by `#id` at once; the log's entries of the entity in this session name it by the id from then on, so they can be kept and replayed into the next run. Nothing else changes in the game. This is the editor's one write to the game outside `world.set`, and it isn't logged: the id is what the file now holds, and reverting the log doesn't take the entity out of the file.
+- **Then the user removes the code that spawns the entity.** Until they do, the next run has two: the code's and the file's. The editor doesn't merge them: a merge (the file's entity matched to the code's by stable id at load, its components put over the code's) would need the companion to change the world as the file loads, so a game would need the editor's code to read its own scene file, and the merged entity would hold values from two places. Removing the code keeps the file plain Bevy and the entity in one place. Where the code gave the entity its stable id, the next run's two copies show as `ambiguous_id` on `#id`.
+- The file is written as by `log.keep` (above): the same order, the same new file renamed over the old one; nothing is written when the call fails, and if the game refuses the id after the file is written, the call fails with the file written (`game_error`).
 
 ## Commands and the command line
 
@@ -212,6 +227,7 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 | `core.revert` | `n` | `log.revert` |
 | `core.revert_all` | | `log.revert_all` |
 | `core.keep` | `n` | `log.keep` |
+| `core.move` | `entity`, `id?` | `scene.move` on the current session |
 | `core.replay` | `session?` | `log.replay`, into the current session by default |
 | `core.step` | | `log.step` |
 | `core.back` | | `log.back` |
@@ -245,4 +261,4 @@ Access is full by default. The game restricts it, and the companion enforces the
 
 ## Not in level 0's first blocks
 
-Starting a game, watches, events, edits of assets, moving entities into the scene file, keeping values that hold asset handles, keymaps, UI, theme and storage. Each gets a spec like this one before its code.
+Starting a game, watches, events, edits of assets, keeping values that hold asset handles, keymaps, UI, theme and storage. Each gets a spec like this one before its code.

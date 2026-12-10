@@ -490,6 +490,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Plugin installer with a lockfile, an API-level check and grants
 - [x] Edit log, replayed one at a time (`log.replay`, `:replay`, `:step`, `:back`, `:replay_end`): from all reverted, one edit forward or back, the current one shown; into the next run of the game by stable id; edits it can't make skipped and listed with why
 - [x] Resource edits: read and changed (`world.get_resource`, `world.set` with `resource`; `:resource`, `:set_resource`), logged, reverted and replayed like a component's, and kept in the scene file's resources
-- [ ] Scene writing to `.scn.ron`, the rest: moving an entity the game's code spawns into the scene file, values holding asset handles
+- [x] Moving an entity the game's code spawns into the scene file (`scene.move`, `:move`): written under a stable id with every component the game can serialize, the rest listed; the user removes the spawning code
+- [ ] Scene writing to `.scn.ron`, the rest: values holding asset handles
 - [ ] Examples and theming: the panels it comes with as plugins to copy and change
 - [ ] The oxeon.dev/editor/ section

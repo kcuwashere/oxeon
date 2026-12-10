@@ -40,6 +40,11 @@ enum Shape {
 
 const LOOK: &str = "scene::Look";
 
+/// A component the game doesn't register for reflection: the editor can't
+/// read it, so it can't move it into the scene file.
+#[derive(Component)]
+struct Marker;
+
 #[derive(Resource, Reflect, Default)]
 #[reflect(Resource)]
 struct Speed(f32);
@@ -126,6 +131,16 @@ fn start_game(assets: &Path) -> Game {
 
 /// [`start_game`], read-only if `read_only`.
 fn start_game_with(assets: &Path, read_only: bool) -> Game {
+    start(assets, read_only, true)
+}
+
+/// [`start_game`], whose code no longer spawns the unnamed entity: it was
+/// moved into the scene file.
+fn start_game_moved(assets: &Path) -> Game {
+    start(assets, false, false)
+}
+
+fn start(assets: &Path, read_only: bool, spawn_unnamed: bool) -> Game {
     let assets = assets.to_owned();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -162,7 +177,19 @@ fn start_game_with(assets: &Path, read_only: bool) -> Game {
             .add_systems(Update, stop);
         let world = app.world_mut();
         world.spawn((Transform::default(), StableId("coded".into())));
-        let unnamed = world.spawn(Transform::default()).id().to_string();
+        let unnamed = if spawn_unnamed {
+            let look = Look {
+                size: (1, 2),
+                tint: Some(0.25),
+                shape: Shape::Square(3),
+            };
+            world
+                .spawn((Transform::default(), look, Marker))
+                .id()
+                .to_string()
+        } else {
+            String::new()
+        };
         app.finish();
         app.cleanup();
         let addr = app.world().resource::<CompanionAddress>().0;
@@ -550,4 +577,180 @@ fn resource_errors() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// Moving an entity the game's code spawns into the scene file: the editor
+/// gives it a stable id and writes all its components the game can
+/// serialize; the next run, whose code no longer spawns it, loads it from
+/// the file.
+#[test]
+fn a_moved_entity_is_in_the_next_run() {
+    let (assets, file) = level("move");
+    let game = start_game(&assets);
+    let mut editor = attach(&game, &file);
+
+    // An edit before the move: live only, as nothing names the entity.
+    editor
+        .run_line(&format!("set {} Transform.translation.0 4", game.unnamed))
+        .unwrap();
+    assert_eq!(code(editor.run_line("keep 1")), "no_stable_id");
+
+    let moved = editor
+        .run_line(&format!("move {} crate", game.unnamed))
+        .unwrap();
+    assert_eq!(moved["id"], json!("crate"), "{moved}");
+    assert_eq!(moved["number"], json!(8), "{moved}");
+    assert!(moved["left"]["scene::Marker"].is_string(), "{moved}");
+    // Computed by Bevy (here when the build registers it for reflection).
+    let global = "bevy_transform::components::global_transform::GlobalTransform";
+    if let Some(why) = moved["left"].get(global) {
+        assert!(
+            why == "Bevy computes it" || why.as_str().unwrap().contains("Unknown"),
+            "{moved}"
+        );
+    }
+    let written = std::fs::read_to_string(&file).unwrap();
+    // The file's own entities as they were (but sorted); the moved one
+    // after them, under the next free number.
+    let expected = r#"(
+  resources: {
+    "scene::Speed": (2.5),
+  },
+  entities: {
+    3: (
+      components: {
+        "bevy_transform::components::transform::Transform": (
+          translation: (0.0, 1.0, 0.0),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+        "oxeon_editor_companion::StableId": ("ball"),
+        "scene::Look": (size: (2, 3), tint: None, shape: Round),
+      },
+    ),
+    7: (
+      components: {
+        "bevy_transform::components::transform::Transform": (
+          translation: (5.0, 0.0, 0.0),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+        "oxeon_editor_companion::StableId": ("wall"),
+      },
+    ),
+    8: (
+      components: {
+MOVED      },
+    ),
+  },
+)
+"#;
+    let (before, after) = expected.split_once("MOVED").unwrap();
+    assert!(
+        written.starts_with(before) && written.ends_with(after),
+        "{written}"
+    );
+    let moved_ron = &written[before.len()..written.len() - after.len()];
+    assert_eq!(
+        moved_ron,
+        r#"        "bevy_transform::components::transform::Transform": (
+          translation: (4.0, 0.0, 0.0),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+        "oxeon_editor_companion::StableId": ("crate"),
+        "scene::Look": (
+          size: (1, 2),
+          tint: Some(0.25),
+          shape: Square(3),
+        ),
+"#
+    );
+
+    // The entity has its id live too, and the log's earlier edit names it:
+    // it can be kept now, and replayed into the next run.
+    let live = editor.run_line("get #crate").unwrap();
+    assert_eq!(live["entity"].to_string(), {
+        let bits = editor.run_line(&format!("get {}", game.unnamed)).unwrap();
+        bits["entity"].to_string()
+    });
+    assert_eq!(editor.run_line("log").unwrap()[0]["id"], json!("crate"));
+    editor.run_line("keep 1").unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), written);
+    // Moved once: the file has it now.
+    assert_eq!(code(editor.run_line("move #crate")), "in_scene");
+    drop(game);
+
+    // The next run, whose code doesn't spawn it, has it from the file.
+    let game = start_game_moved(&assets);
+    let mut editor = attach(&game, &file);
+    let start = Instant::now();
+    let moved = loop {
+        match editor.run_line("get #crate") {
+            Ok(moved) => break moved,
+            Err(e) if e.code == "no_entity" && start.elapsed() < Duration::from_secs(30) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => panic!("the crate: {} ({})", e.message, e.code),
+        }
+    };
+    assert_eq!(
+        moved["components"][TRANSFORM]["translation"],
+        json!([4.0, 0.0, 0.0])
+    );
+    assert_eq!(
+        moved["components"][LOOK],
+        json!({ "size": [1, 2], "tint": 0.25, "shape": { "Square": 3 } })
+    );
+}
+
+/// What `scene.move` refuses: an entity with no id given, an id another
+/// entity has, an entity the file has, a scene file not named, a read-only
+/// game. Nothing reaches the file.
+#[test]
+fn move_errors() {
+    let (assets, file) = level("move-errors");
+    let game = start_game(&assets);
+    let mut editor = attach(&game, &file);
+    let unnamed = &game.unnamed;
+
+    assert_eq!(
+        code(editor.run_line(&format!("move {unnamed}"))),
+        "no_stable_id"
+    );
+    assert_eq!(
+        code(editor.run_line(&format!("move {unnamed} ball"))),
+        "ambiguous_id"
+    );
+    assert_eq!(code(editor.run_line("move #ball")), "in_scene");
+    // The code names it: the code's id, or none.
+    assert_eq!(code(editor.run_line("move #coded other")), "bad_argument");
+    assert_eq!(code(editor.run_line("move 999v0 x")), "no_entity");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), LEVEL);
+
+    let mut fresh = Editor::new();
+    fresh
+        .run_line(&format!(":attach {} {TOKEN}", game.addr))
+        .unwrap();
+    assert_eq!(
+        code(fresh.run_line(&format!("move {unnamed} crate"))),
+        "no_scene"
+    );
+    // The entity got no id from the refused moves.
+    let read = editor.run_line(&format!("get {unnamed}")).unwrap();
+    assert!(read.get("id").is_none(), "{read}");
+
+    // Named by the game's code: moved with its own id.
+    let moved = editor.run_line("move #coded").unwrap();
+    assert_eq!(moved["id"], json!("coded"), "{moved}");
+    drop(game);
+
+    let (assets, file) = level("move-read-only");
+    let game = start_game_with(&assets, true);
+    let mut editor = attach(&game, &file);
+    assert_eq!(
+        code(editor.run_line(&format!("move {} crate", game.unnamed))),
+        "read_only"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), LEVEL);
 }
