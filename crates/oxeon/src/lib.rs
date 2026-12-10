@@ -1250,15 +1250,6 @@ fn install(
         report(world, &m, "plugin", e, frame);
         return installed;
     }
-    // `Startup` systems run now, in order, before the mod's first frame.
-    for info in m.systems.iter() {
-        if info.schedule.as_deref() != Some("Startup") {
-            continue;
-        }
-        let mut system = systems::build(world, &bindings, &m, info);
-        system.initialize(world);
-        let _ = system.run((), world);
-    }
     for info in m.systems.iter() {
         if info.schedule.as_deref() != Some(oxeon_compiler::OBSERVER) {
             continue;
@@ -1275,6 +1266,16 @@ fn install(
                 }
             }
         }
+    }
+    // `Startup` systems run now, in order, before the mod's first frame;
+    // its observers are there already, as a Rust plugin's are.
+    for info in m.systems.iter() {
+        if info.schedule.as_deref() != Some("Startup") {
+            continue;
+        }
+        let mut system = systems::build(world, &bindings, &m, info);
+        system.initialize(world);
+        let _ = system.run((), world);
     }
     for info in m.systems.iter() {
         let Some(label) = info.schedule.as_deref().and_then(systems::schedule) else {
@@ -1305,12 +1306,36 @@ fn observe(
     m: &Arc<LoadedMod>,
     info: &oxeon_compiler::SystemInfo,
 ) -> Result<Entity, String> {
-    let Some(oxeon_compiler::SystemParam::On { ty }) = info.params.first() else {
+    let Some(oxeon_compiler::SystemParam::On { ty, lifecycle }) = info.params.first() else {
         return Err(format!(
             "an observer takes `On<E>` as its first parameter (`fn {}(event: On<E>, ..)`)",
             info.name
         ));
     };
+    // Bevy's own lifecycle events, as the compiler found them: a type
+    // of the mod's or the game's named `Add<..>` is an event of its own.
+    if *lifecycle {
+        let (kind, names) = events::lifecycle(ty)
+            .ok_or_else(|| format!("`{ty}` isn't one of Bevy's lifecycle events"))?;
+        // With no component, Bevy would run the observer for every
+        // component added to (or removed from) any entity, the game's
+        // that mods don't see too.
+        if names.is_empty() {
+            return Err(format!(
+                "`{ty}` names no component: an observer of a lifecycle event names the components it's about (`On<{kind:?}<Health>>`)"
+            ));
+        }
+        let registry = world.resource::<AppTypeRegistry>().clone();
+        let registry = registry.read();
+        let mut ids = Vec::new();
+        for name in names {
+            let (_, id) = systems::registered(world, &registry, bindings, m, name)?;
+            ids.push(id);
+        }
+        return Ok(events::observe_lifecycle(
+            world, bindings, m, info, kind, ids,
+        ));
+    }
     let fns = bindings
         .events
         .get(ty)

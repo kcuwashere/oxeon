@@ -139,4 +139,28 @@ pub fn plugin(app: &mut App) {
 - **What it gets:** `On<E>` derefs to the event (`defeated.points`), and `event()` gives it. The event's fields cross as a message's do (numbers, `bool`, `char`, `String`, structs and enums of those, `Option`s and `Vec`s), as a copy, which the observer only reads (there's no `event_mut` yet). After `On<E>` come any system parameters.
 - **Limits and failures:** each call has a system's fuel and time limits, and a failure is reported with the observer's name and handled by the `ModFailurePolicy`, as a system's is. A new version of the mod replaces its observers; unloading it removes them.
 - **What's refused:** `On<E>` anywhere but first, a function taking it added with `add_systems`, and an event type the game hasn't exposed. Each fails with a report saying so.
-- **Not yet:** observing one entity (`commands.entity(e).observe(..)`), Bevy's lifecycle events (`On<Add, Health>`), events holding an `Entity`, mods triggering events, and mods declaring their own.
+- **Events about entities:** an event holding an `Entity` (Bevy's `EntityEvent`, its target in `entity`, or any other field) gives the mod that `Entity`, which it compares, finds in a query, or passes to `commands.entity(..)`.
+- **Not yet:** observing one entity (`commands.entity(e).observe(..)`), mods triggering events, and mods declaring their own.
+
+### Lifecycle events
+
+Bevy's lifecycle events need nothing from the game: a mod observes a component being added, inserted, replaced or removed, or its entity despawned, for any component it can query, the game's or its own:
+
+```oxeon
+fn on_add(add: On<Add<Health>>, mut q: Query<(Entity, &mut Health)>) {
+    for (e, mut h) in &mut q {
+        if e == add.entity {
+            h.current = h.max;
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(on_add);
+}
+```
+
+- `Add<T>`, `Insert<T>`, `Discard<T>`, `Remove<T>` and `Despawn<T>` run when Bevy's do, with Bevy's order (`Add` before `Insert`; `Discard`, `Remove` and `Despawn` while the component is still there). `T` may be a tuple, `Add<(A, B)>`, which runs for either, but not the empty one: a mod's `On<Add<()>>` is refused when it loads, as it would run for every component of every entity.
+- `add.entity` is the entity it's about. In Rust, `On<Add<T>>` derefs to `AddEvent`; in Oxeon to `Add<T>`, which holds the same `entity`.
+- A mod's observers are there before its `Startup` systems run, as a Rust plugin's are, so they see what those spawn.
+- A mod spawning a tuple (`commands.spawn((A, B))`) inserts its components one at a time, so an observer of `Add<(A, B)>` runs once for each, where Rust runs it once.

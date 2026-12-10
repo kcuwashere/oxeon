@@ -214,6 +214,13 @@ pub enum LangItem {
     /// Raw pointers, `*const T` and `*mut T`: what the types are.
     ConstPtr,
     MutPtr,
+    /// Bevy's lifecycle events (`Add<B>`, ..), which `On<..>` observes
+    /// as Bevy's own, not as a game's event.
+    LifecycleAdd,
+    LifecycleInsert,
+    LifecycleDiscard,
+    LifecycleRemove,
+    LifecycleDespawn,
 }
 
 impl LangItem {
@@ -287,6 +294,11 @@ impl LangItem {
         ("sync", LangItem::Sync),
         ("const_ptr", LangItem::ConstPtr),
         ("mut_ptr", LangItem::MutPtr),
+        ("lifecycle_add", LangItem::LifecycleAdd),
+        ("lifecycle_insert", LangItem::LifecycleInsert),
+        ("lifecycle_discard", LangItem::LifecycleDiscard),
+        ("lifecycle_remove", LangItem::LifecycleRemove),
+        ("lifecycle_despawn", LangItem::LifecycleDespawn),
     ];
 
     pub fn from_name(name: &str) -> Option<LangItem> {
