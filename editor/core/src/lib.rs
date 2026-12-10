@@ -496,7 +496,7 @@ impl Editor {
                 ),
             ));
         };
-        let index = self.index(entry.session)?;
+        let index = self.writable(entry.session)?;
         let Some(path) = self.sessions[index].session.scene.clone() else {
             return Err(ApiError::new(
                 "no_scene",
@@ -1261,5 +1261,43 @@ mod tests {
         );
         assert_eq!(brp_paths(&mut v, Some("p.q")).unwrap(), [".p.q"]);
         assert_eq!(brp_paths(&mut v, None).unwrap(), [""]);
+    }
+
+    #[test]
+    fn keeping_in_a_lost_session() {
+        let dir = std::env::temp_dir().join(format!("oxeon-lost-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("level.scn.ron");
+        let text = r#"(resources: {}, entities: {0: (components: {"oxeon_editor_companion::StableId": ("a"), "x::C": (1)})})"#;
+        std::fs::write(&file, text).unwrap();
+        let mut editor = Editor::new();
+        editor.sessions.push(Attached {
+            session: Session {
+                id: 1,
+                address: "127.0.0.1:1".to_owned(),
+                bevy: "0.20".to_owned(),
+                read_only: false,
+                state: SessionState::Lost,
+                scene: Some(file.display().to_string()),
+            },
+            client: Client::new("127.0.0.1:1".parse().unwrap(), "token".to_owned()),
+        });
+        editor.log.push(LogEntry {
+            n: 1,
+            session: 1,
+            entity: 0,
+            id: Some("a".to_owned()),
+            component: "x::C".to_owned(),
+            field: None,
+            old: json!(1),
+            new: json!(2),
+            state: EditState::Applied,
+            warning: None,
+            kept: false,
+        });
+        assert_eq!(editor.keep(1).unwrap_err().code, "lost");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        assert!(!editor.log[0].kept);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

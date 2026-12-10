@@ -38,18 +38,24 @@ impl Scene {
         Scene::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// Writes the file whole: to a new file beside it, renamed over it, so
-    /// a failed write leaves the old one.
+    /// Writes the file whole: to a new file beside it (a name of its own,
+    /// so two writes never touch each other's), renamed over it, so a
+    /// failed write leaves the old one. A file that is a symbolic link is
+    /// replaced by a regular file: the link goes, what it pointed to stays.
     pub fn write(&self, path: &Path) -> Result<(), String> {
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let name = path
             .file_name()
             .ok_or_else(|| format!("{}: not a file name", path.display()))?;
         let mut temporary = name.to_owned();
-        temporary.push(".oxeon-editor.tmp");
+        temporary.push(format!(
+            ".oxeon-editor-{}-{}.tmp",
+            std::process::id(),
+            WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let temporary = path.with_file_name(temporary);
-        // A new file, never through a link: one left by a failed write is
-        // removed first (a link itself, not what it points to).
-        let _ = std::fs::remove_file(&temporary);
+        // `create_new` never opens through a link or over another write's
+        // file.
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -82,7 +88,8 @@ impl Scene {
         }
     }
 
-    /// The file's text.
+    /// The file's text, as Bevy writes it: entities by their number in the
+    /// file, resources and components by type path.
     pub fn to_ron(&self) -> String {
         let mut out = String::from("(\n  resources: ");
         map(&mut out, &self.resources, 2);
@@ -90,17 +97,10 @@ impl Scene {
         if self.entities.is_empty() {
             out.push_str("{}");
         } else {
-            // By stable id; entities without one after, by number.
-            let mut order: Vec<(Option<String>, u64)> = self
-                .entities
-                .iter()
-                .map(|(&n, components)| (stable_id(components), n))
-                .collect();
-            order.sort_by(|a, b| (a.0.is_none(), &a.0, a.1).cmp(&(b.0.is_none(), &b.0, b.1)));
             out.push_str("{\n");
-            for (_, n) in order {
+            for n in self.entities.keys() {
                 let _ = write!(out, "    {n}: (\n      components: ");
-                map(&mut out, &self.entities[&n], 6);
+                map(&mut out, &self.entities[n], 6);
                 out.push_str(",\n    ),\n");
             }
             out.push_str("  }");
@@ -392,6 +392,33 @@ impl<'t> Parser<'t> {
         Err("an unclosed string".to_owned())
     }
 
+    /// The index of the `quote` closing the literal that opens at `open`,
+    /// an escape's character skipped whole (it may be more than one byte).
+    /// At the end of the text: `unclosed`, at the literal's line.
+    fn quoted(&mut self, open: usize, quote: u8, unclosed: &str) -> Result<usize, String> {
+        let mut i = open + 1;
+        loop {
+            match self.text.as_bytes().get(i) {
+                None => {
+                    self.at = open;
+                    return Err(unclosed.to_owned());
+                }
+                Some(&b) if b == quote => return Ok(i),
+                Some(b'\\') => {
+                    i += 1;
+                    match self.text[i..].chars().next() {
+                        Some(c) => i += c.len_utf8(),
+                        None => {
+                            self.at = open;
+                            return Err(unclosed.to_owned());
+                        }
+                    }
+                }
+                Some(_) => i += 1,
+            }
+        }
+    }
+
     /// A value, as its text: up to the `,` or the closing bracket after it,
     /// brackets, strings and comments in it skipped whole.
     fn value(&mut self) -> Result<String, String> {
@@ -410,10 +437,7 @@ impl<'t> Parser<'t> {
                 b',' if depth == 0 => break,
                 b'"' => {
                     // A plain or byte string; its escapes skipped.
-                    i += 1;
-                    while i < bytes.len() && bytes[i] != b'"' {
-                        i += if bytes[i] == b'\\' { 2 } else { 1 };
-                    }
+                    i = self.quoted(i, b'"', "an unclosed string")?;
                 }
                 b'r' if matches!(bytes.get(i + 1), Some(b'"' | b'#'))
                     && (i == 0 || !is_ident(bytes[i - 1])) =>
@@ -427,10 +451,7 @@ impl<'t> Parser<'t> {
                 }
                 b'\'' => {
                     // A char: `'a'`, `'\''`.
-                    i += 1;
-                    while i < bytes.len() && bytes[i] != b'\'' {
-                        i += if bytes[i] == b'\\' { 2 } else { 1 };
-                    }
+                    i = self.quoted(i, b'\'', "an unclosed char")?;
                 }
                 b'/' if matches!(bytes.get(i + 1), Some(b'/' | b'*')) => {
                     self.at = i;
@@ -470,8 +491,10 @@ fn is_ident(b: u8) -> bool {
 mod tests {
     use super::*;
 
-    /// Bevy 0.20's own output (`bevy_world_serialization`'s serializer test),
-    /// with a stable id.
+    /// Bevy 0.20's own output (`bevy_world_serialization`'s serializer test:
+    /// its builder keeps entities in a `BTreeMap` by `Entity`, so they come
+    /// out by number, and `WorldMapSerializer` sorts components by type
+    /// path), with stable ids.
     const BEVY: &str = r#"(
   resources: {
     "my::Resource": (
@@ -507,12 +530,10 @@ mod tests {
         assert_eq!(scene.entities.len(), 3);
         assert_eq!(scene.entity_with_id("a").unwrap(), Some(4294967292));
         assert_eq!(scene.entity_with_id("c").unwrap(), None);
+        // Bevy sorts entities by their number and components by type path;
+        // written back, the same bytes (but the final newline).
         let written = scene.to_ron();
-        // Sorted by stable id: `a` first.
-        let a = written.find("4294967292").unwrap();
-        let b = written.find("4294967291").unwrap();
-        let none = written.find("4294967293").unwrap();
-        assert!(a < b && b < none, "{written}");
+        assert_eq!(written.trim_end(), BEVY);
         // Written again, the same bytes.
         assert_eq!(Scene::parse(&written).unwrap().to_ron(), written);
     }
@@ -564,5 +585,50 @@ mod tests {
         })"#;
         let scene = Scene::parse(text).unwrap();
         assert!(scene.entity_with_id("x").is_err());
+    }
+
+    #[test]
+    fn an_unclosed_literal_is_an_error() {
+        for text in [
+            "(resources: {\"a\": (\"abc",
+            "(resources: {\"a\": ('x",
+            "(resources: {\"a\": (\"abc\\",
+            "(resources: {\"a\": ('\\",
+        ] {
+            let error = Scene::parse(text).unwrap_err();
+            assert!(error.starts_with("line 1:"), "{text}: {error}");
+        }
+        let error = Scene::parse("(\n resources: {\"a\": (\"abc").unwrap_err();
+        assert!(error.contains("an unclosed string"), "{error}");
+        assert!(error.starts_with("line 2:"), "{error}");
+    }
+
+    #[test]
+    fn an_escape_before_a_wide_char() {
+        let text = "(resources: {\"a\": (\"x\\é\", 'ü', '\\ü')}, entities: {})";
+        let scene = Scene::parse(text).unwrap();
+        assert_eq!(scene.resources["a"], "(\"x\\é\", 'ü', '\\ü')");
+        assert!(Scene::parse("(resources: {\"a\": (\"x\\é").is_err());
+    }
+
+    #[test]
+    fn writes_never_share_a_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("oxeon-scene-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.scn.ron");
+        let scene = Scene::parse(BEVY).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for _ in 0..25 {
+                        scene.write(&path).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(Scene::read(&path).unwrap(), scene);
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

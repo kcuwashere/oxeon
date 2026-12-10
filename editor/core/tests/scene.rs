@@ -103,6 +103,11 @@ fn stop(stop: Res<Stop>, mut exit: MessageWriter<AppExit>) {
 /// A game whose assets are in `assets`: it loads `level.scn.ron`, and its
 /// code spawns two entities, one named by the code (`#coded`).
 fn start_game(assets: &Path) -> Game {
+    start_game_with(assets, false)
+}
+
+/// [`start_game`], read-only if `read_only`.
+fn start_game_with(assets: &Path, read_only: bool) -> Game {
     let assets = assets.to_owned();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -116,9 +121,13 @@ fn start_game(assets: &Path) -> Game {
                 ..AssetPlugin::default()
             },
             WorldSerializationPlugin,
-            OxeonEditorCompanion::default()
-                .with_port(0)
-                .with_token(TOKEN),
+            if read_only {
+                OxeonEditorCompanion::default().read_only()
+            } else {
+                OxeonEditorCompanion::default()
+            }
+            .with_port(0)
+            .with_token(TOKEN),
         ));
         app.register_type::<Transform>()
             .register_type::<Look>()
@@ -342,4 +351,69 @@ fn keeping_needs_a_scene_file() {
     assert_eq!(error.code, "scene_error");
     assert!(error.message.contains("line 1"), "{}", error.message);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "(entities: {");
+}
+
+#[test]
+fn two_entities_with_one_id_in_the_file() {
+    let (assets, file) = level("duplicate-ids");
+    let game = start_game(&assets);
+    let mut editor = attach(&game, &file);
+    editor
+        .run_line("set #ball Transform.translation.1 2")
+        .unwrap();
+    let doubled = LEVEL.replace("\"wall\"", "\"ball\"");
+    std::fs::write(&file, &doubled).unwrap();
+    let error = editor.run_line("keep 1").unwrap_err();
+    assert_eq!(error.code, "scene_error");
+    assert!(error.message.contains("two entities"), "{}", error.message);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), doubled);
+}
+
+/// A game that stopped answers that it did (`game_error`); the file is
+/// left alone. (`lost`, for one that can't be reached, is a unit test of
+/// the editor.)
+#[test]
+fn keeping_after_the_game_stopped() {
+    let (assets, file) = level("stopped");
+    let game = start_game(&assets);
+    let mut editor = attach(&game, &file);
+    editor
+        .run_line("set #ball Transform.translation.1 2")
+        .unwrap();
+    drop(game);
+    let start = Instant::now();
+    loop {
+        match editor.run_line("keep 1") {
+            Err(e) => {
+                assert!(
+                    matches!(e.code.as_str(), "game_error" | "lost"),
+                    "{}: {}",
+                    e.code,
+                    e.message
+                );
+                break;
+            }
+            Ok(_) => std::fs::write(&file, LEVEL).unwrap(),
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the game runs on"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), LEVEL);
+}
+
+#[test]
+fn keeping_in_a_read_only_session() {
+    let (assets, file) = level("read-only");
+    let game = start_game_with(&assets, true);
+    let mut editor = attach(&game, &file);
+    assert_eq!(
+        code(editor.run_line("set #ball Transform.translation.1 2")),
+        "read_only"
+    );
+    // No edit was made, so none can be kept; the file is as it was.
+    assert_eq!(code(editor.run_line("keep 1")), "no_edit");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), LEVEL);
 }
