@@ -1,0 +1,12 @@
+order = 16
+slug = "macros"
+title = "Macros"
+file = "examples/syntax/13_macros.ox"
+summary = "macro_rules! and procedural macros that run sandboxed at compile time in Oxeon."
+status = "partial"
+works = "`macro_rules!` expands as in Rust: `square!` and `components!` work. `derive_describe` doesn't compile yet: procedural macros are planned, and their syntax is provisional."
+body = '''
+`macro_rules!` declarative macros work as in Rust, matching token patterns and expanding repetitions. `components!` generates several component structs from one short description.
+
+Procedural macros are an Oxeon extension. They're compiled to WebAssembly and run sandboxed at compile time, so a macro sees only its input tokens and can't do I/O. That makes them safe to use in mods from untrusted sources.
+'''

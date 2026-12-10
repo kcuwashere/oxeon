@@ -1,0 +1,17 @@
+order = 18
+slug = "library"
+title = "A library with tests"
+summary = "A library package, not a program: semantic versions with parsing, ordering and requirements, and tests that `oxeon test` runs as `cargo test` does."
+status = "works"
+works = "The library compiles completely and its tests run with `oxeon test`. The same source is a Cargo library: `oxeon test` and `cargo test --lib` print the same for each way of choosing tests (`crates/oxeon-cli/tests/programs.rs`)."
+files = [
+  "examples/programs/semver/src/lib.ox",
+  "examples/programs/semver/Oxeon.toml",
+]
+body = '''
+A package with a `src/lib.ox` is a library. This one parses versions such as `1.4.2` and `2.0.0-beta.1`, orders them as semver does (a pre-release comes before its release), bumps them, and matches requirements such as `^1.2`, `~0.3.1` and `>=1.0.0`.
+
+Tests are `#[test]` functions in a `#[cfg(test)] mod tests`, as in Rust. `oxeon test` collects them and prints what `cargo test` prints, and takes the same filters: `oxeon test -- caret`, `-- tests::bumps --exact`, `-- --ignored`. Each test runs in the package's sandbox. The exhaustive test here is `#[ignore]`d unless asked for, and needs more fuel than the default, so `Oxeon.toml` sets `[sandbox] fuel`.
+
+Another package can depend on it from git, with `semver = { git = "https://github.com/kcuwashere/oxeon" }`, found by its name as Cargo finds a package in a repository; `examples/programs/pick` does.
+'''

@@ -1,0 +1,15 @@
+order = 11
+slug = "modules"
+title = "Modules"
+file = "examples/syntax/08_modules.ox"
+extra_files = ["examples/syntax/util.ox"]
+summary = "Modules, visibility, use imports and file modules in Oxeon."
+status = "works"
+works = "Inline `mod` blocks, `mod util;` (loading `util.ox`), `pub`, `pub(crate)` and `use` (with renames, nested lists and globs) work today. Float methods such as `max` and `std::collections::HashMap` work too."
+body = '''
+Modules group items and control visibility. Items are private to their module unless marked `pub`; `pub(crate)` makes an item visible to the whole mod and no further.
+
+`use` brings names into scope. It accepts nested lists (`{self, apply as apply_damage}`), renames with `as`, and globs (`*`). `pub use` re-exports a name from another module.
+
+`mod util;` is meant to load `util.ox` from the mod's directory, as Rust loads `util.rs`.
+'''

@@ -2,7 +2,7 @@
 """Generates the documentation pages of oxeon.dev from their sources.
 
   website/content/guide.md       -> website/learn/index.html
-  website/content/examples.toml  -> website/examples/index.html, website/examples/<slug>/index.html
+  website/content/examples/*.toml -> website/examples/index.html, website/examples/<slug>/index.html
   (both, plus the .ox files)     -> website/llms.txt, website/llms-full.txt, website/sitemap.xml
   (the crawler policy below)     -> website/robots.txt
   website/content/index.html     -> website/index.html (with the roadmap from docs/ROADMAP.md)
@@ -29,7 +29,7 @@ from the examples.
                                               # copy (fixes in a release's pull request)
 
 Standard library only. The Markdown support is the small subset that
-guide.md and examples.toml use: headings, paragraphs, lists, tables, fenced
+guide.md and examples/*.toml use: headings, paragraphs, lists, tables, fenced
 code, `code`, **bold** and [links](url).
 """
 import datetime
@@ -1060,11 +1060,17 @@ def security_txt_problems() -> list[str]:
     return []
 
 
+def read_examples() -> list[dict]:
+    """The example pages: one file per example in content/examples/, in `order`."""
+    found = [tomllib.loads(f.read_text()) for f in sorted((CONTENT / "examples").glob("*.toml"))]
+    return sorted(found, key=lambda e: e["order"])
+
+
 def main() -> int:
     check = "--check" in sys.argv[1:]
     release = "--release" in sys.argv[1:]
     guide, title, description = read_guide()
-    examples = tomllib.loads((CONTENT / "examples.toml").read_text())["example"]
+    examples = read_examples()
     docs = read_docs()
     book = read_book()
     current = versions()[0]
@@ -1080,11 +1086,11 @@ def main() -> int:
             [
                 ("/", last_changed("website/content/index.html", "docs/ROADMAP.md")),
                 ("/learn/", last_changed("website/content/guide.md")),
-                ("/examples/", last_changed("website/content/examples.toml")),
+                ("/examples/", last_changed("website/content/examples")),
                 ("/play/", last_changed("playground")),
             ]
             + [
-                (f"/examples/{e['slug']}/", last_changed("website/content/examples.toml", *example_files(e), *filter(None, (game_of(e, f) for f in example_files(e)))))
+                (f"/examples/{e['slug']}/", last_changed(f"website/content/examples/{e['slug']}.toml", *example_files(e), *filter(None, (game_of(e, f) for f in example_files(e)))))
                 for e in examples
             ]
             + [("/book/", last_changed("website/content/book.toml", "website/content/book"))]
