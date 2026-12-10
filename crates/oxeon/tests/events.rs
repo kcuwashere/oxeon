@@ -57,6 +57,11 @@ fn look(q: Query<&Health>, mut seen: ResMut<SeenAfter>) {
 }
 
 fn game() -> App {
+    game_with(|_| {})
+}
+
+/// [`game`], with what `more` adds before it starts.
+fn game_with(more: impl FnOnce(&mut App)) -> App {
     let mut app = App::new();
     app.add_plugins((
         TaskPoolPlugin::default(),
@@ -74,6 +79,7 @@ fn game() -> App {
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
         100,
     )));
+    more(&mut app);
     app.finish();
     app.cleanup();
     app
@@ -461,4 +467,386 @@ pub fn plugin(app: &mut App) {
     assert_eq!(failed, 0);
     assert_eq!(tally, 500, "the observer ran for each trigger");
     assert!(hits >= 5, "the system ran each frame: {hits}");
+}
+
+/// The game's event about one entity (Bevy's `EntityEvent`, its target
+/// in `entity`), with another entity in a field of its own.
+#[derive(EntityEvent, Reflect, Clone)]
+struct Pressed {
+    entity: Entity,
+    by: Entity,
+    times: u32,
+}
+
+/// The game with `Pressed` exposed, and `observer` (a Rust observer, or
+/// none for the mod's) added.
+fn pressing_game<M>(
+    observer: Option<impl bevy_ecs::system::IntoObserverSystem<Pressed, M>>,
+) -> App {
+    game_with(|app| {
+        app.expose_event_to_mods::<Pressed>();
+        if let Some(observer) = observer {
+            app.add_observer(observer);
+        }
+    })
+}
+
+/// What [`PRESSED`] does, in Rust.
+fn on_pressed(
+    pressed: On<Pressed>,
+    mut q: Query<(Entity, &mut Health)>,
+    mut tally: ResMut<Tally>,
+    mut commands: Commands,
+) {
+    for (e, mut h) in &mut q {
+        if e == pressed.entity {
+            h.hits += pressed.times;
+        }
+        if e == pressed.by {
+            h.hp -= 1.0;
+        }
+    }
+    if pressed.event().entity == pressed.by {
+        tally.n += 100;
+    }
+    if pressed.times > 5 {
+        commands.entity(pressed.entity).despawn();
+    }
+}
+
+const PRESSED: &str = r#"
+fn on_pressed(
+    pressed: On<Pressed>,
+    mut q: Query<(Entity, &mut Health)>,
+    mut tally: ResMut<Tally>,
+    mut commands: Commands,
+) {
+    for (e, mut h) in &mut q {
+        if e == pressed.entity {
+            h.hits += pressed.times;
+        }
+        if e == pressed.by {
+            h.hp -= 1.0;
+        }
+    }
+    if pressed.event().entity == pressed.by {
+        tally.n += 100;
+    }
+    if pressed.times > 5 {
+        commands.entity(pressed.entity).despawn();
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(on_pressed);
+}
+"#;
+
+/// Presses: three entities, a few triggers (one targeting the entity
+/// that pressed it, one despawning its target); each entity's health
+/// after, by spawn order (`None` once despawned), and the tally.
+fn press(app: &mut App) -> (Vec<Option<(f32, u32)>>, u32) {
+    let es: Vec<Entity> = (0..3)
+        .map(|_| app.world_mut().spawn(Health { hp: 10.0, hits: 0 }).id())
+        .collect();
+    let presses = [(0, 1, 2), (1, 0, 3), (2, 2, 1), (1, 2, 9)];
+    for (target, by, times) in presses {
+        app.world_mut().commands().trigger(Pressed {
+            entity: es[target],
+            by: es[by],
+            times,
+        });
+        app.update();
+    }
+    let healths = es
+        .iter()
+        .map(|e| app.world().get::<Health>(*e).map(|h| (h.hp, h.hits)))
+        .collect();
+    (healths, app.world().resource::<Tally>().n)
+}
+
+/// A mod's observer of an event holding entities (Bevy's `EntityEvent`)
+/// gets them as `Entity` values it can compare, query by and give to
+/// `commands.entity(..)`, as the same Rust observer does.
+#[test]
+fn an_event_holding_entities_gives_them_to_the_mods_observer() {
+    let mut rust = pressing_game(Some(on_pressed));
+    let expected = press(&mut rust);
+    assert_eq!(
+        expected,
+        (vec![Some((9.0, 2)), None, Some((8.0, 1))], 100),
+        "Bevy's own run"
+    );
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let loaded = load(&mut app, PRESSED);
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    assert_eq!(press(&mut app), expected);
+    assert!(failures(&mut app).is_empty());
+}
+
+/// Bevy's lifecycle events, in Rust: what [`LIFECYCLE`] does.
+mod lifecycle_in_rust {
+    use super::*;
+
+    pub fn on_add(
+        add: On<Add<Health>>,
+        mut q: Query<(Entity, &mut Health)>,
+        mut tally: ResMut<Tally>,
+    ) {
+        tally.n += 1;
+        for (e, mut h) in &mut q {
+            if e == add.entity {
+                h.hits += 1;
+            }
+        }
+    }
+
+    pub fn on_insert(_insert: On<Insert<Health>>, mut tally: ResMut<Tally>) {
+        tally.n += 1000;
+    }
+
+    pub fn on_discard(_discard: On<Discard<Health>>, mut tally: ResMut<Tally>) {
+        tally.n += 10000;
+    }
+
+    pub fn on_remove(
+        remove: On<Remove<Health>>,
+        q: Query<(Entity, &Health)>,
+        mut tally: ResMut<Tally>,
+    ) {
+        tally.n += 10;
+        for (e, h) in &q {
+            if e == remove.event().entity {
+                tally.n += h.hp as u32;
+            }
+        }
+    }
+
+    pub fn on_despawn(_despawn: On<Despawn<Health>>, mut tally: ResMut<Tally>) {
+        tally.n += 100;
+    }
+}
+
+const LIFECYCLE: &str = r#"
+fn on_add(add: On<Add<Health>>, mut q: Query<(Entity, &mut Health)>, mut tally: ResMut<Tally>) {
+    tally.n += 1;
+    for (e, mut h) in &mut q {
+        if e == add.entity {
+            h.hits += 1;
+        }
+    }
+}
+
+fn on_insert(_insert: On<Insert<Health>>, mut tally: ResMut<Tally>) {
+    tally.n += 1000;
+}
+
+fn on_discard(_discard: On<Discard<Health>>, mut tally: ResMut<Tally>) {
+    tally.n += 10000;
+}
+
+fn on_remove(remove: On<Remove<Health>>, q: Query<(Entity, &Health)>, mut tally: ResMut<Tally>) {
+    tally.n += 10;
+    for (e, h) in &q {
+        if e == remove.event().entity {
+            tally.n += h.hp as u32;
+        }
+    }
+}
+
+fn on_despawn(_despawn: On<Despawn<Health>>, mut tally: ResMut<Tally>) {
+    tally.n += 100;
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(on_add)
+        .add_observer(on_insert)
+        .add_observer(on_discard)
+        .add_observer(on_remove)
+        .add_observer(on_despawn);
+}
+"#;
+
+/// A `Health`'s life: added, replaced, removed, and despawned with its
+/// entity; the tally after each step, and each entity's health at the end.
+fn live(app: &mut App) -> (Vec<u32>, Vec<Option<(f32, u32)>>) {
+    let a = app.world_mut().spawn(Health { hp: 5.0, hits: 0 }).id();
+    let b = app.world_mut().spawn_empty().id();
+    let mut tallies = Vec::new();
+    let mut step = |app: &mut App, f: &dyn Fn(&mut World)| {
+        f(app.world_mut());
+        app.update();
+        tallies.push(app.world().resource::<Tally>().n);
+    };
+    step(app, &|_| {});
+    step(app, &|w| {
+        w.entity_mut(a).insert(Health { hp: 7.0, hits: 0 });
+    });
+    step(app, &|w| {
+        w.entity_mut(b).insert(Health { hp: 3.0, hits: 0 });
+        w.entity_mut(a).remove::<Health>();
+    });
+    let healths = [a, b]
+        .iter()
+        .map(|e| app.world().get::<Health>(*e).map(|h| (h.hp, h.hits)))
+        .collect();
+    step(app, &|w| {
+        w.despawn(b);
+    });
+    (tallies, healths)
+}
+
+/// A mod's observers of Bevy's lifecycle events (`On<Add<T>>`,
+/// `Insert`, `Discard`, `Remove`, `Despawn`) of a game's component run
+/// when Rust's would, each with the entity it's about (`add.entity`),
+/// and see the component as Rust's do (still there in `Remove`).
+#[test]
+fn a_mods_lifecycle_observers_run_as_rusts_do() {
+    use lifecycle_in_rust::*;
+    let mut rust = game_with(|app| {
+        app.add_observer(on_add)
+            .add_observer(on_insert)
+            .add_observer(on_discard)
+            .add_observer(on_remove)
+            .add_observer(on_despawn);
+    });
+    let expected = live(&mut rust);
+    let mut app = game();
+    let loaded = load(&mut app, LIFECYCLE);
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    assert_eq!(live(&mut app), expected);
+    assert!(failures(&mut app).is_empty());
+}
+
+/// Lifecycle events of the mod's own component, from its own `Startup`
+/// system: the observer is there before `Startup` runs, as a Rust
+/// observer added in `plugin` is, and a `Remove` sees the component.
+#[test]
+fn a_mods_observer_sees_its_own_components_lifecycle() {
+    let mut app = game();
+    let loaded = load(
+        &mut app,
+        r#"
+#[derive(Component)]
+struct Marker {
+    n: u32,
+}
+
+fn setup(mut commands: Commands) {
+    commands.spawn(Marker { n: 3 });
+    commands.spawn(Marker { n: 4 }).insert(Health { hp: 1.0, hits: 0 });
+}
+
+// `Add`, the operator's trait, is still there besides the event.
+#[derive(Clone, Copy)]
+struct N(u32);
+
+impl std::ops::Add for N {
+    type Output = N;
+    fn add(self, other: N) -> N {
+        N(self.0 + other.0)
+    }
+}
+
+fn on_add(add: On<Add<Marker>>, q: Query<(Entity, &Marker)>, mut tally: ResMut<Tally>) {
+    for (e, m) in &q {
+        if e == add.entity {
+            tally.n += (N(m.n) + N(0)).0;
+        }
+    }
+}
+
+fn on_either(_add: On<Add<(Health, Marker)>>, mut tally: ResMut<Tally>) {
+    tally.n += 100;
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+    app.add_observer(on_add);
+    app.add_observer(on_either);
+}
+"#,
+    );
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    // Each `Marker` added (3, 4); `Add<(Health, Marker)>` once per
+    // insert adding either: as Rust.
+    assert_eq!(app.world().resource::<Tally>().n, 3 + 4 + 300);
+    assert_eq!(own_lifecycle_in_rust(), 3 + 4 + 300);
+    assert!(failures(&mut app).is_empty());
+}
+
+/// What the mod in [`a_mods_observer_sees_its_own_components_lifecycle`]
+/// does, in Rust: the tally after `Startup`.
+fn own_lifecycle_in_rust() -> u32 {
+    #[derive(Component)]
+    struct Marker {
+        n: u32,
+    }
+    fn setup(mut commands: Commands) {
+        commands.spawn(Marker { n: 3 });
+        commands
+            .spawn(Marker { n: 4 })
+            .insert(Health { hp: 1.0, hits: 0 });
+    }
+    fn on_add(add: On<Add<Marker>>, q: Query<(Entity, &Marker)>, mut tally: ResMut<Tally>) {
+        for (e, m) in &q {
+            if e == add.entity {
+                tally.n += m.n;
+            }
+        }
+    }
+    fn on_either(_add: On<Add<(Health, Marker)>>, mut tally: ResMut<Tally>) {
+        tally.n += 100;
+    }
+    let mut app = game_with(|app| {
+        app.add_systems(bevy_app::Startup, setup)
+            .add_observer(on_add)
+            .add_observer(on_either);
+    });
+    app.update();
+    app.world().resource::<Tally>().n
+}
+
+/// A lifecycle event of a type that isn't a component (Rust doesn't
+/// compile it: `u32: Component` isn't satisfied) is reported, and the
+/// observer doesn't run.
+#[test]
+fn a_lifecycle_event_of_a_non_component_is_reported() {
+    let mut app = game();
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    let seen = load(
+        &mut app,
+        r#"
+fn on_plain(plain: On<Add<u32>>) {
+    info!("{:?}", plain.entity);
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(on_plain);
+}
+"#,
+    );
+    let failed: Vec<_> = seen
+        .into_iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0]
+            .error
+            .contains("`u32` isn't a component the game gives mods or the mod declares"),
+        "{failed:?}"
+    );
 }

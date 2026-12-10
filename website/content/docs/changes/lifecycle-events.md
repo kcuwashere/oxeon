@@ -1,0 +1,3 @@
+- Mods observe Bevy's lifecycle events, as in Bevy 0.20: `On<Add<T>>`, `On<Insert<T>>`, `On<Discard<T>>`, `On<Remove<T>>` and `On<Despawn<T>>`, for the game's components and the mod's own, with the entity in `add.entity`; `T` may be a tuple. The game exposes nothing for them.
+- A mod's observers are added before its `Startup` systems run, as a Rust plugin's are, so they see what those systems spawn and trigger.
+- Mods' observers of the game's events holding an `Entity` (Bevy's `EntityEvent`) get it, to compare, query by or pass to `commands.entity(..)`.

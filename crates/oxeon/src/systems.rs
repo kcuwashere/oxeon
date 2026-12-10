@@ -125,6 +125,9 @@ enum Param {
     },
     /// `On<E>`: the event the observer runs for, passed as a pointer to it.
     Event { layout: OwnedLayout },
+    /// `On<Add<T>>` and Bevy's other lifecycle events: the entity they're
+    /// about, the event's only field (`Add { entity, .. }` in the mod).
+    Lifecycle,
     /// `Commands` and `MessageWriter`: a pointer the system doesn't use.
     Placeholder,
     /// What the game can't give it: the call fails, saying why.
@@ -174,7 +177,7 @@ enum Write<'a> {
 }
 
 /// The component `name`, registered so it has an id.
-fn registered(
+pub(crate) fn registered(
     world: &mut World,
     registry: &TypeRegistry,
     bindings: &OxeonBindings,
@@ -236,6 +239,9 @@ fn plan(
                     return Err(format!(
                         "an observer takes `On<{ty}>` as its first parameter"
                     ));
+                }
+                SystemParam::On { ty } if crate::events::lifecycle(ty).is_some() => {
+                    Param::Lifecycle
                 }
                 SystemParam::On { ty } => Param::Event {
                     layout: layout(ty)?,
@@ -508,7 +514,7 @@ struct Call<'a, 'w, 's, 'q, 'r> {
     registry: &'a TypeRegistry,
     assets: Option<&'a AssetServer>,
     /// An observer's event.
-    event: Option<&'a dyn PartialReflect>,
+    event: Option<Fired<'a>>,
     frame: u64,
 }
 
@@ -592,8 +598,9 @@ impl Call<'_, '_, '_, '_, '_> {
                     args.push(Value::I32((base + at) as i32));
                 }
                 Param::Event { layout } => {
-                    let event =
-                        event.ok_or_else(|| host("an observer called without its event".into()))?;
+                    let Some(Fired::Event(event)) = event else {
+                        return Err(host("an observer called without its event".into()));
+                    };
                     let layout = layout.get();
                     let mut bytes = vec![0; layout.size()];
                     let mut out = layout.view_mut(&mut bytes).expect("its size");
@@ -605,6 +612,17 @@ impl Call<'_, '_, '_, '_, '_> {
                         return Err(host("the event is larger than the mod's memory".into()));
                     }
                     buf.extend_from_slice(&bytes);
+                    args.push(Value::I32((base + at) as i32));
+                }
+                Param::Lifecycle => {
+                    let Some(Fired::Lifecycle(entity)) = event else {
+                        return Err(host("an observer called without its entity".into()));
+                    };
+                    let at = align(&mut buf, 8);
+                    if at + 8 > limit {
+                        return Err(host("the event is larger than the mod's memory".into()));
+                    }
+                    buf.extend_from_slice(&entity.to_bits().to_le_bytes());
                     args.push(Value::I32((base + at) as i32));
                 }
                 Param::Placeholder => {
@@ -1137,7 +1155,7 @@ impl Runner {
     }
 
     /// One call: its commands go to `commands`, a failure to the policy.
-    fn call(&mut self, given: Given, commands: &mut Commands, event: Option<&dyn PartialReflect>) {
+    fn call(&mut self, given: Given, commands: &mut Commands, event: Option<Fired>) {
         let Runner {
             m,
             system,
@@ -1274,6 +1292,14 @@ pub(crate) fn build(
     mod_system!(world, specs, | | given, commands => runner.call(given, &mut commands, None))
 }
 
+/// What an observer runs for: the game's event, or the entity a
+/// lifecycle event is about.
+#[derive(Clone, Copy)]
+pub(crate) enum Fired<'a> {
+    Event(&'a dyn PartialReflect),
+    Lifecycle(Entity),
+}
+
 /// The mod's observer `system` (added with `app.add_observer`) as a Bevy
 /// observer of the game's event `E`, for `world`. It runs when Bevy runs
 /// observers for a triggered `E`, as a Rust observer would: what it
@@ -1286,7 +1312,23 @@ pub(crate) fn observer<E: Event + Reflect>(
 ) -> Observer {
     let (mut runner, specs) = Runner::new(world, bindings, m, system);
     let system = mod_system!(world, specs, |on: On<E>| given, commands => {
-        runner.call(given, &mut commands, Some(on.event().as_partial_reflect()))
+        runner.call(given, &mut commands, Some(Fired::Event(on.event().as_partial_reflect())))
+    });
+    Observer::new(system)
+}
+
+/// The mod's observer `system` of Bevy's lifecycle event `P` (`Add<()>`,
+/// ..) as a Bevy observer, for `world`: [`Observer::with_components`]
+/// gives the components it's about, as `On<Add<T>>` does in Rust.
+pub(crate) fn lifecycle_observer<P: EventPattern<Event: EntityEvent>>(
+    world: &mut World,
+    bindings: &OxeonBindings,
+    m: &Arc<LoadedMod>,
+    system: &SystemInfo,
+) -> Observer {
+    let (mut runner, specs) = Runner::new(world, bindings, m, system);
+    let system = mod_system!(world, specs, |on: On<P>| given, commands => {
+        runner.call(given, &mut commands, Some(Fired::Lifecycle(on.event().event_target())))
     });
     Observer::new(system)
 }

@@ -168,9 +168,12 @@ pub fn plugin(app: &mut App) {
 
 `defeated.points` reads the event's field (`On<E>` derefs to the event). After `On<E>`, an observer takes any system parameters. The game names the events mods may observe ([Queries and resources](/docs/latest/queries-and-resources/) has the details).
 
+Bevy's lifecycle events need nothing from the game: `fn on_add(add: On<Add<Health>>, ..)` runs each time a `Health` is added to an entity, `add.entity`. `Insert`, `Discard`, `Remove` and `Despawn` work the same way, for the game's components and the mod's own.
+
 ## Summary
 
 - `#[derive(Component)]` and `#[derive(Resource)]` declare a mod's own data. Only that mod sees it.
 - `Commands` queues spawning, inserting and despawning, applied after the system returns.
 - `Res` and `ResMut` read and change resources. Methods the game gives a resource (`keys.pressed(..)`) are called on `Res`. `MessageWriter` and `MessageReader` send and read messages.
 - An observer (`fn f(e: On<E>, ..)`, added with `app.add_observer(f)`) runs each time the game triggers an `E`.
+- `On<Add<T>>` (and `Insert`, `Discard`, `Remove`, `Despawn`) runs when a `T` is added to an entity (and so on): `add.entity`.

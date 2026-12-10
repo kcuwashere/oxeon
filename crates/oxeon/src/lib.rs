@@ -1250,15 +1250,6 @@ fn install(
         report(world, &m, "plugin", e, frame);
         return installed;
     }
-    // `Startup` systems run now, in order, before the mod's first frame.
-    for info in m.systems.iter() {
-        if info.schedule.as_deref() != Some("Startup") {
-            continue;
-        }
-        let mut system = systems::build(world, &bindings, &m, info);
-        system.initialize(world);
-        let _ = system.run((), world);
-    }
     for info in m.systems.iter() {
         if info.schedule.as_deref() != Some(oxeon_compiler::OBSERVER) {
             continue;
@@ -1275,6 +1266,16 @@ fn install(
                 }
             }
         }
+    }
+    // `Startup` systems run now, in order, before the mod's first frame;
+    // its observers are there already, as a Rust plugin's are.
+    for info in m.systems.iter() {
+        if info.schedule.as_deref() != Some("Startup") {
+            continue;
+        }
+        let mut system = systems::build(world, &bindings, &m, info);
+        system.initialize(world);
+        let _ = system.run((), world);
     }
     for info in m.systems.iter() {
         let Some(label) = info.schedule.as_deref().and_then(systems::schedule) else {
@@ -1311,6 +1312,21 @@ fn observe(
             info.name
         ));
     };
+    if let Some((kind, names)) = events::lifecycle(ty) {
+        let registry = world.resource::<AppTypeRegistry>().clone();
+        let registry = registry.read();
+        let mut ids = Vec::new();
+        for name in names {
+            let (_, id) =
+                systems::registered(world, &registry, bindings, m, name).map_err(|_| {
+                    format!("`{name}` isn't a component the game gives mods or the mod declares")
+                })?;
+            ids.push(id);
+        }
+        return Ok(events::observe_lifecycle(
+            world, bindings, m, info, kind, ids,
+        ));
+    }
     let fns = bindings
         .events
         .get(ty)
