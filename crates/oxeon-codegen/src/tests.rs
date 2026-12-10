@@ -1254,3 +1254,119 @@ fn threads_refuel() {
     assert_eq!(sum.call(&mut store, 10_000).unwrap(), 49_995_000);
     assert!(store.data().refuels > 10, "{}", store.data().refuels);
 }
+
+/// A system's name, schedule and the systems it runs after.
+type Planned = (String, Option<String>, Vec<String>);
+
+/// What `plugin` adds, read with [`build`]: each system's schedules and the
+/// systems it runs after, and the notes' messages.
+fn plan_of(src: &str) -> (Vec<Planned>, Vec<String>) {
+    let out = build(src);
+    let mut systems: Vec<_> = out
+        .systems
+        .iter()
+        .map(|s| (s.name.clone(), s.schedule.clone(), s.after.clone()))
+        .collect();
+    systems.sort();
+    // (Without the library, `plugin` and its helpers aren't compiled.)
+    let notes = out
+        .notes
+        .iter()
+        .map(|n| n.message.clone())
+        .filter(|n| {
+            !n.ends_with("isn't compiled to WebAssembly yet: it uses a type that isn't known yet")
+        })
+        .collect();
+    (systems, notes)
+}
+
+const HEALTH: &str = "struct Health(f32);\n";
+
+/// A generic `a::tick` can't run as a system: `add_systems(Update,
+/// a::tick)` says so, and doesn't schedule the root's unrelated `tick`.
+#[test]
+fn a_system_that_wont_run_is_not_another_of_its_name() {
+    let (systems, notes) = plan_of(&format!(
+        "{HEALTH}mod a {{\n    use super::*;\n    pub fn tick<T>(q: Query<&Health>) {{}}\n}}\n\
+         fn tick(mut q: Query<&mut Health>) {{}}\n\
+         pub fn plugin(app: &mut App) {{ app.add_systems(Update, a::tick::<i32>); }}"
+    ));
+    assert_eq!(systems, [("tick".into(), None, vec![])], "{notes:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("`a::tick` is added to `Update` but won't run")),
+        "{notes:?}"
+    );
+}
+
+/// A system added to two schedules runs in both, as in Bevy.
+#[test]
+fn a_system_in_two_schedules_runs_in_both() {
+    let (systems, notes) = plan_of(&format!(
+        "{HEALTH}fn f(mut q: Query<&mut Health>) {{}}\n\
+         pub fn plugin(app: &mut App) {{ app.add_systems(Startup, f); app.add_systems(Update, f); }}"
+    ));
+    assert_eq!(
+        systems,
+        [
+            ("f".into(), Some("Startup".into()), vec![]),
+            ("f".into(), Some("Update".into()), vec![]),
+        ],
+        "{notes:?}"
+    );
+}
+
+/// Helpers that call each other with the `App` are each followed once.
+#[test]
+fn helpers_calling_each_other_are_followed_once() {
+    let (systems, notes) = plan_of(&format!(
+        "{HEALTH}fn x(q: Query<&Health>) {{}}\nfn y(q: Query<&Health>) {{}}\n\
+         fn a(app: &mut App) {{ app.add_systems(Update, x); b(app); }}\n\
+         fn b(app: &mut App) {{ app.add_systems(Startup, y); a(app); }}\n\
+         pub fn plugin(app: &mut App) {{ a(app); }}"
+    ));
+    assert_eq!(
+        systems,
+        [
+            ("x".into(), Some("Update".into()), vec![]),
+            ("y".into(), Some("Startup".into()), vec![]),
+        ],
+        "{notes:?}"
+    );
+}
+
+/// `pub use s::tick;` then `add_systems(Update, tick)`: the `tick` in `s`.
+#[test]
+fn a_reexported_system() {
+    let (systems, notes) = plan_of(&format!(
+        "{HEALTH}mod s {{\n    use super::*;\n    pub fn tick(mut q: Query<&mut Health>) {{}}\n}}\n\
+         pub use s::tick;\n\
+         pub fn plugin(app: &mut App) {{ app.add_systems(Update, tick); }}"
+    ));
+    assert_eq!(
+        systems,
+        [("s::tick".into(), Some("Update".into()), vec![])],
+        "{notes:?}"
+    );
+}
+
+/// An order given in a helper names a system `plugin` adds itself.
+#[test]
+fn an_order_across_a_helper() {
+    let (systems, notes) = plan_of(&format!(
+        "{HEALTH}fn first(mut q: Query<&mut Health>) {{}}\n\
+         fn then(mut q: Query<&mut Health>) {{}}\n\
+         fn more(app: &mut App) {{ app.add_systems(Update, then.after(first)); }}\n\
+         pub fn plugin(app: &mut App) {{ more(app); app.add_systems(Update, first); }}"
+    ));
+    assert_eq!(
+        systems,
+        [
+            ("first".into(), Some("Update".into()), vec![]),
+            ("then".into(), Some("Update".into()), vec!["first".into()]),
+        ],
+        "{notes:?}"
+    );
+    assert!(notes.is_empty(), "{notes:?}");
+}
