@@ -25,6 +25,7 @@ The pipeline is `syntax → types (resolve, check) → mir (build, borrowck, dro
 - `oxeon-host`: the host interface as one table (every import's module, name, signature, and what allows it), read by codegen, the sandbox check and both runtimes. A new host function goes here first.
 - `oxeon-standalone`: the runner executables are built on, without the compiler (`scripts/check-standalone.sh` keeps it so), and the payload format and run path `oxeon` shares.
 - `oxeon-game`: the runner games written in Oxeon (`[game]` packages) run on, Bevy 2D with the plugin; outside the workspace with its own lock file (`scripts/check.sh` and CI's `game` job build it). `oxeon run` hands it the game (`oxeon-cli`'s `game.rs`); `OXEON_GAME_HEADLESS=<frames>` runs it without a window.
+- `editor/`: the editor (`docs/EDITOR.md`, API spec in `docs/editor/`), a workspace of its own with its own lock file and CI job: `core` (sessions, command line, BRP client), `protocol`, `companion` (the game-side plugin). `scripts/check.sh` checks it when the branch changes it.
 - `oxeon`: the Bevy plugin (mods as systems). `oxeon-lsp`: the language server. `oxeon-package`: `Oxeon.toml`. `oxeon-shim`: mods compiled as plain Bevy plugins.
 
 A `NOTES.md` beside the code (`git ls-files '*NOTES.md'`) maps an area: what lives where, entry points, change recipes. A pull request that changes an area keeps its `NOTES.md` current.

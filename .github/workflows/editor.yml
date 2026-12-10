@@ -1,0 +1,48 @@
+name: Editor
+
+# The editor (`editor/`, a workspace of its own): only when it changes, so
+# other pull requests don't build Bevy's remote protocol and what it pulls in
+# (audio, UI, dev tools).
+on:
+  push:
+    branches: [main]
+    paths: ["editor/**", ".github/workflows/editor.yml"]
+  pull_request:
+    paths: ["editor/**", ".github/workflows/editor.yml"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  editor:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: editor
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      # Bevy's audio (BRP depends on Bevy's dev tools, which depend on it)
+      # links ALSA on Linux.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: editor
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked

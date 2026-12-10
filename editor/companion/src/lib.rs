@@ -1,0 +1,176 @@
+//! The game-side piece of the Oxeon editor (`docs/editor/API.md`, "The
+//! companion").
+//!
+//! Add [`OxeonEditorCompanion`] to a game, and not Bevy's
+//! `RemoteHttpPlugin`: the companion adds Bevy's `RemotePlugin` (BRP) and
+//! serves it itself, on `127.0.0.1` only, refusing every request without the
+//! game's token, with a `Host` that isn't the companion's own loopback
+//! address, or with an `Origin` (a web page's request). It adds one method,
+//! `oxeon.hello`, and one component, [`StableId`]. It is off in release
+//! builds unless [`OxeonEditorCompanion::in_release_builds`] says otherwise.
+//!
+//! It stays tiny on purpose: everything else the editor does is on the
+//! editor's side, so each Bevy version costs one small crate.
+
+mod server;
+
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::sync::Mutex;
+
+use bevy_app::{App, Plugin, Startup};
+use bevy_ecs::prelude::*;
+use bevy_reflect::Reflect;
+use bevy_remote::{BrpResult, BrpSender, RemoteMethodSystemId, RemoteMethods, RemotePlugin};
+use oxeon_editor_protocol::{DEFAULT_PORT, HELLO_METHOD, Hello, PROTOCOL, TOKEN_ENV};
+use serde_json::Value;
+
+/// The Bevy version this companion is built for, as `oxeon.hello` reports it.
+const BEVY: &str = "0.20";
+
+/// An entity's id that stays the same from run to run: the editor's scene
+/// file gives one to each entity it owns.
+///
+/// Its type path (`oxeon_editor_companion::StableId`) is its Rust path on
+/// purpose: BRP lists an entity's components by Rust type name, and reads
+/// them by type path, so a type whose two differ can be listed but not read.
+#[derive(Component, Reflect, Debug, Clone, PartialEq, Eq, Hash)]
+#[reflect(Component)]
+pub struct StableId(pub String);
+
+/// The address the companion listens on, once it does (a resource).
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct CompanionAddress(pub SocketAddr);
+
+/// The companion plugin. See the crate's docs.
+#[derive(Debug, Clone)]
+pub struct OxeonEditorCompanion {
+    port: u16,
+    token: Option<String>,
+    in_release: bool,
+}
+
+impl Default for OxeonEditorCompanion {
+    fn default() -> Self {
+        OxeonEditorCompanion {
+            port: DEFAULT_PORT,
+            token: None,
+            in_release: false,
+        }
+    }
+}
+
+impl OxeonEditorCompanion {
+    /// The port on `127.0.0.1` to listen on (15702 by default; 0 for any
+    /// free one, then read [`CompanionAddress`]).
+    pub fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// The token the editor must send. Without one, it is
+    /// `OXEON_EDITOR_TOKEN`, or a random one, logged once.
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.token = Some(token.into());
+        self
+    }
+
+    /// Runs in release builds too (it is off in them by default).
+    pub fn in_release_builds(mut self) -> Self {
+        self.in_release = true;
+        self
+    }
+}
+
+/// The listener, from `build` to the system that starts serving once BRP's
+/// mailbox exists.
+#[derive(Resource)]
+struct PendingServer(Mutex<Option<(TcpListener, String)>>);
+
+impl Plugin for OxeonEditorCompanion {
+    fn build(&self, app: &mut App) {
+        app.register_type::<StableId>();
+        if cfg!(not(debug_assertions)) && !self.in_release {
+            bevy_log::warn!(
+                "the Oxeon editor's companion is off in release builds (see `in_release_builds`)"
+            );
+            return;
+        }
+        let token = match self.token.clone().or_else(token_from_env) {
+            Some(token) if !token.is_empty() => token,
+            _ => match random_token() {
+                Some(token) => {
+                    bevy_log::info!("Oxeon editor token: {token}");
+                    token
+                }
+                None => {
+                    bevy_log::error!(
+                        "the Oxeon editor's companion is off: no random source for its token; set {TOKEN_ENV}"
+                    );
+                    return;
+                }
+            },
+        };
+        // A taken port leaves the game running without the companion: the
+        // editor must never be why a game doesn't start.
+        let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, self.port)) {
+            Ok(listener) => listener,
+            Err(error) => {
+                bevy_log::error!(
+                    "the Oxeon editor's companion is off: 127.0.0.1:{}: {error}",
+                    self.port
+                );
+                return;
+            }
+        };
+        if let Ok(addr) = listener.local_addr() {
+            app.insert_resource(CompanionAddress(addr));
+        }
+        if !app.is_plugin_added::<RemotePlugin>() {
+            app.add_plugins(RemotePlugin::default());
+        }
+        app.insert_resource(PendingServer(Mutex::new(Some((listener, token)))))
+            .add_systems(Startup, start_server);
+    }
+
+    fn finish(&self, app: &mut App) {
+        let world = app.world_mut();
+        if !world.contains_resource::<PendingServer>() {
+            return;
+        }
+        let hello = world.register_system(hello);
+        world
+            .resource_mut::<RemoteMethods>()
+            .insert(HELLO_METHOD, RemoteMethodSystemId::Instant(hello));
+    }
+}
+
+fn token_from_env() -> Option<String> {
+    std::env::var(TOKEN_ENV).ok()
+}
+
+/// 128 bits from the operating system's random source, in hex.
+fn random_token() -> Option<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn start_server(pending: Res<PendingServer>, sender: Res<BrpSender>) {
+    let Some((listener, token)) = pending.0.lock().ok().and_then(|mut p| p.take()) else {
+        return;
+    };
+    let sender = (*sender).clone();
+    if let Err(error) = server::spawn(listener, token, sender) {
+        bevy_log::error!("the Oxeon editor's companion is off: {error}");
+    }
+}
+
+/// `oxeon.hello`: the editor's first request, checking its token and the
+/// versions.
+fn hello(In(_): In<Option<Value>>) -> BrpResult {
+    Ok(serde_json::to_value(Hello {
+        protocol: PROTOCOL,
+        bevy: BEVY.to_owned(),
+    })
+    .expect("Hello serializes"))
+}

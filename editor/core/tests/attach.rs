@@ -1,0 +1,237 @@
+//! The first thin step, end to end: attach to a headless game over BRP with
+//! the companion, and read an entity from the command line.
+
+use std::net::{SocketAddr, TcpListener};
+use std::time::Duration;
+
+use bevy_app::{App, ScheduleRunnerPlugin, TaskPoolPlugin};
+use bevy_ecs::prelude::*;
+use bevy_reflect::Reflect;
+use oxeon_editor::{ApiError, ArgKind, ArgSpec, CommandSpec, Editor};
+use oxeon_editor_companion::{CompanionAddress, OxeonEditorCompanion, StableId};
+use serde_json::{Value, json};
+
+const TOKEN: &str = "attach-test-token-42";
+const SCORE: &str = "attach::Score";
+const SECRET: &str = "attach::Secret";
+
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Score(u32);
+
+/// A component the game doesn't register for reflection.
+#[derive(Component)]
+struct Secret;
+
+/// The headless game: a player with a stable id, an entity without one,
+/// and a stable id given twice.
+struct Game {
+    addr: SocketAddr,
+    /// The second entity, as Bevy displays it.
+    other: String,
+}
+
+fn start_game() -> Game {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            ScheduleRunnerPlugin::run_loop(Duration::from_millis(2)),
+            OxeonEditorCompanion::default()
+                .with_port(0)
+                .with_token(TOKEN),
+        ));
+        app.register_type::<Score>();
+        let world = app.world_mut();
+        world.spawn((Score(7), StableId("player".into())));
+        let other = world.spawn((Score(1), Secret)).id();
+        world.spawn(StableId("twin".into()));
+        world.spawn(StableId("twin".into()));
+        app.finish();
+        app.cleanup();
+        let addr = app.world().resource::<CompanionAddress>().0;
+        tx.send(Game {
+            addr,
+            other: other.to_string(),
+        })
+        .unwrap();
+        app.run();
+    });
+    rx.recv_timeout(Duration::from_secs(30)).unwrap()
+}
+
+fn attached() -> (Editor, Game) {
+    let game = start_game();
+    let mut editor = Editor::new();
+    let session = editor
+        .run_line(&format!(":attach {} {TOKEN}", game.addr))
+        .unwrap();
+    assert_eq!(session["id"], json!(1));
+    assert_eq!(session["state"], json!("attached"));
+    assert_eq!(session["bevy"], json!("0.20"));
+    (editor, game)
+}
+
+fn code(result: Result<Value, ApiError>) -> String {
+    match result {
+        Ok(value) => panic!("expected an error, got {value}"),
+        Err(error) => error.code,
+    }
+}
+
+#[test]
+fn reads_an_entity_by_stable_id() {
+    let (mut editor, _game) = attached();
+    let player = editor.run_line("get #player").unwrap();
+    assert_eq!(player["id"], json!("player"));
+    assert_eq!(player["components"][SCORE], json!(7));
+    assert_eq!(
+        player["components"]["oxeon_editor_companion::StableId"],
+        json!("player")
+    );
+    assert!(player["entity"].is_u64(), "{player}");
+}
+
+#[test]
+fn reads_an_entity_as_bevy_displays_it() {
+    let (mut editor, game) = attached();
+    let other = editor
+        .run_line(&format!("core.get {}", game.other))
+        .unwrap();
+    assert_eq!(other["components"][SCORE], json!(1));
+    // Not registered for reflection: listed, not failed.
+    assert!(other["skipped"][SECRET].is_string(), "{other}");
+    assert!(other.get("id").is_none(), "{other}");
+    // One component, by its short name.
+    let score = editor
+        .run_line(&format!("get {} Score", game.other))
+        .unwrap();
+    assert_eq!(score["components"], json!({ SCORE: 1 }));
+    let full = editor
+        .run_line(&format!("get {} {SCORE}", game.other))
+        .unwrap();
+    assert_eq!(full, score);
+}
+
+#[test]
+fn the_same_call_as_a_message() {
+    let (mut editor, _game) = attached();
+    let from_line = editor.run_line("get #player").unwrap();
+    let from_message = editor
+        .call_json(json!({
+            "call": "world.get",
+            "session": 1,
+            "entity": { "id": "player" },
+        }))
+        .unwrap();
+    assert_eq!(from_line, from_message);
+    let sessions = editor.call_json(json!({ "call": "session.list" })).unwrap();
+    assert_eq!(sessions[0]["id"], json!(1));
+}
+
+#[test]
+fn errors_have_codes() {
+    let (mut editor, game) = attached();
+    assert_eq!(code(editor.run_line("get #nobody")), "no_entity");
+    assert_eq!(code(editor.run_line("get 999999v0")), "no_entity");
+    assert_eq!(code(editor.run_line("get #twin")), "ambiguous_id");
+    assert_eq!(code(editor.run_line("get")), "bad_argument");
+    assert_eq!(code(editor.run_line("get player")), "bad_argument");
+    assert_eq!(code(editor.run_line("frobnicate")), "unknown_command");
+    assert_eq!(code(editor.run_line("get \"#player")), "bad_argument");
+    let wrong_token = format!("attach {} wrong", game.addr);
+    assert_eq!(code(editor.run_line(&wrong_token)), "refused");
+    assert_eq!(
+        code(editor.run_line("attach 10.0.0.1:15702 x")),
+        "not_local"
+    );
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    assert_eq!(
+        code(editor.run_line(&format!("attach {closed} x"))),
+        "unreachable"
+    );
+    // Only the session that worked is listed.
+    let sessions = editor.run_line("sessions").unwrap();
+    assert_eq!(sessions.as_array().unwrap().len(), 1, "{sessions}");
+}
+
+#[test]
+fn detaching() {
+    let (mut editor, _game) = attached();
+    assert_eq!(editor.run_line("detach").unwrap(), json!({}));
+    assert_eq!(editor.run_line("sessions").unwrap(), json!([]));
+    assert_eq!(code(editor.run_line("get #player")), "no_session");
+    assert_eq!(code(editor.run_line("detach 1")), "no_session");
+}
+
+#[test]
+fn no_session_before_attaching() {
+    let mut editor = Editor::new();
+    assert_eq!(code(editor.run_line("get #player")), "no_session");
+    assert_eq!(code(editor.run_line("detach")), "no_session");
+}
+
+#[test]
+fn short_names_and_namespaces() {
+    let (mut editor, _game) = attached();
+    let spec = CommandSpec {
+        name: "demo.get".into(),
+        summary: "Another get.".into(),
+        args: vec![ArgSpec::new("what", ArgKind::String)],
+    };
+    editor
+        .register(spec, Box::new(|_, args| Ok(json!({ "demo": args }))))
+        .unwrap();
+    // Two commands named `get`: the short name is ambiguous now.
+    let error = editor.run_line("get #player").unwrap_err();
+    assert_eq!(error.code, "ambiguous_command");
+    assert!(error.message.contains("core.get") && error.message.contains("demo.get"));
+    assert!(editor.run_line("core.get #player").is_ok());
+    assert_eq!(
+        editor.run_line("demo.get \"a b\"").unwrap(),
+        json!({ "demo": ["a b"] })
+    );
+    // Names are checked, and the first registration stays.
+    let taken = CommandSpec {
+        name: "demo.get".into(),
+        summary: String::new(),
+        args: vec![],
+    };
+    let error = editor
+        .register(taken, Box::new(|_, _| Ok(Value::Null)))
+        .unwrap_err();
+    assert_eq!(error.code, "taken");
+    for bad in ["get", "Demo.get", "demo.", "demo.get.more", "1demo.get"] {
+        let spec = CommandSpec {
+            name: bad.into(),
+            summary: String::new(),
+            args: vec![],
+        };
+        let error = editor
+            .register(spec, Box::new(|_, _| Ok(Value::Null)))
+            .unwrap_err();
+        assert_eq!(error.code, "bad_name", "{bad}");
+    }
+    let help = editor.run_line("help").unwrap();
+    let names: Vec<_> = help
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "core.attach",
+            "core.detach",
+            "core.get",
+            "core.help",
+            "core.sessions",
+            "demo.get"
+        ]
+    );
+}

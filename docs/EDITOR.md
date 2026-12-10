@@ -1,6 +1,6 @@
 # The editor: a design
 
-Status: the agreed design. There is no implementation plan yet.
+Status: the agreed design. Its first thin step is built: attaching to a game and reading an entity from the command line (`editor/`).
 
 ## In one paragraph
 
@@ -120,8 +120,8 @@ An edit has to name the same entity tomorrow as today, but an `Entity` id change
 In this repository, because it depends on Oxeon and on APIs that still change in most pull requests. Kept apart from the rest:
 
 - `editor/` is its own Cargo workspace with its own `Cargo.lock`, like `playground/`, so the main workspace doesn't build windowing and rendering;
-- its own CI job, run only when the editor or a crate it uses changes;
-- the protocol and companion plugin in the main workspace; the core in `editor/`; the examples in `editor/examples/`.
+- its own CI job (`.github/workflows/editor.yml`), run only when `editor/` changes;
+- the core in `editor/core`, the protocol (no Bevy in it) in `editor/protocol`, the companion plugin in `editor/companion`, the examples in `editor/examples/`. The companion is in the editor's workspace, not the main one, because Bevy 0.20's remote protocol depends on Bevy's dev tools, and they on Bevy's audio, UI and picking (and ALSA on Linux): the main workspace would build all of that for every pull request. Games depend on the companion as on any crate.
 
 It can move to its own repository once the API reaches level 1.
 
