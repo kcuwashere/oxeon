@@ -184,7 +184,12 @@ fn panels_are_limited() {
     // Another plugin's count is its own; the user's isn't limited.
     call(&mut editor, &Plugin::new("beta", []), open("main")).unwrap();
     editor.call_json(open("user.extra")).unwrap();
-    call(&mut editor, &alpha, json!({ "call": "ui.close", "name": "p1" })).unwrap();
+    call(
+        &mut editor,
+        &alpha,
+        json!({ "call": "ui.close", "name": "p1" }),
+    )
+    .unwrap();
     call(&mut editor, &alpha, open("one_more")).unwrap();
 
     let long = "n".repeat(oxeon_editor::MAX_PANEL_NAME);
@@ -193,7 +198,10 @@ fn panels_are_limited() {
         Err("bad_name".into())
     );
     assert_eq!(
-        editor.call_json(open(&format!("user.{long}"))).unwrap_err().code,
+        editor
+            .call_json(open(&format!("user.{long}")))
+            .unwrap_err()
+            .code,
         "bad_name"
     );
     let fits = "n".repeat(oxeon_editor::MAX_PANEL_NAME - "beta.".len());

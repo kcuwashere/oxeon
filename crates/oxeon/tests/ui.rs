@@ -1044,7 +1044,10 @@ fn a_mod_cant_reach_another_mods_entity_any_other_way() {
     assert!(world.get::<ChildOf>(theirs).is_none());
     assert!(world.get::<ChildOf>(mine).is_none());
     assert!(world.get::<ChildOf>(free).is_none());
-    assert_eq!(world.get::<ChildOf>(inside).map(|c| c.parent()), Some(theirs));
+    assert_eq!(
+        world.get::<ChildOf>(inside).map(|c| c.parent()),
+        Some(theirs)
+    );
 }
 
 /// Without the editor (no entity marked), a game's mod still parents under
