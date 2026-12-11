@@ -38,8 +38,13 @@ fn game_with(more: impl FnOnce(&mut App)) -> App {
 
 /// Loads a mod from text; the reports until it loaded or failed.
 fn load(app: &mut App, source: &str) -> Vec<ModReport> {
+    load_as(app, "panel.ox", source)
+}
+
+/// [`load`], naming the mod `name`.
+fn load_as(app: &mut App, name: &str, source: &str) -> Vec<ModReport> {
     app.world_mut().write_message(LoadModSource {
-        name: "panel.ox".to_owned(),
+        name: name.to_owned(),
         source: source.to_owned(),
     });
     let mut seen = Vec::new();
@@ -1048,6 +1053,119 @@ fn a_mod_cant_reach_another_mods_entity_any_other_way() {
         world.get::<ChildOf>(inside).map(|c| c.parent()),
         Some(theirs)
     );
+}
+
+/// Plugin A's panel, as the editor's: an [`OwnedByMod`] node. A builds
+/// under it (a node at its start, one added later under that node and then
+/// moved within the panel, one made outside and then moved in); B's queries
+/// see none of them, so it can't read or write their `Text`, `Node` or
+/// `BackgroundColor`, though it still sees and changes the game's own. A
+/// sees and changes all of its own.
+#[test]
+fn another_mods_queries_skip_a_panel() {
+    use oxeon::OwnedByMod;
+    let mut app = game();
+    let root = app
+        .world_mut()
+        .spawn((
+            Node::default(),
+            BackgroundColor(Color::WHITE),
+            OwnedByMod("a.ox".to_owned()),
+        ))
+        .id();
+    let free = app
+        .world_mut()
+        .spawn((
+            Text::new("free"),
+            Node::default(),
+            BackgroundColor(Color::WHITE),
+        ))
+        .id();
+    let a = format!(
+        "use bevy::prelude::*;\n\
+         #[derive(Component)]\n\
+         struct Mine(u32);\n\
+         fn root() -> Entity {{ Entity::from_bits({r}) }}\n\
+         fn setup(mut commands: Commands) {{\n\
+             commands.spawn((Mine(1), Text::new(\"a1\"), Node::default(), BackgroundColor(Color::WHITE), ChildOf(root())));\n\
+             commands.spawn((Mine(3), Text::new(\"a3\"), Node::default(), BackgroundColor(Color::WHITE)));\n\
+         }}\n\
+         fn adopt(outside: Query<(Entity, &Mine), Without<ChildOf>>, mut commands: Commands) {{\n\
+             for (e, m) in &outside {{ if m.0 == 3 {{ commands.entity(e).insert(ChildOf(root())); }} }}\n\
+         }}\n\
+         fn grow(placed: Query<(Entity, &Mine, &ChildOf)>, mut commands: Commands) {{\n\
+             let mut one = None; let mut two = false;\n\
+             for (e, m, p) in &placed {{\n\
+                 if m.0 == 1 {{ one = Some(e); }}\n\
+                 if m.0 == 2 {{ two = true; if p.parent() != root() {{ commands.entity(e).insert(ChildOf(root())); }} }}\n\
+             }}\n\
+             if !two {{ if let Some(one) = one {{ commands.spawn((Mine(2), Text::new(\"a2\"), Node::default(), BackgroundColor(Color::WHITE), ChildOf(one))); }} }}\n\
+         }}\n\
+         fn look(mut texts: Query<&mut Text, With<Mine>>, nodes: Query<&Node>, colors: Query<&BackgroundColor>) {{\n\
+             let mut t = 0; for mut text in &mut texts {{ t += 1; if text.as_str() == \"a1\" {{ **text = \"a1 by a\".to_string(); }} }}\n\
+             let mut n = 0; for _ in &nodes {{ n += 1; }}\n\
+             let mut c = 0; for _ in &colors {{ c += 1; }}\n\
+             info!(\"a {{}} {{}} {{}}\", t, n, c);\n\
+         }}\n\
+         pub fn plugin(app: &mut App) {{ app.add_systems(Startup, setup).add_systems(Update, (adopt, grow, look)); }}\n",
+        r = root.to_bits(),
+    );
+    let b = "use bevy::prelude::*;\n\
+         fn peek(mut texts: Query<&mut Text>, mut nodes: Query<&mut Node>, mut colors: Query<&mut BackgroundColor>) {\n\
+             let mut t = 0; for mut text in &mut texts { t += 1; **text = \"b wrote\".to_string(); }\n\
+             let mut n = 0; for mut node in &mut nodes { n += 1; node.width = px(7); }\n\
+             let mut c = 0; for mut color in &mut colors { c += 1; color.0 = Color::BLACK; }\n\
+             info!(\"b {} {} {}\", t, n, c);\n\
+         }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, peek); }\n";
+    let mut seen = load_as(&mut app, "a.ox", &a);
+    seen.extend(load_as(&mut app, "b.ox", b));
+    let mut lines = Vec::new();
+    for _ in 0..4 {
+        app.update();
+        seen.extend(reports(&mut app));
+        lines.extend(
+            app.world_mut()
+                .resource_mut::<bevy_ecs::message::Messages<ModLog>>()
+                .drain()
+                .map(|l| l.text),
+        );
+    }
+    assert!(
+        seen.iter().all(|r| !matches!(r, ModReport::Failed(_))),
+        "{seen:?}"
+    );
+    // B sees the game's node only, from the first frame A's are in place.
+    let bs: Vec<&String> = lines.iter().filter(|l| l.starts_with("b ")).collect();
+    assert!(!bs.is_empty(), "{lines:?}");
+    assert!(bs.iter().all(|l| *l == "b 1 1 1"), "{lines:?}");
+    // A sees its three, its root (a node with a colour) and the game's.
+    assert_eq!(
+        lines
+            .iter()
+            .rfind(|l| l.starts_with("a "))
+            .map(String::as_str),
+        Some("a 3 5 5"),
+        "{lines:?}"
+    );
+    let world = app.world_mut();
+    assert_eq!(world.get::<Text>(free).map(|t| t.as_str()), Some("b wrote"));
+    assert_eq!(world.get::<Node>(free).map(|n| n.width), Some(Val::Px(7.0)));
+    assert_eq!(world.get::<Node>(root).map(|n| n.width), Some(Val::Auto));
+    assert_eq!(
+        world.get::<BackgroundColor>(root).map(|c| c.0),
+        Some(Color::WHITE)
+    );
+    let mut texts: Vec<String> = world
+        .query_filtered::<&Text, With<ChildOf>>()
+        .iter(world)
+        .map(|t| t.as_str().to_owned())
+        .collect();
+    texts.sort();
+    assert_eq!(texts, ["a1 by a", "a2", "a3"]);
+    // Each under the root, a2 moved there from under a1.
+    let under_root = world.get::<Children>(root).map(|c| c.len());
+    assert_eq!(under_root, Some(3));
 }
 
 /// Without the editor (no entity marked), a game's mod still parents under

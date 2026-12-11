@@ -631,6 +631,17 @@ pub(crate) fn apply_commands(
                 let Some(e) = resolve(entity, &spawned, world) else {
                     continue;
                 };
+                // Put under another entity: marked as it'll be there before
+                // the insert, so no observer sees it otherwise.
+                let parent = std::iter::once((component, &bytes))
+                    .chain(rest.iter().map(|(c, b)| (*c, b)))
+                    .find(|(c, _)| crate::reach::is_child_of(m, *c))
+                    .and_then(|(_, b)| b.get(..8))
+                    .map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")))
+                    .and_then(|bits| resolve(bits, &spawned, world));
+                if let Some(parent) = parent {
+                    crate::reach::premark(world, e, parent);
+                }
                 if rest.is_empty() {
                     let name = m
                         .command_components
