@@ -468,6 +468,26 @@ pub(crate) fn candidate<'a>(
                     offset,
                 });
             }
+            // `q.get(entity)` finds the row by its entity: a query that
+            // doesn't name `Entity` gets it after its items.
+            let has_entity = items.iter().any(|(_, t)| oxeon_types::is_entity(t, res));
+            if !has_entity
+                && let ast::PatKind::Ident { name, .. } = &p.pat.kind
+                && f.body.as_ref().is_some_and(|b| calls_get(b, &name.name))
+                && let Some(entity) = res.lang(oxeon_types::LangItem::Entity)
+                && let Some(layout) = layouts.get(&entity)
+            {
+                let offset = align_to(q.row_size, layout.align);
+                q.items.push((false, entity));
+                q.offsets.push(offset);
+                q.row_size = offset + layout.size;
+                row_align = row_align.max(layout.align);
+                components.push(QueryComponent {
+                    ty: layout.name.clone(),
+                    mutable: false,
+                    offset,
+                });
+            }
             q.row_size = align_to(q.row_size, row_align);
             let filters = query_filters(&p.ty);
             if kind == Some("MessageReader") {
@@ -586,4 +606,35 @@ fn is_lifecycle(res: &Resolution, ty: &Ty) -> bool {
     ]
     .into_iter()
     .any(|l| res.lang(l) == Some(*def))
+}
+
+/// Whether `body` calls `get` or `get_mut` on the variable `name` (a query
+/// parameter: `q.get(entity)`). Shadowing can make it say yes for another
+/// `q`, which only costs the rows a column.
+fn calls_get(body: &ast::Block, name: &str) -> bool {
+    struct Finder<'n>(&'n str, bool);
+    impl oxeon_syntax::visit::Visitor for Finder<'_> {
+        fn visit_expr(&mut self, e: &ast::Expr) {
+            if let ast::ExprKind::MethodCall {
+                receiver, method, ..
+            } = &e.kind
+                && matches!(method.name.as_str(), "get" | "get_mut")
+                && let ast::ExprKind::Path(p) = &unparen(receiver).kind
+                && p.segments.len() == 1
+                && p.segments[0].ident.name == self.0
+            {
+                self.1 = true;
+            }
+            oxeon_syntax::visit::walk_expr(self, e);
+        }
+    }
+    fn unparen(e: &ast::Expr) -> &ast::Expr {
+        match &e.kind {
+            ast::ExprKind::Paren(inner) => unparen(inner),
+            _ => e,
+        }
+    }
+    let mut finder = Finder(name, false);
+    oxeon_syntax::visit::Visitor::visit_block(&mut finder, body);
+    finder.1
 }

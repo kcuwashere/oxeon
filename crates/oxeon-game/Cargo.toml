@@ -19,7 +19,9 @@ authors = ["The Oxeon Project Developers"]
 # (`os`); the mods it may load later, never.
 # Without the compiler: the game's module comes compiled ahead of time, to
 # native code, from `oxeon run` or `oxeon build`.
-oxeon = { path = "../oxeon", version = "0.0.14", default-features = false, features = ["os"], optional = true }
+# (`ui`: Bevy UI's `Button` and `Activate` in the bindings, as the library
+# games are compiled with declares them.)
+oxeon = { path = "../oxeon", version = "0.0.14", default-features = false, features = ["os", "ui"], optional = true }
 # The file `oxeon run` hands the game over in.
 oxeon-standalone = { path = "../oxeon-standalone", version = "0.0.14", optional = true }
 # Bevy 2D: a window, the renderer, sprites, text, UI nodes and input. Not

@@ -24,6 +24,19 @@ fn changed(q: Query<&Health, Changed<Health>>) {
 
 Filters: `With<T>`, `Without<T>`, `Changed<T>` and `Added<T>`, alone or in a tuple (`(With<A>, Without<B>)`). `Changed` and `Added` are tracked per mod system, as Bevy tracks them per system. Iterate with `for x in &q` or `for x in &mut q` (also `q.iter()` and `q.iter_mut()`).
 
+`q.get(entity)` finds one entity's row, as in Bevy: `Ok` of its items (read-only), or `Err(QueryEntityError)` when the query doesn't match the entity; `q.get_mut(entity)` gives its `&mut` items to change. The error reads as Bevy's ("The query does not match entity 5v0"), and `?` returns it from a system that returns `Result`. Bevy's error also tells an entity that isn't spawned from one the query doesn't match; a mod's says "doesn't match" for both, without Bevy's archetype.
+
+```oxeon
+// Each child heals the unit it's under.
+fn heal_parents(children: Query<&ChildOf>, mut units: Query<&mut Health>) {
+    for child_of in &children {
+        if let Ok(mut hp) = units.get_mut(child_of.parent()) {
+            hp.current += 1.0;
+        }
+    }
+}
+```
+
 ## Resources
 
 `Res<T>` reads a resource, `ResMut<T>` changes it. The game's resources need `expose_to_mods` and `#[reflect(Resource)]`. A mod declares its own with `#[derive(Resource)]` and adds them in `plugin`:

@@ -713,6 +713,19 @@ impl Builder<'_> {
                     .collect::<Result<Vec<_>>>()?;
                 Ok(self.call(def, args, ty, e.span))
             }
+            // `q.get(entity)` / `q.get_mut(entity)` on a query parameter.
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } if matches!(method.name.as_str(), "get" | "get_mut")
+                && args.len() == 1
+                && self.query_local(receiver).is_some() =>
+            {
+                let q = self.query_local(receiver).expect("checked");
+                self.query_get(q, &args[0], ty)
+            }
             // `str`'s method on a `String`: on its text.
             ExprKind::MethodCall {
                 receiver,

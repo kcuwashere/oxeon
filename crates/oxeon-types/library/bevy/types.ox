@@ -23,6 +23,26 @@ impl Entity {
     pub const PLACEHOLDER: Entity = Entity { bits: 1 };
 }
 
+/// Why `query.get(entity)` found no row (Bevy's `QueryEntityError`): the
+/// query doesn't match the entity. (A mod sees only the rows its query
+/// matched, so an entity that isn't spawned is one the query doesn't
+/// match, and Bevy's archetype isn't given.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[lang = "query_entity_error"]
+pub enum QueryEntityError {
+    QueryDoesNotMatch(Entity),
+}
+
+impl std::fmt::Display for QueryEntityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            QueryEntityError::QueryDoesNotMatch(e) => write!(f, "The query does not match entity {}", e),
+        }
+    }
+}
+
+impl std::error::Error for QueryEntityError {}
+
 /// One of the game's assets (Bevy's `Handle<A>`): an image, a sound, a
 /// font... The mod holds a number for it; the host keeps the asset. Get one
 /// from `AssetServer::load`, or from the game's components, and give it to

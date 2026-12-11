@@ -499,3 +499,153 @@ fn a_mods_whole_node_resets_the_grid_fields() {
         }
     );
 }
+
+/// A panel with a button: the mod hears its presses (Bevy's `Activate`,
+/// what `bevy_ui_widgets`' button triggers when clicked) through an
+/// observer of the button and one of every press, and finds the pressed
+/// node by its entity with `Query::get`.
+const BUTTONS: &str = r#"
+use bevy::prelude::*;
+use bevy::ui_widgets::{Activate, Button};
+
+#[derive(Component)]
+struct Count;
+
+fn setup(mut commands: Commands) {
+    let panel = commands.spawn(Node::default()).id();
+    commands
+        .spawn((Button, Node { width: px(80), ..default() }, ChildOf(panel)))
+        .observe(on_press);
+    commands.spawn((Count, Text::new("0"), ChildOf(panel)));
+}
+
+fn on_press(
+    press: On<Activate>,
+    buttons: Query<(&Node, &ChildOf), With<Button>>,
+    mut counts: Query<&mut Text, With<Count>>,
+) {
+    let Ok((node, child_of)) = buttons.get(press.entity) else {
+        return;
+    };
+    for mut text in &mut counts {
+        let n: u32 = text.parse().unwrap_or(0);
+        **text = format!("{}", n + 1);
+    }
+    info!("pressed {:?} {}", node.width, child_of.parent() == press.entity);
+}
+
+fn heard(press: On<Activate>, buttons: Query<&Node, With<Button>>, mut nodes: Query<(Entity, &mut Node), Without<Button>>) {
+    info!("heard {}", buttons.get(press.entity).is_ok());
+    if let Ok((e, mut node)) = nodes.get_mut(press.entity) {
+        node.height = px(5);
+        info!("not a button {}", e == press.entity);
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup).add_observer(heard);
+}
+"#;
+
+/// [`BUTTONS`]: two presses of the button and one of a plain node, as
+/// Bevy's button triggers them.
+#[test]
+fn a_mod_hears_its_buttons() {
+    use bevy_ui_widgets::{Activate, Button};
+    let mut app = game();
+    let reports = load(&mut app, BUTTONS);
+    assert!(loaded(&reports), "{reports:?}");
+    app.update();
+    logs(&mut app);
+    let world = app.world_mut();
+    let button = world
+        .query_filtered::<Entity, With<Button>>()
+        .single(world)
+        .expect("one button");
+    let plain = world.spawn(Node::default()).id();
+    world.trigger(Activate { entity: button });
+    world.trigger(Activate { entity: button });
+    world.trigger(Activate { entity: plain });
+    world.flush();
+    app.update();
+    // As Bevy runs them (the `panel` example shows it, run as Rust too):
+    // the global observer, then the button's own.
+    assert_eq!(
+        logs(&mut app),
+        [
+            "heard true",
+            "pressed Px(80.0) false",
+            "heard true",
+            "pressed Px(80.0) false",
+            "heard false",
+            "not a button true",
+        ]
+    );
+    let world = app.world_mut();
+    let mut texts = world.query::<&Text>();
+    assert_eq!(texts.single(world).expect("the count").0, "2");
+    assert_eq!(
+        world.get::<Node>(plain).expect("the node").height,
+        Val::Px(5.0)
+    );
+}
+
+/// `query.get(entity)?` in a system that returns Bevy's `Result`: an entity
+/// the query doesn't match is Bevy's `QueryEntityError`, which reads as
+/// Bevy's does, and the system's `Err` is reported. A query with `Entity`
+/// in it finds the row by that item.
+#[test]
+fn query_get_gives_bevys_error() {
+    let mut app = game();
+    let plain = app.world_mut().spawn(Node::default()).id();
+    let text = app.world_mut().spawn(Text::new("t")).id();
+    let reports = load(
+        &mut app,
+        "use bevy::prelude::*;\n\
+         fn look(texts: Query<(&Text, Entity)>, nodes: Query<Entity, (With<Node>, Without<Text>)>) -> Result {\n\
+             for e in &nodes {\n\
+                 info!(\"{}\", texts.get(e).unwrap_err());\n\
+                 info!(\"{:?}\", texts.get(e).is_err());\n\
+             }\n\
+             for (t, e) in &texts {\n\
+                 let (again, same) = texts.get(e)?;\n\
+                 info!(\"{} {}\", again.as_str(), same == e && t.as_str() == again.as_str());\n\
+                 (nodes).get(e)?;\n\
+             }\n\
+             Ok(())\n\
+         }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, look); }\n",
+    );
+    assert!(loaded(&reports), "{reports:?}");
+    let mut seen = reports;
+    app.update();
+    seen.extend(self::reports(&mut app));
+    let lines = logs(&mut app);
+    // What Bevy's `QueryEntityError` prints for these entities.
+    let world = app.world_mut();
+    let mut q = world.query::<&Text>();
+    let no_text = q.get(world, plain).unwrap_err().to_string();
+    let mut q = world.query_filtered::<Entity, (With<Node>, Without<Text>)>();
+    let no_node = q.get(world, text).unwrap_err().to_string();
+    assert_eq!(lines, [no_text, "true".to_owned(), "t true".to_owned()]);
+    let seen = format!("{seen:?}");
+    assert!(seen.contains(&no_node), "{seen}");
+}
+
+/// `query.get` takes an `Entity`, as rustc says: anything else is a type
+/// error (E0308) and the mod doesn't load.
+#[test]
+fn query_get_takes_an_entity() {
+    let mut app = game();
+    let reports = load(
+        &mut app,
+        "use bevy::prelude::*;\n\
+         fn look(texts: Query<&Text>) { let _ = texts.get(3u32); }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, look); }\n",
+    );
+    let seen = format!("{reports:?}");
+    assert!(
+        seen.contains("E0308") && seen.contains("CompileFailed"),
+        "{seen}"
+    );
+}

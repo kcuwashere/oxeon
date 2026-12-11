@@ -1,7 +1,7 @@
 order = 1
 slug = "mods"
 title = "Mods that run today"
-summary = "Complete Oxeon mods that run in a Bevy game today: health regeneration, Commands, query filters, resources, messages, Bevy's sprites and keyboard, components defined by a mod, enums, closures, and what happens when a mod loops forever or has a type error."
+summary = "Complete Oxeon mods that run in a Bevy game today: health regeneration, Commands, query filters, resources, messages, Bevy's sprites and keyboard, a UI panel with buttons, components defined by a mod, enums, closures, and what happens when a mod loops forever or has a type error."
 status = "works"
 works = "Every mod on this page runs in Bevy today, in the game shown with it. Each pair is a Cargo example (`cargo run -p oxeon --example commands`), and Oxeon's tests run them all. Each mod is Rust too: its game compiles it with rustc as one of its modules, and runs it that way with `--native`."
 files = [
@@ -15,6 +15,7 @@ files = [
   "crates/oxeon/examples/assets/mods/terrain.ox",
   "crates/oxeon/examples/assets/mods/badges.ox",
   "crates/oxeon/examples/assets/mods/sprites.ox",
+  "crates/oxeon/examples/assets/mods/panel.ox",
   "crates/oxeon/examples/assets/mods/spin.ox",
   "crates/oxeon/examples/assets/mods/broken.ox",
 ]
@@ -60,6 +61,10 @@ Heals every entity that has both `Health` and `Regen`, scaled by the frame time 
 ## sprites.ox: Bevy's own types
 
 The game gives mods Bevy's 2D built-ins with one call, `app.expose_bevy_to_mods()`: `Transform`, `Sprite`, `Camera2d`, `Text2d`, `TextColor`, the types their fields use (`Color`, `Handle<Image>`), and `pressed`, `just_pressed` and `just_released` on `ButtonInput<KeyCode>` and `ButtonInput<MouseButton>`. The mod uses them with Bevy's names and constructors: it spawns a `Camera2d`, a `Sprite::from_color(..)` for the player and a `Text2d`, moves the player with the arrow keys (`keys.pressed(KeyCode::ArrowLeft)`) and fires a shot sprite on `keys.just_pressed(KeyCode::Space)`. The game here has no window, so a system in it plays the keys; with `DefaultPlugins` the sprites are drawn and the keys are the player's.
+
+## panel.ox: a UI panel with buttons
+
+`expose_bevy_to_mods()` gives mods Bevy UI too: `Node`, `Text`, `BackgroundColor`, `ChildOf` for nesting, and `bevy_ui_widgets`' `Button` with its press, the `Activate` event. The mod builds a panel with a counter and two buttons, and hears each button's presses with an observer of that button (`.observe(on_press)`), as a Bevy app does. The observer finds the pressed button by its entity with `buttons.get_mut(press.entity)`, counts the press and widens the button; an observer of every press (`app.add_observer(any_press)`) tells buttons from other nodes with `Query::get`. The game here has no window, so a system in it triggers the presses that Bevy's button triggers when it's clicked.
 
 ## spin.ox: a mod that never returns
 

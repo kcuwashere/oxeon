@@ -1,0 +1,2 @@
+- Buttons for mods: with the plugin's `ui` feature (on by default), `expose_bevy_to_mods` gives mods Bevy UI's `Button` (`bevy_ui_widgets`) and its press, `Activate`, which a mod hears with an observer of the button or of every press, in Bevy's order.
+- `Query::get` and `Query::get_mut` in mods: one entity's row, or Bevy's `QueryEntityError` (which `?` returns from a system).
