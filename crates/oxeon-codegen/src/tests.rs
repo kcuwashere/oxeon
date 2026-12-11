@@ -1409,3 +1409,78 @@ fn an_order_across_a_helper() {
     );
     assert!(notes.is_empty(), "{notes:?}");
 }
+
+/// A system named by any path is the function the path names, scheduled
+/// as a bare name would be: a module path, `self::`, `crate::`, `super::`
+/// (from a helper in a module), a `use`d name under another name, and
+/// tuples of these, ordered with `before`/`after` by the same paths.
+#[test]
+fn systems_added_by_any_path() {
+    let (systems, notes) = plan_of(&format!(
+        "{HEALTH}mod s {{\n    use super::*;\n\
+         pub fn a(mut q: Query<&mut Health>) {{}}\n\
+         pub fn b(mut q: Query<&mut Health>) {{}}\n\
+         pub mod inner {{\n        use super::super::*;\n\
+         pub fn c(mut q: Query<&mut Health>) {{}}\n\
+         pub fn setup(app: &mut App) {{ app.add_systems(Update, super::super::e.after(super::b)); }}\n    }}\n}}\n\
+         fn d(mut q: Query<&mut Health>) {{}}\n\
+         fn e(mut q: Query<&mut Health>) {{}}\n\
+         fn f(mut q: Query<&mut Health>) {{}}\n\
+         use s::inner::c as renamed;\n\
+         pub fn plugin(app: &mut App) {{\n\
+         app.add_systems(Update, (s::a, self::s::b.after(crate::s::a)));\n\
+         app.add_systems(Startup, (renamed, crate::d, self::f));\n\
+         s::inner::setup(app);\n\
+         }}"
+    ));
+    assert_eq!(
+        systems,
+        [
+            ("d".into(), Some("Startup".into()), vec![]),
+            ("e".into(), Some("Update".into()), vec!["s::b".into()]),
+            ("f".into(), Some("Startup".into()), vec![]),
+            ("s::a".into(), Some("Update".into()), vec![]),
+            ("s::b".into(), Some("Update".into()), vec!["s::a".into()]),
+            ("s::inner::c".into(), Some("Startup".into()), vec![]),
+        ],
+        "{notes:?}"
+    );
+    assert!(notes.is_empty(), "{notes:?}");
+}
+
+/// Names `use`d in `plugin`'s body, a module brought in by `use`, and a
+/// group of names from one `use`, as Rust resolves them.
+#[test]
+fn systems_added_by_names_used_in_plugin() {
+    let (systems, notes) = plan_of(&format!(
+        "{HEALTH}mod s {{\n    use super::*;\n\
+         pub fn a(mut q: Query<&mut Health>) {{}}\n\
+         pub mod inner {{\n        use super::super::*;\n\
+         pub fn b(mut q: Query<&mut Health>) {{}}\n\
+         pub fn c(mut q: Query<&mut Health>) {{}}\n    }}\n}}\n\
+         use s::inner;\n\
+         use crate::s::inner::{{c as last}};\n\
+         pub fn plugin(app: &mut App) {{\n\
+         use s::a;\n\
+         app.add_systems(Update, (a, inner::b, last).chain());\n\
+         }}"
+    ));
+    assert_eq!(
+        systems,
+        [
+            ("s::a".into(), Some("Update".into()), vec![]),
+            (
+                "s::inner::b".into(),
+                Some("Update".into()),
+                vec!["s::a".into()]
+            ),
+            (
+                "s::inner::c".into(),
+                Some("Update".into()),
+                vec!["s::inner::b".into()]
+            ),
+        ],
+        "{notes:?}"
+    );
+    assert!(notes.is_empty(), "{notes:?}");
+}
