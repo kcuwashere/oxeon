@@ -276,6 +276,52 @@ fn an_into_bound_needs_a_from_for_its_target() {
     );
 }
 
+/// A `W: Into<A>` bound vouches for `w.into()` (and for passing `w` on to
+/// another such function) when `A` has no `From` impls at all: its only
+/// instance is `A` itself.
+#[test]
+fn an_into_bound_works_for_a_target_without_from_impls() {
+    assert_eq!(
+        run("struct A(u16);\n\
+             fn f<W: Into<A>>(w: W) -> A { g(w) }\n\
+             fn g<W: Into<A>>(w: W) -> A { w.into() }\n\
+             fn main() { let a = f(A(3)); println!(\"{}\", a.0); }\n"),
+        "3\n"
+    );
+}
+
+/// `w.into()` under `W: Into<B>` makes a `B`, whatever is expected: rustc
+/// says E0308 for an `A` (an `Into` bound to another type doesn't vouch
+/// for it).
+#[test]
+fn an_into_bound_vouches_only_for_its_target() {
+    let errs = oxeon_compiler::compile(
+        "struct A;\nstruct B;\n\
+         fn f<W: Into<B>>(w: W) -> A { w.into() }\n\
+         fn main() { let _ = f(B); }\n",
+    )
+    .err()
+    .expect("an error");
+    let found: Vec<_> = errs.iter().map(|d| (d.code, d.message.as_str())).collect();
+    assert_eq!(
+        found,
+        [(Some("E0308"), "mismatched types: expected `A`, found `B`")]
+    );
+}
+
+/// `S: Into<FontSize>` given `24.0`: the float is the target's one `From`
+/// impl for a float (`From<f32>`), as rustc infers it.
+#[test]
+fn a_float_literal_for_an_into_bound_takes_the_targets_from() {
+    assert_eq!(
+        run("#[derive(Debug)]\nstruct Size(f32);\n\
+             impl From<f32> for Size { fn from(v: f32) -> Size { Size(v) } }\n\
+             fn size<S: Into<Size>>(s: S) -> Size { s.into() }\n\
+             fn main() { println!(\"{:?}\", size(24.0)); }\n"),
+        "Size(24.0)\n"
+    );
+}
+
 /// An enum whose variants have no fields, cast to a number (`suit as
 /// usize`): its variant's index, or the value it sets (`Push = 0x10`, and
 /// one more for each variant after), negative ones (`Low = -2`) and

@@ -1,0 +1,5 @@
+- Children for mods: `children!`, `with_children` and `with_child` spawn children under an entity as in Bevy, in Bevy's order (inserting `children!` replaces an entity's children, as Bevy's does), and `Children` can be read in queries (`children.iter()`, `children.len()`).
+- `TextFont` for mods: its `font_size` (`FontSize`) and `weight` (`FontWeight`), with `TextFont::from_font_size` and Bevy's defaults; the font itself is Bevy's default.
+- A slice's methods through `Deref<Target = [T]>` on a reference (`r.len()` on a `&Row`) read the slice's length; they read the wrong place. A literal passed as `impl Into<T>` takes the type of `T`'s one `From` impl for a number of its kind (`From<f32>`), as rustc does. A tuple struct of the game's can be built through `bevy::` (`bevy::prelude::ChildOf(e)`).
+- `oxeon fmt`: in a macro's arguments (`children![..]`), lists that break keep a trailing comma only as written, and `children![a]` gets no comma, as rustfmt does; `vec![..]` is still formatted as an array.
+- `w.into()` with a `W: Into<A>` bound compiles when `A` has no `From` impls (it failed with E0277).

@@ -98,6 +98,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 _ => Ty::Unit,
             };
         }
+        // `children![..]`: what it expands to.
+        if let Some(ast::MacroArgs::Expansion(e)) = &m.args {
+            return self.expr(e);
+        }
         // `matches!(value, pattern if guard)`: whether it matches.
         if let Some(ast::MacroArgs::Matches { value, pat, guard }) = &m.args {
             let t = self.expr(value);
@@ -143,7 +147,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 // `vec![value; n]` clones it (`[value; n]` copies).
                 self.vec_clone_checks.push((value.span, elem.clone()));
             }
-            ast::MacroArgs::Format(_) | ast::MacroArgs::Matches { .. } => {
+            ast::MacroArgs::Format(_)
+            | ast::MacroArgs::Matches { .. }
+            | ast::MacroArgs::Expansion(_) => {
                 unreachable!("handled above")
             }
         }

@@ -450,6 +450,7 @@ impl OxeonAppExt for App {
         self.register_type::<KeyCode>()
             .register_type::<MouseButton>()
             .register_type::<bevy_ecs::hierarchy::ChildOf>()
+            .register_type::<bevy_ecs::hierarchy::Children>()
             .expose_method_to_mods(
                 "pressed",
                 &["input"],

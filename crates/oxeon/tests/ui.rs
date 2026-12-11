@@ -759,3 +759,142 @@ fn get_on_a_borrowed_query_is_not_supported_yet() {
         "{seen}"
     );
 }
+
+/// `tests/mods/tree.ox`, compiled by rustc: the native side of
+/// [`children_match_bevys`].
+#[path = "mods/tree.ox"]
+mod tree_mod;
+
+/// The UI tree under each root (by its text, roots sorted): each node's
+/// text, its `TextFont`'s size and weight when it has one, and its
+/// children in `Children`'s order.
+fn tree(world: &mut World) -> String {
+    use bevy_text::TextFont;
+    fn node(world: &World, e: Entity, out: &mut String) {
+        let text = world.get::<Text>(e).map_or("-", |t| t.0.as_str());
+        out.push_str(text);
+        if let Some(font) = world.get::<TextFont>(e)
+            && *font != TextFont::default()
+        {
+            out.push_str(&format!("({:?} {})", font.font_size, font.weight.0));
+        }
+        if let Some(children) = world.get::<Children>(e) {
+            out.push('[');
+            for (i, c) in children.iter().enumerate() {
+                if i > 0 {
+                    out.push(' ');
+                }
+                node(world, c, out);
+            }
+            out.push(']');
+        }
+    }
+    let mut roots: Vec<Entity> = world
+        .query_filtered::<Entity, (Without<ChildOf>, Or<(With<Text>, With<Children>)>)>()
+        .iter(world)
+        .collect();
+    roots.sort_by_key(|&e| world.get::<Text>(e).map(|t| t.0.clone()));
+    let mut out = String::new();
+    for e in roots {
+        node(world, e, &mut out);
+        out.push('\n');
+    }
+    out
+}
+
+/// `with_children`, `with_child`, `children!` (nested, and inserted into
+/// an entity that has children) and `TextFont`: the tree a mod builds is
+/// the one Bevy builds from the same code compiled by rustc, children in
+/// the same order, and a mod's writes to a `TextFont` and reads of
+/// `Children` are Bevy's.
+#[test]
+fn children_match_bevys() {
+    let run = |native: bool| {
+        let mut app = game_with(|app| {
+            app.register_type::<bevy_text::TextFont>();
+            if native {
+                app.add_plugins(tree_mod::plugin);
+            }
+        });
+        if !native {
+            let reports = load(&mut app, include_str!("mods/tree.ox"));
+            assert!(loaded(&reports), "{reports:?}");
+        }
+        app.update();
+        app.update();
+        tree(app.world_mut())
+    };
+    let native = run(true);
+    assert_eq!(
+        native,
+        "-[orphan's child]\n\
+         list of 3, first one[one two(Px(14.0) 400) three[nested deeper[]]]\n\
+         old\n\
+         panel[title(Px(24.0) 400) row[a b(Px(17.0) 400)] tail(Px(10.0) 700) last]\n\
+         swap[new]\n"
+    );
+    assert_eq!(run(false), native);
+}
+
+/// `Children`' entities are private, as in Bevy: a mod can't build one
+/// with entities of its choosing (rustc's E0423), only read it.
+#[test]
+fn children_cant_be_built_with_entities() {
+    let (ok, seen) = refused("mut commands: Commands) { commands.spawn(Children(vec![E])); }");
+    assert!(!ok && seen.contains("E0423"), "{seen}");
+    let (ok, seen) =
+        refused("q: Query<&Children>) { for c in &q { let _ = c.iter().count() + c.len(); } }");
+    assert!(ok, "{seen}");
+}
+
+/// What a game's entity and its children look like: whether it has a
+/// `Children` (and how many), and how many of its texts keep a `ChildOf`.
+fn family(world: &mut World) -> (Option<usize>, usize, usize) {
+    let mut parents = world.query_filtered::<Option<&Children>, (With<Node>, Without<Text>)>();
+    let children = parents.single(world).unwrap().map(|c| c.len());
+    let mut texts = world.query::<(&Text, Option<&ChildOf>)>();
+    let all = texts.iter(world).count();
+    let kept = texts.iter(world).filter(|(_, c)| c.is_some()).count();
+    (children, all, kept)
+}
+
+/// A mod may insert an empty `Children` on a game's entity: as in Bevy,
+/// it replaces the entity's children, whose `ChildOf` goes (they stay,
+/// parentless). Not refused, since Bevy allows it.
+#[test]
+fn an_empty_children_strips_the_children_as_in_bevy() {
+    let spawn = |world: &mut World| {
+        world.spawn((Node::default(), children![Text::new("a"), Text::new("b")]));
+    };
+    // Bevy itself.
+    let mut bevy = World::new();
+    spawn(&mut bevy);
+    let parent = bevy
+        .query_filtered::<Entity, (With<Node>, Without<Text>)>()
+        .single(&bevy)
+        .unwrap();
+    // (The mod's system inserts it each frame: the second finds no
+    // children, and stays.)
+    bevy.entity_mut(parent).insert(Children::default());
+    bevy.entity_mut(parent).insert(Children::default());
+    let expected = family(&mut bevy);
+    assert_eq!(expected.1, 2);
+    assert_eq!(expected.2, 0);
+
+    let mut app = game();
+    spawn(app.world_mut());
+    let loaded_reports = load(
+        &mut app,
+        "use bevy::prelude::*;\n\
+         fn strip(nodes: Query<Entity, (With<Node>, Without<Text>)>, mut commands: Commands) {\n\
+             for e in &nodes { commands.entity(e).insert(Children::default()); }\n\
+         }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, strip); }\n",
+    );
+    assert!(loaded(&loaded_reports), "{loaded_reports:?}");
+    app.update();
+    app.update();
+    let failed = reports(&mut app);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(family(app.world_mut()), expected);
+}

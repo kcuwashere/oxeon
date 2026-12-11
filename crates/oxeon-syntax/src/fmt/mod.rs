@@ -200,6 +200,13 @@ struct Roles {
     tuples: HashSet<u32>,
     /// Macro arguments in `(..)`, by where their `)` is.
     macro_args: HashSet<u32>,
+    /// Where lists keep a trailing comma only as written, as in rustfmt:
+    /// inside a macro's arguments (`vec![..]` only within another macro),
+    /// from its opening bracket to its closing one, and not inside a
+    /// block there (`(start, end, inside)`, `inside` false for a block).
+    macro_spans: Vec<(u32, u32, bool)>,
+    /// Inside a macro's arguments, outside the blocks there.
+    in_macro: bool,
     /// Format-like macros' arguments (`println!`, `write!`, `assert_eq!`),
     /// by where their `)` is: how many arguments come before the format
     /// string, as rustfmt's special cases say.
@@ -303,7 +310,15 @@ impl Visitor for Roles {
                 _ => {}
             }
         }
-        visit::walk_block(self, block);
+        if self.in_macro {
+            self.macro_spans
+                .push((block.span.start, block.span.end, false));
+            self.in_macro = false;
+            visit::walk_block(self, block);
+            self.in_macro = true;
+        } else {
+            visit::walk_block(self, block);
+        }
     }
 
     fn visit_expr(&mut self, e: &Expr) {
@@ -441,11 +456,36 @@ impl Visitor for Roles {
             }
             self.groups.insert(close, kind);
         }
+        // rustfmt formats `vec![..]` as an array, other macros' arguments
+        // with trailing commas only as written, down to their blocks.
+        let is_vec = mac.path.segments.last().map(|s| s.ident.name.as_str()) == Some("vec");
+        let outer = self.in_macro;
+        if !is_vec || outer {
+            self.macro_spans
+                .push((mac.body.span.start, mac.body.span.end, true));
+            self.in_macro = true;
+        }
         visit::walk_macro_call(self, mac);
+        self.in_macro = outer;
+        // `children![a]` is parsed as a tuple `(a,)`, but its brackets are
+        // the macro's: no comma is added.
+        if mac.args.is_some() {
+            self.tuples.remove(&(mac.body.span.end - 1));
+        }
     }
 }
 
 impl Roles {
+    /// Whether the list closing at `close` is inside a macro's arguments,
+    /// where rustfmt keeps a trailing comma only as written.
+    fn in_macro_args(&self, close: u32) -> bool {
+        self.macro_spans
+            .iter()
+            .filter(|&&(start, end, _)| start < close && close < end)
+            .max_by_key(|&&(start, ..)| start)
+            .is_some_and(|&(.., inside)| inside)
+    }
+
     /// Keeps a token tree's contents as written (its delimiters are
     /// formatted).
     fn keep(&mut self, tree: &TokenTree) {
@@ -998,6 +1038,16 @@ mod tests {
         check(
             "use std :: { a , b };\n#[derive( Debug )]\nstruct P{x:f32}\nfn f(){let v=vec ! [1 , 2];info !(\"{} {x}\" , v);let p=P{x:1.0};Vec :: < u8 > :: new();}\n",
             "use std::{a, b};\n#[derive(Debug)]\nstruct P {\n    x: f32,\n}\nfn f() {\n    let v = vec![1, 2];\n    info!(\"{} {x}\", v);\n    let p = P { x: 1.0 };\n    Vec::<u8>::new();\n}\n",
+        );
+    }
+
+    /// Inside a macro's arguments (but not a block there), rustfmt adds
+    /// no trailing comma when it breaks a list; `vec![..]` is an array.
+    #[test]
+    fn macro_arguments_keep_commas_as_written() {
+        check(
+            "fn f() {\n    commands.spawn((Text::new(\"list\"), children![Text::new(\"one\"), (Text::new(\"two\"), TextFont::from_font_size(12.0).with_font_size(14.0)), (Text::new(\"three\"), children![Text::new(\"nested\"), (Text::new(\"deeper\"), children![])])]));\n    commands.spawn((Text::new(\"swap\"), children![Text::new(\"old\")]));\n    let v = vec![(first_value_with_a_long_name, second_value_with_a_long_name, third_value_with_long_name)];\n    let w = vec![(first_value_with_a_long_name, second_value_with_a_long_name), (third_value_with_long_name, 1)];\n    commands.spawn(children![(Text::new(\"block\"), g(|x| { h(first_value_with_a_long_name, second_value_with_a_long_name, x) }))]);\n}\n",
+            "fn f() {\n    commands.spawn((\n        Text::new(\"list\"),\n        children![\n            Text::new(\"one\"),\n            (\n                Text::new(\"two\"),\n                TextFont::from_font_size(12.0).with_font_size(14.0)\n            ),\n            (\n                Text::new(\"three\"),\n                children![Text::new(\"nested\"), (Text::new(\"deeper\"), children![])]\n            )\n        ],\n    ));\n    commands.spawn((Text::new(\"swap\"), children![Text::new(\"old\")]));\n    let v = vec![(\n        first_value_with_a_long_name,\n        second_value_with_a_long_name,\n        third_value_with_long_name,\n    )];\n    let w = vec![\n        (first_value_with_a_long_name, second_value_with_a_long_name),\n        (third_value_with_long_name, 1),\n    ];\n    commands.spawn(children![(\n        Text::new(\"block\"),\n        g(|x| {\n            h(\n                first_value_with_a_long_name,\n                second_value_with_a_long_name,\n                x,\n            )\n        })\n    )]);\n}\n",
         );
     }
 

@@ -1551,6 +1551,10 @@ impl Builder<'_> {
                 ..
             }) => self.matches_macro(value, pat, guard.as_deref()),
             ExprKind::MacroCall(ast::MacroCall {
+                args: Some(ast::MacroArgs::Expansion(expansion)),
+                ..
+            }) => self.expr(expansion),
+            ExprKind::MacroCall(ast::MacroCall {
                 args: Some(args), ..
             }) => self.vec_macro(e, args),
             ExprKind::MacroCall(m)
@@ -1998,6 +2002,7 @@ impl Builder<'_> {
             }
             ast::MacroArgs::Format(_) => unreachable!("lowered by `log_macro`"),
             ast::MacroArgs::Matches { .. } => unreachable!("lowered by `matches_macro`"),
+            ast::MacroArgs::Expansion(_) => unreachable!("lowered as its expansion"),
             // `vec![value; n]` of a type that isn't plainly `Copy`: the
             // library's `Vec::__from_elem`, which clones it as Rust does.
             ast::MacroArgs::Repeat { value, count } if !self.plainly_copy(&elem) => {

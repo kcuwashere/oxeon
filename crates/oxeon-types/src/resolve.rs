@@ -224,6 +224,11 @@ pub enum LangItem {
     LifecycleDiscard,
     LifecycleRemove,
     LifecycleDespawn,
+    /// Bevy's `SpawnRelatedBundle` (`children!`): spawns children when
+    /// it's inserted.
+    SpawnRelatedBundle,
+    /// Bevy's `Spawn`: one bundle of a `SpawnRelatedBundle`'s list.
+    BevySpawn,
 }
 
 impl LangItem {
@@ -303,6 +308,8 @@ impl LangItem {
         ("lifecycle_discard", LangItem::LifecycleDiscard),
         ("lifecycle_remove", LangItem::LifecycleRemove),
         ("lifecycle_despawn", LangItem::LifecycleDespawn),
+        ("spawn_related_bundle", LangItem::SpawnRelatedBundle),
+        ("bevy_spawn", LangItem::BevySpawn),
     ];
 
     pub fn from_name(name: &str) -> Option<LangItem> {
