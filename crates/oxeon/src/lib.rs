@@ -214,7 +214,6 @@ impl Plugin for OxeonPlugin {
         // Mods' queries skip what the host hides: known before any mod's
         // system is built.
         app.world_mut().register_component::<HiddenFromMods>();
-        reach::register(app.world_mut());
         // (`GameGrants` is only there in a game run on `oxeon-game`: a world
         // with one more resource iterates its queries in another order.)
         #[cfg(all(feature = "os", not(target_arch = "wasm32")))]

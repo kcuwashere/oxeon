@@ -175,6 +175,8 @@ pub fn app(mut editor: Editor) -> App {
     .init_resource::<LoadedPlugins>()
     .add_message::<PluginRefused>()
     .add_systems(Startup, load_plugins);
+    // Plugins' queries skip each other's panels, opened once they run.
+    oxeon::OwnedByMod::isolate_queries(app.world_mut());
     let plugins = oxeon::editor::serve::<Core>(&mut app);
     editor.set_plugin_code(Arc::new(Handlers(plugins)));
     app.insert_resource(Core {

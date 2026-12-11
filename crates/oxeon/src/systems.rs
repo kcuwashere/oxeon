@@ -454,10 +454,7 @@ fn plan(
                     spec.without
                         .extend(world.components().component_id::<crate::HiddenFromMods>());
                     // Nor other mods' (their panels): one archetype filter.
-                    spec.owned = world
-                        .components()
-                        .component_id::<crate::reach::Owned>()
-                        .map(|owned| (owned, crate::reach::marker(world, &m.path)));
+                    spec.owned = crate::reach::query_filter(world, &m.path);
                     for id in changed.iter().chain(&added) {
                         spec.with.push(*id);
                         if !spec.writes.contains(id) {

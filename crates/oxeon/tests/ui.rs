@@ -1183,7 +1183,8 @@ fn a_game_mod_still_parents_under_the_games_entities() {
              commands.entity(Entity::from_bits({o})).insert(ChildOf(Entity::from_bits({r})));\n\
              commands.entity(Entity::from_bits({g})).despawn();\n\
          }}\n\
-         pub fn plugin(app: &mut App) {{ app.add_systems(Startup, setup); }}\n",
+         fn count(nodes: Query<&Node>) {{ let mut n = 0; for _ in &nodes {{ n += 1; }} info!(\"{{}}\", n); }}\n\
+         pub fn plugin(app: &mut App) {{ app.add_systems(Startup, setup).add_systems(Update, count); }}\n",
         r = root.to_bits(),
         o = other.to_bits(),
         g = gone.to_bits(),
@@ -1198,6 +1199,17 @@ fn a_game_mod_still_parents_under_the_games_entities() {
     );
     let world = app.world_mut();
     assert!(world.get_entity(gone).is_err());
+    // Nothing of the editor's isolation is in its world: no resource, no
+    // marker component (a world with more iterates in another order).
+    let extra: Vec<String> = world
+        .components()
+        .iter_registered()
+        .map(|c| c.1.name().to_string())
+        .filter(|n| {
+            n.contains("OwnerMarkers") || n.contains("OwnedBy(") || n.ends_with("reach::Owned")
+        })
+        .collect();
+    assert!(extra.is_empty(), "{extra:?}");
     assert_eq!(world.get::<ChildOf>(other).map(|c| c.parent()), Some(root));
     let children = world.get::<Children>(root).unwrap().to_vec();
     assert_eq!(children.len(), 2);
@@ -1207,4 +1219,124 @@ fn a_game_mod_still_parents_under_the_games_entities() {
             .iter()
             .any(|c| world.get::<Text>(*c).is_some_and(|t| t.0 == "a"))
     );
+}
+
+/// A mod can't hide what isn't its own by putting it under its panel: a
+/// game entity, nor one under an entity it spawned, moved in with it; nor
+/// unhide its panel's nodes by emptying its `Children`. What it spawned it
+/// may move in.
+#[test]
+fn a_mod_cant_hide_the_games_entities_in_its_panel() {
+    use oxeon::OwnedByMod;
+    let mut app = game();
+    let mine = app
+        .world_mut()
+        .spawn((Node::default(), OwnedByMod("panel.ox".to_owned())))
+        .id();
+    let inside = app.world_mut().spawn((Node::default(), ChildOf(mine))).id();
+    let free = app.world_mut().spawn(Node::default()).id();
+    let source = format!(
+        "use bevy::prelude::*;\n\
+         fn hide_free(mut commands: Commands) {{ commands.entity(Entity::from_bits({f})).insert(ChildOf(Entity::from_bits({m}))); }}\n\
+         fn hide_under_inside(mut commands: Commands) {{ commands.entity(Entity::from_bits({f})).insert(ChildOf(Entity::from_bits({i}))); }}\n\
+         fn hide_with_mine(mut commands: Commands) {{ let e = commands.spawn(Node::default()).id(); commands.entity(Entity::from_bits({f})).insert(ChildOf(e)); commands.entity(e).insert(ChildOf(Entity::from_bits({m}))); }}\n\
+         fn hide_under_new(mut commands: Commands) {{ let e = commands.spawn((Node::default(), ChildOf(Entity::from_bits({m})))).id(); commands.entity(Entity::from_bits({f})).insert(ChildOf(e)); }}\n\
+         fn strip_mine(mut commands: Commands) {{ commands.entity(Entity::from_bits({m})).insert(Children::default()); }}\n\
+         fn bring_own(mut commands: Commands) {{ let e = commands.spawn(Text::new(\"own\")).id(); let c = commands.spawn((Text::new(\"own child\"), ChildOf(e))).id(); commands.entity(e).insert(ChildOf(Entity::from_bits({m}))); let _ = c; }}\n\
+         pub fn plugin(app: &mut App) {{ app.add_systems(Update, (hide_free, hide_under_inside, hide_with_mine, hide_under_new, strip_mine, bring_own)); }}\n",
+        m = mine.to_bits(),
+        i = inside.to_bits(),
+        f = free.to_bits(),
+    );
+    let mut seen = load(&mut app, &source);
+    assert!(loaded(&seen), "{seen:?}");
+    for _ in 0..3 {
+        app.update();
+        seen.extend(reports(&mut app));
+    }
+    let mut failed: Vec<String> = seen
+        .iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => {
+                assert!(f.error.contains("out of this mod's reach"), "{f:?}");
+                Some(f.system.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    failed.sort();
+    failed.dedup();
+    assert_eq!(
+        failed,
+        [
+            "hide_free",
+            "hide_under_inside",
+            "hide_under_new",
+            "hide_with_mine",
+            "strip_mine",
+        ]
+    );
+    let world = app.world_mut();
+    assert_eq!(world.get::<ChildOf>(free), None);
+    assert_eq!(world.get::<ChildOf>(inside).map(|c| c.parent()), Some(mine));
+    // Its own came in, with what's under it.
+    let texts = world
+        .query_filtered::<&Text, With<ChildOf>>()
+        .iter(world)
+        .count();
+    assert!(texts >= 2, "{texts}");
+}
+
+/// A mod can't aim an event, a message or a component's `Entity` field at
+/// another mod's nodes (nor the host's): refused before anything applies.
+#[test]
+fn a_mod_cant_name_another_mods_entity_in_a_value() {
+    use oxeon::OwnedByMod;
+    let mut app = game();
+    let theirs = app
+        .world_mut()
+        .spawn((Node::default(), OwnedByMod("other.ox".to_owned())))
+        .id();
+    let inside = app
+        .world_mut()
+        .spawn((Node::default(), ChildOf(theirs)))
+        .id();
+    let free = app.world_mut().spawn(Node::default()).id();
+    let source = format!(
+        "use bevy::prelude::*;\n\
+         #[derive(Event)]\n\
+         struct Poke {{ to: Entity }}\n\
+         #[derive(Message)]\n\
+         struct Note {{ to: Entity }}\n\
+         #[derive(Component)]\n\
+         struct Aim {{ at: Entity }}\n\
+         fn trigger_at(mut commands: Commands) {{ commands.trigger(Poke {{ to: Entity::from_bits({t}) }}); }}\n\
+         fn write_at(mut notes: MessageWriter<Note>) {{ notes.write(Note {{ to: Entity::from_bits({i}) }}); }}\n\
+         fn insert_at(mut commands: Commands) {{ commands.spawn(Aim {{ at: Entity::from_bits({i}) }}); }}\n\
+         fn free_ok(mut commands: Commands, mut notes: MessageWriter<Note>) {{ commands.trigger(Poke {{ to: Entity::from_bits({f}) }}); notes.write(Note {{ to: Entity::from_bits({f}) }}); commands.spawn(Aim {{ at: Entity::from_bits({f}) }}); }}\n\
+         fn on_poke(_poke: On<Poke>) {{}}\n\
+         pub fn plugin(app: &mut App) {{ app.add_message::<Note>().add_observer(on_poke).add_systems(Update, (trigger_at, write_at, insert_at, free_ok)); }}\n",
+        t = theirs.to_bits(),
+        i = inside.to_bits(),
+        f = free.to_bits(),
+    );
+    let mut seen = load(&mut app, &source);
+    assert!(loaded(&seen), "{seen:?}");
+    for _ in 0..3 {
+        app.update();
+        seen.extend(reports(&mut app));
+    }
+    let mut failed: Vec<String> = seen
+        .iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => {
+                assert!(f.error.contains("out of this mod's reach"), "{f:?}");
+                Some(f.system.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    failed.sort();
+    failed.dedup();
+    assert_eq!(failed, ["insert_at", "trigger_at", "write_at"]);
 }
