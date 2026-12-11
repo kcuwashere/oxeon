@@ -171,6 +171,15 @@ pub const TABLES: &[Table] = &[
         ],
     },
     Table {
+        name: "editor",
+        doc: "The package is an editor plugin, a mod (`kind = \"mod\"`) the Oxeon editor loads. What it may do through the editor is `editor = [..]` in `[sandbox]`; the user approves it when installing the plugin.",
+        keys: &[Key {
+            name: "api",
+            doc: "The editor API level it's written for. The editor refuses a plugin for a level it doesn't support.",
+            snippet: "${1:0}",
+        }],
+    },
+    Table {
         name: "game",
         doc: "The package is a Bevy game. Its program, `src/main.ox`, is the game's root module: `pub fn plugin(app: &mut App)` adds its systems, as a mod's does, with Bevy's built-ins (`Transform`, `Sprite`, `Camera2d`, `Text2d`, `ButtonInput<KeyCode>`, ...) bound. Its `[sandbox]` grants it what it grants a program (files, the clock, ...); the mods it loads stay sandboxed as mods. `oxeon check` checks it.",
         keys: &[

@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub mod extension;
 pub mod git;
@@ -127,6 +127,18 @@ pub struct Manifest {
     /// A Bevy game: its window and assets. Its program (`src/main.ox`) is
     /// the game's root module.
     pub game: Option<Game>,
+    /// An editor plugin (a mod): the editor API level it targets.
+    pub editor: Option<EditorPlugin>,
+}
+
+/// `[editor]`: the package is an editor plugin (docs/EDITOR.md, "The
+/// installer"), a mod the editor loads.
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EditorPlugin {
+    /// The editor API level it's written for (`api = 0`): the editor
+    /// refuses a plugin for a level it doesn't support.
+    pub api: u32,
 }
 
 /// `[game]`: the package is a Bevy game. Its root module, `src/main.ox`,
@@ -516,7 +528,7 @@ pub struct Sandbox {
 /// A grant in `editor = [..]` in `[sandbox]`: what an editor plugin may do
 /// through the editor (docs/EDITOR.md, "Grants"). A plugin has only the
 /// ones it declares; the editor's user has them all.
-#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum EditorGrant {
     /// Read the attached games: their worlds, their time per frame, and
@@ -774,6 +786,17 @@ impl Manifest {
         }
         if let Some(message) = mod_problem(&manifest) {
             return Err(message);
+        }
+        if manifest.editor.is_some()
+            && manifest
+                .package
+                .as_ref()
+                .is_none_or(|p| p.kind != Kind::Mod)
+        {
+            return Err(
+                "`[editor]` is an editor plugin's, which is a mod: add `kind = \"mod\"` to `[package]`"
+                    .to_owned(),
+            );
         }
         if manifest.sandbox.editor.is_some()
             && manifest
@@ -2142,6 +2165,26 @@ mod tests {
             [EditorGrant::Edit, EditorGrant::Read]
         );
         assert_eq!(EditorGrant::Full.gives(), EditorGrant::ALL);
+    }
+
+    /// `[editor] api = N`: the API level an editor plugin, a mod, targets.
+    #[test]
+    fn editor_table_is_a_plugins() {
+        let plugin = "[package]\nname = \"inspector\"\nkind = \"mod\"\n";
+        let m = Manifest::parse(&format!("{plugin}[editor]\napi = 0\n")).unwrap();
+        assert_eq!(m.editor, Some(EditorPlugin { api: 0 }));
+        assert_eq!(Manifest::parse(plugin).unwrap().editor, None);
+        let e = Manifest::parse(&format!("{plugin}[editor]\nlevel = 0\n")).unwrap_err();
+        assert!(e.contains("unknown field `level`"), "{e}");
+        let e = Manifest::parse(&format!("{plugin}[editor]\napi = -1\n")).unwrap_err();
+        assert!(e.contains("api"), "{e}");
+        for program in [
+            "[package]\nname = \"tool\"\n[editor]\napi = 0\n",
+            "[editor]\napi = 0\n",
+        ] {
+            let e = Manifest::parse(program).unwrap_err();
+            assert!(e.contains("add `kind = \"mod\"`"), "{program}: {e}");
+        }
     }
 
     /// `oxeon new` writes `Oxeon.toml`.
