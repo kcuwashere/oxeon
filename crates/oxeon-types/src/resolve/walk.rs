@@ -41,10 +41,26 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// What a type alias names (`type C = Commands;`), through aliases of
+    /// aliases; anything else as it is.
+    fn unalias(&self, mut res: Res) -> Res {
+        for _ in 0..8 {
+            let Res::Def(d) = res else { break };
+            let Some(&(target, module)) = self.alias_targets.get(&d) else {
+                break;
+            };
+            let TyKind::Path(path) = &target.kind else {
+                break;
+            };
+            res = self.resolve_path_in_module(module, path, Ns::Type, &mut HashSet::default());
+        }
+        res
+    }
+
     /// E0451: a struct literal or pattern naming a field that's private
     /// here.
     fn check_field_privacy(&mut self, owner: Res, name: &Ident) {
-        let Res::Def(owner) = owner else {
+        let Res::Def(owner) = self.unalias(owner) else {
             return;
         };
         if !self.field_visible(owner, &name.name, self.code_module()) {
@@ -64,7 +80,7 @@ impl<'a> Resolver<'a> {
     /// E0451: a struct literal's `..base` filling fields that are private
     /// here.
     fn check_base_privacy(&mut self, owner: Res, given: &[FieldInit], base: &Expr) {
-        let Res::Def(owner) = owner else {
+        let Res::Def(owner) = self.unalias(owner) else {
             return;
         };
         let from = self.code_module();

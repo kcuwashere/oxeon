@@ -131,3 +131,44 @@ fn a_mod_cant_build_commands() {
         ["E0451: field `unused` of struct `Commands` is private [unused]"]
     );
 }
+
+/// A type alias names the struct it aliases: its private fields stay
+/// private in literals, bases and patterns; `Self` in a mod's impl too.
+#[test]
+fn aliases_and_self_dont_reach_private_fields() {
+    let prelude = Some(oxeon_types::prelude::bevy_prelude());
+    for (src, at) in [
+        (
+            "type C = Commands;\nfn make() -> C { C { unused: 0 } }\n",
+            "unused",
+        ),
+        (
+            "type C = Commands;\ntype D = C;\nfn make() -> D { D { unused: 0 } }\n",
+            "unused",
+        ),
+        (
+            "type C = Commands;\nfn take(c: C) -> u8 { let C { unused } = c; unused }\n",
+            "unused",
+        ),
+        (
+            "trait Make { fn make() -> Self; }\nimpl Make for Commands { fn make() -> Self { Self { unused: 0 } } }\n",
+            "unused",
+        ),
+    ] {
+        let src = format!("use bevy::prelude::*;\n{src}pub fn plugin(app: &mut App) {{}}\n");
+        assert_eq!(
+            errors_with(&src, prelude),
+            [format!(
+                "E0451: field `unused` of struct `Commands` is private [{at}]"
+            )],
+            "{src}"
+        );
+    }
+    let src = "mod shapes { pub struct Point { pub x: i32, y: i32 } pub fn origin() -> Point { Point { x: 0, y: 0 } } }\n\
+               type P = shapes::Point;\n\
+               fn main() { let p = P { x: 1, ..shapes::origin() }; println!(\"{}\", p.x); }\n";
+    assert_eq!(
+        errors(src),
+        ["E0451: field `y` of struct `Point` is private [shapes::origin()]"]
+    );
+}
