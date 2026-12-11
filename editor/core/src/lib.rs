@@ -117,6 +117,10 @@ pub struct Editor {
     config: Option<PathBuf>,
     /// The events queued for the app to trigger ([`Editor::take_events`]).
     events: events::Queue,
+    /// Whether the app is delivering events to plugins' observers
+    /// ([`Editor::set_delivering`]): their calls that would make events are
+    /// refused (`in_event`).
+    delivering: bool,
 }
 
 /// A replay of the edit log: `edits[..at]` are applied, the rest reverted.
@@ -159,6 +163,7 @@ impl Editor {
             code: None,
             config: None,
             events: events::Queue::default(),
+            delivering: false,
         };
         core_commands(&mut editor);
         editor
@@ -179,6 +184,7 @@ impl Editor {
     /// `address`, with its token.
     pub fn attach(&mut self, address: &str, token: &str) -> Result<Session, ApiError> {
         self.need(EditorGrant::Sessions, "`session.attach`")?;
+        self.not_in_event("`session.attach`")?;
         let addr = loopback(address)?;
         let client = Client::new(addr, token.to_owned());
         let hello = client
@@ -237,6 +243,7 @@ impl Editor {
     /// `session.detach`: the game keeps running, unchanged.
     pub fn detach(&mut self, session: SessionId) -> Result<(), ApiError> {
         self.need(EditorGrant::Sessions, "`session.detach`")?;
+        self.not_in_event("`session.detach`")?;
         let index = self.index(session)?;
         self.sessions.remove(index);
         self.events.push(Event::SessionDetached { session });
@@ -293,6 +300,9 @@ impl Editor {
             EditorGrant::Edit
         };
         self.need(grant, &format!("the game's `{method}`"))?;
+        if grant == EditorGrant::Edit {
+            self.not_in_event(&format!("the game's `{method}`"))?;
+        }
         let timeout = self.brp_timeout();
         let attached = &mut self.sessions[index];
         if attached.session.state == SessionState::Lost {
@@ -1652,10 +1662,28 @@ impl Editor {
         self.events.take(max)
     }
 
-    /// How many events were dropped since the last take of it, the queue
-    /// being full ([`events::MAX_QUEUED_EVENTS`]).
-    pub fn take_dropped(&mut self) -> u64 {
-        self.events.take_dropped()
+    /// Marks the app delivering events to plugins' observers, or done:
+    /// meanwhile a plugin's call that would make an event (a write to a
+    /// game, `session.attach`, `session.detach`), by the observer or by a
+    /// command it runs, is refused (`in_event`), so observers feeding each
+    /// other can't edit forever.
+    pub fn set_delivering(&mut self, delivering: bool) {
+        self.delivering = delivering;
+    }
+
+    /// Refuses `what` (in backticks) to a plugin while events are delivered
+    /// ([`Editor::set_delivering`]).
+    fn not_in_event(&self, what: &str) -> Result<(), ApiError> {
+        match self.callers.first() {
+            Some(plugin) if self.delivering => Err(ApiError::new(
+                "in_event",
+                format!(
+                    "plugin `{}` can't make {what} from an observer of the editor's events: it would make another event, and observers answering each other would never stop; make it from a system",
+                    plugin.name()
+                ),
+            )),
+            _ => Ok(()),
+        }
     }
 }
 

@@ -50,13 +50,21 @@ pub struct EditReverted {
     pub n: u32,
 }
 
+/// `core.events_dropped`: `n` events were dropped, more than the core
+/// keeps waiting; heard first, before the events still waiting.
+#[derive(Event, Reflect, Clone, Debug, Default, PartialEq)]
+pub struct EventsDropped {
+    pub n: u32,
+}
+
 /// Each event's name in plugins' code, and in the API.
-const NAMES: [(&str, &str); 5] = [
+const NAMES: [(&str, &str); 6] = [
     ("SessionAttached", "core.session_attached"),
     ("SessionDetached", "core.session_detached"),
     ("SessionLost", "core.session_lost"),
     ("EditApplied", "core.edit_applied"),
     ("EditReverted", "core.edit_reverted"),
+    ("EventsDropped", "core.events_dropped"),
 ];
 
 /// Gives plugins the events, and delivers them each frame.
@@ -66,29 +74,33 @@ pub(crate) fn add(app: &mut App) {
         .expose_host_event_to_mods::<SessionLost>()
         .expose_host_event_to_mods::<EditApplied>()
         .expose_host_event_to_mods::<EditReverted>()
+        .expose_host_event_to_mods::<EventsDropped>()
         .add_systems(First, deliver);
 }
 
 /// Triggers the events the core queued, oldest first, at most
 /// [`MAX_EVENTS_PER_FRAME`]. Taken before any is triggered, so an
 /// observer's calls (which borrow the core) never meet the queue half
-/// read; the events those calls queue come in a later frame.
+/// read. Meanwhile the core refuses observers' calls that would make
+/// events (`in_event`), so no observer's call makes another event.
 fn deliver(world: &mut World) {
-    let (events, dropped) = {
-        let mut core = world.resource_mut::<Core>();
-        (
-            core.editor.take_events(MAX_EVENTS_PER_FRAME),
-            core.editor.take_dropped(),
-        )
-    };
-    if dropped > 0 {
-        bevy_log::warn!(
-            "{dropped} editor events were dropped, more than {} waiting: plugins that missed them read the state again (`log.list`, `session.list`)",
-            oxeon_editor::events::MAX_QUEUED_EVENTS
-        );
+    let events = world
+        .resource_mut::<Core>()
+        .editor
+        .take_events(MAX_EVENTS_PER_FRAME);
+    if events.is_empty() {
+        return;
     }
+    world.resource_mut::<Core>().editor.set_delivering(true);
     for event in events {
         match event {
+            CoreEvent::EventsDropped { n } => {
+                bevy_log::warn!(
+                    "{n} editor events were dropped, more than {} waiting: plugins that missed them read the state again (`log.list`, `session.list`)",
+                    oxeon_editor::events::MAX_QUEUED_EVENTS
+                );
+                world.trigger(EventsDropped { n });
+            }
             CoreEvent::SessionAttached { session } => world.trigger(SessionAttached { session }),
             CoreEvent::SessionDetached { session } => world.trigger(SessionDetached { session }),
             CoreEvent::SessionLost { session } => world.trigger(SessionLost { session }),
@@ -96,14 +108,32 @@ fn deliver(world: &mut World) {
             CoreEvent::EditReverted { n } => world.trigger(EditReverted { n }),
         }
     }
+    world.resource_mut::<Core>().editor.set_delivering(false);
 }
 
 /// Refuses `plugin` (`not_granted`) if one of its functions observes one
-/// of the core's events it may not hear.
+/// of the core's events it may not hear; and (`bad_plugin`) if it declares
+/// an event of its own named as one of the core's (`mine::EditApplied`):
+/// a mod's types and the host's are told apart by their names alone (in
+/// `On<..>`, `commands.trigger(..)`), so its observer would hear the
+/// core's event and its trigger would be refused.
 pub(crate) fn check_observers(
     plugin: &Plugin,
     compiled: &oxeon_compiler::Compiled,
 ) -> Result<(), ApiError> {
+    for own in &compiled.types {
+        let name = own.path.rsplit("::").next().unwrap_or(&own.path);
+        if let Some((_, event)) = NAMES.iter().find(|(t, _)| *t == name) {
+            return Err(ApiError::new(
+                "bad_plugin",
+                format!(
+                    "plugin `{}` declares `{}`, named as the editor's event `{name}` (`{event}`): a plugin's types and the editor's are told apart by name, so rename it",
+                    plugin.name(),
+                    own.path
+                ),
+            ));
+        }
+    }
     for system in &compiled.systems {
         for param in &system.params {
             if let oxeon_compiler::SystemParam::On { ty, .. } = param

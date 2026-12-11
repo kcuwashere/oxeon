@@ -1156,7 +1156,6 @@ fn calls_queue_events_in_order() {
         ]
     );
     assert_eq!(editor.take_events(usize::MAX), []);
-    assert_eq!(editor.take_dropped(), 0);
 }
 
 /// A game that answers the hello and then goes away: its session is lost,
@@ -1197,4 +1196,37 @@ fn a_lost_session_queues_its_event_once() {
             Event::SessionLost { session: 1 },
         ]
     );
+}
+
+/// While the app delivers events, a plugin's call that would make one (a
+/// write to a game, attaching, detaching; also from a command it runs) is
+/// refused (`in_event`), so observers can't feed each other edits; reads
+/// go on, the user's calls too, and after it everything does.
+#[test]
+fn calls_making_events_are_refused_while_events_are_delivered() {
+    let (mut editor, _game) = attached();
+    let all = Plugin::new(
+        "all",
+        [EditorGrant::Read, EditorGrant::Edit, EditorGrant::Sessions],
+    );
+    editor.take_events(usize::MAX);
+    editor.set_delivering(true);
+    for call in [
+        set_score(3),
+        json!({ "call": "session.detach", "session": 1 }),
+        json!({ "call": "session.attach", "address": "127.0.0.1:1", "token": "t" }),
+        run("set #player Score 4"),
+    ] {
+        let refused = editor.call_json_as(&all, call.clone()).unwrap_err();
+        assert_eq!(refused.code, "in_event", "{call}: {refused}");
+        assert!(refused.message.contains("plugin `all`"), "{refused}");
+    }
+    assert!(editor.call_json_as(&all, get_player()).is_ok());
+    assert_eq!(score(&mut editor), json!(7));
+    assert_eq!(editor.take_events(usize::MAX), []);
+    editor.run_line("set #player Score 5").unwrap();
+    editor.set_delivering(false);
+    editor.call_json_as(&all, set_score(6)).unwrap();
+    assert_eq!(score(&mut editor), json!(6));
+    assert_eq!(editor.take_events(usize::MAX).len(), 2);
 }

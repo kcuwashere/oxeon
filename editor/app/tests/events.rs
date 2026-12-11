@@ -166,15 +166,31 @@ pub fn plugin(app: &mut App) {
 }
 "#;
 
-/// Sets `#player`'s score when a session is attached: an edit applied by
-/// a plugin, from its observer.
+/// Sets `#player`'s score once, from a system, when a session is attached:
+/// an edit applied by a plugin. Its observer of the attach can't make it
+/// (`in_event`).
 const WRITER: &str = r#"use bevy::prelude::*;
 
+#[derive(Resource, Default)]
+struct Done {
+    done: bool,
+}
+
 fn attached(e: On<editor::SessionAttached>) {
-    let request = format!("{{\"call\":\"world.set\",\"session\":{},\"entity\":{{\"id\":\"player\"}},\"component\":\"events::Score\",\"value\":11}}", e.session);
-    match editor::call_text(&request) {
-        Ok(_) => info!("set"),
+    match editor::call_text(&set(e.session)) {
+        Ok(_) => info!("set in the observer"),
         Err(e) => info!("{}", e.code),
+    }
+}
+
+fn set(session: u32) -> String {
+    format!("{{\"call\":\"world.set\",\"session\":{},\"entity\":{{\"id\":\"player\"}},\"component\":\"events::Score\",\"value\":11}}", session)
+}
+
+fn write(mut done: ResMut<Done>) {
+    if !done.done && editor::call_text(&set(1)).is_ok() {
+        done.done = true;
+        info!("set");
     }
 }
 
@@ -183,6 +199,8 @@ fn applied(e: On<EditApplied>) {
 }
 
 pub fn plugin(app: &mut App) {
+    app.init_resource::<Done>();
+    app.add_systems(Update, write);
     app.add_observer(attached);
     app.add_observer(applied);
 }
@@ -203,14 +221,19 @@ fn observers_hear_edits_by_the_user_and_by_plugins() {
     assert!(run.refused.is_empty(), "{:?}", run.refused);
 
     run.line(&format!(":attach {game} {TOKEN}"));
-    // The attach is heard; the writer's edit, made in its observer, is
+    // The attach is heard; the writer's edit, made by its system, is
     // queued for the next frame.
     run.frames(1);
     assert_eq!(run.heard("listener"), ["attached 1"], "{:?}", run.reports);
-    assert_eq!(run.heard("writer"), ["set"], "{:?}", run.reports);
+    assert_eq!(
+        run.heard("writer"),
+        ["in_event", "set"],
+        "{:?}",
+        run.reports
+    );
     run.frames(1);
     assert_eq!(run.heard("listener"), ["attached 1", "applied 1"]);
-    assert_eq!(run.heard("writer"), ["set", "heard 1"]);
+    assert_eq!(run.heard("writer"), ["in_event", "set", "heard 1"]);
 
     run.line("set #player events::Score 9");
     run.line("revert 2");
@@ -226,7 +249,10 @@ fn observers_hear_edits_by_the_user_and_by_plugins() {
             "detached 1"
         ]
     );
-    assert_eq!(run.heard("writer"), ["set", "heard 1", "heard 2"]);
+    assert_eq!(
+        run.heard("writer"),
+        ["in_event", "set", "heard 1", "heard 2"]
+    );
     assert!(
         !run.reports
             .iter()
@@ -313,8 +339,9 @@ fn plugins_cannot_trigger_core_events() {
 }
 
 /// A flood of events (more than a frame delivers) is delivered over the
-/// next frames, in order, each once; past the core's bound, the newest are
-/// dropped and counted rather than kept.
+/// next frames, in order, each once; past the core's bound, the newest
+/// edits are dropped, a session's event is kept, and plugins hear first
+/// how many were dropped.
 #[test]
 fn a_flood_is_spread_over_frames_and_bounded() {
     use oxeon_editor::events::MAX_QUEUED_EVENTS;
@@ -322,28 +349,152 @@ fn a_flood_is_spread_over_frames_and_bounded() {
     let game = start_game();
     let root = folder("flood");
     let mut editor = Editor::with_config(root.join("config"));
+    plugin(&mut editor, &root, "listener", &["read"], LISTENER);
     plugin(
         &mut editor,
         &root,
-        "counter",
+        "dropped",
         &["read"],
-        "use bevy::prelude::*;\n\nfn attached(e: On<SessionAttached>) {\n    info!(\"{}\", e.session);\n}\n\npub fn plugin(app: &mut App) {\n    app.add_observer(attached);\n}\n",
+        "use bevy::prelude::*;\n\nfn dropped(e: On<EventsDropped>) {\n    info!(\"dropped {}\", e.n);\n}\n\npub fn plugin(app: &mut App) {\n    app.add_observer(dropped);\n}\n",
     );
     let mut run = Run::start(editor);
-    // Attaching and detaching, past the bound.
-    let total = MAX_QUEUED_EVENTS + 6;
-    for _ in 0..total / 2 {
-        run.line(&format!(":attach {game} {TOKEN}"));
-        run.line("detach");
+    run.line(&format!(":attach {game} {TOKEN}"));
+    // The attach and the edits, past the bound.
+    let edits = MAX_QUEUED_EVENTS + 6;
+    for n in 0..edits {
+        run.line(&format!("set #player events::Score {n}"));
     }
+    run.line("detach");
     run.frames(1);
-    assert_eq!(run.heard("counter").len(), MAX_EVENTS_PER_FRAME / 2);
+    assert_eq!(run.heard("dropped"), ["dropped 8"]);
+    // `core.events_dropped` first, the attach, then the edits.
+    assert_eq!(run.heard("listener").len(), MAX_EVENTS_PER_FRAME - 1);
     run.frames(MAX_QUEUED_EVENTS / MAX_EVENTS_PER_FRAME + 2);
-    let heard = run.heard("counter");
-    // Every attach queued, in order, each once: the bound's half (as
-    // detaches are the other half), and none of the dropped.
-    let expected = (1..=MAX_QUEUED_EVENTS / 2)
-        .map(|n| n.to_string())
-        .collect::<Vec<_>>();
-    assert_eq!(heard, expected);
+    // Every event kept, in order, each once: the first edits, the newest
+    // dropped (7 as they came, 1 for the detach), and the detach.
+    let mut expected = vec!["attached 1".to_owned()];
+    expected.extend((1..=MAX_QUEUED_EVENTS - 2).map(|n| format!("applied {n}")));
+    expected.push("detached 1".to_owned());
+    assert_eq!(run.heard("listener"), expected);
+    assert_eq!(run.heard("dropped"), ["dropped 8"]);
+}
+
+/// Loops forever (stopped by its fuel) when it hears an edit.
+const LOOPER: &str = "use bevy::prelude::*;\n\nfn applied(e: On<EditApplied>) {\n    let mut n = e.n;\n    loop {\n        n = n.wrapping_mul(3).wrapping_add(1);\n        if n == 0 {\n            info!(\"{}\", n);\n        }\n    }\n}\n\npub fn plugin(app: &mut App) {\n    app.add_observer(applied);\n}\n";
+
+/// Panics when it hears an edit.
+const TRAPPER: &str = "use bevy::prelude::*;\n\nfn applied(e: On<EditApplied>) {\n    panic!(\"no {}\", e.n);\n}\n\npub fn plugin(app: &mut App) {\n    app.add_observer(applied);\n}\n";
+
+/// A plugin's observer of an event that loops forever or traps fails
+/// alone: another plugin's observer of the same event hears every later
+/// event, and the editor runs on.
+#[test]
+fn a_failing_observer_stops_no_other() {
+    let game = start_game();
+    let root = folder("failing");
+    let mut editor = Editor::with_config(root.join("config"));
+    plugin(&mut editor, &root, "looper", &["read"], LOOPER);
+    plugin(&mut editor, &root, "trapper", &["read"], TRAPPER);
+    plugin(&mut editor, &root, "listener", &["read"], LISTENER);
+    let mut run = Run::start(editor);
+    assert!(run.refused.is_empty(), "{:?}", run.refused);
+    run.line(&format!(":attach {game} {TOKEN}"));
+    let mut expected = vec!["attached 1".to_owned()];
+    for n in 1..=3 {
+        run.line(&format!("set #player events::Score {n}"));
+        run.frames(1);
+        expected.push(format!("applied {n}"));
+    }
+    run.line("revert 3");
+    run.frames(2);
+    expected.push("reverted 3".to_owned());
+    assert_eq!(run.heard("listener"), expected, "{:?}", run.reports);
+    let failed = |name: &str| {
+        run.reports
+            .iter()
+            .any(|r| matches!(r, ModReport::Failed(f) if f.name == name))
+    };
+    assert!(failed("looper"), "{:?}", run.reports);
+    assert!(failed("trapper"), "{:?}", run.reports);
+    assert!(!failed("listener"), "{:?}", run.reports);
+    // The editor runs on: the user's calls answer.
+    assert_eq!(run.line("log").as_array().map(Vec::len), Some(3));
+}
+
+/// Writes `#player`'s score each time it hears an edit: with another one,
+/// they'd answer each other's edits forever. The core refuses the write
+/// (`in_event`), so the user's one edit stays the only one.
+fn echo(value: u32) -> String {
+    r#"use bevy::prelude::*;
+
+fn applied(e: On<EditApplied>) {
+    let request = "{\"call\":\"world.set\",\"session\":1,\"entity\":{\"id\":\"player\"},\"component\":\"events::Score\",\"value\":VALUE}";
+    match editor::call_text(request) {
+        Ok(_) => info!("set after {}", e.n),
+        Err(error) => info!("{}", error.code),
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(applied);
+}
+"#
+    .replace("VALUE", &value.to_string())
+}
+
+/// Observers that edit on each edit (one alone, or two feeding each other)
+/// are refused the edit: one edit by the user stays one.
+#[test]
+fn observers_cannot_feed_each_other_edits() {
+    let game = start_game();
+    let root = folder("echo");
+    let mut editor = Editor::with_config(root.join("config"));
+    plugin(&mut editor, &root, "ping", &["read", "edit"], &echo(1));
+    plugin(&mut editor, &root, "pong", &["read", "edit"], &echo(2));
+    let mut run = Run::start(editor);
+    assert!(run.refused.is_empty(), "{:?}", run.refused);
+    run.line(&format!(":attach {game} {TOKEN}"));
+    run.line("set #player events::Score 9");
+    run.frames(5);
+    assert_eq!(run.heard("ping"), ["in_event"], "{:?}", run.reports);
+    assert_eq!(run.heard("pong"), ["in_event"]);
+    let log = run.line("log");
+    assert_eq!(log.as_array().map(Vec::len), Some(1), "{log}");
+    assert_eq!(
+        run.line("get #player events::Score")["components"]["events::Score"],
+        serde_json::json!(9)
+    );
+}
+
+/// A plugin's own event named as one of the core's (`mine::EditApplied`)
+/// is refused when the plugin loads (`bad_plugin`), granted `read` or not:
+/// types are told apart by name, so its observer would hear the core's
+/// event. (At its root the compiler refuses the name already: it's the
+/// prelude's.) Other plugins run on.
+#[test]
+fn a_plugins_own_event_named_as_the_cores_is_refused() {
+    let game = start_game();
+    let root = folder("own");
+    let mut editor = Editor::with_config(root.join("config"));
+    plugin(&mut editor, &root, "listener", &["read"], LISTENER);
+    let own = "use bevy::prelude::*;\n\nmod mine {\n    #[derive(Event)]\n    pub struct EditApplied {\n        pub n: u32,\n    }\n}\n\nfn ping(mut commands: Commands) {\n    commands.trigger(mine::EditApplied { n: 5 });\n}\n\nfn heard(e: On<mine::EditApplied>) {\n    info!(\"own {}\", e.n);\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, ping);\n    app.add_observer(heard);\n}\n";
+    plugin(&mut editor, &root, "own", &[], own);
+    plugin(&mut editor, &root, "own_read", &["read"], own);
+    let mut run = Run::start(editor);
+    assert_eq!(run.refused.len(), 2, "{:?}", run.refused);
+    for (refused, name) in run.refused.iter().zip(["own", "own_read"]) {
+        assert_eq!(refused.plugin.as_deref(), Some(name));
+        assert_eq!(refused.error.code, "bad_plugin", "{refused:?}");
+        assert!(
+            refused.error.message.contains(
+                "declares `mine::EditApplied`, named as the editor's event `EditApplied`"
+            ),
+            "{refused:?}"
+        );
+    }
+    run.line(&format!(":attach {game} {TOKEN}"));
+    run.line("set #player events::Score 9");
+    run.frames(2);
+    assert_eq!(run.heard("listener"), ["attached 1", "applied 1"]);
+    assert!(run.heard("own").is_empty() && run.heard("own_read").is_empty());
 }

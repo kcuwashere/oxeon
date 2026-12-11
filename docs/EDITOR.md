@@ -142,7 +142,10 @@ A plugin hears what changes in the editor through observers, as a mod hears a ga
   *Why the game's mechanism:* observers of the host's events are already how mods are called back (`expose_event_to_mods`), with their limits; a callback registered by name would be a second way.
 - Plugins talking to each other use their own events (`commands.trigger`), which every plugin declaring the same event hears; the core isn't involved.
 - **Only the editor triggers them.** A plugin may observe the core's events but not trigger them (`expose_host_event_to_mods`), so no plugin can make another hear an edit that wasn't made.
-- **Bounded.** At most 64 a frame are triggered, the rest waiting in order; the core keeps at most 1024 waiting and drops (and counts) past that, so a flood can't grow the editor's memory or a frame's work.
+- **Bounded.** At most 64 a frame are triggered, the rest waiting in order; the core keeps at most 1024 waiting and drops past that, the newest edit's first, so the sessions' events still arrive, and says how many first next frame (`core.events_dropped`): a flood can't grow the editor's memory or a frame's work, and a plugin knows to read the state again.
+- **Observers don't make events.** While events are delivered, a plugin's call that would make one (a write to a game, attaching, detaching, also through a command it runs) is refused (`in_event`); reads go on. An edit in answer to an event is made from a system, a frame later.
+  *Why:* an observer editing on each `core.edit_applied` (or two answering each other) would edit forever and grow the edit log without limit; a cap per frame would only slow that down. A system that edits each frame can still do it, as it could without events, but not by accident of two plugins listening.
+- **Failing alone.** An observer that traps or runs out of fuel fails as a mod's system does; other plugins hear the same and later events, and the editor runs on.
 - Built: the sessions' and the edit log's events ([editor/API.md](editor/API.md), "Events"); `core.selection_changed` comes with the selection, `core.theme_changed` with the theme. A plugin names them `editor::EditApplied` (the library re-exports the editor's event types, which the app gives as a game gives its events).
 
 ## Attaching to a game
