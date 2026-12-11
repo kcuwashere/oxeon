@@ -284,6 +284,7 @@ The user installs it from the command line. These commands are the user's only: 
 - `source` is a plugin's folder (kept as its absolute path; a relative one whose name starts with `git+` or `path+` is written with `./`) or a git repository, `git+<url>`, with `?branch=..`, `?tag=..` or `?rev=..` (the default branch without). A git plugin is fetched into the configuration folder's `git/`, and its entry records the commit installed.
 - The configuration folder holds `Plugins.lock`: `--config <folder>` for `oxeon-editor`, by default `$OXEON_HOME/editor` (`~/.oxeon/editor`); `Editor::with_config` in Rust.
 - `Editor::plugin(name)` loads an installed plugin from its folder, or from its git commit as recorded (an update upstream changes nothing until it's installed again), and checks it again. Its grants are the approved ones it still asks for.
+- `Editor::plugin_package(name)` is the same, with the folder the plugin's package is in: what the editor's app builds and runs at start, for every plugin in `Plugins.lock`. A plugin refused then isn't run, and `oxeon-editor` reports it on standard error with the error's code (`error[grants_grew]: ..`).
 
 ```toml
 version = 1

@@ -91,7 +91,7 @@ What a plugin may do beyond its own code and state is a short list of grants, ea
 
 ### The installer
 
-The thinnest installer that keeps the user in charge: it reads a plugin from a folder or a git repository, shows what it asks for, and records what the user approved in a lockfile. Plugins don't run in the editor yet, so installing one records it and loading one gives its grants ([editor/API.md](editor/API.md), "Plugins").
+The thinnest installer that keeps the user in charge: it reads a plugin from a folder or a git repository, shows what it asks for, and records what the user approved in a lockfile. The editor's app loads every installed plugin at start, checked again, and runs it ("Running in the editor"); loading one gives its grants ([editor/API.md](editor/API.md), "Plugins").
 
 - **Where from.** A folder on this machine (`:install ../inspector`, kept as its absolute path) or a git repository, `git+<url>`, with `?branch=..`, `?tag=..` or `?rev=..` (`:install git+https://example.com/inspector?tag=v1`), named as `Oxeon.lock` names a git dependency. No registry, as packages have none.
   *Why:* the package format already has both, and the git cache and checkout code with them.
@@ -108,7 +108,10 @@ The thinnest installer that keeps the user in charge: it reads a plugin from a f
 
 ### Running in the editor
 
-The design for plugins' code running in the editor, before its code; the roadmap's M11 lists it as steps, each one pull request.
+The design for plugins' code running in the editor; the roadmap's M11 lists it as steps, each one pull request. Built: the app, loading and running plugins, with no editor calls and no UI (the first step, below).
+
+- **Built: the app.** `editor/app` (the `oxeon-editor-app` crate, with the `oxeon-editor` executable, headless) adds `OxeonPlugin` with limits of the editor's own: 10 million fuel a call and 50 million a frame for each plugin, 32 MB of memory (one instance), 250 ms a call; a system that fails is disabled with a report (`ModFailurePolicy::Always(DisableSystem)`); no `assets` capability, as a plugin has no asset folder. At start it reads `Plugins.lock` and checks each plugin with `Editor::plugin_package` (the core's `Editor::plugin`, with the plugin's folder, or its git checkout at the locked commit); a refused one is a `PluginRefused` message, with the core's error (`grants_grew`, `api_level`, `bad_plugin`, ...), and `oxeon-editor` prints it on standard error. A plugin checked is built into one module with its dependencies, against the editor's bindings, and loaded as a mod is (`ModReport` says what happens to it, under its name); `LoadedPlugins` holds those built, with their grants. Its git dependencies are those already cached: loading fetches nothing.
+  *Why the app builds the package:* `OxeonPlugin` compiles one source file or loads a module compiled ahead of time; a plugin is a package, which the app builds as `oxeon build` builds a mod package and hands over as such a module, so the plugin crate needs no change. Reloading a plugin as its files change comes later.
 
 - **The editor is a Bevy app with `OxeonPlugin`.** A plugin is a mod, so it runs as one: the editor's app adds `OxeonPlugin`, with fuel and memory limits of its own, and each installed plugin is loaded as a mod is in a game, its `plugin(app)` adding its systems and observers to the editor's world. At start the app loads every plugin in `Plugins.lock` through `Editor::plugin`, so the checks of an install (level, grants that grew, the package at its place) hold at every start, and a refused plugin is reported and not run. A plugin package is built into one module with its dependencies, as `oxeon build` builds a mod package.
   *Why:* the mod rules (a version that doesn't compile leaves the old one running, a crashing system is disabled, fuel and memory limits), reloading, observers and Bevy UI for mods all exist; a runtime of the editor's own would redo them.

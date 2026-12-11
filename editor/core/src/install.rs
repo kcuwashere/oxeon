@@ -252,9 +252,20 @@ pub(crate) fn installed(config: &Path) -> Result<Vec<Installed>, ApiError> {
     read_lock(config)
 }
 
+/// An installed plugin checked again ([`crate::Editor::plugin_package`]):
+/// its grants, and the folder its package is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginPackage {
+    /// The plugin, with the grants approved that it still asks for.
+    pub plugin: Plugin,
+    /// Its package's folder (with its `Oxeon.toml`): the folder installed,
+    /// or a git plugin's checkout at its locked commit.
+    pub dir: PathBuf,
+}
+
 /// The installed plugin `name`, with the grants approved that it still
-/// asks for.
-pub(crate) fn load(config: &Path, name: &str) -> Result<Plugin, ApiError> {
+/// asks for, and its package's folder.
+pub(crate) fn load(config: &Path, name: &str) -> Result<PluginPackage, ApiError> {
     let lock = read_lock(config)?;
     let Some(entry) = lock.iter().find(|p| p.name == name) else {
         return Err(ApiError::new(
@@ -315,7 +326,10 @@ pub(crate) fn load(config: &Path, name: &str) -> Result<Plugin, ApiError> {
     }
     let declared = given(&declared.grants);
     let grants = given(&entry.grants);
-    Ok(Plugin::new(name, grants.intersection(&declared).copied()))
+    Ok(PluginPackage {
+        plugin: Plugin::new(name, grants.intersection(&declared).copied()),
+        dir: fetched.dir,
+    })
 }
 
 /// The grants `grants` give: `edit` gives `read`, `full` every one.

@@ -24,7 +24,7 @@ use std::sync::Arc;
 pub use api::*;
 use brp::{BrpFailure, Client};
 pub use grants::{EditorGrant, Plugin};
-pub use install::{Asks, GrantAsked, Installed, MIN_API_LEVEL, PLUGINS_LOCK};
+pub use install::{Asks, GrantAsked, Installed, MIN_API_LEVEL, PLUGINS_LOCK, PluginPackage};
 /// `session.timing`'s answer.
 pub use oxeon_editor_protocol::Timing;
 use oxeon_editor_protocol::{
@@ -1435,6 +1435,12 @@ impl Editor {
     /// it still asks for; refused if it asks for more than was approved,
     /// or targets an API level this editor doesn't support.
     pub fn plugin(&self, name: &str) -> Result<Plugin, ApiError> {
+        self.plugin_package(name).map(|p| p.plugin)
+    }
+
+    /// [`Editor::plugin`], with the folder its package is in, at its locked
+    /// commit for a git plugin: what the editor's app compiles and loads.
+    pub fn plugin_package(&self, name: &str) -> Result<PluginPackage, ApiError> {
         install::load(self.config()?, name)
     }
 
