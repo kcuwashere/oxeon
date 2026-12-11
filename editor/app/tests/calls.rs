@@ -221,3 +221,131 @@ fn the_library_reads_and_writes_json() {
         "{reports:?}"
     );
 }
+
+/// What only the user may do is refused to a plugin, whatever its grants,
+/// also through `command.run`: installing a plugin, inspecting one, listing
+/// them.
+#[test]
+fn a_plugin_cant_do_what_only_the_user_does() {
+    let root = folder("user-only");
+    let mut editor = Editor::with_config(root.join("config"));
+    let source = root.join("reader");
+    let run_line = |line: &str| {
+        let request = serde_json::json!({ "call": "command.run", "line": line }).to_string();
+        let quoted = serde_json::to_string(&request).unwrap();
+        outcome(&format!("editor::call_text({quoted})"))
+    };
+    let body = [
+        run_line(&format!(":install \"{}\" full", source.display())),
+        run_line(&format!(":inspect \"{}\"", source.display())),
+        run_line(":plugins"),
+    ]
+    .join("\n");
+    plugin(
+        &mut editor,
+        &root,
+        "reader",
+        "\"full\"",
+        "full",
+        &system(&body),
+    );
+
+    let (logs, reports) = run(editor, 2);
+    assert_eq!(
+        logged(&logs, "reader", "not_granted"),
+        3,
+        "{logs:?} {reports:?}"
+    );
+}
+
+/// A request past 1 MiB is refused `too_large` through the app, and the
+/// plugin runs on.
+#[test]
+fn a_request_past_the_limit_is_refused() {
+    let root = folder("large");
+    let mut editor = Editor::with_config(root.join("config"));
+    let body = format!(
+        // (Doubled, so building it costs little fuel.)
+        "    let mut pad = String::from(\"x\");\n    for _ in 0..20 {{\n        let copy = pad.clone();\n        pad.push_str(&copy);\n    }}\n{}\n{}",
+        outcome(
+            "editor::call_text(&format!(\"{{\\\"call\\\":\\\"log.list\\\",\\\"pad\\\":\\\"{}\\\"}}\", pad))"
+        ),
+        outcome("editor::log::list()"),
+    );
+    plugin(
+        &mut editor,
+        &root,
+        "large",
+        "\"read\"",
+        "read",
+        &system(&body),
+    );
+
+    let (logs, reports) = run(editor, 2);
+    assert_eq!(
+        logged(&logs, "large", "too_large"),
+        1,
+        "{logs:?} {reports:?}"
+    );
+    assert_eq!(logged(&logs, "large", "ok 0"), 1, "{logs:?}");
+}
+
+/// A plugin's calls share a time per frame: once a slow one (a game that
+/// doesn't answer) has spent it, the rest that frame are `too_slow`, so a
+/// plugin can't hold the editor's frame for long. A game's request made by
+/// a plugin waits a shorter time than the user's.
+#[test]
+fn slow_calls_spend_the_plugins_time_per_frame() {
+    // Accepts connections (the system's backlog) and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let root = folder("slow");
+    let mut editor = Editor::with_config(root.join("config"));
+    let request =
+        format!("{{\"call\":\"session.attach\",\"address\":\"127.0.0.1:{port}\",\"token\":\"t\"}}");
+    let call = outcome(&format!(
+        "editor::call_text({})",
+        serde_json::to_string(&request).unwrap()
+    ));
+    let body = [call.as_str(); 3].join("\n");
+    plugin(
+        &mut editor,
+        &root,
+        "slow",
+        "\"sessions\"",
+        "sessions",
+        &system(&body),
+    );
+
+    let started = std::time::Instant::now();
+    let (logs, reports) = run(editor, 2);
+    let took = started.elapsed();
+    assert_eq!(
+        logged(&logs, "slow", "unreachable"),
+        1,
+        "{logs:?} {reports:?}"
+    );
+    assert_eq!(logged(&logs, "slow", "too_slow"), 2, "{logs:?}");
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    drop(silent);
+}
+
+/// The 64 calls are the plugin's per frame, shared by its systems: of two
+/// systems making 40 each, the one that runs second gets 16 refused.
+#[test]
+fn the_call_limit_is_the_plugins_per_frame() {
+    let root = folder("shared");
+    let mut editor = Editor::with_config(root.join("config"));
+    let count = "    let mut refused = 0;\n    for _ in 0..40 {\n        if let Err(e) = editor::log::list() {\n            if e.code == \"too_many_calls\" {\n                refused += 1;\n            }\n        }\n    }\n    info!(\"refused {}\", refused);";
+    let lib = format!(
+        "use bevy::prelude::*;\n\nfn one() {{\n{count}\n}}\n\nfn two() {{\n{count}\n}}\n\npub fn plugin(app: &mut App) {{\n    app.add_systems(Update, (one, two));\n}}\n"
+    );
+    plugin(&mut editor, &root, "twice", "\"read\"", "read", &lib);
+
+    let (logs, reports) = run(editor, 3);
+    let (zero, sixteen) = (
+        logged(&logs, "twice", "refused 0"),
+        logged(&logs, "twice", "refused 16"),
+    );
+    assert!(zero >= 2 && zero == sixteen, "{logs:?} {reports:?}");
+}

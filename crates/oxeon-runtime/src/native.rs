@@ -969,6 +969,10 @@ impl ModInstance {
         crate::editor::with_editor(self, editor, f)
     }
 
+    pub(crate) fn clear_editor_response(&mut self) {
+        self.store.data_mut().editor_response = None;
+    }
+
     pub(crate) fn editor_slot(&mut self) -> &mut Option<Box<dyn crate::EditorCall>> {
         &mut self.store.data_mut().editor
     }

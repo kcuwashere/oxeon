@@ -28,6 +28,8 @@ pub(crate) fn with_editor<E: EditorCall, T>(
     let outer = instance.editor_slot().replace(Box::new(editor));
     let result = f(instance);
     let given = std::mem::replace(instance.editor_slot(), outer);
+    // A response the module didn't read isn't kept past the call.
+    instance.clear_editor_response();
     // `call` puts what it takes back before it returns, and an inner
     // `with_editor` restores this one: the slot holds `editor` again.
     let given: Option<Box<dyn Any>> = given.map(|e| e as Box<dyn Any>);

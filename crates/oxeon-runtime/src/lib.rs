@@ -1785,32 +1785,45 @@ mod tests {
         };
         assert!(read(&mut instance, n).contains("\"unavailable\""));
         // Answered, with the request as sent, and given back after.
-        let (n, seen) = instance.with_editor(Seen::answering(br#"{"ok":[]}"#), |i| {
-            i.call("ask", &[Value::I32(19)]).unwrap()
+        let ((n, text), seen) = instance.with_editor(Seen::answering(br#"{"ok":[]}"#), |i| {
+            let [Value::I32(n)] = i.call("ask", &[Value::I32(19)]).unwrap()[..] else {
+                panic!()
+            };
+            (n, read(i, n))
         });
-        assert_eq!(n, [Value::I32(9)]);
-        assert_eq!(read(&mut instance, 9), r#"{"ok":[]}"#);
+        assert_eq!((n, text.as_str()), (9, r#"{"ok":[]}"#));
         assert_eq!(seen.requests, [br#"{"call":"log.list"}"#.to_vec()]);
         // Taken once: a second `response` traps, as one of another length.
-        assert!(instance.call("take", &[Value::I32(9)]).is_err());
+        instance.with_editor(Seen::answering(br#"{"ok":[]}"#), |i| {
+            i.call("ask", &[Value::I32(19)]).unwrap();
+            read(i, 9);
+            assert!(i.call("take", &[Value::I32(9)]).is_err());
+            i.call("ask", &[Value::I32(19)]).unwrap();
+            assert!(i.call("take", &[Value::I32(3)]).is_err());
+        });
+        // A response not read is dropped when `with_editor` ends.
         instance.with_editor(Seen::answering(br#"{"ok":1}"#), |i| {
             i.call("ask", &[Value::I32(19)]).unwrap()
         });
-        assert!(instance.call("take", &[Value::I32(3)]).is_err());
+        assert!(instance.call("take", &[Value::I32(8)]).is_err());
         // Too large either way: an error, and the editor isn't asked.
         let big = oxeon_host::MAX_EDITOR_REQUEST as i32 + 1;
-        let (got, seen) = instance.with_editor(Seen::answering(b""), |i| {
-            i.call("ask", &[Value::I32(big)]).unwrap()
+        let (text, seen) = instance.with_editor(Seen::answering(b""), |i| {
+            let [Value::I32(n)] = i.call("ask", &[Value::I32(big)]).unwrap()[..] else {
+                panic!()
+            };
+            read(i, n)
         });
-        let [Value::I32(n)] = got[..] else { panic!() };
         assert!(seen.requests.is_empty());
-        assert!(read(&mut instance, n).contains("\"too_large\""));
+        assert!(text.contains("\"too_large\""), "{text}");
         let huge = vec![b' '; oxeon_host::MAX_EDITOR_RESPONSE + 1];
-        let (got, _) = instance.with_editor(Seen::answering(&huge), |i| {
-            i.call("ask", &[Value::I32(19)]).unwrap()
+        let (text, _) = instance.with_editor(Seen::answering(&huge), |i| {
+            let [Value::I32(n)] = i.call("ask", &[Value::I32(19)]).unwrap()[..] else {
+                panic!()
+            };
+            read(i, n)
         });
-        let [Value::I32(n)] = got[..] else { panic!() };
-        assert!(read(&mut instance, n).contains("\"too_large\""));
+        assert!(text.contains("\"too_large\""), "{text}");
     }
 
     /// An editor for the tests: it answers every call with `answer` and

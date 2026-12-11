@@ -335,7 +335,9 @@ fn show() {
 |---|---|
 | `bad_call` | the request isn't JSON, or isn't a call (as for every call) |
 | `too_large` | a request over 1 MiB, or a response over 4 MiB |
-| `too_many_calls` | more than 64 calls each time a system or observer runs |
+| `too_many_calls` | more than 64 calls in a frame, from all the plugin's systems and observers |
+| `too_slow` | a call once the plugin's calls took 100 ms in this frame |
+| `timed_out` | a game didn't answer the plugin's call within 100 ms (the user's calls wait 10 s); the session stays |
 | `unavailable` | a call outside a system or observer |
 | `not_granted` | a call needing a grant the plugin hasn't |
 

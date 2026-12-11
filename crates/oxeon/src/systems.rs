@@ -872,7 +872,11 @@ impl Call<'_, '_, '_, '_, '_> {
             Some((mut core, hook)) => (hook.run)(
                 &mut core,
                 &mut state.editor_spare,
-                &m.path,
+                crate::editor::Plugin {
+                    name: &m.path,
+                    used: &m.editor_frame,
+                    frame,
+                },
                 instance,
                 &mut |i| i.call(&system.name, &args),
             ),

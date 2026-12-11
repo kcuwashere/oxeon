@@ -79,6 +79,9 @@ pub(crate) struct LoadedMod {
     /// (frame, fuel left).
     pub fuel_per_frame: Option<u64>,
     pub frame_fuel: Mutex<(u64, u64)>,
+    /// The editor's calls it made this frame, and their time
+    /// (`crate::editor`): its systems and observers share them.
+    pub editor_frame: Mutex<crate::editor::FrameUse>,
     /// The game's [`crate::ModStatus`], updated as the health changes.
     pub status: crate::ModStatus,
     /// The asset types it loads (`AssetServer::load`), by name.
@@ -1641,6 +1644,7 @@ fn spawn(mut commands: Commands) {
             health: Mutex::new(Health::default()),
             fuel_per_frame: None,
             frame_fuel: Mutex::new((0, 0)),
+            editor_frame: Mutex::default(),
             status: crate::ModStatus::default(),
             asset_types: HashMap::new(),
             handles: std::sync::Arc::default(),
