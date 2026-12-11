@@ -743,7 +743,7 @@ fn generate_once(
             let (params, results) = wasi_signature(wasi).expect("checked when called");
             let t = type_of(params, results, &mut type_section);
             // (`oxeon_net/tcp_connect`: Oxeon's own, from its module.)
-            let import = oxeon_host::find_os(wasi).expect("checked when called");
+            let import = oxeon_host::find_key(wasi).expect("checked when called");
             import_section.import(import.module.name(), import.name, EntityType::Function(t));
             continue;
         }
@@ -1674,5 +1674,5 @@ fn signature(import: &oxeon_host::Import) -> (Vec<ValType>, Vec<ValType>) {
 /// of Oxeon's own OS modules' as `module/function`
 /// (`oxeon_net/tcp_connect`).
 pub(crate) fn wasi_signature(name: &str) -> Option<(Vec<ValType>, Vec<ValType>)> {
-    oxeon_host::find_os(name).map(signature)
+    oxeon_host::find_key(name).map(signature)
 }

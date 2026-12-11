@@ -38,6 +38,7 @@ use oxeon_runtime::{HostCall, Value};
 use crate::bindings::OxeonBindings;
 use crate::bridge::{self, LoadedMod, align, read_fields, write_fields};
 use crate::components::{ComponentRef, mod_resource};
+use crate::editor::EditorHook;
 use crate::events::{ModEvent, ModTriggers};
 use crate::failures::{CallFailure, ModFailureKind};
 use crate::heap::{Heap, Live, Snapshot};
@@ -501,6 +502,9 @@ struct SystemState {
     /// The copies of the resources the mod's methods run on, by receiver,
     /// and when each resource last changed: kept until it changes.
     snapshots: HashMap<usize, (Tick, methods::Snapshot)>,
+    /// What stands in for the editor's core while a call has it
+    /// (`crate::editor`).
+    editor_spare: crate::editor::Spare,
 }
 
 /// One call of a system, with what Bevy gave it.
@@ -521,6 +525,8 @@ struct Call<'a, 'w, 's, 'q, 'r> {
     frame: u64,
     /// The count of mods' triggers, and how deep in them it runs.
     triggers: Option<(&'a ModTriggers, u32)>,
+    /// Where the editor's calls go, for a plugin that makes them.
+    editor: Option<(usize, EditorHook)>,
 }
 
 /// A component's bytes, from a mod component.
@@ -564,6 +570,7 @@ impl Call<'_, '_, '_, '_, '_> {
             event,
             frame,
             triggers,
+            editor,
         } = self;
         let host = |e: String| (CallFailure::from(e), Vec::new());
         // The data goes where the module says (after its stack); pointers
@@ -858,7 +865,23 @@ impl Call<'_, '_, '_, '_, '_> {
             }
             instance.set_methods(Some(methods::calls(m.methods.clone(), snapshots, limit)));
         }
-        let result = instance.call(&system.name, &args);
+        let result = match editor.and_then(|(q, hook)| Some((queries[q].iter_mut().next()?, hook)))
+        {
+            // A plugin's calls to the editor, made as the plugin, while
+            // this call runs.
+            Some((mut core, hook)) => (hook.run)(
+                &mut core,
+                &mut state.editor_spare,
+                crate::editor::Plugin {
+                    name: &m.path,
+                    used: &m.editor_frame,
+                    frame,
+                },
+                instance,
+                &mut |i| i.call(&system.name, &args),
+            ),
+            None => instance.call(&system.name, &args),
+        };
         instance.set_methods(None);
         // (Never more than it drew.)
         m.return_fuel(frame, instance.remaining_fuel().min(fuel));
@@ -1144,6 +1167,9 @@ struct Runner {
     params: Vec<Param>,
     receivers: Vec<Receiver>,
     state: SystemState,
+    /// The query reaching what answers the editor's calls, for a plugin
+    /// that makes them (`crate::editor`).
+    editor: Option<(usize, EditorHook)>,
 }
 
 /// What Bevy gives each call of a mod's system or observer.
@@ -1168,13 +1194,26 @@ impl Runner {
         system: &SystemInfo,
     ) -> (Runner, Vec<QuerySpec>) {
         let registry = world.resource::<AppTypeRegistry>().clone();
-        let (params, specs, receivers) = plan(world, &registry.read(), bindings, m, system);
+        let (params, mut specs, receivers) = plan(world, &registry.read(), bindings, m, system);
+        // A plugin's calls to the editor: it takes what answers them
+        // mutably, so Bevy runs such systems one at a time.
+        let editor = match world.get_resource::<EditorHook>() {
+            Some(&hook) if m.module.calls_editor() => {
+                specs.push(QuerySpec {
+                    writes: vec![hook.id],
+                    ..QuerySpec::default()
+                });
+                Some((specs.len() - 1, hook))
+            }
+            _ => None,
+        };
         let runner = Runner {
             m: m.clone(),
             system: system.clone(),
             params,
             receivers,
             state: SystemState::default(),
+            editor,
         };
         (runner, specs)
     }
@@ -1187,6 +1226,7 @@ impl Runner {
             params,
             receivers,
             state,
+            editor,
         } = self;
         let frame = given.frame;
         if !m.may_run(&system.name, frame) {
@@ -1210,6 +1250,7 @@ impl Runner {
             event,
             frame,
             triggers: given.triggers.map(|t| (t, depth)),
+            editor: *editor,
         };
         match call.run() {
             Ok((calls, mut snapshot)) => {

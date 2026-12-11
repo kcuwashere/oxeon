@@ -918,7 +918,7 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
                         a.path.segments.last().is_some_and(|s| {
                             matches!(
                                 s.ident.name.as_str(),
-                                "wasi" | "net" | "thread" | "process" | "term" | "ext"
+                                "wasi" | "net" | "thread" | "process" | "term" | "editor" | "ext"
                             )
                         })
                     });
@@ -1032,7 +1032,8 @@ fn collect_wasi(items: &[Item], out: &mut Resolution) {
                         || marked("net")
                         || marked("thread")
                         || marked("process")
-                        || marked("term")) =>
+                        || marked("term")
+                        || marked("editor")) =>
             {
                 let name = &f.sig.name;
                 if let Some(def) = out.def_named(&name.name, name.span) {
@@ -1044,6 +1045,10 @@ fn collect_wasi(items: &[Item], out: &mut Resolution) {
                         format!("oxeon_process/{process}")
                     } else if let Some(term) = name.name.strip_prefix("__term_") {
                         format!("oxeon_term/{term}")
+                    } else if let Some(call) = name.name.strip_prefix("__editor_") {
+                        // The editor's calls, for its plugins: given only by
+                        // the editor's app (docs/EDITOR.md).
+                        format!("oxeon_editor/{call}")
                     } else {
                         name.name.trim_start_matches("__wasi_").to_owned()
                     };

@@ -102,12 +102,21 @@ fn start_game() -> Game {
 fn start_limited_game(
     limit: impl FnOnce(OxeonEditorCompanion) -> OxeonEditorCompanion + Send + 'static,
 ) -> Game {
+    start_game_every(Duration::from_millis(2), limit)
+}
+
+/// [`start_limited_game`], running a frame every `period` (BRP answers
+/// between frames).
+fn start_game_every(
+    period: Duration,
+    limit: impl FnOnce(OxeonEditorCompanion) -> OxeonEditorCompanion + Send + 'static,
+) -> Game {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut app = App::new();
         app.add_plugins((
             TaskPoolPlugin::default(),
-            ScheduleRunnerPlugin::run_loop(Duration::from_millis(2)),
+            ScheduleRunnerPlugin::run_loop(period),
             limit(
                 OxeonEditorCompanion::default()
                     .with_port(0)
@@ -1088,4 +1097,19 @@ fn full_is_every_grant() {
         let result = editor.call_json_as(&everything, call.clone());
         assert!(result.is_ok(), "{call}: {result:?}");
     }
+}
+
+/// A plugin's call waits at most 100 ms for the game: a slow game's answer
+/// is `timed_out`, and its session stays; the user's call waits for it.
+#[test]
+fn a_plugins_call_to_a_slow_game_times_out() {
+    let (mut editor, _game) = attach_to(start_game_every(Duration::from_millis(400), |c| c));
+    let get = json!({ "call": "world.get", "session": 1, "entity": { "id": "player" } });
+    let reader = Plugin::new("reader", [EditorGrant::Read]);
+    let started = std::time::Instant::now();
+    assert_eq!(code(editor.call_json_as(&reader, get.clone())), "timed_out");
+    assert!(started.elapsed() < Duration::from_millis(300));
+    let sessions = editor.call_json(json!({ "call": "session.list" })).unwrap();
+    assert_eq!(sessions[0]["state"], json!("attached"));
+    assert!(editor.call_json(get).is_ok());
 }

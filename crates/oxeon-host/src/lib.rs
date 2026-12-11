@@ -37,6 +37,11 @@ pub enum Module {
     /// The terminal's raw mode and size (`crossterm::terminal`), and
     /// standard input.
     Term,
+    /// The editor's calls, for its plugins (docs/EDITOR.md, "Running in
+    /// the editor"): only the editor's app gives it, and every other host
+    /// refuses a module importing it when it loads. Not the operating
+    /// system's: a plugin reaches only the editor, with its grants.
+    Editor,
 }
 
 impl Module {
@@ -59,12 +64,13 @@ impl Module {
             Module::Thread => "oxeon_thread",
             Module::Process => "oxeon_process",
             Module::Term => "oxeon_term",
+            Module::Editor => "oxeon_editor",
         }
     }
 
     /// The module named `name` in a module's imports.
     pub fn named(name: &str) -> Option<Module> {
-        [Module::Oxeon]
+        [Module::Oxeon, Module::Editor]
             .into_iter()
             .chain(Module::OS)
             .find(|m| m.name() == name)
@@ -72,7 +78,7 @@ impl Module {
 
     /// Whether it reaches the operating system (see [`Module::OS`]).
     pub fn is_os(self) -> bool {
-        self != Module::Oxeon
+        Module::OS.contains(&self)
     }
 }
 
@@ -171,6 +177,7 @@ impl Import {
     pub fn key(&self) -> String {
         match self.module {
             Module::Wasi | Module::Oxeon => self.name.to_owned(),
+            // (`oxeon_editor/call`: as an OS module's, though it isn't one.)
             m => format!("{}/{}", m.name(), self.name),
         }
     }
@@ -218,7 +225,7 @@ const COMMANDS: &str = "`Commands`";
 const RESOURCES: &str = "`app.init_resource` and `app.insert_resource`";
 const ASSETS: &str = "`AssetServer::load`";
 
-use Module::{Net as N, Oxeon as O, Process as P, Term as T, Thread as Th, Wasi as W};
+use Module::{Editor as E, Net as N, Oxeon as O, Process as P, Term as T, Thread as Th, Wasi as W};
 
 /// Every function a module may import from the host.
 pub const IMPORTS: &[Import] = &[
@@ -791,7 +798,23 @@ pub const IMPORTS: &[Import] = &[
     // Standard input, empty without the `stdin` grant (as WASI's is), and
     // in the browser.
     f(T, "read", &[I32, I32, I32], &[I32], NOTHING, "", true),
+    // The editor's calls, for its plugins: nothing beyond the module, as
+    // a call's grants depend on the call (the editor checks them, as the
+    // plugin's). The request's address and length (JSON, at most
+    // [`MAX_EDITOR_REQUEST`] bytes); the response's length, which
+    // `response` then copies.
+    f(E, "call", &[I32, I32], &[I32], NOTHING, "", false),
+    // Where the response goes and its length (the one `call` gave); how
+    // many bytes it copied.
+    f(E, "response", &[I32, I32], &[I32], NOTHING, "", false),
 ];
+
+/// The longest request a plugin may send the editor (`oxeon_editor.call`).
+pub const MAX_EDITOR_REQUEST: usize = 1 << 20;
+
+/// The longest response the editor gives a plugin: a longer one is
+/// replaced by a `too_large` error.
+pub const MAX_EDITOR_RESPONSE: usize = 4 << 20;
 
 /// The function `name` of `module`.
 pub fn find(module: Module, name: &str) -> Option<&'static Import> {
@@ -809,6 +832,15 @@ pub fn find_os(key: &str) -> Option<&'static Import> {
             .filter(|m| m.is_os())
             .and_then(|m| find(m, name)),
         None => find(Module::Wasi, key),
+    }
+}
+
+/// [`find_os`], and the editor's functions (`oxeon_editor/call`): every
+/// function a module imports through a body-less declaration.
+pub fn find_key(key: &str) -> Option<&'static Import> {
+    match key.split_once('/') {
+        Some(("oxeon_editor", name)) => find(Module::Editor, name),
+        _ => find_os(key),
     }
 }
 
@@ -953,6 +985,12 @@ mod tests {
         assert_eq!(find_os("oxeon/log"), None);
         assert_eq!(find_os("nope"), None);
         assert_eq!(Module::named("oxeon_term"), Some(Module::Term));
+        // The editor's module isn't the operating system's.
+        assert_eq!(Module::named("oxeon_editor"), Some(Module::Editor));
+        assert!(!Module::Editor.is_os());
+        assert_eq!(find_os("oxeon_editor/call"), None);
+        assert_eq!(find_key("oxeon_editor/call").unwrap().params.len(), 2);
+        assert_eq!(find_key("fd_write"), find_os("fd_write"));
     }
 
     #[test]

@@ -314,6 +314,33 @@ The user may edit `grants` to narrow a plugin's (or widen it, up to `asked`).
 | `bad_lock` | `Plugins.lock` can't be read or written, or an entry doesn't fit its source |
 | `no_config` | the editor has no configuration folder |
 
+## Calls from plugins
+
+A plugin makes calls with the `editor` library, which the editor's app gives every plugin it builds: `editor::call(&Json)` (or `editor::call_text(&str)`) sends a call's message and gives the response's value or an `editor::Error { code, message }`; typed functions build the message and read the response (`editor::log::list()`, `editor::world::get(session, entity)`). `editor::Json` is a JSON value whose numbers keep their text (`as_u64`, `as_f64`, ...), with `editor::json::parse` and `to_text`.
+
+```rust
+fn show() {
+    match editor::log::list() {
+        Ok(entries) => info!("{} edits", entries.len()),
+        Err(e) => info!("{}: {}", e.code, e.message),
+    }
+}
+```
+
+- A call is made as the plugin, with the grants it was loaded with: one needing a grant it hasn't is `not_granted`.
+- Calls are made from a plugin's systems and observers. Elsewhere (its `plugin` function) a call is `unavailable`.
+- On the wire (the `oxeon_editor` host module, for other languages' tools): `call(addr, len) -> len` sends the message's bytes and gives the response's length; `response(addr, len)` copies it into memory the plugin allocated. The response is `{ "ok": value }` or `{ "error": { "code", "message" } }`.
+
+| Error | When |
+|---|---|
+| `bad_call` | the request isn't JSON, or isn't a call (as for every call) |
+| `too_large` | a request over 1 MiB, or a response over 4 MiB |
+| `too_many_calls` | more than 64 calls in a frame, from all the plugin's systems and observers |
+| `too_slow` | a call once the plugin's calls took 100 ms in this frame |
+| `timed_out` | a game didn't answer the plugin's call within 100 ms (the user's calls wait 10 s); the session stays |
+| `unavailable` | a call outside a system or observer |
+| `not_granted` | a call needing a grant the plugin hasn't |
+
 ## The companion
 
 The game-side piece is a Bevy plugin, `OxeonEditorCompanion`, added next to Bevy's `RemotePlugin` in place of `RemoteHttpPlugin`. Its wire protocol is internal: plugins never see it, and it can change at any level. It is written down here because its checks are a security boundary.
