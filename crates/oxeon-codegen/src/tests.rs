@@ -1495,3 +1495,48 @@ fn systems_added_by_names_used_in_plugin() {
     );
     assert!(notes.is_empty(), "{notes:?}");
 }
+
+/// Types declared in function bodies are named by the function's path, as
+/// rustc's `type_name` does, so two functions' `Mark` are two types; a
+/// module's own of that path keep it.
+#[test]
+fn types_in_function_bodies_have_their_own_paths() {
+    let src = "struct Health(f32);\n\
+         fn a() { struct Mark; fn sa(q: Query<&Health, With<Mark>>) {} }\n\
+         fn b() { struct Mark; fn sb(q: Query<&Health, With<Mark>>) {} }\n\
+         struct Game;\n\
+         impl Game { fn tick() { struct Mark; fn st(q: Query<&Health, With<Mark>>) {} } }\n\
+         mod a { pub struct Mark; }\n\
+         fn sm(q: Query<&Health, With<a::Mark>>) {}";
+    let out = build(src);
+    let with = |name: &str| {
+        let s = out.systems.iter().find(|s| s.name == name);
+        match s.map(|s| &s.params[..]) {
+            Some([SystemParam::Query { with, .. }]) => with.clone(),
+            _ => panic!("{name}: {:?}", out.systems),
+        }
+    };
+    // (`mod a`'s keeps `crate::a::Mark`.)
+    assert_eq!(with("a::sa"), ["crate::a::Mark#2"]);
+    assert_eq!(with("b::sb"), ["crate::b::Mark"]);
+    assert_eq!(with("tick::st"), ["crate::<impl Game>::tick::Mark"]);
+    assert_eq!(with("sm"), ["crate::a::Mark"]);
+}
+
+/// A query filter through a type alias filters by the aliased type.
+#[test]
+fn query_filters_through_aliases() {
+    let src = "struct Health(f32);\n\
+         struct Boss;\n\
+         mod m { pub struct Regen; pub type R = Regen; }\n\
+         type B = Boss;\n\
+         type B2 = B;\n\
+         fn reap(q: Query<&Health, (With<B2>, Without<m::R>)>) {}";
+    let out = build(src);
+    let reap = out.systems.iter().find(|s| s.name == "reap").unwrap();
+    let SystemParam::Query { with, without, .. } = &reap.params[0] else {
+        panic!("{:?}", reap.params);
+    };
+    assert_eq!(with, &["crate::Boss"]);
+    assert_eq!(without, &["crate::m::Regen"]);
+}

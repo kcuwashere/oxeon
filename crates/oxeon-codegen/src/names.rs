@@ -2,6 +2,7 @@
 //! parameters, layouts, the types its commands use).
 
 use oxeon_syntax::ast;
+use oxeon_syntax::visit::{Visitor, walk_assoc_item, walk_item};
 use oxeon_types::fast::HashMap;
 use oxeon_types::{DefId, LangItem, Resolution, Ty};
 
@@ -17,41 +18,142 @@ pub const OWN_PREFIX: &str = "crate::";
 #[derive(Default)]
 pub(crate) struct HostNames {
     own: HashMap<DefId, String>,
+    /// The module's own type aliases (`type H = Health;`), by the type they
+    /// stand for, so a query's `With<H>` names `Health`.
+    aliases: HashMap<DefId, ast::Ty>,
     own_len: usize,
 }
 
+/// Collects the own types' paths: those in modules by the modules' path,
+/// those in a function's body by the function's (`crate::a::Health`,
+/// `crate::<impl Game>::tick::Health`), as rustc's `type_name` does.
+struct Collect<'a> {
+    names: &'a mut HostNames,
+    res: &'a Resolution,
+    path: Vec<String>,
+    used: HashMap<String, DefId>,
+    /// Functions around the item visited.
+    in_fn: u32,
+    /// Those in function bodies are named in a second pass, so a module's
+    /// own keep their plain path (`mod a` and `fn a` may share a name).
+    bodies: bool,
+}
+
+impl Collect<'_> {
+    fn declare(&mut self, name: &ast::Ident) {
+        if (self.in_fn > 0) != self.bodies {
+            return;
+        }
+        let Some(def) = self.res.def_named(&name.name, name.span) else {
+            return;
+        };
+        let mut path = OWN_PREFIX.to_owned();
+        for seg in &self.path {
+            path.push_str(seg);
+            path.push_str("::");
+        }
+        path.push_str(&name.name);
+        // Two in one function's separate blocks: each its own (rustc's
+        // `type_name` would name both alike).
+        let mut unique = path.clone();
+        let mut n = 1;
+        while self.used.contains_key(&unique) {
+            n += 1;
+            unique = format!("{path}#{n}");
+        }
+        self.used.insert(unique.clone(), def);
+        self.names.own.insert(def, unique);
+    }
+}
+
+fn last_name(path: &ast::Path) -> String {
+    path.segments
+        .last()
+        .map_or_else(String::new, |s| s.ident.name.clone())
+}
+
+impl Visitor for Collect<'_> {
+    fn visit_item(&mut self, item: &ast::Item) {
+        if item.span.start as usize >= self.names.own_len {
+            return;
+        }
+        match &item.kind {
+            ast::ItemKind::Struct(s) => self.declare(&s.name),
+            ast::ItemKind::Enum(e) => self.declare(&e.name),
+            ast::ItemKind::TypeAlias(t) if !self.bodies => {
+                if let (Some(ty), Some(def)) =
+                    (&t.ty, self.res.def_named(&t.name.name, t.name.span))
+                {
+                    self.names.aliases.insert(def, ty.clone());
+                }
+            }
+            _ => {}
+        }
+        let seg = match &item.kind {
+            ast::ItemKind::Mod(m) => Some(m.name.name.clone()),
+            ast::ItemKind::Fn(f) => Some(f.sig.name.name.clone()),
+            ast::ItemKind::Impl(i) => {
+                let self_ty = match &i.self_ty.kind {
+                    ast::TyKind::Path(p) => last_name(p),
+                    _ => "_".to_owned(),
+                };
+                Some(match &i.trait_ref {
+                    Some(t) => format!("<impl {} for {self_ty}>", last_name(t)),
+                    None => format!("<impl {self_ty}>"),
+                })
+            }
+            ast::ItemKind::Trait(t) => Some(t.name.name.clone()),
+            _ => None,
+        };
+        let is_fn = matches!(item.kind, ast::ItemKind::Fn(_));
+        if let Some(seg) = seg {
+            self.path.push(seg);
+            self.in_fn += u32::from(is_fn);
+            walk_item(self, item);
+            self.in_fn -= u32::from(is_fn);
+            self.path.pop();
+        } else {
+            walk_item(self, item);
+        }
+    }
+
+    fn visit_assoc_item(&mut self, item: &ast::AssocItem) {
+        if let ast::AssocItemKind::Fn(f) = &item.kind {
+            self.path.push(f.sig.name.name.clone());
+            self.in_fn += 1;
+            walk_assoc_item(self, item);
+            self.in_fn -= 1;
+            self.path.pop();
+        } else {
+            walk_assoc_item(self, item);
+        }
+    }
+}
+
 impl HostNames {
-    /// The structs and enums declared in `items` (and their inline
-    /// modules) before `own_len`: the module's own.
+    /// The structs and enums declared in `items` (their modules and
+    /// function bodies included) before `own_len`: the module's own.
     pub(crate) fn new(items: &[ast::Item], res: &Resolution, own_len: usize) -> Self {
         let mut names = HostNames {
             own: HashMap::default(),
+            aliases: HashMap::default(),
             own_len,
         };
-        names.collect(items, res, OWN_PREFIX);
-        names
-    }
-
-    fn collect(&mut self, items: &[ast::Item], res: &Resolution, prefix: &str) {
-        for item in items {
-            if item.span.start as usize >= self.own_len {
-                continue;
-            }
-            let name = match &item.kind {
-                ast::ItemKind::Struct(s) => &s.name,
-                ast::ItemKind::Enum(e) => &e.name,
-                ast::ItemKind::Mod(m) => {
-                    if let Some(items) = &m.items {
-                        self.collect(items, res, &format!("{prefix}{}::", m.name.name));
-                    }
-                    continue;
-                }
-                _ => continue,
-            };
-            if let Some(def) = res.def_named(&name.name, name.span) {
-                self.own.insert(def, format!("{prefix}{}", name.name));
+        let mut collect = Collect {
+            names: &mut names,
+            res,
+            path: Vec::new(),
+            used: HashMap::default(),
+            in_fn: 0,
+            bodies: false,
+        };
+        for bodies in [false, true] {
+            collect.bodies = bodies;
+            for item in items {
+                collect.visit_item(item);
             }
         }
+        names
     }
 
     /// The name the host knows `ty` by: as [`Ty::display`] writes it, with
@@ -61,9 +163,10 @@ impl HostNames {
             Ty::Adt(d, args) => {
                 let base = match self.own.get(d) {
                     Some(path) => path.clone(),
-                    // One declared in a function's body.
+                    // (One the walk missed, which shouldn't be: still
+                    // never a game's.)
                     None if (res.def(*d).name_span.start as usize) < self.own_len => {
-                        format!("{OWN_PREFIX}{}", res.def(*d).name)
+                        format!("{OWN_PREFIX}{{{{unknown}}}}::{}", res.def(*d).name)
                     }
                     None if [LangItem::ConstPtr, LangItem::MutPtr]
                         .iter()
@@ -92,8 +195,23 @@ impl HostNames {
     /// The name the host knows the type `path` (as written in a query's
     /// filter, `With<mine::Health>`) by.
     pub(crate) fn path_name(&self, path: &ast::Path, res: &Resolution) -> Option<String> {
+        self.path_name_in(path, res, 0)
+    }
+
+    fn path_name_in(&self, path: &ast::Path, res: &Resolution, depth: u32) -> Option<String> {
         let last = path.segments.last()?;
         let def = res.use_at(last.ident.span.start)?;
+        // `type H = Health;`: `With<H>` is `With<Health>`.
+        if let Some(ty) = self.aliases.get(&def) {
+            let ast::TyKind::Path(aliased) = &ty.kind else {
+                return None;
+            };
+            return if depth < 16 {
+                self.path_name_in(aliased, res, depth + 1)
+            } else {
+                None
+            };
+        }
         Some(self.name(&Ty::Adt(def, Vec::new()), res))
     }
 }

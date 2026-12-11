@@ -302,6 +302,20 @@ fn validate(c: &Compiled) -> Result<(), String> {
             .cloned(),
     )
     .map_err(|e| format!("the module's Oxeon metadata is inconsistent: {e}"))?;
+    // The module's own types go by their path from `crate::`, which no
+    // game's or library's type does: one named otherwise (`Health`) would
+    // be taken for the game's.
+    for t in &c.types {
+        if t.layout.name.strip_prefix(crate::OWN_PREFIX) != Some(t.path.as_str()) {
+            return wrong(format!(
+                "its own type `{}` is laid out as `{}`, not `{}{}`",
+                t.path,
+                t.layout.name,
+                crate::OWN_PREFIX,
+                t.path
+            ));
+        }
+    }
     let size_of = |ty: &str| -> Option<u64> {
         match crate::layout::Scalar::from_name(ty) {
             Some(s) => Some(s.size() as u64),
