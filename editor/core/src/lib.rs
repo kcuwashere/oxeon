@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub use api::*;
 use brp::{BrpFailure, Client};
@@ -130,10 +131,13 @@ impl Editor {
         let addr = loopback(address)?;
         let client = Client::new(addr, token.to_owned());
         let hello = client
-            .call(HELLO_METHOD, Value::Null)
+            .call(HELLO_METHOD, Value::Null, self.brp_timeout())
             .map_err(|f| match f {
                 BrpFailure::Refused => ApiError::new("refused", "the game refused the token"),
                 BrpFailure::Unreachable(e) => ApiError::new("unreachable", format!("{addr}: {e}")),
+                BrpFailure::TimedOut(t) => {
+                    ApiError::new("unreachable", format!("{addr}: no answer within {t:?}"))
+                }
                 // The companion answers 403 to a request whose `Host` isn't
                 // its own address: another server, or the wrong port.
                 BrpFailure::Http(e) if e == "HTTP 403" => ApiError::new(
@@ -213,6 +217,16 @@ impl Editor {
             .ok_or_else(|| ApiError::new("no_session", "not attached to a game"))
     }
 
+    /// How long a game's answer may take: shorter for a plugin's call,
+    /// which holds the editor's frame.
+    fn brp_timeout(&self) -> Duration {
+        if self.callers.is_empty() {
+            brp::TIMEOUT
+        } else {
+            brp::PLUGIN_TIMEOUT
+        }
+    }
+
     /// Calls a BRP method on a session's game. A game that doesn't answer
     /// makes the session `lost`.
     fn brp(&mut self, index: usize, method: &str, params: Value) -> Result<Value, ApiError> {
@@ -224,32 +238,42 @@ impl Editor {
             EditorGrant::Edit
         };
         self.need(grant, &format!("the game's `{method}`"))?;
+        let timeout = self.brp_timeout();
         let attached = &mut self.sessions[index];
         if attached.session.state == SessionState::Lost {
             return Err(lost(&attached.session));
         }
-        attached.client.call(method, params).map_err(|f| match f {
-            BrpFailure::Unreachable(_) => {
-                attached.session.state = SessionState::Lost;
-                lost(&attached.session)
-            }
-            BrpFailure::Refused => ApiError::new("refused", "the game refused the token"),
-            BrpFailure::Rpc { code, message } if code == bevy::ENTITY_NOT_FOUND => {
-                ApiError::new("no_entity", message)
-            }
-            BrpFailure::Rpc { code, message } if bevy::RESOURCE_ERRORS.contains(&code) => {
-                ApiError::new("no_resource", message)
-            }
-            BrpFailure::Rpc { code, message } if code == i64::from(HIDDEN_CODE) => {
-                ApiError::new("hidden", message)
-            }
-            BrpFailure::Rpc { code, message } if code == i64::from(READ_ONLY_CODE) => {
-                ApiError::new("read_only", message)
-            }
-            BrpFailure::Http(message) | BrpFailure::Rpc { message, .. } => {
-                ApiError::new("game_error", format!("{method}: {message}"))
-            }
-        })
+        attached
+            .client
+            .call(method, params, timeout)
+            .map_err(|f| match f {
+                // A plugin's call waits less than the user's: the game may
+                // only be slow, so its session stays.
+                BrpFailure::TimedOut(t) if t < brp::TIMEOUT => ApiError::new(
+                    "timed_out",
+                    format!("the game didn't answer a plugin's call within {t:?}"),
+                ),
+                BrpFailure::Unreachable(_) | BrpFailure::TimedOut(_) => {
+                    attached.session.state = SessionState::Lost;
+                    lost(&attached.session)
+                }
+                BrpFailure::Refused => ApiError::new("refused", "the game refused the token"),
+                BrpFailure::Rpc { code, message } if code == bevy::ENTITY_NOT_FOUND => {
+                    ApiError::new("no_entity", message)
+                }
+                BrpFailure::Rpc { code, message } if bevy::RESOURCE_ERRORS.contains(&code) => {
+                    ApiError::new("no_resource", message)
+                }
+                BrpFailure::Rpc { code, message } if code == i64::from(HIDDEN_CODE) => {
+                    ApiError::new("hidden", message)
+                }
+                BrpFailure::Rpc { code, message } if code == i64::from(READ_ONLY_CODE) => {
+                    ApiError::new("read_only", message)
+                }
+                BrpFailure::Http(message) | BrpFailure::Rpc { message, .. } => {
+                    ApiError::new("game_error", format!("{method}: {message}"))
+                }
+            })
     }
 
     /// `session.timing`: the game's time per frame.

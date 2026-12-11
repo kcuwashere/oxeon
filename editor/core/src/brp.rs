@@ -7,12 +7,18 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-/// How long a game may take to answer: BRP answers between two frames.
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a game may take to answer the user's request, from connecting
+/// to the answer's end: BRP answers between two frames.
+pub const TIMEOUT: Duration = Duration::from_secs(10);
+/// How long it may take to answer a plugin's: the editor's frame waits
+/// for it, and the plugin's call's own time limit (the app's
+/// `CALL_TIME_LIMIT`, 250 ms) counts it (`oxeon::editor::MAX_TIME_PER_FRAME`
+/// then stops the plugin's next calls that frame).
+pub const PLUGIN_TIMEOUT: Duration = Duration::from_millis(100);
 /// The most of an answer the editor reads.
 const MAX_RESPONSE: u64 = 64 << 20;
 
@@ -21,6 +27,8 @@ const MAX_RESPONSE: u64 = 64 << 20;
 pub enum BrpFailure {
     /// No answer: the game isn't there (any more).
     Unreachable(String),
+    /// No answer within the time given.
+    TimedOut(Duration),
     /// The companion refused the token.
     Refused,
     /// An HTTP answer other than the token's refusal.
@@ -39,11 +47,17 @@ impl Client {
         Client { addr, token }
     }
 
-    /// Calls `method` with `params`; its result.
-    pub fn call(&self, method: &str, params: Value) -> Result<Value, BrpFailure> {
+    /// Calls `method` with `params`, answered within `timeout`; its
+    /// result.
+    pub fn call(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, BrpFailure> {
         let body =
             json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
-        let (status, response) = self.post(&body)?;
+        let (status, response) = self.post(&body, timeout)?;
         match status {
             200 => {}
             401 => return Err(BrpFailure::Refused),
@@ -60,14 +74,25 @@ impl Client {
         Ok(response["result"].take())
     }
 
-    fn post(&self, body: &str) -> Result<(u16, Vec<u8>), BrpFailure> {
-        let unreachable = |e: std::io::Error| BrpFailure::Unreachable(e.to_string());
-        let mut stream = TcpStream::connect_timeout(&self.addr, TIMEOUT).map_err(unreachable)?;
+    fn post(&self, body: &str, timeout: Duration) -> Result<(u16, Vec<u8>), BrpFailure> {
+        let unreachable = |e: std::io::Error| match e.kind() {
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
+                BrpFailure::TimedOut(timeout)
+            }
+            _ => BrpFailure::Unreachable(e.to_string()),
+        };
+        // The whole request, not each read: a game answering a byte at a
+        // time still ends at `timeout`.
+        let deadline = Instant::now() + timeout;
+        let left = || {
+            deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or(BrpFailure::TimedOut(timeout))
+        };
+        let mut stream = TcpStream::connect_timeout(&self.addr, left()?).map_err(unreachable)?;
         stream
-            .set_read_timeout(Some(TIMEOUT))
-            .map_err(unreachable)?;
-        stream
-            .set_write_timeout(Some(TIMEOUT))
+            .set_write_timeout(Some(left()?))
             .map_err(unreachable)?;
         let request = format!(
             "POST / HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -77,10 +102,21 @@ impl Client {
         );
         stream.write_all(request.as_bytes()).map_err(unreachable)?;
         let mut response = Vec::new();
-        stream
-            .take(MAX_RESPONSE)
-            .read_to_end(&mut response)
-            .map_err(unreachable)?;
+        let mut buffer = vec![0; 64 << 10];
+        while (response.len() as u64) < MAX_RESPONSE {
+            stream
+                .set_read_timeout(Some(left()?))
+                .map_err(unreachable)?;
+            match stream.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let room = (MAX_RESPONSE - response.len() as u64).min(n as u64) as usize;
+                    response.extend_from_slice(&buffer[..room]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(unreachable(e)),
+            }
+        }
         parse_response(&response)
             .ok_or_else(|| BrpFailure::Unreachable("not an HTTP answer".into()))
     }

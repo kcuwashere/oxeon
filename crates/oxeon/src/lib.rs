@@ -58,6 +58,7 @@ mod asset;
 mod bindings;
 mod bridge;
 mod components;
+pub mod editor;
 mod events;
 mod failures;
 mod handles;
@@ -1284,6 +1285,7 @@ fn install(
         health: Mutex::new(bridge::Health::default()),
         fuel_per_frame: world.resource::<FuelPerFrame>().0,
         frame_fuel: Mutex::new((0, 0)),
+        editor_frame: Mutex::default(),
         status: world.resource::<ModStatus>().clone(),
         asset_types,
         handles,

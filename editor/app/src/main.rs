@@ -95,7 +95,7 @@ fn command_line(lines: Res<Lines>, mut core: ResMut<Core>, mut exit: MessageWrit
                 return;
             }
         };
-        match core.0.run_line(&line) {
+        match core.editor.run_line(&line) {
             Ok(serde_json::Value::Null) => {}
             Ok(value) => {
                 let pretty = serde_json::to_string_pretty(&value).unwrap_or_default();

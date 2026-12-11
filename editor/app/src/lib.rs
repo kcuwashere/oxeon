@@ -3,11 +3,15 @@
 //! the editor's own, and at start loads every plugin in `Plugins.lock` as a
 //! mod, each checked again by the core ([`Editor::plugin_package`]: its API
 //! level, grants that grew, the package at its place). A refused plugin is
-//! reported ([`PluginRefused`]) and not run. No editor calls and no UI yet:
-//! a plugin runs as a game's mod does, its `plugin(app)` adding its systems
-//! to the editor's world.
+//! reported ([`PluginRefused`]) and not run. A plugin runs as a game's mod
+//! does, its `plugin(app)` adding its systems to the editor's world, and
+//! its systems and observers make the editor's calls (the `editor`
+//! library, over `oxeon_editor`) as the plugin, with its approved grants
+//! ([`Core`]'s [`EditorHost`]). No UI yet.
 
-use std::path::Path;
+use std::collections::HashMap;
+
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bevy_app::{App, Startup, TaskPoolPlugin};
@@ -15,6 +19,7 @@ use bevy_asset::{AssetPlugin, Assets};
 use bevy_ecs::message::{Message, Messages};
 use bevy_ecs::prelude::*;
 use bevy_time::TimePlugin;
+use oxeon::editor::EditorHost;
 use oxeon::{
     FailureAction, ModFailurePolicy, ModReport, OxeonBindings, OxeonMod, OxeonPlugin, OxeonSource,
 };
@@ -34,9 +39,43 @@ pub const MEMORY_PER_PLUGIN: usize = 32 << 20;
 /// The longest one call of a plugin's may run, however it spends its fuel.
 pub const CALL_TIME_LIMIT: Duration = Duration::from_millis(250);
 
-/// The editor's core, as the app's resource.
-#[derive(Resource)]
-pub struct Core(pub Editor);
+/// The editor's core, as the app's resource: it answers plugins' calls,
+/// each made as the plugin with the grants it was loaded with. (Its
+/// `Default` stands in while a plugin's call has it: `EditorHost`.)
+#[derive(Resource, Default)]
+pub struct Core {
+    pub editor: Editor,
+    /// The plugins loaded, by name: what their calls are made as.
+    running: HashMap<String, Plugin>,
+}
+
+/// The source of the `editor` library plugins are built with (a crate of
+/// its own, `editor`): the JSON value, `editor::call` and the typed calls.
+pub const LIBRARY: &str = include_str!("../library/editor.ox");
+
+impl EditorHost for Core {
+    fn call(&mut self, plugin: &str, request: &[u8]) -> Vec<u8> {
+        let response = match self.running.get(plugin) {
+            // (The host names only modules the app loaded as plugins.)
+            None => Err(ApiError::new(
+                "not_granted",
+                format!("`{plugin}` isn't a plugin the editor loaded"),
+            )),
+            Some(plugin) => match serde_json::from_slice(request) {
+                Ok(message) => self.editor.call_json_as(plugin, message),
+                Err(e) => Err(ApiError::new(
+                    "bad_call",
+                    format!("the request isn't JSON: {e}"),
+                )),
+            },
+        };
+        let response = match response {
+            Ok(value) => serde_json::json!({ "ok": value }),
+            Err(error) => serde_json::json!({ "error": error }),
+        };
+        serde_json::to_vec(&response).unwrap_or_default()
+    }
+}
 
 /// The plugins loaded at start, with the grants the user approved that
 /// they still ask for, in `Plugins.lock`'s order. A plugin listed here may
@@ -67,6 +106,8 @@ pub fn oxeon_plugin() -> OxeonPlugin {
                 assets: false,
                 ..Capabilities::ALL
             },
+            // `oxeon_editor`: only the editor gives it.
+            editor_calls: true,
             ..RuntimeConfig::default()
         },
         failure_policy: ModFailurePolicy::Always(FailureAction::DisableSystem),
@@ -89,10 +130,14 @@ pub fn app(editor: Editor) -> App {
         AssetPlugin::default(),
         oxeon_plugin(),
     ))
-    .insert_resource(Core(editor))
+    .insert_resource(Core {
+        editor,
+        running: HashMap::new(),
+    })
     .init_resource::<LoadedPlugins>()
     .add_message::<PluginRefused>()
     .add_systems(Startup, load_plugins);
+    oxeon::editor::serve::<Core>(&mut app);
     app
 }
 
@@ -100,7 +145,7 @@ pub fn app(editor: Editor) -> App {
 /// right before it's built, and built from what was checked ([`build`]).
 /// (Without a configuration folder there are none.)
 fn load_plugins(world: &mut World) {
-    let installed = match world.resource::<Core>().0.installed() {
+    let installed = match world.resource::<Core>().editor.installed() {
         Ok(installed) => installed,
         Err(error) if error.code == "no_config" => return,
         Err(error) => {
@@ -111,7 +156,7 @@ fn load_plugins(world: &mut World) {
     let prelude = world.resource::<OxeonBindings>().prelude.clone();
     for entry in installed {
         let name = entry.name;
-        let checked = world.resource::<Core>().0.plugin_package(&name);
+        let checked = world.resource::<Core>().editor.plugin_package(&name);
         let package = match checked {
             Ok(package) => package,
             Err(error) => {
@@ -139,6 +184,10 @@ fn load_plugins(world: &mut World) {
                 continue;
             }
         };
+        world
+            .resource_mut::<Core>()
+            .running
+            .insert(name.clone(), package.plugin.clone());
         let handle = world
             .resource_mut::<Assets<OxeonSource>>()
             .add(OxeonSource {
@@ -221,6 +270,20 @@ pub fn build(package: &PluginPackage, prelude: &str) -> Result<Vec<u8>, BuildFai
             modules: s.modules,
         })
         .collect::<Vec<_>>();
+    // The `editor` library, a crate of its own the plugin may use.
+    let mut crates = crates;
+    crates.push(oxeon_compiler::sources::Crate {
+        name: "editor".to_owned(),
+        root: PathBuf::from("<editor>/lib.ox"),
+        dir: PathBuf::from("<editor>"),
+        deps: Vec::new(),
+        text: Some(LIBRARY.to_owned()),
+        modules: Vec::new(),
+    });
+    let library = crates.len() - 1;
+    if !crates[0].deps.iter().any(|(name, _)| name == "editor") {
+        crates[0].deps.push(("editor".to_owned(), library));
+    }
     let files = Confined(
         project
             .packages

@@ -75,6 +75,12 @@ impl Runtime {
         self.config
             .capabilities
             .check(info.imports.iter().map(String::as_str))?;
+        crate::check_editor(
+            info.editor
+                .iter()
+                .map(|n| (oxeon_host::Module::Editor.name(), n.as_str())),
+            false,
+        )?;
         crate::check_wasi(info.os.iter().map(String::as_str), grants)?;
         if grants.is_some() {
             browser_refusals(&info.os)?;
@@ -196,6 +202,14 @@ pub struct LoadedModule {
     panics: Rc<crate::Panics>,
 }
 
+impl LoadedModule {
+    /// Whether it makes the editor's calls: never, as the browser refuses
+    /// a module importing them.
+    pub fn calls_editor(&self) -> bool {
+        false
+    }
+}
+
 /// What the sandbox needs to know about a module, read from its binary
 /// (JavaScript doesn't show a function's parameter types).
 #[derive(Clone, Default)]
@@ -211,6 +225,9 @@ struct ModuleInfo {
     os: Vec<String>,
     /// Whether it imports a memory its threads share (`std::thread`).
     threads: bool,
+    /// The editor's calls it imports (`oxeon_editor`), which the browser
+    /// never gives.
+    editor: Vec<String>,
 }
 
 impl ModuleInfo {
@@ -252,6 +269,9 @@ impl ModuleInfo {
                             }
                             m if oxeon_host::extension_of(m).is_some() => {
                                 info.os.push(format!("{}/{}", import.module, import.name));
+                            }
+                            m if m == oxeon_host::Module::Editor.name() => {
+                                info.editor.push(import.name.to_owned());
                             }
                             _ => {}
                         }
@@ -539,6 +559,17 @@ impl ModInstance {
     /// (a call then fails, saying so).
     pub fn set_methods(&mut self, methods: Option<crate::MethodCalls>) {
         self.state.borrow_mut().methods = methods;
+    }
+
+    /// Runs `f` and gives `editor` back unused: the browser refuses a
+    /// module importing the editor's calls when it loads, so none is made
+    /// (the native runtime's `with_editor` lends it to them).
+    pub fn with_editor<E: crate::EditorCall, T>(
+        &mut self,
+        editor: E,
+        f: impl FnOnce(&mut ModInstance) -> T,
+    ) -> (T, E) {
+        (f(self), editor)
     }
 
     /// Sets an exported mutable `i32` global; false if the module has none.

@@ -2291,3 +2291,36 @@ fn paths_to_what_the_game_doesnt_have_are_errors() {
         "it loads"
     );
 }
+
+/// The editor's calls (`oxeon_editor`) are the editor's to give: a game's
+/// mod importing them is refused when it loads, and nothing of it runs.
+#[test]
+fn a_mod_making_editor_calls_is_refused_in_a_game() {
+    let mut app = game("tests");
+    load_source(
+        &mut app,
+        r#"
+        #[editor]
+        fn __editor_call(addr: usize, len: usize) -> u32;
+        fn ask() {
+            let request = "{\"call\":\"log.list\"}";
+            info!("{}", __editor_call(request.as_ptr() as usize, request.len()));
+        }
+        pub fn plugin(app: &mut App) {
+            app.add_systems(Update, ask);
+        }
+        "#,
+    );
+    let reports = next_reports(&mut app);
+    let text = format!("{reports:?}");
+    assert!(
+        text.contains("oxeon_editor::call") && text.contains("only the editor gives its plugins"),
+        "{text}"
+    );
+    assert!(
+        !reports
+            .iter()
+            .any(|r| matches!(r, ModReport::Loaded { .. })),
+        "{text}"
+    );
+}
