@@ -278,10 +278,18 @@ fn struct_layouts_fields_and_methods() {
                    fn scale(&mut self, k: f32) { self.x *= k; self.y = self.y * k; }\n\
                }";
     let out = build(src);
-    let vec2 = out.layouts.iter().find(|l| l.name == "Vec2").unwrap();
+    let vec2 = out
+        .layouts
+        .iter()
+        .find(|l| l.name == "crate::Vec2")
+        .unwrap();
     assert_eq!((vec2.size, vec2.align), (8, 4));
     // Fields keep their order, each aligned to its own size.
-    let mixed = out.layouts.iter().find(|l| l.name == "Mixed").unwrap();
+    let mixed = out
+        .layouts
+        .iter()
+        .find(|l| l.name == "crate::Mixed")
+        .unwrap();
     let offsets: Vec<(&str, u32)> = mixed
         .fields
         .iter()
@@ -328,19 +336,19 @@ fn systems_are_described_for_the_host() {
         regen.params,
         [
             SystemParam::Res {
-                ty: "Time".into(),
+                ty: "crate::Time".into(),
                 mutable: false
             },
             SystemParam::Query {
                 row_size: 8,
                 components: vec![
                     QueryComponent {
-                        ty: "Health".into(),
+                        ty: "crate::Health".into(),
                         mutable: true,
                         offset: 0
                     },
                     QueryComponent {
-                        ty: "Regen".into(),
+                        ty: "crate::Regen".into(),
                         mutable: false,
                         offset: 4
                     },
@@ -390,7 +398,10 @@ fn commands_entities_and_filters() {
         "{:?}",
         out.notes.iter().map(|n| &n.message).collect::<Vec<_>>()
     );
-    assert_eq!(out.command_components, ["Health", "Regen", "Boss"]);
+    assert_eq!(
+        out.command_components,
+        ["crate::Health", "crate::Regen", "crate::Boss"]
+    );
     let reap = out.systems.iter().find(|s| s.name == "reap").unwrap();
     assert_eq!(
         reap.params,
@@ -400,18 +411,18 @@ fn commands_entities_and_filters() {
                 row_size: 16,
                 components: vec![
                     QueryComponent {
-                        ty: "Entity".into(),
+                        ty: "crate::Entity".into(),
                         mutable: false,
                         offset: 0
                     },
                     QueryComponent {
-                        ty: "Health".into(),
+                        ty: "crate::Health".into(),
                         mutable: false,
                         offset: 8
                     },
                 ],
-                with: vec!["Regen".into()],
-                without: vec!["Boss".into()],
+                with: vec!["crate::Regen".into()],
+                without: vec!["crate::Boss".into()],
                 changed: vec![],
                 added: vec![],
             },
@@ -800,15 +811,15 @@ fn message_readers_and_writers() {
         react.params,
         [
             SystemParam::Messages {
-                ty: "Hit".into(),
+                ty: "crate::Hit".into(),
                 row_size: 8
             },
             SystemParam::MessageWriter {
-                ty: "Killed".into()
+                ty: "crate::Killed".into()
             },
         ]
     );
-    assert_eq!(out.command_components, ["Killed"]);
+    assert_eq!(out.command_components, ["crate::Killed"]);
     let module = wasmtime::Module::new(&Engine::default(), &out.wasm).unwrap();
     let imports: Vec<String> = module.imports().map(|i| i.name().to_owned()).collect();
     assert_eq!(imports, ["write"]);
@@ -843,7 +854,7 @@ fn observers() {
     assert_eq!(
         on_hit.params[0],
         SystemParam::On {
-            ty: "Hit".into(),
+            ty: "crate::Hit".into(),
             lifecycle: false
         }
     );
@@ -931,7 +942,7 @@ fn host_layouts_match_compiled_layouts() {
     let t = out
         .layouts
         .iter()
-        .find(|l| l.name == "T")
+        .find(|l| l.name == "crate::T")
         .expect("a layout for T");
     let fields: Vec<(&str, &str, u32)> = t
         .fields
@@ -942,9 +953,9 @@ fn host_layouts_match_compiled_layouts() {
         fields,
         [
             ("a", "u8", 0),
-            ("v", "V", 8),
+            ("v", "crate::V", 8),
             ("b", "u16", 24),
-            ("w", "V", 32)
+            ("w", "crate::V", 32)
         ]
     );
     assert_eq!((t.size, t.align), (48, 8));

@@ -18,7 +18,7 @@ use oxeon_diagnostics::Span;
 pub const SECTION: &str = "oxeon";
 
 /// The section's format; a module of another one isn't loaded.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 /// `compiled`'s module with its metadata, for `bindings` (the host
 /// prelude it was compiled with), in a custom section at its end.

@@ -109,7 +109,7 @@ fn steer(keys: Res<ButtonInput<KeyCode>>, mut q: Query<&mut Transform, With<Heal
 
 ## Messages
 
-`MessageWriter<M>` sends and `MessageReader<M>` reads. The game's message types need `expose_message_to_mods`; a mod can also declare its own with `#[derive(Message)]`, shared with mods that declare the same type the same way.
+`MessageWriter<M>` sends and `MessageReader<M>` reads. The game's message types need `expose_message_to_mods`; a mod can also declare its own with `#[derive(Message)]`, shared with mods that declare the same type the same way (at the same path in the mod, laid out the same). A mod's own message is never the game's, even with its name (`mine::Hit` beside the game's `Hit`).
 
 ```oxeon
 fn hurt(q: Query<&Health>, mut hits: MessageWriter<Hit>) {
@@ -207,7 +207,7 @@ pub fn plugin(app: &mut App) {
 ```
 
 - **When its observers run:** when the system's commands are applied, in order with them (an entity spawned before the trigger is there), as in Rust.
-- **Who hears a mod's own event:** the observers of every mod that declares the same event the same way (its name and layout, all the way down), as for a mod's own messages, so mods can talk to each other. A mod whose `Fainted` is laid out otherwise doesn't hear it. Like a mod's own components and messages, it holds numbers, `bool`, `char`, `Entity`, and structs, enums and `Option`s of those, but no `String` or `Vec` yet.
+- **Who hears a mod's own event:** the observers of every mod that declares the same event the same way (its path in the mod and its layout, all the way down), as for a mod's own messages, so mods can talk to each other. A mod whose `Fainted` is laid out otherwise doesn't hear it. Like a mod's own components and messages, it holds numbers, `bool`, `char`, `Entity`, and structs, enums and `Option`s of those, but no `String` or `Vec` yet.
 - **A mod's own events are global:** every observer of the event runs, wherever its entity is. They don't propagate, and an `Entity` field is plain data, not a target Bevy routes by (no `EntityEvent` of a mod's own yet).
 - **The game's events about entities:** a mod triggers them at any entity in the world, as its `insert` and `despawn` reach any, not only ones it spawned. Every `Entity` in the event must be in the world when it's triggered: one despawned (by the same call's earlier commands, say) or `Entity::PLACEHOLDER` fails the trigger, reported, before any observer runs. The call's commands before it are applied.
 - **Limits:** observers triggering events nest at most 64 deep, a loop through the game's observers too (an observer triggering what it observes never ends; Rust's overflows the stack), and mods together trigger at most 10,000 events a frame. The limit counts triggers, not the work their observers do (each observer call has its own fuel). The call past either limit fails and changes nothing, reported as any failure.

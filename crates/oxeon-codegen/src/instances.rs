@@ -41,6 +41,8 @@ pub(crate) enum Callee {
 /// needs it.
 pub(crate) struct Instances<'r> {
     pub(crate) res: &'r Resolution,
+    /// The names the host knows types by.
+    pub(crate) names: &'r crate::names::HostNames,
     /// Where the program's own code ends.
     pub(crate) own_len: usize,
     pub(crate) keys: Vec<Key>,
@@ -197,19 +199,19 @@ impl Instances<'_> {
                 self.res.def(*d).name
             ));
         }
-        Ok(self.type_index(self.res.def(*d).name.clone()))
+        Ok(self.type_index(self.names.name(ty, self.res)))
     }
 
     /// The index of the asset type `ty` in the module's list of types the
     /// host is asked about (with the components), for `AssetServer::load`.
     pub(crate) fn asset(&mut self, ty: &Ty) -> Result<u32> {
-        let Ty::Adt(d, _) = ty else {
+        let Ty::Adt(..) = ty else {
             return Err(format!(
                 "loads a `{}`, which isn't one of the game's asset types",
                 ty.display(self.res)
             ));
         };
-        Ok(self.type_index(self.res.def(*d).name.clone()))
+        Ok(self.type_index(self.names.name(ty, self.res)))
     }
 
     /// The index of the game's method `name` in the module's list, for
@@ -220,7 +222,7 @@ impl Instances<'_> {
         let args = match args {
             Ty::Unit => None,
             Ty::Adt(d, _) if self.host_layouts.contains(d) => {
-                let name = self.res.def(*d).name.clone();
+                let name = self.names.name(args, self.res);
                 self.type_index(name.clone());
                 Some(name)
             }

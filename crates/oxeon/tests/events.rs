@@ -1055,7 +1055,7 @@ pub fn plugin(app: &mut App) {
     assert!(
         failed[0]
             .error
-            .contains("`Remove<Health>` isn't an event type the game gives mods"),
+            .contains("`mine::Remove<Health>` isn't an event type the game gives mods"),
         "{failed:?}"
     );
     let e = app.world_mut().spawn(Health::default()).id();
@@ -1868,18 +1868,18 @@ pub fn plugix(commands: &mut Commands) {
 fn a_trigger_of_an_event_in_the_bindings_but_not_exposed_is_reported() {
     let mut app = game();
     app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
-    app.world_mut()
-        .resource_mut::<oxeon::OxeonBindings>()
-        .events
-        .insert("Ghost".to_owned(), std::any::TypeId::of::<Hit>());
+    {
+        let mut bindings = app.world_mut().resource_mut::<oxeon::OxeonBindings>();
+        bindings
+            .events
+            .insert("Ghost".to_owned(), std::any::TypeId::of::<Hit>());
+        bindings
+            .prelude
+            .push_str("#[derive(Event)]\npub struct Ghost {\n    pub n: u32,\n}\n");
+    }
     let mut seen = load(
         &mut app,
         r#"
-#[derive(Event)]
-struct Ghost {
-    n: u32,
-}
-
 fn start(mut commands: Commands, mut tally: ResMut<Tally>) {
     tally.n += 1;
     commands.trigger(Ghost { n: 1 });
@@ -2470,19 +2470,19 @@ struct Secret;
 #[test]
 fn observing_an_entity_for_a_hidden_components_lifecycle_is_refused() {
     let mut app = game();
-    app.world_mut()
-        .resource_mut::<oxeon::OxeonBindings>()
-        .components
-        .insert("Secret".to_owned(), std::any::TypeId::of::<Secret>());
+    {
+        let mut bindings = app.world_mut().resource_mut::<oxeon::OxeonBindings>();
+        bindings
+            .components
+            .insert("Secret".to_owned(), std::any::TypeId::of::<Secret>());
+        bindings
+            .prelude
+            .push_str("#[derive(Component)]\npub struct Secret {\n    pub n: u32,\n}\n");
+    }
     let base = observers(&mut app);
     let failed = load_failing(
         &mut app,
         r#"
-#[derive(Component)]
-struct Secret {
-    n: u32,
-}
-
 fn on_secret(_add: On<Add<Secret>>, mut tally: ResMut<Tally>) {
     tally.n += 1;
 }

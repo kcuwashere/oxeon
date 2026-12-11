@@ -107,10 +107,11 @@ pub enum FieldType {
     Usize,
     F32,
     F64,
-    /// A struct, by name: the mod's own, or one it uses (`Vec3`).
+    /// A struct, by name: the mod's own, by its path from `crate::`
+    /// (`crate::enemy::Speed`), or one it uses (`Vec3`).
     Struct(String),
-    /// An enum, by name: the mod's own, one it uses, or an `Option`
-    /// (`Option<Vec2>`).
+    /// An enum, by name: the mod's own (`crate::Phase`), one it uses, or
+    /// an `Option` (`Option<Vec2>`).
     Enum(String),
 }
 
@@ -140,7 +141,8 @@ impl FieldType {
         }
     }
 
-    /// Its name, as the mod writes it.
+    /// Its name, as the host knows it (the mod's own types from
+    /// `crate::`).
     pub fn name(&self) -> &str {
         match self {
             FieldType::Bool => "bool",
@@ -163,14 +165,15 @@ impl FieldType {
 }
 
 impl ModType {
-    /// Its name without inline modules, as layouts and Bevy name it.
+    /// Its name as layouts name it (`crate::enemy::Speed`).
     pub(crate) fn bevy_name(&self) -> String {
         self.name.clone()
     }
 
-    /// `{mod path}::{name}`: also its Bevy component's name.
+    /// `{mod path}::{path}` (`mods/a.ox::enemy::Speed`): also its Bevy
+    /// component's name.
     pub fn qualified_name(&self) -> String {
-        format!("{}::{}", self.mod_path, self.name)
+        crate::components::qualified(&self.mod_path, &self.name)
     }
 
     /// The field named `name`.
@@ -330,7 +333,7 @@ pub(crate) fn register(world: &mut World, mod_path: &str, types: &[TypeInfo], la
             ModTypeKind::Plain
         };
         let name = t.layout.name.clone();
-        let qualified = format!("{mod_path}::{name}");
+        let qualified = crate::components::qualified(mod_path, &name);
         let layout = layouts.get(&name);
         let component = match (kind, layout) {
             (ModTypeKind::Component, Some(layout)) => mod_component(world, &qualified, layout).ok(),

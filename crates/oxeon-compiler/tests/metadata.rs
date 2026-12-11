@@ -188,7 +188,11 @@ fn enum_layouts_round_trip() {
          fn main() {}\n",
     )
     .unwrap();
-    let mode = compiled.layouts.iter().find(|l| l.name == "Mode").unwrap();
+    let mode = compiled
+        .layouts
+        .iter()
+        .find(|l| l.name == "crate::Mode")
+        .unwrap();
     assert_eq!(mode.variants.len(), 3);
     assert!(compiled.layouts.iter().any(|l| l.name == "Option<u32>"));
     let loaded = load(&embed(&compiled, ""), "").unwrap();
@@ -212,6 +216,6 @@ fn another_metadata_format_is_refused() {
     let err = load(&module, "").err().unwrap();
     assert_eq!(
         err,
-        "the module was compiled by another version of Oxeon (metadata format 3, this one reads 6): compile it again"
+        "the module was compiled by another version of Oxeon (metadata format 3, this one reads 7): compile it again"
     );
 }
