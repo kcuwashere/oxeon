@@ -467,6 +467,9 @@ fn plan(
                     // `Changed<T>`/`Added<T>` read `T`'s change ticks.
                     let changed = ids(changed)?;
                     let added = ids(added)?;
+                    // The host's own entities aren't the mod's to see.
+                    spec.without
+                        .extend(world.components().component_id::<crate::HiddenFromMods>());
                     for id in changed.iter().chain(&added) {
                         spec.with.push(*id);
                         if !spec.writes.contains(id) {
@@ -1544,6 +1547,11 @@ fn apply(
     snapshot: &mut Snapshot,
     depth: u32,
 ) {
+    if m.module.calls_editor()
+        && let Some(hook) = world.get_resource::<crate::editor::EditorHook>().copied()
+    {
+        (hook.apply)(world);
+    }
     let registry = world.resource::<AppTypeRegistry>().clone();
     let result = bridge::apply_commands(world, &registry.read(), m, calls, snapshot, depth);
     // Checked when the call returned, so this only fails if something the

@@ -36,6 +36,14 @@ pub trait EditorHost: Resource<Mutability = Mutable> + Default {
     /// the response, `{ "ok": value }` or `{ "error": { "code",
     /// "message" } }`.
     fn call(&mut self, plugin: &str, request: &[u8]) -> Vec<u8>;
+
+    /// Carries out in the world what a plugin's calls asked for (the
+    /// panels the editor made for it): run after each call of a plugin's
+    /// system or observer, before the call's own commands apply, so they
+    /// can name what the calls made.
+    fn apply(world: &mut World) {
+        let _ = world;
+    }
 }
 
 /// Answers plugins' editor calls with the resource `R`. The runtime must
@@ -48,6 +56,7 @@ pub fn serve<R: EditorHost>(app: &mut App) -> EditorPlugins {
     app.insert_resource(EditorHook {
         id,
         run: run_with::<R>,
+        apply: R::apply,
     })
     .insert_resource(plugins.clone());
     plugins
@@ -59,6 +68,7 @@ pub fn serve<R: EditorHost>(app: &mut App) -> EditorPlugins {
 pub(crate) struct EditorHook {
     pub id: ComponentId,
     pub run: Run,
+    pub apply: fn(&mut World),
 }
 
 /// Runs a plugin's call (`f`) with the resource (in the entity) lent to

@@ -242,6 +242,7 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 | `core.timing` | `session?` | `session.timing`, the current session by default |
 | `core.help` | `command?` | the command's spec, or every command's name and summary |
 | `core.inspect`, `core.install`, `core.plugins` | | see "Plugins" |
+| `core.panels`, `core.hide`, `core.show` | `panel` for `hide` and `show` | see "UI" |
 
 ## Grants
 
@@ -372,7 +373,7 @@ Access is full by default. The game restricts it, and the companion enforces the
 
 ## UI
 
-Status: specified, not built. It needs plugins running in the editor ([EDITOR.md](../EDITOR.md), "Running in the editor").
+Status: panels built, headless (`editor/app`): the frame's nodes, the docks and `ui.panel`, `ui.close`, `ui.panels`, `:panels`, `:hide`, `:show`. Not yet: a window, the centre's lines, and keys.
 
 The editor's UI is Bevy UI in the editor's own world. The core draws the frame: a window split into docks, and the command line. A plugin draws inside panels, with the Bevy UI components mods already have (`Node`, `Text`, `BackgroundColor`, `BorderColor`, `ChildOf`).
 
@@ -384,21 +385,27 @@ Panel = { name: string, title: string, dock: Dock, entity: u64, shown: bool }
 - **A panel** is a node the core makes for a plugin, in a dock, with a title row the core draws. The plugin fills it: its own nodes, parented to the panel's `entity` with `ChildOf`. The core places, shows and hides the panel; the plugin decides what is in it.
   *Why the core makes the node:* the call says which plugin asks, so the name is checked against its namespace, and the dock's layout stays the core's; the plugin needs only an entity to parent to.
 - **Docks.** `left` and `right` beside the centre, `bottom` above the command line. The centre shows the command line's lines and answers. A dock with no panel shown takes no space; a dock's panels are stacked in the order they were made, each with an equal share. Resizing, tabs and floating panels come later, as the core's.
-- **Names** are `namespace.name`, the namespace the plugin's package, as commands' are. One panel per name: a plugin reloading makes its panels again, replacing its old ones.
+- **Names** are `namespace.name`, the namespace the plugin's package, as commands' are (a name alone, `log`, is put in it). One panel per name: a plugin making a panel it has again replaces it, with a new, empty node (as a plugin reloading does). A name takes at most 64 bytes, namespace included (`bad_name` past it), a title at most 256 (`bad_argument`), and a plugin has at most 16 panels at once (`too_many_panels`; replacing one of its own is no new one, and the user's aren't limited).
+- **A panel goes** when its plugin fails (any of its calls, as `ModReport::Failed` reports, or a compile that keeps nothing running), and when its plugin is unloaded or reloaded (a reloaded plugin makes its panels again if it wants them; `Editor::plugin_unloaded`, for the unload and reload the editor doesn't have yet): the plugin may make it again. A plugin refused at start never runs, so has none.
 
 | Call | Request | Response | Errors |
 |---|---|---|---|
-| `ui.panel` | `{ name, title, dock }` | `Panel` | `bad_name`, `taken` |
+| `ui.panel` | `{ name, title, dock }` | `Panel` | `bad_name`, `taken`, `bad_argument`, `too_many_panels`, `unavailable` (an editor without the app) |
 | `ui.close` | `{ name }` | `{}` | `no_panel` |
 | `ui.panels` | `{}` | `[Panel]`, by name | |
 
 - `ui.close` despawns the panel and everything in it. `bad_name` is a name outside the caller's namespace (the user's calls may use any); `taken`, one another plugin has.
-- The user shows and hides panels: `core.panels` (`ui.panels`), `core.hide <name>` and `core.show <name>`. A hidden panel keeps its nodes (`Display::None` on its node); its plugin's systems still run.
-- **The core's own nodes are out of plugins' reach**: the window's root, the docks, the panels' title rows and the command line. A plugin's queries don't see them and its commands on them are refused, with a report. Plugins may change each other's nodes, as mods in a game share its world.
+- The user shows and hides panels: `core.panels` (`ui.panels`), `core.hide <name>` and `core.show <name>`; a plugin running `hide` or `show` is refused (`not_granted`). A hidden panel keeps its nodes (`Display::None` on its outer node, the core's); its plugin's systems still run.
+- **The core's own nodes are out of plugins' reach**: the window's root, the docks, the panels' outer nodes and title rows, and the command line (`oxeon::HiddenFromMods`). A plugin's queries don't see them, and a call whose commands insert on one, despawn it, observe it or put an entity under it (or under anything below it) is refused before any of them applies, a failure reported as any other (`ModReport::Failed`).
   *Why:* what the user approves (installs, grants) and types (tokens on `:attach`) goes through the command line, which a plugin must not be able to draw over or read.
+- **A panel is its plugin's**: its node is `oxeon::OwnedByMod`. Another plugin's commands can't put an entity under it, nor insert on, despawn or observe it or anything under it, refused as above. Its plugin can do all of these but despawn or move the panel's node itself (`ui.close` does that). Other plugins' queries still see a panel's nodes and may write them, as mods in a game share its world.
+  *Why:* a plugin can't take over or empty another's panel by mistake; queries stay as Bevy's, without a filter per plugin.
+  *Known gap:* so another plugin's query can still read a panel's `Text` and rewrite its `Text`, `Node` or `BackgroundColor`. Next on the roadmap: panels isolated from other plugins' queries.
+  *Known gap:* observers of Bevy's lifecycle events (`On<Add<Node>>`) still hear the core's nodes being made: they get the entity, and nothing they can do with it.
 - **Input.** Keys reach plugins as commands (on the command line, and later through keymaps), not as raw input: the editor doesn't give plugins `ButtonInput`. Pointer presses on a plugin's own nodes come with buttons (Bevy UI for mods).
 - **Lists.** A panel that lists many things makes rows only for what shows; a virtualized list for that comes with the first panel that needs it (the hierarchy), with its own spec.
 - **Grants.** None: panels reach neither a game nor the machine.
+- **In the `editor` library**: `editor::ui::panel(name, title, dock)` gives an `editor::ui::Panel` whose `entity` is an `Entity`; `editor::ui::close(name)`, `editor::ui::panels()`.
 - **Tests** run the editor headless: a panel's nodes, their parents and their colours are read from the world, without a window.
 
 ## Theme
