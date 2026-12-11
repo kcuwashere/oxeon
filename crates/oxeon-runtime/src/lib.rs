@@ -16,6 +16,8 @@
 //! WebAssembly engine on `wasm32`, where only metered modules with a
 //! bounded memory are accepted.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod editor;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
 mod extensions;
 #[cfg(not(target_arch = "wasm32"))]
@@ -157,6 +159,11 @@ pub struct RuntimeConfig {
     /// Records where each panic happened ([`HostCall::Backtrace`]), as
     /// Rust's runtime does with `RUST_BACKTRACE=1`. Native only.
     pub backtraces: bool,
+    /// Gives modules the editor's calls (`oxeon_editor`), answered while
+    /// [`ModInstance::with_editor`] runs. Only the editor's app sets it:
+    /// with it off (the default), a module importing `oxeon_editor` is
+    /// refused when it's loaded. Native only.
+    pub editor_calls: bool,
 }
 
 impl Default for RuntimeConfig {
@@ -171,6 +178,7 @@ impl Default for RuntimeConfig {
             max_recorded_calls: 100_000,
             max_recorded_bytes: 16 << 20,
             backtraces: false,
+            editor_calls: false,
         }
     }
 }
@@ -606,6 +614,65 @@ pub enum HostCall {
 /// `ModInstance::set_methods`.
 pub type MethodCalls =
     Box<dyn FnMut(u32, &mut dyn oxeon_host::Memory, u32, u32) -> Result<u64, String> + Send + Sync>;
+
+/// What answers a plugin's editor calls (`oxeon_editor.call`) while
+/// [`ModInstance::with_editor`] runs: the request (at most
+/// [`oxeon_host::MAX_EDITOR_REQUEST`] bytes); the response, JSON, either
+/// `{ "ok": value }` or `{ "error": { "code", "message" } }`. It owns
+/// what it needs (it's moved into the instance for the call), and is
+/// given back after it.
+pub trait EditorCall: std::any::Any + Send + Sync {
+    fn call(&mut self, request: &[u8]) -> Vec<u8>;
+}
+
+impl<F: FnMut(&[u8]) -> Vec<u8> + Send + Sync + 'static> EditorCall for F {
+    fn call(&mut self, request: &[u8]) -> Vec<u8> {
+        self(request)
+    }
+}
+
+/// An editor call's error response, `{ "error": { "code", "message" } }`.
+pub fn editor_error(code: &str, message: &str) -> Vec<u8> {
+    let mut quoted = String::from('"');
+    for c in message.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            c if (c as u32) < 0x20 => quoted.push_str(&format!("\\u{:04x}", c as u32)),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    format!(r#"{{"error":{{"code":"{code}","message":{quoted}}}}}"#).into_bytes()
+}
+
+/// Refuses a module importing the editor's calls (`oxeon_editor`) from a
+/// host that doesn't give them, and one importing a function the module
+/// hasn't.
+pub(crate) fn check_editor<'a>(
+    imports: impl IntoIterator<Item = (&'a str, &'a str)>,
+    given: bool,
+) -> Result<(), RuntimeError> {
+    let editor = oxeon_host::Module::Editor;
+    for (module, name) in imports {
+        if module != editor.name() {
+            continue;
+        }
+        if !given {
+            return Err(RuntimeError::Denied(format!(
+                "the module imports `{}::{name}`, the editor's calls, which only the editor gives its plugins",
+                editor.name()
+            )));
+        }
+        if oxeon_host::find(editor, name).is_none() {
+            return Err(RuntimeError::Denied(format!(
+                "the module imports `{}::{name}`, which the editor doesn't have",
+                editor.name()
+            )));
+        }
+    }
+    Ok(())
+}
 
 /// Receives each message a mod logs as it logs it (its site and args), in
 /// place of [`HostCall::Log`] entries: see `ModInstance::set_log_sink`.
@@ -1630,7 +1697,10 @@ mod tests {
         let mut imports = String::new();
         let mut count = 0;
         for i in oxeon_host::IMPORTS {
-            if matches!(i.need, oxeon_host::Need::Unavailable(_)) {
+            // (The editor's calls are its plugins', never a program's.)
+            if matches!(i.need, oxeon_host::Need::Unavailable(_))
+                || i.module == oxeon_host::Module::Editor
+            {
                 continue;
             }
             let params: Vec<&str> = i.params.iter().map(val).collect();
@@ -1681,5 +1751,167 @@ mod tests {
             panic!("a memory of 100 pages was made");
         };
         assert!(err.to_string().contains("more than the limit"), "{err}");
+    }
+
+    /// The editor's calls (`oxeon_editor`): answered while `with_editor`
+    /// runs, `unavailable` outside it; a request or response past its limit
+    /// is a `too_large` error, not a trap; `response` copies the response
+    /// once, at the length `call` gave.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn editor_calls_are_answered_within_their_limits() {
+        let wat = r#"(import "oxeon_editor" "call" (func $call (param i32 i32) (result i32)))
+               (import "oxeon_editor" "response" (func $response (param i32 i32) (result i32)))
+               (memory (export "memory") 2 2)
+               (data (i32.const 16) "{\"call\":\"log.list\"}")
+               (func (export "ask") (param $len i32) (result i32)
+                 (call $call (i32.const 16) (local.get $len)))
+               (func (export "take") (param $len i32) (result i32)
+                 (call $response (i32.const 1024) (local.get $len)))"#;
+        let rt = Runtime::new(RuntimeConfig {
+            editor_calls: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut instance = rt.instantiate(&module(&rt, wat)).unwrap();
+        let read = |instance: &mut ModInstance, n: i32| {
+            let got = instance.call("take", &[Value::I32(n)]).unwrap();
+            assert_eq!(got, [Value::I32(n)]);
+            String::from_utf8(instance.read_memory(1024, n as usize).unwrap()).unwrap()
+        };
+        // Outside `with_editor`.
+        let [Value::I32(n)] = instance.call("ask", &[Value::I32(19)]).unwrap()[..] else {
+            panic!()
+        };
+        assert!(read(&mut instance, n).contains("\"unavailable\""));
+        // Answered, with the request as sent, and given back after.
+        let (n, seen) = instance.with_editor(Seen::answering(br#"{"ok":[]}"#), |i| {
+            i.call("ask", &[Value::I32(19)]).unwrap()
+        });
+        assert_eq!(n, [Value::I32(9)]);
+        assert_eq!(read(&mut instance, 9), r#"{"ok":[]}"#);
+        assert_eq!(seen.requests, [br#"{"call":"log.list"}"#.to_vec()]);
+        // Taken once: a second `response` traps, as one of another length.
+        assert!(instance.call("take", &[Value::I32(9)]).is_err());
+        instance.with_editor(Seen::answering(br#"{"ok":1}"#), |i| {
+            i.call("ask", &[Value::I32(19)]).unwrap()
+        });
+        assert!(instance.call("take", &[Value::I32(3)]).is_err());
+        // Too large either way: an error, and the editor isn't asked.
+        let big = oxeon_host::MAX_EDITOR_REQUEST as i32 + 1;
+        let (got, seen) = instance.with_editor(Seen::answering(b""), |i| {
+            i.call("ask", &[Value::I32(big)]).unwrap()
+        });
+        let [Value::I32(n)] = got[..] else { panic!() };
+        assert!(seen.requests.is_empty());
+        assert!(read(&mut instance, n).contains("\"too_large\""));
+        let huge = vec![b' '; oxeon_host::MAX_EDITOR_RESPONSE + 1];
+        let (got, _) = instance.with_editor(Seen::answering(&huge), |i| {
+            i.call("ask", &[Value::I32(19)]).unwrap()
+        });
+        let [Value::I32(n)] = got[..] else { panic!() };
+        assert!(read(&mut instance, n).contains("\"too_large\""));
+    }
+
+    /// An editor for the tests: it answers every call with `answer` and
+    /// keeps the requests.
+    #[cfg(not(target_arch = "wasm32"))]
+    struct Seen {
+        answer: Vec<u8>,
+        requests: Vec<Vec<u8>>,
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Seen {
+        fn answering(answer: &[u8]) -> Seen {
+            Seen {
+                answer: answer.to_vec(),
+                requests: Vec::new(),
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl EditorCall for Seen {
+        fn call(&mut self, request: &[u8]) -> Vec<u8> {
+            self.requests.push(request.to_vec());
+            self.answer.clone()
+        }
+    }
+
+    /// What answers the editor's calls comes back whatever the call does:
+    /// after a trap that follows a call, and from a `with_editor` inside
+    /// another (which answers until it ends, then the outer one again).
+    /// Outside, a call finds none.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn editor_calls_survive_a_trap_and_nest() {
+        let wat = r#"(import "oxeon_editor" "call" (func $call (param i32 i32) (result i32)))
+               (memory (export "memory") 1 1)
+               (data (i32.const 16) "{}")
+               (func (export "ask") (result i32)
+                 (call $call (i32.const 16) (i32.const 2)))
+               (func (export "ask_then_trap")
+                 (drop (call $call (i32.const 16) (i32.const 2)))
+                 unreachable)"#;
+        let rt = Runtime::new(RuntimeConfig {
+            editor_calls: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut instance = rt.instantiate(&module(&rt, wat)).unwrap();
+        // A trap mid-call: the call was answered, and the editor is back.
+        let (result, seen) = instance.with_editor(Seen::answering(b"{\"ok\":1}"), |i| {
+            i.call("ask_then_trap", &[])
+        });
+        assert!(result.is_err());
+        assert_eq!(seen.requests, [b"{}".to_vec()]);
+        // Nested: the inner editor answers inside, the outer before and
+        // after it.
+        let (inner, outer) = instance.with_editor(Seen::answering(b"{\"ok\":1}"), |i| {
+            i.call("ask", &[]).unwrap();
+            let ((), inner) = i.with_editor(Seen::answering(b"{\"ok\":22}"), |i| {
+                i.call("ask", &[]).unwrap();
+            });
+            i.call("ask", &[]).unwrap();
+            inner
+        });
+        assert_eq!(outer.requests.len(), 2);
+        assert_eq!(inner.requests.len(), 1);
+        // Outside every `with_editor` again: `unavailable` (the error's
+        // length, not an answer's).
+        let [Value::I32(n)] = instance.call("ask", &[]).unwrap()[..] else {
+            panic!()
+        };
+        assert!(n > 20, "{n}");
+    }
+
+    /// A module importing the editor's calls is refused where they aren't
+    /// given: by default (a game, `oxeon run`), and for a program even
+    /// where they are.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn editor_calls_are_refused_where_not_given() {
+        let wat = r#"(module (import "oxeon_editor" "call" (func (param i32 i32) (result i32)))
+               (memory (export "memory") 1 1)
+               (global (export "oxeon_fuel") (mut i64) (i64.const 0)))"#;
+        let wasm = wat::parse_str(wat).unwrap();
+        let refused = |r: Result<LoadedModule, RuntimeError>| match r {
+            Err(RuntimeError::Denied(m)) => assert!(m.contains("oxeon_editor"), "{m}"),
+            Err(e) => panic!("{e}"),
+            Ok(_) => panic!("loaded"),
+        };
+        refused(Runtime::new(RuntimeConfig::default()).unwrap().load(&wasm));
+        let editor = Runtime::new(RuntimeConfig {
+            editor_calls: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(editor.load(&wasm).is_ok());
+        #[cfg(feature = "wasi")]
+        refused(editor.load_program(&wasm, &OsGrants::default()));
+        // A function the module hasn't.
+        let other = wat.replace("\"call\"", "\"spawn\"");
+        refused(editor.load(&wat::parse_str(other).unwrap()));
     }
 }

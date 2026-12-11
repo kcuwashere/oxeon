@@ -1,0 +1,465 @@
+//! The editor's API for its plugins ([docs/editor/API.md]): every call is
+//! a JSON message, made with `editor::call`, and the calls written so far
+//! have typed functions (`editor::log::list()`, `editor::world::get(..)`).
+//! A call is made as the plugin, with the grants the user approved; one
+//! that needs a grant the plugin hasn't is refused with `not_granted`.
+//! Calls are made from a plugin's systems and observers; elsewhere (its
+//! `plugin` function) they're refused with `unavailable`.
+
+#[editor]
+fn __editor_call(addr: usize, len: usize) -> u32;
+#[editor]
+fn __editor_response(addr: usize, len: usize) -> u32;
+
+pub use json::Json;
+
+/// A call's error: `code` is stable, for matching (`not_granted`,
+/// `no_session`, ...); `message` is for people.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Error {
+    pub code: String,
+    pub message: String,
+}
+
+/// Makes the call `request` (`{ "call": "log.list" }`): the response's
+/// value, or its error.
+pub fn call(request: &Json) -> Result<Json, Error> {
+    call_text(&request.to_text())
+}
+
+/// Makes the call whose JSON message is `request`, as text.
+pub fn call_text(request: &str) -> Result<Json, Error> {
+    let n = __editor_call(request.as_ptr() as usize, request.len()) as usize;
+    let mut buf = vec![0u8; n];
+    __editor_response(buf.as_mut_ptr() as usize, n);
+    let text = match String::from_utf8(buf) {
+        Ok(text) => text,
+        Err(_) => return Err(bad_response("isn't UTF-8")),
+    };
+    let response = match json::parse(&text) {
+        Ok(response) => response,
+        Err(why) => return Err(bad_response(&why)),
+    };
+    if let Some(value) = response.get("ok") {
+        return Ok(value.clone());
+    }
+    match response.get("error") {
+        Some(error) => Err(Error {
+            code: error.get("code").and_then(|c| c.as_str()).unwrap_or("").to_string(),
+            message: error.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string(),
+        }),
+        None => Err(bad_response("has neither `ok` nor `error`")),
+    }
+}
+
+fn bad_response(why: &str) -> Error {
+    Error {
+        code: "bad_response".to_string(),
+        message: format!("the editor's response {}", why),
+    }
+}
+
+/// A call's message: `{ "call": name, ..fields }`.
+fn message(name: &str, mut fields: Vec<(String, Json)>) -> Json {
+    fields.insert(0, ("call".to_string(), Json::Str(name.to_string())));
+    Json::Object(fields)
+}
+
+/// The edit log (API.md, "Editing the world: the edit log").
+pub mod log {
+    use super::{Error, Json};
+
+    /// `log.list`: every entry of the edit log, oldest first. Needs `read`.
+    pub fn list() -> Result<Json, Error> {
+        super::call(&super::message("log.list", Vec::new()))
+    }
+}
+
+/// The attached games' worlds (API.md, "Reading an entity").
+pub mod world {
+    use super::{Error, Json};
+
+    /// `world.get`: every component of `entity` (`Entity::to_bits`, as
+    /// BRP gives it) in the game attached as `session`. Needs `read`.
+    pub fn get(session: u32, entity: u64) -> Result<Json, Error> {
+        let entity = Json::Object(vec![("entity".to_string(), Json::Number(entity.to_string()))]);
+        super::call(&super::message(
+            "world.get",
+            vec![
+                ("session".to_string(), Json::Number(session.to_string())),
+                ("entity".to_string(), entity),
+            ],
+        ))
+    }
+}
+
+/// JSON values, as the editor's messages carry them: a number keeps its
+/// text, so an entity's 64 bits or a value from the game reads back as
+/// written.
+pub mod json {
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Json {
+        Null,
+        Bool(bool),
+        /// A number as written (`42`, `-1.5e3`).
+        Number(String),
+        Str(String),
+        Array(Vec<Json>),
+        /// Fields in order.
+        Object(Vec<(String, Json)>),
+    }
+
+    impl Json {
+        /// An object's field `name`.
+        pub fn get(&self, name: &str) -> Option<&Json> {
+            match self {
+                Json::Object(fields) => {
+                    for (key, value) in fields {
+                        if key == name {
+                            return Some(value);
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            }
+        }
+
+        /// An array's element `i`.
+        pub fn at(&self, i: usize) -> Option<&Json> {
+            match self {
+                Json::Array(items) => items.get(i),
+                _ => None,
+            }
+        }
+
+        /// An array's length, an object's field count; 0 for the rest.
+        pub fn len(&self) -> usize {
+            match self {
+                Json::Array(items) => items.len(),
+                Json::Object(fields) => fields.len(),
+                _ => 0,
+            }
+        }
+
+        pub fn is_null(&self) -> bool {
+            match self {
+                Json::Null => true,
+                _ => false,
+            }
+        }
+
+        pub fn as_str(&self) -> Option<&str> {
+            match self {
+                Json::Str(s) => Some(s.as_str()),
+                _ => None,
+            }
+        }
+
+        pub fn as_bool(&self) -> Option<bool> {
+            match self {
+                Json::Bool(b) => Some(*b),
+                _ => None,
+            }
+        }
+
+        pub fn as_u64(&self) -> Option<u64> {
+            match self {
+                Json::Number(n) => n.parse::<u64>().ok(),
+                _ => None,
+            }
+        }
+
+        pub fn as_i64(&self) -> Option<i64> {
+            match self {
+                Json::Number(n) => n.parse::<i64>().ok(),
+                _ => None,
+            }
+        }
+
+        pub fn as_f64(&self) -> Option<f64> {
+            match self {
+                Json::Number(n) => n.parse::<f64>().ok(),
+                _ => None,
+            }
+        }
+
+        /// The value as JSON text, without spaces.
+        pub fn to_text(&self) -> String {
+            let mut out = String::new();
+            write(self, &mut out);
+            out
+        }
+    }
+
+    fn write(value: &Json, out: &mut String) {
+        match value {
+            Json::Null => out.push_str("null"),
+            Json::Bool(true) => out.push_str("true"),
+            Json::Bool(false) => out.push_str("false"),
+            Json::Number(n) => out.push_str(n),
+            Json::Str(s) => write_str(s, out),
+            Json::Array(items) => {
+                out.push('[');
+                let mut first = true;
+                for item in items {
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    write(item, out);
+                }
+                out.push(']');
+            }
+            Json::Object(fields) => {
+                out.push('{');
+                let mut first = true;
+                for (key, item) in fields {
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    write_str(key, out);
+                    out.push(':');
+                    write(item, out);
+                }
+                out.push('}');
+            }
+        }
+    }
+
+    fn write_str(s: &str, out: &mut String) {
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+
+    /// How deep arrays and objects may nest in text `parse` reads.
+    pub const MAX_DEPTH: usize = 128;
+
+    /// The JSON value `text` holds, or why it doesn't.
+    pub fn parse(text: &str) -> Result<Json, String> {
+        let mut p = Parser { bytes: text.as_bytes(), at: 0 };
+        let value = p.value(0)?;
+        p.space();
+        if p.at != p.bytes.len() {
+            return Err(p.error("text after the value"));
+        }
+        Ok(value)
+    }
+
+    struct Parser<'a> {
+        bytes: &'a [u8],
+        at: usize,
+    }
+
+    impl<'a> Parser<'a> {
+        fn error(&self, what: &str) -> String {
+            format!("{} at byte {}", what, self.at)
+        }
+
+        fn peek(&self) -> Option<u8> {
+            self.bytes.get(self.at).copied()
+        }
+
+        fn space(&mut self) {
+            while let Some(b) = self.peek() {
+                if b == b' ' || b == b'\n' || b == b'\r' || b == b'\t' {
+                    self.at += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        fn word(&mut self, word: &str, value: Json) -> Result<Json, String> {
+            let end = self.at + word.len();
+            if end <= self.bytes.len() && &self.bytes[self.at..end] == word.as_bytes() {
+                self.at = end;
+                Ok(value)
+            } else {
+                Err(self.error("not a JSON value"))
+            }
+        }
+
+        fn value(&mut self, depth: usize) -> Result<Json, String> {
+            if depth > MAX_DEPTH {
+                return Err(self.error("arrays and objects nested too deep"));
+            }
+            self.space();
+            match self.peek() {
+                None => Err(self.error("the text ends before a value")),
+                Some(b'n') => self.word("null", Json::Null),
+                Some(b't') => self.word("true", Json::Bool(true)),
+                Some(b'f') => self.word("false", Json::Bool(false)),
+                Some(b'"') => Ok(Json::Str(self.string()?)),
+                Some(b'[') => {
+                    self.at += 1;
+                    let mut items = Vec::new();
+                    self.space();
+                    if self.peek() == Some(b']') {
+                        self.at += 1;
+                        return Ok(Json::Array(items));
+                    }
+                    loop {
+                        items.push(self.value(depth + 1)?);
+                        self.space();
+                        match self.peek() {
+                            Some(b',') => self.at += 1,
+                            Some(b']') => {
+                                self.at += 1;
+                                return Ok(Json::Array(items));
+                            }
+                            _ => return Err(self.error("expected `,` or `]`")),
+                        }
+                    }
+                }
+                Some(b'{') => {
+                    self.at += 1;
+                    let mut fields = Vec::new();
+                    self.space();
+                    if self.peek() == Some(b'}') {
+                        self.at += 1;
+                        return Ok(Json::Object(fields));
+                    }
+                    loop {
+                        self.space();
+                        if self.peek() != Some(b'"') {
+                            return Err(self.error("expected a field's name"));
+                        }
+                        let key = self.string()?;
+                        self.space();
+                        if self.peek() != Some(b':') {
+                            return Err(self.error("expected `:`"));
+                        }
+                        self.at += 1;
+                        let value = self.value(depth + 1)?;
+                        fields.push((key, value));
+                        self.space();
+                        match self.peek() {
+                            Some(b',') => self.at += 1,
+                            Some(b'}') => {
+                                self.at += 1;
+                                return Ok(Json::Object(fields));
+                            }
+                            _ => return Err(self.error("expected `,` or `}`")),
+                        }
+                    }
+                }
+                Some(b) if b == b'-' || (b >= b'0' && b <= b'9') => self.number(),
+                Some(_) => Err(self.error("not a JSON value")),
+            }
+        }
+
+        fn number(&mut self) -> Result<Json, String> {
+            let start = self.at;
+            while let Some(b) = self.peek() {
+                if b == b'-' || b == b'+' || b == b'.' || b == b'e' || b == b'E' || (b >= b'0' && b <= b'9') {
+                    self.at += 1;
+                } else {
+                    break;
+                }
+            }
+            let text = match std::str::from_utf8(&self.bytes[start..self.at]) {
+                Ok(text) => text,
+                Err(_) => return Err(self.error("not a number")),
+            };
+            if text.parse::<f64>().is_err() {
+                return Err(self.error("not a number"));
+            }
+            Ok(Json::Number(text.to_string()))
+        }
+
+        fn hex4(&mut self) -> Result<u32, String> {
+            let mut n: u32 = 0;
+            for _ in 0..4 {
+                let b = match self.peek() {
+                    Some(b) => b,
+                    None => return Err(self.error("a `\\u` escape cut short")),
+                };
+                let d = if b >= b'0' && b <= b'9' {
+                    b - b'0'
+                } else if b >= b'a' && b <= b'f' {
+                    b - b'a' + 10
+                } else if b >= b'A' && b <= b'F' {
+                    b - b'A' + 10
+                } else {
+                    return Err(self.error("a `\\u` escape with a digit that isn't hex"));
+                };
+                n = n * 16 + d as u32;
+                self.at += 1;
+            }
+            Ok(n)
+        }
+
+        fn string(&mut self) -> Result<String, String> {
+            // (At the opening quote.)
+            self.at += 1;
+            let mut out: Vec<u8> = Vec::new();
+            loop {
+                let b = match self.peek() {
+                    Some(b) => b,
+                    None => return Err(self.error("a string without its closing quote")),
+                };
+                self.at += 1;
+                if b == b'"' {
+                    break;
+                }
+                if b != b'\\' {
+                    out.push(b);
+                    continue;
+                }
+                let e = match self.peek() {
+                    Some(e) => e,
+                    None => return Err(self.error("an escape cut short")),
+                };
+                self.at += 1;
+                let c = match e {
+                    b'"' => '"',
+                    b'\\' => '\\',
+                    b'/' => '/',
+                    b'b' => '\u{8}',
+                    b'f' => '\u{c}',
+                    b'n' => '\n',
+                    b'r' => '\r',
+                    b't' => '\t',
+                    b'u' => {
+                        let mut n = self.hex4()?;
+                        // A surrogate pair: two escapes for one character.
+                        if n >= 0xd800 && n < 0xdc00 && self.peek() == Some(b'\\') {
+                            self.at += 1;
+                            if self.peek() != Some(b'u') {
+                                return Err(self.error("half a surrogate pair"));
+                            }
+                            self.at += 1;
+                            let low = self.hex4()?;
+                            n = 0x10000 + ((n - 0xd800) << 10) + (low - 0xdc00);
+                        }
+                        match char::from_u32(n) {
+                            Some(c) => c,
+                            None => return Err(self.error("a `\\u` escape that isn't a character")),
+                        }
+                    }
+                    _ => return Err(self.error("an unknown escape")),
+                };
+                let mut tmp = String::new();
+                tmp.push(c);
+                out.extend_from_slice(tmp.as_bytes());
+            }
+            match String::from_utf8(out) {
+                Ok(s) => Ok(s),
+                Err(_) => Err(self.error("a string that isn't UTF-8")),
+            }
+        }
+    }
+}

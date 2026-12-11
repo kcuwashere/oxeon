@@ -58,6 +58,7 @@ mod asset;
 mod bindings;
 mod bridge;
 mod components;
+pub mod editor;
 mod events;
 mod failures;
 mod handles;

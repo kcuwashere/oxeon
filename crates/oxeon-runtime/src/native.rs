@@ -197,6 +197,12 @@ impl Runtime {
                 .filter(|i| i.module() == "oxeon")
                 .map(|i| i.name()),
         )?;
+        // The editor's calls, only where the editor gives them (and never
+        // to a program).
+        crate::check_editor(
+            module.imports().map(|i| (i.module(), i.name())),
+            self.config.editor_calls && grants.is_none(),
+        )?;
         let os: Vec<String> = module
             .imports()
             .filter_map(|i| match i.module() {
@@ -409,6 +415,9 @@ impl Runtime {
         store.set_fuel(backstop).map_err(instantiate)?;
         #[allow(unused_mut)]
         let mut linker = host_functions(&self.engine).map_err(instantiate)?;
+        if self.config.editor_calls && !program {
+            crate::editor::add_to_linker(&mut linker).map_err(instantiate)?;
+        }
         // Only a program's instance links WASI.
         #[cfg(feature = "wasi")]
         if program {
@@ -670,6 +679,15 @@ pub struct LoadedModule {
     format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
     /// Each panic's text before its message, for a panic hook.
     panics: std::sync::Arc<crate::Panics>,
+}
+
+impl LoadedModule {
+    /// Whether it makes the editor's calls (imports `oxeon_editor`).
+    pub fn calls_editor(&self) -> bool {
+        self.module
+            .imports()
+            .any(|i| i.module() == oxeon_host::Module::Editor.name())
+    }
 }
 
 pub struct ModInstance {
@@ -938,6 +956,23 @@ impl ModInstance {
         self.store.data_mut().methods = methods;
     }
 
+    /// Runs `f` with `editor` answering the module's editor calls
+    /// (`oxeon_editor.call`); outside it, a call gets an `unavailable`
+    /// error. Only for a runtime with [`crate::RuntimeConfig::editor_calls`].
+    /// `editor` is moved in for the length of `f` and given back with
+    /// its result, also when the call traps.
+    pub fn with_editor<E: crate::EditorCall, T>(
+        &mut self,
+        editor: E,
+        f: impl FnOnce(&mut ModInstance) -> T,
+    ) -> (T, E) {
+        crate::editor::with_editor(self, editor, f)
+    }
+
+    pub(crate) fn editor_slot(&mut self) -> &mut Option<Box<dyn crate::EditorCall>> {
+        &mut self.store.data_mut().editor
+    }
+
     /// Sends logged messages to `sink` as they're logged (a terminal can show
     /// them while the call runs), instead of recording them as
     /// [`HostCall::Log`]s; `None` records them again. Panics are still
@@ -1015,6 +1050,10 @@ pub struct HostState {
     log_sink: Option<crate::LogSink>,
     /// The game's methods, while a system runs.
     methods: Option<crate::MethodCalls>,
+    /// The editor's calls, while [`ModInstance::with_editor`] runs.
+    pub(crate) editor: Option<Box<dyn crate::EditorCall>>,
+    /// The response of the last editor call, until `response` copies it.
+    pub(crate) editor_response: Option<Vec<u8>>,
     /// Arguments set aside by `log_save` while a message formats a value
     /// with messages of its own (your `fmt`); `log_restore` brings them back.
     saved_log_args: Vec<Vec<(u32, u64)>>,
@@ -1131,7 +1170,7 @@ fn record(caller: &mut Caller<'_, HostState>, bytes: usize) -> wasmtime::Result<
 /// Charges the fuel of a host call that reads `bytes` of the mod's memory
 /// ([`crate::host_call_fuel`]), from the module's own count or, for a
 /// module without one, Wasmtime's.
-fn charge(caller: &mut Caller<'_, HostState>, bytes: usize) -> wasmtime::Result<()> {
+pub(crate) fn charge(caller: &mut Caller<'_, HostState>, bytes: usize) -> wasmtime::Result<()> {
     let cost = crate::host_call_fuel(bytes);
     match caller.get_export(FUEL_GLOBAL).and_then(|e| e.into_global()) {
         Some(fuel) => {
@@ -1223,7 +1262,11 @@ impl oxeon_host::Memory for MethodMemory<'_, '_> {
     }
 }
 
-fn copy_out(caller: &mut Caller<'_, HostState>, ptr: u32, len: u32) -> wasmtime::Result<Vec<u8>> {
+pub(crate) fn copy_out(
+    caller: &mut Caller<'_, HostState>,
+    ptr: u32,
+    len: u32,
+) -> wasmtime::Result<Vec<u8>> {
     let memory =
         GuestMemory::of(caller).ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
     let mut bytes = vec![0; len as usize];
