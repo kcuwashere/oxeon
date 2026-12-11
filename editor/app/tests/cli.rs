@@ -1,0 +1,90 @@
+//! `oxeon-editor`: command lines on standard input, answers on standard
+//! output, errors on standard error, and the run goes on after one; the
+//! plugins it refuses at start, on standard error too.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+/// An empty folder of the test's own.
+fn folder(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn reads_lines_and_goes_on_after_an_error() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oxeon-editor"))
+        // The default configuration folder, with no plugin installed.
+        .env("OXEON_HOME", folder("home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b":get #player\n\n:help core.get\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(stderr, "error[no_session]: not attached to a game\n");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let help: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(help["name"], "core.get");
+}
+
+/// A plugin refused at start is reported on standard error, and the
+/// command line works on.
+#[test]
+fn reports_refused_plugins() {
+    let root = folder("refused");
+    let plugin = root.join("inspector");
+    std::fs::create_dir_all(plugin.join("src")).unwrap();
+    let manifest = |grants: &str| {
+        format!(
+            "[package]\nname = \"inspector\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\neditor = [{grants}]\n"
+        )
+    };
+    std::fs::write(plugin.join("Oxeon.toml"), manifest("\"read\"")).unwrap();
+    std::fs::write(
+        plugin.join("src/lib.ox"),
+        "use bevy::prelude::*;\n\npub fn plugin(app: &mut App) {}\n",
+    )
+    .unwrap();
+    let config = root.join("config");
+    let mut editor = oxeon_editor::Editor::with_config(&config);
+    editor
+        .run_line(&format!(":install \"{}\" read", plugin.display()))
+        .unwrap();
+    std::fs::write(plugin.join("Oxeon.toml"), manifest("\"read\", \"scene\"")).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oxeon-editor"))
+        .arg("--config")
+        .arg(&config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b":help core.get\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("error[grants_grew]: plugin `inspector` isn't loaded: plugin `inspector` now asks for `scene`"),
+        "{stderr}"
+    );
+    let help: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(help["name"], "core.get");
+}

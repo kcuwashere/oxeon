@@ -101,12 +101,16 @@ step "oxeon run and build for games" env OXEON_GAME_RUNNER="$game_dir/debug/oxeo
 # The editor, a workspace of its own with a build folder of its own: in
 # full runs, and in the others when the branch (or the worktree) changes it
 # or the game its tests run (dodge, on `oxeon-game`'s harness), or the
-# package format it reads plugins' grants with (`oxeon-package`).
+# package format it reads plugins' grants with (`oxeon-package`), or the
+# mods' plugin its app runs plugins on (`oxeon`), or the compiler and
+# runtime its app builds and runs them with.
 editor=editor/Cargo.toml
 editor_dir="${CARGO_TARGET_DIR:-$PWD/target}/editor"
 if { [ "${1:-}" != fast ] && [ "${1:-}" != changed ]; } ||
     git diff --name-only "$(git merge-base origin/main HEAD 2>/dev/null || echo HEAD)" -- editor \
-    examples/programs/dodge crates/oxeon-game crates/oxeon-package | grep -q . ||
+    examples/programs/dodge crates/oxeon-game crates/oxeon-package crates/oxeon crates/oxeon-compiler \
+    crates/oxeon-types crates/oxeon-mir crates/oxeon-codegen crates/oxeon-runtime crates/oxeon-host \
+    crates/oxeon-syntax | grep -q . ||
     git ls-files --others --exclude-standard editor | grep -q .; then
     step "editor: fmt" cargo fmt --manifest-path "$editor" --all --check
     step "editor: clippy" "${pin[@]}" cargo clippy --manifest-path "$editor" --target-dir "$editor_dir" \
