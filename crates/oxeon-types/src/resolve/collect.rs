@@ -21,6 +21,7 @@ impl<'a> Resolver<'a> {
             host: None,
             after_library: false,
             host_only: false,
+            walking_host: false,
             frames: Vec::new(),
             current_module: 0,
             attached_impls: 0,
@@ -313,6 +314,7 @@ impl<'a> Resolver<'a> {
                 }
                 self.out.defs[def.0 as usize].params = tuple_params(&s.fields);
                 self.collect_fields(&s.fields, def);
+                self.record_field_scopes(&s.fields, def, module);
             }
             ItemKind::Enum(e) => {
                 let decl = self.header(item.span, &item.attrs, e.name.span.end, false);
@@ -455,6 +457,91 @@ impl<'a> Resolver<'a> {
         let text = &self.source[span.range()];
         let start = span.start + (text.len() - text.trim_start().len()) as u32;
         Span::new(start, span.end)
+    }
+
+    /// Records where each private field of the struct `owner`, declared
+    /// in `module`, is visible (`Resolution::field_scopes`).
+    pub(super) fn record_field_scopes(
+        &mut self,
+        fields: &VariantData,
+        owner: DefId,
+        module: ModId,
+    ) {
+        let fields: Vec<(String, &Visibility)> = match fields {
+            VariantData::Named(fs) => fs
+                .iter()
+                .filter_map(|f| Some((f.name.as_ref()?.name.clone(), &f.vis)))
+                .collect(),
+            VariantData::Tuple(fs) => (fs.iter().enumerate())
+                .map(|(i, f)| (i.to_string(), &f.vis))
+                .collect(),
+            VariantData::Unit => return,
+        };
+        let host = self.after_library || self.walking_host;
+        for (name, vis) in fields {
+            if let Some(scope) = self.field_scope(vis, module, host) {
+                self.out.field_scopes.insert((owner, name), scope as u32);
+            }
+        }
+    }
+
+    /// The module a field with `vis`, declared in `module`, is visible in
+    /// (with its children); `None` for a public one. The library is one
+    /// crate, and the game's items another: their private fields are
+    /// visible all through them, and nowhere else.
+    fn field_scope(&self, vis: &Visibility, module: ModId, host: bool) -> Option<ModId> {
+        let m = self.privacy_module(module, host);
+        if matches!(vis, Visibility::Public(_)) {
+            return None;
+        }
+        if Some(m) == self.host {
+            return Some(m);
+        }
+        if let Some(lib) = self.library
+            && self.is_within(m, lib)
+        {
+            return Some(lib);
+        }
+        let Visibility::Restricted { path, .. } = vis else {
+            return Some(m);
+        };
+        let first = path.segments.first().map(|s| s.ident.name.as_str());
+        Some(match (first, path.segments.len()) {
+            (Some("self"), 1) => m,
+            (Some("super"), 1) => self.modules[m]
+                .parent
+                .map_or(m, |p| self.privacy_module(p, host)),
+            // `pub(crate)`, and `pub(in path)` as if it were.
+            _ => self.modules[m].crate_root,
+        })
+    }
+
+    /// The module that counts for privacy: a block's items are its
+    /// enclosing module's, and the root's items after the library are the
+    /// game's (`host`).
+    pub(super) fn privacy_module(&self, mut m: ModId, host: bool) -> ModId {
+        while self.modules[m].def.is_none()
+            && let Some(p) = self.modules[m].parent
+            && Some(m) != self.library
+        {
+            m = p;
+        }
+        match self.host {
+            Some(h) if m == 0 && host => h,
+            _ => m,
+        }
+    }
+
+    pub(super) fn is_within(&self, mut m: ModId, ancestor: ModId) -> bool {
+        loop {
+            if m == ancestor {
+                return true;
+            }
+            match self.modules[m].parent {
+                Some(p) => m = p,
+                None => return false,
+            }
+        }
     }
 
     pub(super) fn collect_fields(&mut self, fields: &'a VariantData, owner: DefId) {

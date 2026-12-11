@@ -24,3 +24,6 @@ Facts only; add a line when a PR learns something a later agent would need.
 ## Traps
 - A silent wrong result (not an error) usually means inference defaulted a literal to `i32`: check `infer_impl`.
 - Test expected output comes from `rustc`, not from what Oxeon prints.
+
+## Privacy
+- Field privacy is the resolver's: `record_field_scopes` (`resolve/collect.rs`) stores where each private field is visible; struct literals, `..base` and patterns get E0451 in `resolve/walk.rs`; `a.b` records its module there and `structs.rs` `field()` gives E0616 through `Resolution::field_visible_at`. The whole library is one scope, the game's items (the root's after the library) are `host`'s. A tuple struct's constructor (`check_ctor_privacy` in `walk.rs`, calls and tuple-struct patterns) is private when any field is: E0603 through a module path, E0423/E0532 through a `use`. Other item privacy (E0603) isn't checked yet.

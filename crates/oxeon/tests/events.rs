@@ -1605,13 +1605,13 @@ fn an_own_event_laid_out_otherwise_is_another_event() {
 
 /// A mod triggers events from its systems and observers only, where the
 /// limits on triggers apply: `plugin` has no `Commands` (Bevy's `App`
-/// has none to give), and one made there can't trigger. The failure is
-/// reported, and the event isn't triggered.
+/// has none to give), and it can't make one: `Commands`'s field is
+/// private (E0451), so the mod doesn't compile. (The host still refuses a
+/// trigger from `plugin`, for a module compiled some other way.)
 #[test]
 fn a_trigger_from_plugin_is_refused() {
     let mut app = game();
-    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
-    let mut seen = load(
+    let seen = load(
         &mut app,
         r#"
 #[derive(Event)]
@@ -1630,17 +1630,105 @@ pub fn plugin(app: &mut App) {
 }
 "#,
     );
-    app.update();
-    seen.extend(reports(&mut app));
-    let failed = failed(seen);
-    assert_eq!(failed.len(), 1, "{failed:?}");
+    let errors: Vec<&String> = seen
+        .iter()
+        .flat_map(|r| match r {
+            ModReport::CompileFailed { errors, .. } => errors.iter().collect(),
+            _ => Vec::new(),
+        })
+        .collect();
     assert!(
-        failed[0]
-            .error
-            .contains("`plugin` triggers an event: trigger it from a system or an observer"),
-        "{failed:?}"
+        errors
+            .iter()
+            .any(|e| e.contains("field `unused` of struct `Commands` is private")),
+        "{seen:?}"
     );
+    app.update();
     assert_eq!(app.world().resource::<Tally>().n, 0);
+}
+
+/// A module that triggers from `plugin` anyway (the compiler refuses
+/// building `Commands` there, and a mod can't forge one through a raw
+/// pointer: reading through one isn't there yet) is refused by the host,
+/// which is the boundary. The module is a mod compiled ahead of time whose
+/// `plugin` export is swapped for a function that takes `&mut Commands`:
+/// both take one pointer.
+#[test]
+fn a_trigger_from_plugin_in_a_patched_module_is_refused_by_the_host() {
+    let dir = std::env::temp_dir().join(format!("oxeon-plugin-trigger-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        bevy_asset::AssetPlugin {
+            file_path: dir.to_str().unwrap().into(),
+            ..Default::default()
+        },
+        OxeonPlugin::default(),
+    ));
+    app.finish();
+    app.cleanup();
+    let prelude = app
+        .world()
+        .resource::<oxeon::OxeonBindings>()
+        .prelude
+        .clone();
+    let source = r#"
+#[derive(Event)]
+struct Ping {
+    n: u32,
+}
+
+pub fn plugin(app: &mut App) {}
+
+pub fn plugix(commands: &mut Commands) {
+    commands.trigger(Ping { n: 1 });
+}
+"#;
+    let mut compiled = oxeon_compiler::compile_with_prelude(source, &prelude).unwrap();
+    // Swap the exports' names (of one length, so the module stays valid).
+    let swap = |wasm: &mut Vec<u8>, from: &[u8], to: &[u8]| {
+        let mut found = 0;
+        for i in 0..wasm.len().saturating_sub(from.len() - 1) {
+            if &wasm[i..i + from.len()] == from {
+                wasm[i..i + from.len()].copy_from_slice(to);
+                found += 1;
+            }
+        }
+        assert!(
+            found > 0,
+            "no {:?} in the module",
+            String::from_utf8_lossy(from)
+        );
+    };
+    swap(&mut compiled.wasm, b"plugin", b"plugiy");
+    swap(&mut compiled.wasm, b"plugix", b"plugin");
+    std::fs::write(
+        dir.join("trigger.wasm"),
+        oxeon_compiler::metadata::embed(&compiled, &prelude),
+    )
+    .unwrap();
+    let handle = app
+        .world()
+        .resource::<bevy_asset::AssetServer>()
+        .load::<OxeonSource>("trigger.wasm");
+    app.world_mut().spawn(OxeonMod(handle));
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        app.update();
+        seen.extend(reports(&mut app));
+        if !seen.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(
+        seen.iter().any(|r| matches!(r, ModReport::Failed(f)
+            if f.system == "plugin" && f.error.contains("`plugin` triggers an event"))),
+        "{seen:?}"
+    );
 }
 
 /// The game's bindings name an event (from a bindings file, say) it

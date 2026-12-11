@@ -514,6 +514,14 @@ pub struct Resolution {
     /// `impl dyn Any { .. }`: the definition holding a trait object's own
     /// methods, by the trait's.
     pub dyn_owners: std::collections::HashMap<DefId, DefId>,
+    /// Field privacy: each private field (by its struct and name, `"0"`
+    /// for a tuple struct's first) and the module it's visible in, with
+    /// that module's children.
+    field_scopes: std::collections::HashMap<(DefId, String), u32>,
+    /// Each module's parent.
+    module_parents: Vec<Option<u32>>,
+    /// The module each field access (`a.b`, by where `b` starts) is in.
+    access_modules: std::collections::HashMap<u32, u32>,
     /// Indexes into `references` by where each starts, and into `defs` by
     /// where each name starts, as resolved (references added afterwards,
     /// like the type checker's member uses, aren't in it).
@@ -632,9 +640,11 @@ fn run(file: &SourceFile, source: &str, probe: Option<u32>) -> (Resolution, Opti
     r.link_externs();
     r.attach_impls();
     r.check_imports();
+    r.after_library = false;
     r.walk_items(&file.items, root);
     r.report_unused();
     collect_derives(&file.items, source, &mut r.out);
+    r.finish_privacy();
     r.out.index();
     collect_lang_items(&file.items, &mut r.out);
     collect_intrinsics(&file.items, &mut r.out);
@@ -678,9 +688,11 @@ pub fn resolve_library(items: &[Item], source: &str) -> LibraryResolution {
     r.link_externs();
     r.attach_impls();
     r.check_imports();
+    r.after_library = false;
     r.walk_items(items, root);
     r.report_unused();
     collect_derives(items, source, &mut r.out);
+    r.finish_privacy();
     r.out.index();
     collect_lang_items(items, &mut r.out);
     collect_intrinsics(items, &mut r.out);
@@ -729,13 +741,17 @@ pub fn resolve_on(library: &LibraryResolution, items: &[Item], source: &str) -> 
     r.link_externs();
     r.attach_impls();
     r.check_imports();
-    for part in [before, after] {
+    r.after_library = false;
+    for (part, host) in [(before, false), (after, true)] {
+        r.walking_host = host;
         r.walk_items(part, root);
     }
+    r.walking_host = false;
     r.report_unused();
     for part in [before, after] {
         collect_derives(part, source, &mut r.out);
     }
+    r.finish_privacy();
     r.out.index();
     for part in [before, after] {
         collect_lang_items(part, &mut r.out);
@@ -1034,6 +1050,30 @@ fn collect_wasi(items: &[Item], out: &mut Resolution) {
 }
 
 impl Resolution {
+    /// Whether the field `name` of the struct `owner` can be used by the
+    /// field access whose name starts at `at`, as in Rust: a public field
+    /// anywhere, a private one in its module and that module's children.
+    pub fn field_visible_at(&self, owner: DefId, name: &str, at: u32) -> bool {
+        match self.access_modules.get(&at) {
+            Some(&from) => self.field_visible_from(owner, name, from),
+            None => true,
+        }
+    }
+
+    fn field_visible_from(&self, owner: DefId, name: &str, from: u32) -> bool {
+        let Some(&scope) = self.field_scopes.get(&(owner, name.to_string())) else {
+            return true;
+        };
+        let mut m = Some(from);
+        while let Some(id) = m {
+            if id == scope {
+                return true;
+            }
+            m = self.module_parents.get(id as usize).copied().flatten();
+        }
+        false
+    }
+
     /// Whether values of the struct or enum `d` are copied whatever its
     /// type arguments are: raw pointers (`*const T` is `Copy` for any `T`,
     /// as in Rust), where a derived `Copy` needs the arguments to be.
@@ -1269,6 +1309,8 @@ struct Resolver<'a> {
     /// Collecting a game item only `bevy::` has (`#[oxeon_host_only]`):
     /// Bevy's `Result`, which a mod gets from `use bevy::prelude::*`.
     host_only: bool,
+    /// Walking the game's items: for privacy, they're in `host`.
+    walking_host: bool,
     /// Primitive types with methods, by name.
     primitives: HashMap<String, DefId>,
     /// Variants, fields and associated items of a type or trait.
