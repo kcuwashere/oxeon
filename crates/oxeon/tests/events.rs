@@ -1605,13 +1605,13 @@ fn an_own_event_laid_out_otherwise_is_another_event() {
 
 /// A mod triggers events from its systems and observers only, where the
 /// limits on triggers apply: `plugin` has no `Commands` (Bevy's `App`
-/// has none to give), and one made there can't trigger. The failure is
-/// reported, and the event isn't triggered.
+/// has none to give), and it can't make one: `Commands`'s field is
+/// private (E0451), so the mod doesn't compile. (The host still refuses a
+/// trigger from `plugin`, for a module compiled some other way.)
 #[test]
 fn a_trigger_from_plugin_is_refused() {
     let mut app = game();
-    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
-    let mut seen = load(
+    let seen = load(
         &mut app,
         r#"
 #[derive(Event)]
@@ -1630,16 +1630,20 @@ pub fn plugin(app: &mut App) {
 }
 "#,
     );
-    app.update();
-    seen.extend(reports(&mut app));
-    let failed = failed(seen);
-    assert_eq!(failed.len(), 1, "{failed:?}");
+    let errors: Vec<&String> = seen
+        .iter()
+        .flat_map(|r| match r {
+            ModReport::CompileFailed { errors, .. } => errors.iter().collect(),
+            _ => Vec::new(),
+        })
+        .collect();
     assert!(
-        failed[0]
-            .error
-            .contains("`plugin` triggers an event: trigger it from a system or an observer"),
-        "{failed:?}"
+        errors
+            .iter()
+            .any(|e| e.contains("field `unused` of struct `Commands` is private")),
+        "{seen:?}"
     );
+    app.update();
     assert_eq!(app.world().resource::<Tally>().n, 0);
 }
 

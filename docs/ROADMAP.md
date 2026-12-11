@@ -37,6 +37,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Errors for duplicate definitions and unknown variants or local paths, with suggestions
 - [x] `mod name;` loading other files (`name.ox` or `name/mod.ox`, as in Rust), with diagnostics pointing into the file they're about (`oxeon_compiler::sources`)
 - [x] Crates: a program's dependencies are crates of their own (`crate::` is their root, and each module sees its crate's dependencies by name); in a program loaded from files, a path to an unknown crate is an error (E0433)
+- [x] Field privacy: outside its module (and the module's children), a private field can't be named in a struct literal or a `..base` (E0451), read (E0616) or matched in a struct pattern (E0451); the library's types and the game's (Bevy's `Commands`) count as another crate's
+- [ ] Item privacy: private functions, types and tuple struct constructors used from outside their module (E0603)
 - [x] Type checking: supertraits (`trait B: A`, their methods through bounds and default methods, E0277 for a missing supertrait impl), bounds on associated types (in the trait and in `where`), `<T as Trait>::Item`
 - [x] `Deref` and `DerefMut`: `*x`, and methods and fields through them (a chain, `String` to `str` and `Vec<T>` to `[T]` included)
 - [x] Blanket impls: `impl<T: Display> Shout for T` gives its methods (and the trait's defaults) to every type meeting the bound, which then meets the trait's bounds; a type's own impl comes first

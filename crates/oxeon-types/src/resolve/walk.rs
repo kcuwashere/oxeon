@@ -6,11 +6,87 @@ use super::*;
 impl<'a> Resolver<'a> {
     pub(super) fn walk_items(&mut self, items: &'a [Item], module: ModId) {
         let saved = self.current_module;
+        let saved_host = self.walking_host;
         self.current_module = module;
         for item in items {
             self.walk_item(item);
+            // The root's items after the library are the game's.
+            if module == 0 && is_library(item) {
+                self.walking_host = true;
+            }
         }
         self.current_module = saved;
+        self.walking_host = saved_host;
+    }
+
+    /// Copies the module tree into the resolution, for field privacy.
+    pub(super) fn finish_privacy(&mut self) {
+        self.out.module_parents = (self.modules.iter())
+            .map(|m| m.parent.map(|p| p as u32))
+            .collect();
+    }
+
+    /// The module the body being walked is in, for privacy.
+    fn code_module(&self) -> u32 {
+        self.privacy_module(self.innermost_module(), self.walking_host) as u32
+    }
+
+    /// Whether code in the module `from` sees the field `name` of `owner`
+    /// (the module tree is still growing: blocks' modules are added while
+    /// walking).
+    fn field_visible(&self, owner: DefId, name: &str, from: u32) -> bool {
+        match self.out.field_scopes.get(&(owner, name.to_string())) {
+            Some(&scope) => self.is_within(from as ModId, scope as ModId),
+            None => true,
+        }
+    }
+
+    /// E0451: a struct literal or pattern naming a field that's private
+    /// here.
+    fn check_field_privacy(&mut self, owner: Res, name: &Ident) {
+        let Res::Def(owner) = owner else {
+            return;
+        };
+        if !self.field_visible(owner, &name.name, self.code_module()) {
+            let d = Diagnostic::error(
+                format!(
+                    "field `{}` of struct `{}` is private",
+                    name.name, self.out.defs[owner.0 as usize].name
+                ),
+                name.span,
+            )
+            .with_code("E0451")
+            .with_label(name.span, "private field");
+            self.out.diagnostics.push(d);
+        }
+    }
+
+    /// E0451: a struct literal's `..base` filling fields that are private
+    /// here.
+    fn check_base_privacy(&mut self, owner: Res, given: &[FieldInit], base: &Expr) {
+        let Res::Def(owner) = owner else {
+            return;
+        };
+        let from = self.code_module();
+        let missing: Vec<String> = (self.out.defs.iter())
+            .filter(|d| d.kind == DefKind::Field && d.parent == Some(owner))
+            .map(|d| d.name.clone())
+            .filter(|n| !given.iter().any(|g| g.name.name == *n))
+            .collect();
+        for name in missing {
+            if !self.field_visible(owner, &name, from) {
+                let d = Diagnostic::error(
+                    format!(
+                        "field `{name}` of struct `{}` is private",
+                        self.out.defs[owner.0 as usize].name
+                    ),
+                    base.span,
+                )
+                .with_code("E0451")
+                .with_label(base.span, format!("field `{name}` is private"));
+                self.out.diagnostics.push(d);
+            }
+        }
     }
 
     /// The module an inline `mod` item opened during collection.
@@ -480,8 +556,12 @@ impl<'a> Resolver<'a> {
             | ExprKind::Ref { expr, .. }
             | ExprKind::Try(expr)
             | ExprKind::Await(expr)
-            | ExprKind::Paren(expr)
-            | ExprKind::Field { expr, .. } => self.walk_expr(expr),
+            | ExprKind::Paren(expr) => self.walk_expr(expr),
+            ExprKind::Field { expr: base, name } => {
+                let at = self.code_module();
+                self.out.access_modules.insert(name.span.start, at);
+                self.walk_expr(base)
+            }
             ExprKind::Binary { lhs, rhs, .. }
             | ExprKind::Assign { lhs, rhs }
             | ExprKind::AssignOp { lhs, rhs, .. } => {
@@ -527,6 +607,7 @@ impl<'a> Resolver<'a> {
                 let owner = self.resolve_path_res(path, Ns::Type);
                 for field in fields {
                     self.link_field(owner, &field.name);
+                    self.check_field_privacy(owner, &field.name);
                     match &field.value {
                         Some(v) => self.walk_expr(v),
                         // Shorthand `Point { x }` also uses the local `x`.
@@ -541,6 +622,7 @@ impl<'a> Resolver<'a> {
                     }
                 }
                 if let Some(b) = base {
+                    self.check_base_privacy(owner, fields, b);
                     self.walk_expr(b);
                 }
             }
@@ -688,6 +770,7 @@ impl<'a> Resolver<'a> {
                 let owner = self.resolve_path_res(path, Ns::Type);
                 for field in fields {
                     self.link_field(owner, &field.name);
+                    self.check_field_privacy(owner, &field.name);
                     match &field.pat {
                         Some(p) => self.bind_pat(p, p.span),
                         None => {

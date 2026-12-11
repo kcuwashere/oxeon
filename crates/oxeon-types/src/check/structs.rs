@@ -22,6 +22,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     let map: HashMap<DefId, Ty> =
                         generics.into_iter().zip(args.iter().cloned()).collect();
                     let ty = ty.subst(&map);
+                    if !self.t.res.field_visible_at(*d, &name.name, name.span.start) {
+                        self.private_field(*d, name);
+                    }
                     if let Some(def) = def {
                         self.member_refs.push(Reference {
                             span: name.span,
@@ -53,6 +56,27 @@ impl<'t, 'a> FnCx<'t, 'a> {
             },
             _ => Ty::Unknown,
         }
+    }
+
+    /// E0616: reading or writing a field that's private here.
+    fn private_field(&mut self, owner: DefId, name: &ast::Ident) {
+        let mut d = Diagnostic::error(
+            format!(
+                "field `{}` of struct `{}` is private",
+                name.name,
+                self.t.res.def(owner).name
+            ),
+            name.span,
+        )
+        .with_code("E0616")
+        .with_label(name.span, "private field");
+        if self.t.method(owner, &name.name).is_some() {
+            d = d.with_help(format!(
+                "a method `{}` also exists, call it with parentheses",
+                name.name
+            ));
+        }
+        self.diagnostics.push(d);
     }
 
     pub(super) fn struct_lit(
