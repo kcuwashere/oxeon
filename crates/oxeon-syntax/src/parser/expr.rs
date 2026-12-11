@@ -1004,6 +1004,9 @@ impl Parser<'_> {
         if path.as_ident().is_some_and(|i| i.name == "matches") {
             return self.matches_args();
         }
+        if let Some(name) = path.as_ident().filter(|i| i.name == "children") {
+            return self.children_args(name.span);
+        }
         if path.as_ident().is_none_or(|i| i.name != "vec") {
             return None;
         }
@@ -1036,6 +1039,69 @@ impl Parser<'_> {
             }
             self.expect(close)?;
             Some(MacroArgs::List(items))
+        })();
+        self.pos = pos;
+        self.prev_end = prev_end;
+        args
+    }
+
+    /// Bevy's `children![a, b]`, from the opening delimiter, as what it
+    /// does: `bevy::Children::spawn((a, b,))`, each bundle in the tuple
+    /// spawned as a child (Bevy wraps each in its `Spawn`, which
+    /// `Children::spawn` takes too). The parts made for it have places of
+    /// their own, as types and names are kept by place: the call is
+    /// `children!`, its path `children` (`bevy` its first character,
+    /// `Children` the second, `spawn` the rest), and the tuple the
+    /// delimiters. The parser then goes back to the delimiter, as in
+    /// [`Self::macro_args`].
+    fn children_args(&mut self, name: Span) -> Option<MacroArgs> {
+        let (pos, prev_end) = (self.pos, self.prev_end);
+        let close = match self.peek() {
+            Some(T::OpenParen) => T::CloseParen,
+            Some(T::OpenBracket) => T::CloseBracket,
+            Some(T::OpenBrace) => T::CloseBrace,
+            _ => return None,
+        };
+        let bang_end = self.start();
+        let open = self.start();
+        let args = (|| {
+            self.bump();
+            let mut children = Vec::new();
+            while !self.at(close) {
+                children.push(self.expr()?);
+                if self.at(close) {
+                    break;
+                }
+                self.expect(T::Comma)?;
+            }
+            self.expect(close)?;
+            let tuple = expr(ExprKind::Tuple(children), self.span_from(open));
+            let s = name.start;
+            let segment = |text: &str, span: Span| PathSegment {
+                ident: Ident {
+                    name: text.to_owned(),
+                    span,
+                },
+                args: None,
+            };
+            let path = Path {
+                global: false,
+                segments: vec![
+                    segment("bevy", Span::new(s, s + 1)),
+                    segment("Children", Span::new(s + 1, s + 2)),
+                    segment("spawn", Span::new(s + 2, name.end)),
+                ],
+                span: name,
+                qself: None,
+            };
+            let func = expr(ExprKind::Path(path), name);
+            Some(MacroArgs::Expansion(Box::new(expr(
+                ExprKind::Call {
+                    func: Box::new(func),
+                    args: vec![tuple],
+                },
+                Span::new(name.start, bang_end),
+            ))))
         })();
         self.pos = pos;
         self.prev_end = prev_end;

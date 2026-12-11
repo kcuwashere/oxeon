@@ -402,9 +402,14 @@ fn declare(
     };
     // Bevy's types derive what they do in Rust; mods can log every type of
     // the game's.
-    let (derive, extras, hidden) = match builtin(info.type_path()) {
-        Some(b) => (format!("#[derive({})]\n", b.derives), b.methods, b.hidden),
-        None => ("#[derive(Debug)]\n".to_owned(), "", &[][..]),
+    let (derive, extras, hidden, vis) = match builtin(info.type_path()) {
+        Some(b) => (
+            format!("#[derive({})]\n", b.derives),
+            b.methods,
+            b.hidden,
+            if b.private { "" } else { "pub " },
+        ),
+        None => ("#[derive(Debug)]\n".to_owned(), "", &[][..], "pub "),
     };
     let declaration = match info {
         TypeInfo::Struct(s) if s.field_len() == 0 => Ok(format!("pub struct {name};\n")),
@@ -413,13 +418,13 @@ fn declare(
             .filter(|f| !hidden.contains(&f.name()))
             .map(|f| {
                 field_ty(f.type_path(), f.type_info())
-                    .map(|ty| format!("    pub {}: {ty},\n", f.name()))
+                    .map(|ty| format!("    {vis}{}: {ty},\n", f.name()))
             })
             .collect::<Result<String, String>>()
             .map(|fields| format!("pub struct {name} {{\n{fields}}}\n")),
         TypeInfo::TupleStruct(s) => s
             .iter()
-            .map(|f| field_ty(f.type_path(), f.type_info()).map(|ty| format!("pub {ty}")))
+            .map(|f| field_ty(f.type_path(), f.type_info()).map(|ty| format!("{vis}{ty}")))
             .collect::<Result<Vec<String>, String>>()
             .map(|fields| format!("pub struct {name}({});\n", fields.join(", "))),
         TypeInfo::Enum(e) => e
@@ -562,6 +567,9 @@ struct Builtin {
     /// builds gets Bevy's default for them: the type reflects `Default`, so
     /// `FromReflect` starts from it.
     hidden: &'static [&'static str],
+    /// Whether its fields are private, as Bevy's are (`Children`'s): mods
+    /// read them through its methods, and can't build one with others.
+    private: bool,
     /// Whether its `impl Default` is generated from Bevy's own default
     /// value (`ReflectDefault`), field by field, so the two can't differ.
     bevy_default: bool,
@@ -578,6 +586,7 @@ const BUILTINS: &[Builtin] = {
             derives,
             methods,
             hidden: &[],
+            private: false,
             bevy_default: false,
         }
     }
@@ -588,6 +597,7 @@ const BUILTINS: &[Builtin] = {
             derives,
             methods,
             hidden: &[],
+            private: false,
             bevy_default: true,
         }
     }
@@ -726,6 +736,41 @@ const BUILTINS: &[Builtin] = {
             "Clone, Debug, PartialEq, Eq",
             lib::CHILD_OF,
         ),
+        // (Its entities private, as in Bevy: they change with `ChildOf`s.
+        // `ChildOf`'s methods give it `children!`'s `Children::spawn`.)
+        Builtin {
+            private: true,
+            ..ui("bevy_ecs::hierarchy::Children", "Debug, PartialEq, Eq", "")
+        },
+        // `TextFont`: its size and weight (the font itself, a handle or a
+        // family name, and the rest hidden: Bevy's default font).
+        Builtin {
+            hidden: &[
+                "font",
+                "width",
+                "style",
+                "font_smoothing",
+                "font_features",
+                "font_variations",
+            ],
+            ..ui(
+                "bevy_text::text::TextFont",
+                "Clone, Debug, PartialEq",
+                lib::TEXT_FONT,
+            )
+        },
+        // (`PartialEq` by hand, as Bevy's; `FontWeight`'s constants and
+        // `Default` with it.)
+        b(
+            "bevy_text::text::FontSize",
+            "Clone, Copy, Debug",
+            lib::FONT_SIZE,
+        ),
+        b(
+            "bevy_text::text::FontWeight",
+            "Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash",
+            "",
+        ),
         // (Without the `ui` feature these two rows are never read: only
         // registered types are declared to mods, and `expose_bevy_to_mods`
         // registers them only with it.)
@@ -770,6 +815,8 @@ pub(crate) const BEVY_COMPONENTS: &[&str] = &[
     "bevy_ui::ui_node::BackgroundColor",
     "bevy_ui::ui_node::BorderColor",
     "bevy_ecs::hierarchy::ChildOf",
+    "bevy_ecs::hierarchy::Children",
+    "bevy_text::text::TextFont",
     "bevy_ui_widgets::button::Button",
 ];
 

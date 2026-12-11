@@ -1115,6 +1115,172 @@ impl ChildOf {
     /// The parent entity.
     pub fn parent(&self) -> Entity { self.0 }
 }
+
+impl Children {
+    /// A bundle that gives its entity these children (what `children!`
+    /// makes): `list`, a `Spawn(bundle)` or a tuple of them, is spawned
+    /// child by child when the bundle is inserted. Its `Children` replace
+    /// those the entity had, which lose their `ChildOf`.
+    pub fn spawn<L>(list: L) -> SpawnRelatedBundle<ChildOf, L> {
+        SpawnRelatedBundle { list, target: Children::default(), relationship: std::marker::PhantomData }
+    }
+    /// The children, in order.
+    pub fn iter(&self) -> std::iter::Copied<std::slice::Iter<'_, Entity>> { self.0.iter().copied() }
+}
+
+impl std::ops::Deref for Children {
+    type Target = [Entity];
+    fn deref(&self) -> &[Entity] { self.0.as_slice() }
+}
+
+/// A bundle `Children::spawn` spawns as a child.
+#[lang = "bevy_spawn"]
+pub struct Spawn<B>(pub B);
+
+/// What `children!` makes (see `Children::spawn`).
+#[lang = "spawn_related_bundle"]
+pub struct SpawnRelatedBundle<R, L> { list: L, target: Children, relationship: std::marker::PhantomData<R> }
+
+/// Spawns children of an entity, for `EntityCommands::with_children`.
+pub struct ChildSpawnerCommands { target: Entity, commands: Commands }
+
+impl ChildSpawnerCommands {
+    /// Spawns an entity with `bundle`, as a child of the target.
+    pub fn spawn<B>(&mut self, bundle: B) -> EntityCommands {
+        self.commands.spawn((bundle, ChildOf(self.target)))
+    }
+    /// The entity the children are spawned under.
+    pub fn target_entity(&self) -> Entity { self.target }
+}
+
+impl EntityCommands {
+    /// Spawns children of this entity: `func` spawns each, in order, with
+    /// the `ChildSpawnerCommands` it's given.
+    pub fn with_children<F: FnOnce(&mut ChildSpawnerCommands)>(self, func: F) -> EntityCommands {
+        let mut spawner = ChildSpawnerCommands { target: self.entity, commands: Commands { unused: 0 } };
+        func(&mut spawner);
+        self
+    }
+    /// Spawns one child of this entity, with `bundle`.
+    pub fn with_child<B>(self, bundle: B) -> EntityCommands {
+        let mut commands = Commands { unused: 0 };
+        commands.spawn((bundle, ChildOf(self.entity)));
+        self
+    }
+}
+/// The game's `Children`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Children(Vec<Entity>);
+/// The game's `FontSize`.
+#[derive(Clone, Copy, Debug)]
+pub enum FontSize {
+    Px(f32),
+    Vw(f32),
+    Vh(f32),
+    VMin(f32),
+    VMax(f32),
+    Rem(f32),
+}
+impl Default for FontSize {
+    /// 20 pixels, as Bevy's `Default` gives.
+    fn default() -> FontSize { FontSize::Px(20.0) }
+}
+
+impl From<f32> for FontSize {
+    /// That many pixels.
+    fn from(value: f32) -> FontSize { FontSize::Px(value) }
+}
+
+impl PartialEq for FontSize {
+    /// The same unit and number.
+    fn eq(&self, other: &FontSize) -> bool {
+        match (*self, *other) {
+            (FontSize::Px(l), FontSize::Px(r))
+            | (FontSize::Vw(l), FontSize::Vw(r))
+            | (FontSize::Vh(l), FontSize::Vh(r))
+            | (FontSize::VMin(l), FontSize::VMin(r))
+            | (FontSize::VMax(l), FontSize::VMax(r))
+            | (FontSize::Rem(l), FontSize::Rem(r)) => l == r,
+            _ => false,
+        }
+    }
+}
+
+impl std::ops::Mul<f32> for FontSize {
+    type Output = FontSize;
+    /// The same unit, times `rhs`.
+    fn mul(self, rhs: f32) -> FontSize {
+        match self {
+            FontSize::Px(v) => FontSize::Px(v * rhs),
+            FontSize::Vw(v) => FontSize::Vw(v * rhs),
+            FontSize::Vh(v) => FontSize::Vh(v * rhs),
+            FontSize::VMin(v) => FontSize::VMin(v * rhs),
+            FontSize::VMax(v) => FontSize::VMax(v * rhs),
+            FontSize::Rem(v) => FontSize::Rem(v * rhs),
+        }
+    }
+}
+
+impl FontWeight {
+    /// Weight 100.
+    pub const THIN: FontWeight = FontWeight(100);
+    /// Weight 200.
+    pub const EXTRA_LIGHT: FontWeight = FontWeight(200);
+    /// Weight 300.
+    pub const LIGHT: FontWeight = FontWeight(300);
+    /// Weight 400.
+    pub const NORMAL: FontWeight = FontWeight(400);
+    /// Weight 500.
+    pub const MEDIUM: FontWeight = FontWeight(500);
+    /// Weight 600.
+    pub const SEMIBOLD: FontWeight = FontWeight(600);
+    /// Weight 700.
+    pub const BOLD: FontWeight = FontWeight(700);
+    /// Weight 800.
+    pub const EXTRA_BOLD: FontWeight = FontWeight(800);
+    /// Weight 900.
+    pub const BLACK: FontWeight = FontWeight(900);
+    /// Weight 950.
+    pub const EXTRA_BLACK: FontWeight = FontWeight(950);
+    /// The default weight, `NORMAL`.
+    pub const DEFAULT: FontWeight = FontWeight::NORMAL;
+}
+
+impl Default for FontWeight {
+    /// `FontWeight::NORMAL`, as Bevy's `Default` gives.
+    fn default() -> FontWeight { FontWeight::DEFAULT }
+}
+/// The game's `FontWeight`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FontWeight(pub u16);
+/// The game's `TextFont`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextFont {
+    pub font_size: FontSize,
+    pub weight: FontWeight,
+}
+impl TextFont {
+    /// Bevy's default font, of this size.
+    pub fn from_font_size<S: Into<FontSize>>(font_size: S) -> TextFont {
+        TextFont::default().with_font_size(font_size)
+    }
+    /// Bevy's default font, of this weight.
+    pub fn from_font_weight<W: Into<FontWeight>>(weight: W) -> TextFont {
+        TextFont::default().with_font_weight(weight)
+    }
+    /// The same font, of this size.
+    pub fn with_font_size<S: Into<FontSize>>(self, font_size: S) -> TextFont {
+        let mut font = self;
+        font.font_size = font_size.into();
+        font
+    }
+    /// The same font, of this weight.
+    pub fn with_font_weight<W: Into<FontWeight>>(self, weight: W) -> TextFont {
+        let mut font = self;
+        font.weight = weight.into();
+        font
+    }
+}
 /// The game's `Button`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Button;
@@ -1218,6 +1384,14 @@ impl Default for BackgroundColor {
 impl Default for BorderColor {
     /// Bevy's default.
     fn default() -> BorderColor { BorderColor { top: Color::LinearRgba(LinearRgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 }), right: Color::LinearRgba(LinearRgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 }), bottom: Color::LinearRgba(LinearRgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 }), left: Color::LinearRgba(LinearRgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 }) } }
+}
+impl Default for Children {
+    /// Bevy's default.
+    fn default() -> Children { Children(Vec::new()) }
+}
+impl Default for TextFont {
+    /// Bevy's default.
+    fn default() -> TextFont { TextFont { font_size: FontSize::Rem(1.0), weight: FontWeight(400) } }
 }
 /// The game's `NativeKeyCode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

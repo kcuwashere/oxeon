@@ -311,6 +311,17 @@ impl<'a> Resolver<'a> {
                         .values
                         .entry(s.name.name.clone())
                         .or_insert(def);
+                    // A game's, in `bevy` too (`bevy::prelude::ChildOf(e)`).
+                    if module == 0
+                        && self.after_library
+                        && let Some(host) = self.host
+                    {
+                        self.modules[host]
+                            .names
+                            .values
+                            .entry(s.name.name.clone())
+                            .or_insert(def);
+                    }
                 }
                 self.out.defs[def.0 as usize].params = tuple_params(&s.fields);
                 self.collect_fields(&s.fields, def);

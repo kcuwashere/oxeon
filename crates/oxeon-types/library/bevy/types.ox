@@ -105,6 +105,7 @@ impl HostTable {
 pub struct Commands { unused: u8 }
 
 /// Commands for one entity (Bevy's `EntityCommands`).
+#[derive(Clone, Copy)]
 pub struct EntityCommands { entity: Entity }
 
 impl Commands {

@@ -276,6 +276,20 @@ fn an_into_bound_needs_a_from_for_its_target() {
     );
 }
 
+/// A `W: Into<A>` bound vouches for `w.into()` (and for passing `w` on to
+/// another such function) when `A` has no `From` impls at all: its only
+/// instance is `A` itself.
+#[test]
+fn an_into_bound_works_for_a_target_without_from_impls() {
+    assert_eq!(
+        run("struct A(u16);\n\
+             fn f<W: Into<A>>(w: W) -> A { g(w) }\n\
+             fn g<W: Into<A>>(w: W) -> A { w.into() }\n\
+             fn main() { let a = f(A(3)); println!(\"{}\", a.0); }\n"),
+        "3\n"
+    );
+}
+
 /// An enum whose variants have no fields, cast to a number (`suit as
 /// usize`): its variant's index, or the value it sets (`Push = 0x10`, and
 /// one more for each variant after), negative ones (`Low = -2`) and

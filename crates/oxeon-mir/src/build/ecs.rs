@@ -43,22 +43,26 @@ impl Builder<'_> {
     pub(super) fn insert_bundle(&mut self, bits: &Operand, bundle: &ast::Expr) -> Result<()> {
         let bundle_ty = self.ty(bundle)?;
         let place = self.place_or_temp(bundle)?;
-        let components: Vec<(Place, Ty)> = match &bundle_ty {
-            Ty::Tuple(ts) => ts
-                .iter()
-                .enumerate()
-                .map(|(i, t)| {
-                    (
-                        Self::field_place(&place, &i.to_string(), t.clone()),
-                        t.clone(),
-                    )
-                })
-                .collect(),
-            t @ Ty::Adt(..) => vec![(place, t.clone())],
-            _ => {
-                return Err("spawns something that isn't a component or a tuple of them".to_owned());
-            }
-        };
+        self.insert_bundle_at(bits, place, bundle_ty, None)
+    }
+
+    /// [`Self::insert_bundle`] of the bundle at `place`, with `also` (a
+    /// child's `ChildOf`) after its components, in the same bundle. Tuples
+    /// in it are flattened, as Bevy's nested bundles are, and `()` adds
+    /// nothing. A `SpawnRelatedBundle` (`children!`) adds its `Children`
+    /// with the rest, then spawns each of its bundles as a child, in order,
+    /// as Bevy's bundle effect does once the bundle is in.
+    fn insert_bundle_at(
+        &mut self,
+        bits: &Operand,
+        place: Place,
+        ty: Ty,
+        also: Option<(Place, Ty)>,
+    ) -> Result<()> {
+        let mut components = Vec::new();
+        let mut related = Vec::new();
+        self.bundle_parts(place, ty, &mut components, &mut related)?;
+        components.extend(also);
         // One bundle: each after the first joins the insert before it.
         for (i, (p, t)) in components.into_iter().enumerate() {
             self.host_call(
@@ -66,6 +70,129 @@ impl Builder<'_> {
                 vec![bits.clone(), Operand::Copy(p)],
                 Ty::Unit,
             );
+        }
+        for (list, list_ty, relationship) in related {
+            self.spawn_related(bits, list, list_ty, &relationship)?;
+        }
+        Ok(())
+    }
+
+    /// The components of the bundle at `place`, and its `children!` lists
+    /// (each with its type and the relationship's, `ChildOf`).
+    fn bundle_parts(
+        &mut self,
+        place: Place,
+        ty: Ty,
+        components: &mut Vec<(Place, Ty)>,
+        related: &mut Vec<(Place, Ty, Ty)>,
+    ) -> Result<()> {
+        match ty {
+            Ty::Unit => {}
+            Ty::Tuple(ts) => {
+                for (i, t) in ts.into_iter().enumerate() {
+                    let p = Self::field_place(&place, &i.to_string(), t.clone());
+                    self.bundle_parts(p, t, components, related)?;
+                }
+            }
+            Ty::Adt(d, args) if self.res.lang(LangItem::SpawnRelatedBundle) == Some(d) => {
+                let fields = self
+                    .adts
+                    .fields_in(d, &args)
+                    .ok_or("spawns children with an unusual `SpawnRelatedBundle`")?;
+                let field = |name: &str| {
+                    fields
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .map(|(_, t)| t.clone())
+                        .ok_or("spawns children with an unusual `SpawnRelatedBundle`")
+                };
+                let (list, target) = (field("list")?, field("target")?);
+                let relationship = args
+                    .first()
+                    .cloned()
+                    .ok_or("spawns children with an unusual `SpawnRelatedBundle`")?;
+                components.push((Self::field_place(&place, "target", target.clone()), target));
+                related.push((
+                    Self::field_place(&place, "list", list.clone()),
+                    list,
+                    relationship,
+                ));
+            }
+            t @ Ty::Adt(..) => components.push((place, t)),
+            _ => {
+                return Err("spawns something that isn't a component or a tuple of them".to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// Spawns each bundle of `list` (a `Spawn(bundle)`, or a tuple of them
+    /// or of bundles, as `children!` makes) as a child of `parent`: the
+    /// bundle, then `relationship` (`ChildOf`) holding the parent.
+    fn spawn_related(
+        &mut self,
+        parent: &Operand,
+        list: Place,
+        list_ty: Ty,
+        relationship: &Ty,
+    ) -> Result<()> {
+        let spawns: Vec<(Place, Ty)> = match list_ty {
+            Ty::Unit => Vec::new(),
+            Ty::Tuple(ts) => ts
+                .into_iter()
+                .enumerate()
+                .map(|(i, t)| (Self::field_place(&list, &i.to_string(), t.clone()), t))
+                .collect(),
+            t => vec![(list, t)],
+        };
+        let unusual = || "spawns children of an unusual kind".to_owned();
+        let Ty::Adt(rel_def, rel_args) = relationship else {
+            return Err(unusual());
+        };
+        let entity_ty = self
+            .adts
+            .fields_in(*rel_def, rel_args)
+            .and_then(|f| f.first().map(|(_, t)| t.clone()))
+            .ok_or_else(unusual)?;
+        let Ty::Adt(entity_def, _) = entity_ty else {
+            return Err(unusual());
+        };
+        let spawn_lang = self.res.lang(LangItem::BevySpawn);
+        for (spawn, spawn_ty) in spawns {
+            let (bundle, bundle_ty) = match &spawn_ty {
+                Ty::Adt(d, args) if Some(*d) == spawn_lang => {
+                    let t = self
+                        .adts
+                        .fields_in(*d, args)
+                        .and_then(|f| f.first().map(|(_, t)| t.clone()))
+                        .ok_or_else(unusual)?;
+                    (Self::field_place(&spawn, "0", t.clone()), t)
+                }
+                _ => (spawn, spawn_ty),
+            };
+            let child = self.host_call(HostFn::Spawn, Vec::new(), Ty::Int(IntTy::U64));
+            // `ChildOf(Entity { bits: parent })`
+            let entity = self.rvalue_temp(
+                entity_ty.clone(),
+                Rvalue::Aggregate(
+                    AggregateKind::Struct(entity_def),
+                    vec![("bits".to_owned(), parent.clone())],
+                ),
+            );
+            let child_of = self.temp(relationship.clone());
+            self.assign(
+                Place::local(child_of),
+                Rvalue::Aggregate(
+                    AggregateKind::Struct(*rel_def),
+                    vec![("0".to_owned(), entity)],
+                ),
+            );
+            self.insert_bundle_at(
+                &child,
+                bundle,
+                bundle_ty,
+                Some((Place::local(child_of), relationship.clone())),
+            )?;
         }
         Ok(())
     }

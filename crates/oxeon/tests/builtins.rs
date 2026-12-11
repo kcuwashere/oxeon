@@ -39,6 +39,7 @@ fn game_with(more: impl FnOnce(&mut App)) -> App {
     .register_type::<Camera2d>()
     .register_type::<Text2d>()
     .register_type::<TextColor>()
+    .register_type::<bevy_text::TextFont>()
     .register_type::<bevy_ui::Node>()
     .register_type::<bevy_ui::widget::Text>()
     .register_type::<bevy_ui::BackgroundColor>()

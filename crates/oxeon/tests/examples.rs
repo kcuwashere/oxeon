@@ -44,7 +44,7 @@ fn every_example_game_runs_its_mod() {
         ("ecs", "healed "),
         (
             "panel",
-            "frame 6: [\"3\", \"button 80 button 90 button 120 other \"], buttons [(\"Add\", 100.0), (\"Wide\", 130.0)]",
+            "frame 6: [\"3\", \"Presses\", \"button 80 button 90 button 120 other \"], buttons [(\"Add\", 100.0), (\"Wide\", 130.0)], panel [\"Presses Px(20.0)\", \"3\", \"button 80 button 90 button 120 other \", \"Add\", \"Wide\"]",
         ),
         (
             "sprites",

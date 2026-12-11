@@ -499,7 +499,16 @@ impl Builder<'_> {
         steps: &[Ty],
         mutable: bool,
     ) -> Result<(Operand, Operand, Ty)> {
-        let place = self.place_or_temp(e)?;
+        let mut place = self.place_or_temp(e)?;
+        // `children.len()` on a `&Children`: through the references first,
+        // to what `Deref` takes.
+        let mut ty = self.ty(e)?;
+        while let Ty::Ref(_, inner) = ty.clone()
+            && steps.first() != Some(&ty)
+        {
+            place.projection.push(Projection::Deref);
+            ty = *inner;
+        }
         let place = self.deref_through(place, steps, mutable)?;
         let ty = steps
             .last()

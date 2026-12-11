@@ -82,6 +82,10 @@ pub mod bevy_builtins {
     pub const TEXT: &str = include_str!("../library/bevy/text.ox");
     /// `ChildOf`, which puts an entity under another (UI nodes in panels).
     pub const CHILD_OF: &str = include_str!("../library/bevy/child_of.ox");
+    /// `TextFont`'s constructors.
+    pub const TEXT_FONT: &str = include_str!("../library/bevy/text_font.ox");
+    /// `FontSize`'s and `FontWeight`'s defaults, conversions and constants.
+    pub const FONT_SIZE: &str = include_str!("../library/bevy/font_size.ox");
     /// Every built-in's declaration as a game that calls
     /// `expose_bevy_to_mods` gives them, for editors and `oxeon check`,
     /// which don't run the game. The `oxeon` crate's tests generate it from
@@ -99,5 +103,7 @@ pub mod bevy_builtins {
         "BackgroundColor",
         "BorderColor",
         "ChildOf",
+        "Children",
+        "TextFont",
     ];
 }

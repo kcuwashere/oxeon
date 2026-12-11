@@ -871,6 +871,33 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     found.push(self_ty);
                 }
             }
+            // `T: Into<FontSize>` given `24.0`: Rust's `impl<T, U: From<T>>
+            // Into<U> for T` makes it the one `From` impl of the target
+            // for a number of its kind (`From<f32> for FontSize`).
+            if found.is_empty()
+                && self.t.res.def(tr).name == "Into"
+                && let [target] = args.as_slice()
+                && matches!(target, Ty::Adt(..))
+            {
+                for imp in self.t.trait_impls.iter().filter(|i| {
+                    !i.negative
+                        && i.trait_args.len() == 1
+                        && self.t.res.def(i.trait_).name == "From"
+                }) {
+                    let mut map = HashMap::default();
+                    if !super::match_ty(&imp.self_ty, target, &mut map) {
+                        continue;
+                    }
+                    let from = imp.trait_args[0].subst(&map);
+                    let fits = matches!(
+                        (kind, &from),
+                        (VarKind::Int, Ty::Int(_)) | (VarKind::Float, Ty::Float(_))
+                    );
+                    if fits && !found.contains(&from) {
+                        found.push(from);
+                    }
+                }
+            }
             if let [only] = found.as_slice() {
                 let only = only.clone();
                 self.unify(&ty, &only);

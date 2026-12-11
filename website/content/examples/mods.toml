@@ -64,7 +64,7 @@ The game gives mods Bevy's 2D built-ins with one call, `app.expose_bevy_to_mods(
 
 ## panel.ox: a UI panel with buttons
 
-`expose_bevy_to_mods()` gives mods Bevy UI too: `Node`, `Text`, `BackgroundColor`, `ChildOf` for nesting, and `bevy_ui_widgets`' `Button` with its press, the `Activate` event. The mod builds a panel with a counter and two buttons, and hears each button's presses with an observer of that button (`.observe(on_press)`), as a Bevy app does. The observer finds the pressed button by its entity with `buttons.get_mut(press.entity)`, counts the press and widens the button; an observer of every press (`app.add_observer(any_press)`) tells buttons from other nodes with `Query::get`. The game here has no window, so a system in it triggers the presses that Bevy's button triggers when it's clicked.
+`expose_bevy_to_mods()` gives mods Bevy UI too: `Node`, `Text`, `TextFont`, `BackgroundColor`, children (`children!`, `with_children`, or `ChildOf`), and `bevy_ui_widgets`' `Button` with its press, the `Activate` event. The mod builds a panel with a title, a counter and two buttons, its children spawned with `children!` and `with_children` in the order Bevy keeps them, and hears each button's presses with an observer of that button (`.observe(on_press)`), as a Bevy app does. The observer finds the pressed button by its entity with `buttons.get_mut(press.entity)`, counts the press and widens the button; an observer of every press (`app.add_observer(any_press)`) tells buttons from other nodes with `Query::get`. The game here has no window, so a system in it triggers the presses that Bevy's button triggers when it's clicked.
 
 ## spin.ox: a mod that never returns
 

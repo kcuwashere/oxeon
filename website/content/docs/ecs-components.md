@@ -71,13 +71,13 @@ A `Camera2d` a mod spawns gets the components Bevy requires with it (`Camera`, .
 
 Editors know them without running the game: the language server gives a mod Bevy's built-ins when the game's Rust source calls `expose_bevy_to_mods` or exposes one of these components.
 
-Not yet: `Visibility` (an enum, which can't be a component of its own yet), `TextFont`, conversions between color spaces (`to_srgba`) and Bevy's CSS palettes.
+Not yet: `Visibility` (an enum, which can't be a component of its own yet), `TextFont`'s font (a handle or a family name: mods get Bevy's default font, of the size and weight they give), conversions between color spaces (`to_srgba`) and Bevy's CSS palettes.
 
 ## Bevy UI
 
 With Bevy's UI plugin in the game, `expose_bevy_to_mods` gives mods Bevy UI too, so a mod builds a panel as a Bevy system does:
 
-- the components `Node`, `Text`, `BackgroundColor` and `BorderColor`, `TextColor`, and `ChildOf`, which puts an entity under another;
+- the components `Node`, `Text`, `TextFont` (its `font_size`, a `FontSize`, and `weight`), `BackgroundColor` and `BorderColor`, `TextColor`, `ChildOf`, which puts an entity under another, and `Children`, an entity's children in order;
 - the types `Node`'s fields use (`Val`, `UiRect`, `BorderRadius`, `FlexDirection`, `JustifyContent`, `AlignItems`, `Display`, `PositionType`, `Overflow`, ...), with Bevy's constructors (`UiRect::all`, `UiRect::axes`, `BorderColor::all`, `Text::new`, `Val::ZERO`) and its functions `px`, `percent`, `vw`, `vh`, `em` and `rem`;
 - Bevy's defaults: each type's `Default` is written from Bevy's own value when the game starts, so `Node { width: px(240), ..default() }` is the node Rust builds (`flex_shrink` 1, `Val::Auto` sizes).
 
@@ -113,6 +113,39 @@ fn count(mut texts: Query<&mut Text, With<Counter>>) {
 
 The components Bevy requires come with them (a `Text` gets its `Node`, `TextFont`, ...), and Bevy lays the nodes out. `ChildOf` is immutable in Bevy, so a query can't take `&mut ChildOf` (the mod doesn't load, as rustc wouldn't compile it): insert a new one to move a node. A `ChildOf` naming the entity itself or one that's gone is removed, as Bevy does (with Bevy's warning); one that would make an entity its own ancestor (A under B, B under A) is refused: the system's call fails with a mod error and changes nothing, and the game keeps running. A mod can put any entity it can name under another, the game's too, as it can despawn any.
 
+### Children
+
+Children are spawned under an entity as in Bevy: with `children!` in its bundle, or with `with_children` and `with_child` on its `EntityCommands`. Both give each child its `ChildOf`, and Bevy keeps them in the order they're spawned:
+
+```oxeon
+fn setup(mut commands: Commands) {
+    commands
+        .spawn((
+            Node { flex_direction: FlexDirection::Column, ..default() },
+            children![
+                (Text::new("Inspector"), TextFont::from_font_size(24.0)),
+                Text::new("Entities"),
+            ],
+        ))
+        .with_children(|panel| {
+            panel.spawn((Node::default(), children![Text::new("A row")]));
+        })
+        .with_child(Text::new("Last"));
+}
+
+fn list(panels: Query<&Children, With<Node>>, texts: Query<&Text>) {
+    for children in &panels {
+        for child in children.iter() {
+            if let Ok(text) = texts.get(child) {
+                info!("{} (of {})", text.as_str(), children.len());
+            }
+        }
+    }
+}
+```
+
+As in Bevy, inserting `children!` into an entity replaces its `Children`: the children it had lose their `ChildOf` (they aren't despawned). `Children` can be read, not changed: its entities change with the `ChildOf`s that point at it.
+
 ### Buttons
 
 With Bevy's `ui` feature (Bevy UI's widgets, `bevy_ui_widgets`), `expose_bevy_to_mods` gives mods `Button` and its press, the `Activate` event, which Bevy's button triggers when it's clicked (or pressed with Enter or Space while focused). A mod hears a press with an observer of the button, or of every press, as a Bevy app does, and finds the pressed node with `Query::get`:
@@ -135,7 +168,7 @@ fn on_press(press: On<Activate>, mut buttons: Query<&mut Node, With<Button>>) {
 
 Bevy runs the observers of every press before the button's own, and so do mods. The plugin's `ui` feature (on by default) is what gives them; without it, the plugin doesn't depend on Bevy UI's widgets.
 
-Not yet: `Node`'s grid fields (`grid_template_columns`, `grid_row`, ...), `TextFont`, `with_children` and `children!`, images in nodes, scrolling, and the other widgets (checkboxes, sliders, ...). Bevy 0.20's own `bevy_ui::Button` and `Interaction` are deprecated, and mods don't get them. A mod changing a node through `&mut Node` keeps the game's grid fields, but a mod inserting a whole `Node` (spawning one, or `insert` on an entity that has one) sets them to Bevy's defaults.
+Not yet: `Node`'s grid fields (`grid_template_columns`, `grid_row`, ...), `TextFont`'s font, images in nodes, scrolling, and the other widgets (checkboxes, sliders, ...). Bevy 0.20's own `bevy_ui::Button` and `Interaction` are deprecated, and mods don't get them. A mod changing a node through `&mut Node` keeps the game's grid fields, but a mod inserting a whole `Node` (spawning one, or `insert` on an entity that has one) sets them to Bevy's defaults.
 
 ## A mod's own components
 

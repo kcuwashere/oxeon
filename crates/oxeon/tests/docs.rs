@@ -59,6 +59,7 @@ fn game() -> App {
     .register_type::<Camera2d>()
     .register_type::<Text2d>()
     .register_type::<TextColor>()
+    .register_type::<bevy_text::TextFont>()
     // And Bevy UI's, as its plugin registers them.
     .register_type::<bevy_ui::Node>()
     .register_type::<bevy_ui::widget::Text>()
