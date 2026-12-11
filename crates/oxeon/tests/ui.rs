@@ -550,6 +550,7 @@ pub fn plugin(app: &mut App) {
 /// [`BUTTONS`]: two presses of the button and one of a plain node, as
 /// Bevy's button triggers them.
 #[test]
+#[cfg(feature = "ui")]
 fn a_mod_hears_its_buttons() {
     use bevy_ui_widgets::{Activate, Button};
     let mut app = game();
@@ -587,6 +588,23 @@ fn a_mod_hears_its_buttons() {
     assert_eq!(
         world.get::<Node>(plain).expect("the node").height,
         Val::Px(5.0)
+    );
+}
+
+/// Without the `ui` feature mods aren't given `Button` or `Activate` (the
+/// plugin doesn't register them, and only what's registered is declared):
+/// importing them is rustc's E0432, as with a Bevy built without
+/// `bevy_ui_widgets`. (Run with `--no-default-features --features
+/// compiler`.)
+#[test]
+#[cfg(not(feature = "ui"))]
+fn without_ui_mods_have_no_buttons() {
+    let mut app = game();
+    let seen = format!("{:?}", load(&mut app, BUTTONS));
+    assert!(
+        seen.contains("unresolved import `bevy::ui_widgets::Activate`")
+            && seen.contains("unresolved import `bevy::ui_widgets::Button`"),
+        "{seen}"
     );
 }
 
@@ -646,6 +664,98 @@ fn query_get_takes_an_entity() {
     let seen = format!("{reports:?}");
     assert!(
         seen.contains("E0308") && seen.contains("CompileFailed"),
+        "{seen}"
+    );
+}
+
+/// Loads a mod with the system `look(<body>`: whether it loaded with no
+/// notes, and its reports as one string.
+fn refused(body: &str) -> (bool, String) {
+    let mut app = game();
+    let source = format!(
+        "use bevy::prelude::*;\n\
+         const E: Entity = Entity::PLACEHOLDER;\n\
+         fn look({body}\n\
+         pub fn plugin(app: &mut App) {{ app.add_systems(Update, look); }}\n"
+    );
+    let reports = load(&mut app, &source);
+    (loaded(&reports), format!("{reports:?}"))
+}
+
+/// `get_mut` borrows the query mutably, as rustc's `Query::get_mut(&mut
+/// self)` does: the errors are rustc's (taken from a Bevy program
+/// checked with cargo), and point at the query.
+#[test]
+fn get_mut_borrows_the_query() {
+    // Each error's code, and where it points: at the query, as rustc's
+    // does (Oxeon words the messages its own way, as for any variable).
+    let cases = [
+        (
+            "q: Query<&mut Text>) { let _ = q.get_mut(E); }",
+            "E0596",
+            "panel.ox:3:40",
+        ),
+        (
+            "mut q: Query<&mut Text>) { let a = q.get_mut(E).unwrap(); \
+             let b = q.get_mut(E).unwrap(); info!(\"{} {}\", a.as_str(), b.as_str()); }",
+            "E0499",
+            "panel.ox:3:75",
+        ),
+        (
+            "mut q: Query<&mut Text>) { for a in &mut q { \
+             let b = q.get_mut(E).unwrap(); info!(\"{} {}\", a.as_str(), b.as_str()); } }",
+            "E0499",
+            "panel.ox:3:62",
+        ),
+        (
+            "mut q: Query<&mut Text>) { let a = q.get_mut(E).unwrap(); \
+             let b = q.get(E).unwrap(); info!(\"{} {}\", a.as_str(), b.as_str()); }",
+            "E0502",
+            "panel.ox:3:75",
+        ),
+    ];
+    for (body, code, at) in cases {
+        let (_, seen) = refused(body);
+        assert!(
+            seen.contains(&format!("{at}: error[{code}]: ")) && seen.contains("CompileFailed"),
+            "{body}: {seen}"
+        );
+    }
+}
+
+/// What rustc accepts still loads: `get_mut` results used one after
+/// another, `get` twice, and `get` inside `for _ in &q`.
+#[test]
+fn get_mut_borrows_end_where_rustc_ends_them() {
+    for body in [
+        "mut q: Query<&mut Text>) { if let Ok(mut a) = q.get_mut(E) { a.push('!'); } \
+         if let Ok(b) = q.get_mut(E) { info!(\"{}\", b.as_str()); } }",
+        "q: Query<&Text>) { let a = q.get(E); let b = q.get(E); \
+         info!(\"{:?} {:?}\", a.map(|t| t.len()), b.map(|t| t.len())); }",
+        "q: Query<&Text>) { for a in &q { let b = q.get(E); \
+         info!(\"{} {}\", a.as_str(), b.is_ok()); } }",
+        "mut q: Query<&mut Text>) { let n = q.get(E).map(|t| t.len()).unwrap_or(0); \
+         if let Ok(mut t) = q.get_mut(E) { t.push_str(&n.to_string()); } }",
+    ] {
+        let (loaded, seen) = refused(body);
+        assert!(loaded, "{body}: {seen}");
+    }
+}
+
+/// A helper given `&Query` can't call `get` yet (only a system's own
+/// query parameter is compiled): the mod is told so, not that `get`
+/// isn't defined.
+#[test]
+fn get_on_a_borrowed_query_is_not_supported_yet() {
+    let (ok, seen) = refused(
+        "q: Query<&Text>) { info!(\"{}\", helper(&q, E)); }\n\
+         fn helper(q: &Query<&Text>, e: Entity) -> bool { q.get(e).is_ok() }",
+    );
+    assert!(
+        !ok && seen.contains(
+            "`helper` isn't compiled to WebAssembly yet: it calls `get` on a query passed \
+             by reference, which isn't supported yet"
+        ),
         "{seen}"
     );
 }

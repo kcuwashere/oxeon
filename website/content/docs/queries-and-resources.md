@@ -26,6 +26,10 @@ Filters: `With<T>`, `Without<T>`, `Changed<T>` and `Added<T>`, alone or in a tup
 
 `q.get(entity)` finds one entity's row, as in Bevy: `Ok` of its items (read-only), or `Err(QueryEntityError)` when the query doesn't match the entity; `q.get_mut(entity)` gives its `&mut` items to change. The error reads as Bevy's ("The query does not match entity 5v0"), and `?` returns it from a system that returns `Result`. Bevy's error also tells an entity that isn't spawned from one the query doesn't match; a mod's says "doesn't match" for both, without Bevy's archetype.
 
+`get` and `get_mut` borrow the query as Bevy's `&self` and `&mut self` do, and the borrow checker holds a mod to it as rustc would: `get_mut` needs `mut q` (E0596), two of its results can't be used at once, nor one inside `for x in &mut q` (E0499), and `get` can't be called while a `get_mut` result is still used (E0502). `for x in &mut q` borrows `q` mutably for the loop, so it needs `mut q` too.
+
+`get` searches the rows the query matched one by one, where Bevy looks the entity up: its time grows with the query's rows. Calling it for each of many entities, against a query of many rows, costs their product; a query that has all the items at once, iterated, doesn't. A helper function given `&Query` can't call `get` yet (the function isn't compiled, and `oxeon check` says why): call it in the system.
+
 ```oxeon
 // Each child heals the unit it's under.
 fn heal_parents(children: Query<&ChildOf>, mut units: Query<&mut Health>) {

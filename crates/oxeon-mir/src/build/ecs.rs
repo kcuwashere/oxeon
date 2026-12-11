@@ -291,13 +291,38 @@ impl Builder<'_> {
         }
     }
 
+    /// Borrows the query `q` as Rust does for a `for` loop over it or a
+    /// `get`/`get_mut` (`&q`, `&mut q`), at `span` (where rustc points):
+    /// the reference its items hold, for the borrow checker only.
+    pub(super) fn borrow_query(&mut self, q: Local, mutable: bool, span: Span) -> Local {
+        let ty = Ty::Ref(mutable, Box::new(self.locals[q.index()].ty.clone()));
+        let r = self.temp(ty);
+        let outer = std::mem::replace(&mut self.span, span);
+        self.assign_as(
+            Place::local(r),
+            Rvalue::Ref(mutable, Place::local(q)),
+            StatementKind::QueryBorrow,
+        );
+        self.span = outer;
+        r
+    }
+
     /// `q.get(entity)` / `q.get_mut(entity)`: `Ok` of the row whose entity
     /// it is (its items as a `for` loop binds them), or
     /// `Err(QueryEntityError::QueryDoesNotMatch(entity))`. The rows' entities
     /// are the query's `Entity` item, or one after its items that code
     /// generation adds for a query `get` is called on
     /// (`oxeon_codegen`'s `calls_get`).
-    pub(super) fn query_get(&mut self, q: Local, arg: &ast::Expr, ty: Ty) -> Result<Operand> {
+    /// `get_mut` borrows the query mutably, `get` shared (Bevy's `&mut
+    /// self` and `&self`), at the `receiver`.
+    pub(super) fn query_get(
+        &mut self,
+        q: Local,
+        receiver: &ast::Expr,
+        mutable: bool,
+        arg: &ast::Expr,
+        ty: Ty,
+    ) -> Result<Operand> {
         let Ty::Query(items) = self.locals[q.index()].ty.clone() else {
             unreachable!("query_local checks the type");
         };
@@ -337,6 +362,7 @@ impl Builder<'_> {
         let wanted = self.temp(entity_ty.clone());
         let arg = self.expr(arg)?;
         self.assign(Place::local(wanted), Rvalue::Use(arg));
+        let borrow = Some(self.borrow_query(q, mutable, receiver.span));
         let bits = |mut place: Place| {
             place.projection.push(Projection::Field {
                 name: "bits".to_owned(),
@@ -378,6 +404,7 @@ impl Builder<'_> {
                 query: q,
                 index: Operand::Copy(Place::local(i)),
                 item: column,
+                borrow: None,
             },
         );
         let mut row_place = Place::local(row_entity);
@@ -413,6 +440,7 @@ impl Builder<'_> {
                 query: q,
                 index: Operand::Copy(Place::local(i)),
                 item,
+                borrow,
             };
             if oxeon_types::is_entity(t, self.res) {
                 let r = self.temp(Ty::Ref(false, Box::new(t.clone())));
@@ -473,6 +501,7 @@ impl Builder<'_> {
         label: Option<&ast::Lifetime>,
         pat: &ast::Pat,
         q: Local,
+        iter: &ast::Expr,
         body: &ast::Block,
     ) -> Result<Operand> {
         let Ty::Query(items) = self.locals[q.index()].ty.clone() else {
@@ -498,6 +527,20 @@ impl Builder<'_> {
             (PatKind::Wild, n) => vec![None; n],
             _ => return Err("uses a pattern that doesn't match the query's items".to_owned()),
         };
+        // `&q`/`q.iter()` borrows the query for the loop, `&mut
+        // q`/`q.iter_mut()` mutably (a `MessageReader`'s `read` isn't one).
+        let mut iter_expr = iter;
+        while let ExprKind::Paren(inner) = &iter_expr.kind {
+            iter_expr = inner;
+        }
+        let mutable = match &iter_expr.kind {
+            ExprKind::Ref { mutability, .. } => Some(*mutability == ast::Mutability::Mut),
+            ExprKind::MethodCall { method, .. } if method.name != "read" => {
+                Some(method.name == "iter_mut")
+            }
+            _ => None,
+        };
+        let borrow = mutable.map(|m| self.borrow_query(q, m, iter.span));
         let usize_ty = Ty::Int(IntTy::Usize);
         let len = self.rvalue_temp(usize_ty.clone(), Rvalue::QueryLen(q));
         let i = self.new_local(usize_ty.clone(), None);
@@ -528,6 +571,7 @@ impl Builder<'_> {
                     query: q,
                     index: Operand::Copy(Place::local(i)),
                     item,
+                    borrow,
                 };
                 if oxeon_types::is_entity(&items[item].1, self.res) {
                     // `Entity` items are copied out of the row.

@@ -1,2 +1,3 @@
 - Buttons for mods: with the plugin's `ui` feature (on by default), `expose_bevy_to_mods` gives mods Bevy UI's `Button` (`bevy_ui_widgets`) and its press, `Activate`, which a mod hears with an observer of the button or of every press, in Bevy's order.
-- `Query::get` and `Query::get_mut` in mods: one entity's row, or Bevy's `QueryEntityError` (which `?` returns from a system).
+- `Query::get` and `Query::get_mut` in mods: one entity's row, or Bevy's `QueryEntityError` (which `?` returns from a system). They borrow the query as rustc does (`get_mut` needs `mut q`), as `for x in &mut q` now does too. `get` searches the query's rows, so its time grows with them.
+- `oxeon-game` has Bevy UI's widgets and picking on UI nodes: a `[game]` package's buttons are clicked as a Rust game's are.

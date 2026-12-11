@@ -37,6 +37,11 @@ bevy = { version = "0.20", default-features = false, features = [
     "wayland",
     "default_font",
     "multi_threaded",
+    # Bevy UI's widgets (`UiWidgetsPlugins`, in `DefaultPlugins` with
+    # it): the button that triggers `Activate` when clicked, and picking
+    # on UI nodes, which tells it the clicks.
+    "bevy_ui_widgets",
+    "ui_picking",
 ] }
 
 [dev-dependencies]

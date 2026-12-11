@@ -726,6 +726,9 @@ const BUILTINS: &[Builtin] = {
             "Clone, Debug, PartialEq, Eq",
             lib::CHILD_OF,
         ),
+        // (Without the `ui` feature these two rows are never read: only
+        // registered types are declared to mods, and `expose_bevy_to_mods`
+        // registers them only with it.)
         b(
             "bevy_ui_widgets::button::Button",
             "Clone, Copy, Debug, Default",

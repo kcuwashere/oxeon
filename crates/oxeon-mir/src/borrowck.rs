@@ -245,7 +245,14 @@ impl Checker<'_> {
                         ),
                     }),
                     Rvalue::QueryLen(_) => {}
-                    Rvalue::QueryItem { index, .. } => Self::read_operand(index, span, &mut acc),
+                    Rvalue::QueryItem { index, borrow, .. } => {
+                        Self::read_operand(index, span, &mut acc);
+                        // The loop's or `get`'s borrow of the query is
+                        // used as long as its items are taken.
+                        if let Some(r) = borrow {
+                            Self::read(&Place::local(*r), span, &mut acc);
+                        }
+                    }
                     Rvalue::Aggregate(_, fields) => {
                         for (_, op) in fields {
                             self.operand_access(op, span, &mut acc);
@@ -1413,6 +1420,11 @@ impl Checker<'_> {
                         roots(&mut std::iter::once(&Operand::Copy(place.clone())))
                     }
                     Rvalue::Aggregate(_, fields) => roots(&mut fields.iter().map(|(_, op)| op)),
+                    // A query's item holds the loop's or `get`'s borrow of
+                    // the query.
+                    Rvalue::QueryItem {
+                        borrow: Some(r), ..
+                    } => vec![*r],
                     // A reborrow (`&*r`, `&r.x` for a reference `r`) holds
                     // `r`'s loans.
                     Rvalue::Ref(_, place) if self.through_reference(place).is_some() => {
