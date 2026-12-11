@@ -217,7 +217,7 @@ impl LoadedMod {
     }
 
     /// The component a command names, resolved when the mod loaded.
-    fn component(&self, name: &str) -> Result<&ComponentRef, String> {
+    pub(crate) fn component(&self, name: &str) -> Result<&ComponentRef, String> {
         match self.components.get(name) {
             Some(Ok(c)) => Ok(c),
             Some(Err(e)) => Err(e.clone()),
@@ -582,6 +582,7 @@ pub(crate) fn apply_commands(
         keys: observed_entities(&calls).into(),
     };
     refuse_child_of_cycles(world, m, &calls)?;
+    crate::reach::refuse_out_of_reach(world, m, &calls)?;
     let mut spawned: HashMap<u64, Entity> = HashMap::new();
     let resolve = |bits: u64, spawned: &HashMap<u64, Entity>, world: &World| -> Option<Entity> {
         let entity = if bits & PROVISIONAL != 0 {

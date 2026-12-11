@@ -898,3 +898,72 @@ fn an_empty_children_strips_the_children_as_in_bevy() {
     assert!(failed.is_empty(), "{failed:?}");
     assert_eq!(family(app.world_mut()), expected);
 }
+
+/// What the host keeps from mods: a [`HiddenFromMods`] entity isn't in
+/// their queries, and a call putting an entity under it, or under another
+/// mod's [`OwnedByMod`] one, or despawning either, is refused before its
+/// commands apply. The owner may put its own under its entity.
+#[test]
+fn a_mod_cant_reach_what_the_host_keeps() {
+    use oxeon::{HiddenFromMods, OwnedByMod};
+    let mut app = game();
+    let hidden = app
+        .world_mut()
+        .spawn((Text::new("secret"), HiddenFromMods))
+        .id();
+    let theirs = app
+        .world_mut()
+        .spawn((Node::default(), OwnedByMod("other.ox".to_owned())))
+        .id();
+    let mine = app
+        .world_mut()
+        .spawn((Node::default(), OwnedByMod("panel.ox".to_owned())))
+        .id();
+    let source = format!(
+        "use bevy::prelude::*;\n\
+         fn look(texts: Query<&Text>) {{ let mut n = 0; for _ in &texts {{ n += 1; }} info!(\"texts {{}}\", n); }}\n\
+         fn under_hidden(mut commands: Commands) {{ commands.spawn((Text::new(\"a\"), ChildOf(Entity::from_bits({h})))); }}\n\
+         fn under_theirs(mut commands: Commands) {{ commands.spawn((Text::new(\"b\"), ChildOf(Entity::from_bits({t})))); }}\n\
+         fn despawn_hidden(mut commands: Commands) {{ commands.entity(Entity::from_bits({h})).despawn(); }}\n\
+         fn despawn_mine(mut commands: Commands) {{ commands.entity(Entity::from_bits({m})).despawn(); }}\n\
+         fn setup(mut commands: Commands) {{ commands.spawn((Text::new(\"mine\"), ChildOf(Entity::from_bits({m})))); }}\n\
+         pub fn plugin(app: &mut App) {{ app.add_systems(Startup, setup).add_systems(Update, (look, under_hidden, under_theirs, despawn_hidden, despawn_mine)); }}\n",
+        h = hidden.to_bits(),
+        t = theirs.to_bits(),
+        m = mine.to_bits(),
+    );
+    let mut seen = load(&mut app, &source);
+    assert!(loaded(&seen), "{seen:?}");
+    let mut lines = logs(&mut app);
+    for _ in 0..3 {
+        app.update();
+        seen.extend(reports(&mut app));
+        lines.extend(logs(&mut app));
+    }
+    let mut failed: Vec<String> = seen
+        .iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => {
+                assert!(f.error.contains("out of this mod's reach"), "{f:?}");
+                Some(f.system.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    failed.sort();
+    assert_eq!(
+        failed,
+        [
+            "despawn_hidden",
+            "despawn_mine",
+            "under_hidden",
+            "under_theirs"
+        ]
+    );
+    assert!(lines.iter().all(|l| l == "texts 1"), "{lines:?}");
+    let world = app.world_mut();
+    assert!(world.get_entity(hidden).is_ok() && world.get_entity(mine).is_ok());
+    assert!(world.get::<Children>(hidden).is_none());
+    assert!(world.get::<Children>(theirs).is_none());
+    assert_eq!(world.get::<Children>(mine).map(|c| c.len()), Some(1));
+}

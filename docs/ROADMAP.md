@@ -508,7 +508,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Events for plugins: the spec in [editor/API.md](editor/API.md), then the core's events (`core.session_attached`, `core.session_detached`, `core.session_lost`, `core.selection_changed` with `selection.set` and `selection.get`, `core.edit_applied`, `core.edit_reverted`) queued by the core and triggered in the editor's world once per frame, for plugins' observers, each needing `read`
 - [ ] Reloading plugins as their files change, their commands replaced (those no longer registered removed)
 - [ ] The `editor` library from the compiler, for packages with `[editor]` (so `oxeon check` and the language server know `editor::`; the editor's app adds it now), and typed calls for the rest of level 0 (`log.list` and `world.get` have theirs)
-- [ ] The editor's UI: a window, the docks and the command line as Bevy UI, panels (`ui.panel`, `ui.close`, `ui.panels`; `:panels`, `:hide`, `:show`), the core's own nodes out of plugins' reach; tested headless ([editor/API.md](editor/API.md), "UI")
+- [x] The editor's UI, panels: the docks and the command line as Bevy UI, panels (`ui.panel`, `ui.close`, `ui.panels`; `:panels`, `:hide`, `:show`), the core's own nodes out of plugins' reach and each panel its plugin's (`HiddenFromMods`, `OwnedByMod`); tested headless ([editor/API.md](editor/API.md), "UI")
+- [ ] The editor's UI, the rest: a window, the centre's lines and answers, keys on the command line
 - [ ] The theme: `editor::Theme` as a resource, `core.default`, `theme.define` with its contrast check (`low_contrast`), `theme.set`, `:theme`, `core.theme_changed` ([editor/API.md](editor/API.md), "Theme")
 - [ ] The first panel, the edit log, as an example plugin: made with `ui.panel`, styled from the theme, refreshed on `core.edit_applied` and `core.edit_reverted`; tested headless against dodge
 - [ ] Examples and theming: the panels it comes with as plugins to copy and change

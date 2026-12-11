@@ -21,6 +21,23 @@ impl Entity {
     /// An entity that's never in the world: a stand-in until there's a
     /// real one.
     pub const PLACEHOLDER: Entity = Entity { bits: 1 };
+
+    /// Its 64 bits: index, then generation (as Bevy's, and BRP's).
+    pub fn to_bits(self) -> u64 { self.bits }
+
+    /// The entity whose bits are `bits` ([`Entity::to_bits`]).
+    pub fn from_bits(bits: u64) -> Entity {
+        match Entity::try_from_bits(bits) {
+            Some(entity) => entity,
+            None => panic!("Attempted to initialize invalid bits as an entity"),
+        }
+    }
+
+    /// The entity whose bits are `bits`, if they can be one's: its index
+    /// is never `u32::MAX`.
+    pub fn try_from_bits(bits: u64) -> Option<Entity> {
+        if bits as u32 == u32::MAX { None } else { Some(Entity { bits }) }
+    }
 }
 
 /// Why `query.get(entity)` found no row (Bevy's `QueryEntityError`): the

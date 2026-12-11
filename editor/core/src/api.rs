@@ -331,6 +331,17 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<ApiError>,
     },
+    /// A panel for the caller, in `dock`: its node's entity to parent to.
+    #[serde(rename = "ui.panel")]
+    UiPanel {
+        name: String,
+        title: String,
+        dock: crate::Dock,
+    },
+    #[serde(rename = "ui.close")]
+    UiClose { name: String },
+    #[serde(rename = "ui.panels")]
+    UiPanels,
 }
 
 impl Call {
@@ -353,6 +364,8 @@ impl Call {
             | Call::CommandRegister { .. }
             | Call::CommandArgs
             | Call::CommandReply { .. } => &[],
+            // Panels reach neither a game nor the machine.
+            Call::UiPanel { .. } | Call::UiClose { .. } | Call::UiPanels => &[],
             Call::SessionAttach { .. } | Call::SessionDetach { .. } => &[Sessions],
             Call::SessionScene { .. } => &[Scene],
             // Sessions name the games' addresses and scene files.
