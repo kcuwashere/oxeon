@@ -561,6 +561,17 @@ impl ModInstance {
         self.state.borrow_mut().methods = methods;
     }
 
+    /// Runs `f` and gives `editor` back unused: the browser refuses a
+    /// module importing the editor's calls when it loads, so none is made
+    /// (the native runtime's `with_editor` lends it to them).
+    pub fn with_editor<E: crate::EditorCall, T>(
+        &mut self,
+        editor: E,
+        f: impl FnOnce(&mut ModInstance) -> T,
+    ) -> (T, E) {
+        (f(self), editor)
+    }
+
     /// Sets an exported mutable `i32` global; false if the module has none.
     pub fn set_global_i32(&mut self, name: &str, value: i32) -> bool {
         match self.global(name) {
