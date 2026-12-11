@@ -7,7 +7,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use oxeon_package::{EditorGrant, GitRef, GitSource, Kind, MANIFEST, Manifest, git};
+use oxeon_package::{
+    DependencySource, EditorGrant, GitRef, GitSource, Kind, LOCK, Lock, MANIFEST, Manifest,
+    Project, git,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{API_LEVEL, ApiError, Plugin};
@@ -153,6 +156,9 @@ struct Declared {
     version: Option<String>,
     api: u32,
     grants: Vec<EditorGrant>,
+    /// The `Oxeon.toml` checked, as read (once) and parsed.
+    text: String,
+    manifest: Manifest,
 }
 
 /// The plugin's files: its folder, and the commit for a git source.
@@ -166,6 +172,7 @@ pub(crate) fn inspect(config: &Path, source: &str) -> Result<Asks, ApiError> {
     let source = Source::parse(source)?;
     let fetched = fetch(config, &source, None)?;
     let declared = read(&fetched.dir, &source)?;
+    dependencies(&fetched.dir, &declared.manifest)?;
     let pinned = match (&source, &fetched.commit) {
         (Source::Git(git), Some(commit)) => Source::Git(GitSource {
             url: git.url.clone(),
@@ -207,6 +214,7 @@ pub(crate) fn install(
     let source = Source::parse(source)?;
     let fetched = fetch(config, &source, None)?;
     let declared = read(&fetched.dir, &source)?;
+    dependencies(&fetched.dir, &declared.manifest)?;
     let asked = given(&declared.grants);
     for &grant in approved {
         let asks = if grant == EditorGrant::Full {
@@ -252,9 +260,57 @@ pub(crate) fn installed(config: &Path) -> Result<Vec<Installed>, ApiError> {
     read_lock(config)
 }
 
+/// An installed plugin checked again ([`crate::Editor::plugin_package`]):
+/// its grants, the folder its package is in, and its project as checked,
+/// which is what to build: its `Oxeon.toml` was read once, and the grants
+/// and dependencies checked are the ones in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginPackage {
+    /// The plugin, with the grants approved that it still asks for.
+    pub plugin: Plugin,
+    /// Its package's folder (with its `Oxeon.toml`): the folder installed,
+    /// or a git plugin's checkout at its locked commit.
+    pub dir: PathBuf,
+    /// Its `Oxeon.toml`'s text, as checked: a build can tell whether it
+    /// changed since.
+    pub manifest: String,
+    /// The package and its dependencies, loaded from that `Oxeon.toml` (git
+    /// ones from the cache, at the commits its `Oxeon.lock` names), each
+    /// path dependency inside the plugin's folder.
+    pub project: Project,
+}
+
 /// The installed plugin `name`, with the grants approved that it still
 /// asks for.
 pub(crate) fn load(config: &Path, name: &str) -> Result<Plugin, ApiError> {
+    check(config, name).map(|checked| checked.plugin)
+}
+
+/// The installed plugin `name` as [`load`] gives it, with its package's
+/// folder and its project as checked, to build.
+pub(crate) fn package(config: &Path, name: &str) -> Result<PluginPackage, ApiError> {
+    let checked = check(config, name)?;
+    // Its git dependencies as cached: loading a plugin fetches nothing.
+    let project = Project::load(&checked.dir, checked.manifest)
+        .map_err(|e| ApiError::new("bad_dependency", format!("plugin `{name}`: {e}")))?;
+    confined(&checked.dir, &project)?;
+    Ok(PluginPackage {
+        plugin: checked.plugin,
+        dir: checked.dir,
+        manifest: checked.text,
+        project,
+    })
+}
+
+/// An installed plugin checked: its grants, folder and `Oxeon.toml`.
+struct Checked {
+    plugin: Plugin,
+    dir: PathBuf,
+    text: String,
+    manifest: Manifest,
+}
+
+fn check(config: &Path, name: &str) -> Result<Checked, ApiError> {
     let lock = read_lock(config)?;
     let Some(entry) = lock.iter().find(|p| p.name == name) else {
         return Err(ApiError::new(
@@ -313,9 +369,122 @@ pub(crate) fn load(config: &Path, name: &str) -> Result<Plugin, ApiError> {
             ),
         ));
     }
-    let declared = given(&declared.grants);
-    let grants = given(&entry.grants);
-    Ok(Plugin::new(name, grants.intersection(&declared).copied()))
+    dependencies(&fetched.dir, &declared.manifest)?;
+    let granted = given(&entry.grants);
+    Ok(Checked {
+        plugin: Plugin::new(
+            name,
+            granted.intersection(&given(&declared.grants)).copied(),
+        ),
+        dir: fetched.dir,
+        text: declared.text,
+        manifest: declared.manifest,
+    })
+}
+
+/// Checks a plugin's dependencies, from its `Oxeon.toml` (`manifest`, in
+/// `dir`) and those of its path dependencies: each path dependency is
+/// inside the plugin's folder (links followed), each git dependency is
+/// pinned to a commit by the plugin's `Oxeon.lock`, and none has host
+/// extensions. A plugin builds from what's in its folder and from commits
+/// it names, never from the user's other files.
+fn dependencies(dir: &Path, manifest: &Manifest) -> Result<(), ApiError> {
+    let bad = |message: String| ApiError::new("bad_dependency", message);
+    let root = std::fs::canonicalize(dir).map_err(|e| bad(format!("`{}`: {e}", dir.display())))?;
+    let lock_path = root.join(LOCK);
+    let lock = Lock::read(&lock_path).map_err(|e| bad(e.to_string()))?;
+    let mut todo = vec![(root.clone(), manifest.clone())];
+    let mut seen = vec![root.clone()];
+    while let Some((package, manifest)) = todo.pop() {
+        let at = package.join(MANIFEST);
+        if !manifest.extensions.is_empty() {
+            return Err(bad(format!(
+                "{}: a plugin can't use host extensions: remove `[extensions]`",
+                at.display()
+            )));
+        }
+        for (alias, dep) in &manifest.dependencies {
+            let source = dep
+                .source(alias)
+                .map_err(|e| bad(format!("{}: dependency `{alias}`: {e}", at.display())))?;
+            match source {
+                DependencySource::Path(path) => {
+                    let dep_dir = std::fs::canonicalize(package.join(&path)).map_err(|e| {
+                        bad(format!(
+                            "{}: dependency `{alias}`: `{path}`: {e}",
+                            at.display()
+                        ))
+                    })?;
+                    if !dep_dir.starts_with(&root) {
+                        return Err(outside(&at, alias, &path));
+                    }
+                    if seen.contains(&dep_dir) {
+                        continue;
+                    }
+                    let dep_manifest =
+                        Manifest::read(&dep_dir.join(MANIFEST)).map_err(|e| bad(e.to_string()))?;
+                    seen.push(dep_dir.clone());
+                    todo.push((dep_dir, dep_manifest));
+                }
+                DependencySource::Git(git) => {
+                    if lock.commit(alias, &git.key()).is_none() {
+                        return Err(bad(format!(
+                            "{}: dependency `{alias}` (`{}`) isn't pinned: a plugin's git dependencies are built at the commits its `{LOCK}` names; run `oxeon check` in the plugin's folder to lock it, then install it again",
+                            at.display(),
+                            git.url
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks the project a plugin's build loaded: every package of it that
+/// isn't from git is inside the plugin's folder `dir` or a git package's
+/// (so a path dependency changed after [`dependencies`] can't take one
+/// from elsewhere), and none has host extensions.
+fn confined(dir: &Path, project: &Project) -> Result<(), ApiError> {
+    let bad = |message: String| ApiError::new("bad_dependency", message);
+    let root = std::fs::canonicalize(dir).map_err(|e| bad(format!("`{}`: {e}", dir.display())))?;
+    let roots: Vec<&Path> = std::iter::once(root.as_path())
+        .chain(
+            project
+                .packages
+                .iter()
+                .filter(|p| p.git.is_some())
+                .map(|p| p.dir.as_path()),
+        )
+        .collect();
+    for package in &project.packages {
+        if !package.extensions.is_empty() || !package.manifest.extensions.is_empty() {
+            return Err(bad(format!(
+                "{}: a plugin can't use host extensions: remove `[extensions]`",
+                package.manifest_path().display()
+            )));
+        }
+        let real = std::fs::canonicalize(&package.dir)
+            .map_err(|e| bad(format!("`{}`: {e}", package.dir.display())))?;
+        if package.git.is_none() && !roots.iter().any(|r| real.starts_with(r)) {
+            return Err(bad(format!(
+                "package `{}` at `{}` is outside the plugin's folder: a plugin's path dependencies are inside its own folder",
+                package.name,
+                package.dir.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn outside(at: &Path, alias: &str, path: &str) -> ApiError {
+    ApiError::new(
+        "bad_dependency",
+        format!(
+            "{}: dependency `{alias}`: `{path}` is outside the plugin's folder: a plugin's path dependencies are inside its own folder (links followed), so it builds from its own files only",
+            at.display()
+        ),
+    )
 }
 
 /// The grants `grants` give: `edit` gives `read`, `full` every one.
@@ -395,8 +564,10 @@ fn read(dir: &Path, source: &Source) -> Result<Declared, ApiError> {
             source.typed()
         )));
     }
-    let manifest = Manifest::read(&path).map_err(|e| bad(e.to_string()))?;
-    let Some(package) = manifest.package else {
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| bad(format!("{}: could not read it: {e}", path.display())))?;
+    let manifest = Manifest::parse(&text).map_err(|e| bad(format!("{}: {e}", path.display())))?;
+    let Some(package) = manifest.package.clone() else {
         return Err(bad(format!(
             "{}: a plugin is a package: give it a `[package]` with its name",
             path.display()
@@ -408,7 +579,7 @@ fn read(dir: &Path, source: &Source) -> Result<Declared, ApiError> {
             path.display()
         )));
     }
-    let Some(editor) = manifest.editor else {
+    let Some(editor) = manifest.editor.clone() else {
         return Err(bad(format!(
             "{}: say which editor API level the plugin is written for: add `[editor]` with `api = {API_LEVEL}`",
             path.display()
@@ -432,7 +603,9 @@ fn read(dir: &Path, source: &Source) -> Result<Declared, ApiError> {
         name: package.name,
         version: package.version,
         api: editor.api,
-        grants: manifest.sandbox.editor.unwrap_or_default(),
+        grants: manifest.sandbox.editor.clone().unwrap_or_default(),
+        text,
+        manifest,
     })
 }
 

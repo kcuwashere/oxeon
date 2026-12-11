@@ -2,13 +2,15 @@ name: Editor
 
 # The editor (`editor/`, a workspace of its own): only when it changes, so
 # other pull requests don't build Bevy's remote protocol and what it pulls in
-# (audio, UI, dev tools).
+# (audio, UI, dev tools). Or when the mods' plugin changes (`crates/oxeon`),
+# which the editor's app runs plugins on, or the compiler and runtime its app
+# builds and runs them with.
 on:
   push:
     branches: [main]
-    paths: ["editor/**", "examples/programs/dodge/**", "crates/oxeon-game/**", "crates/oxeon-package/**", ".github/workflows/editor.yml", "scripts/check.sh"]
+    paths: ["editor/**", "examples/programs/dodge/**", "crates/oxeon-game/**", "crates/oxeon-package/**", "crates/oxeon/**", "crates/oxeon-compiler/**", "crates/oxeon-types/**", "crates/oxeon-mir/**", "crates/oxeon-codegen/**", "crates/oxeon-runtime/**", "crates/oxeon-host/**", "crates/oxeon-syntax/**", ".github/workflows/editor.yml", "scripts/check.sh"]
   pull_request:
-    paths: ["editor/**", "examples/programs/dodge/**", "crates/oxeon-game/**", "crates/oxeon-package/**", ".github/workflows/editor.yml", "scripts/check.sh"]
+    paths: ["editor/**", "examples/programs/dodge/**", "crates/oxeon-game/**", "crates/oxeon-package/**", "crates/oxeon/**", "crates/oxeon-compiler/**", "crates/oxeon-types/**", "crates/oxeon-mir/**", "crates/oxeon-codegen/**", "crates/oxeon-runtime/**", "crates/oxeon-host/**", "crates/oxeon-syntax/**", ".github/workflows/editor.yml", "scripts/check.sh"]
   workflow_dispatch:
 
 env:

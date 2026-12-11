@@ -1,0 +1,107 @@
+//! `oxeon-editor`, headless for now: the editor's app, which loads the
+//! installed plugins at start (a refused one is reported on standard error),
+//! and its command line: one command per line on standard input, each
+//! answer as JSON on standard output (an error on standard error, and the
+//! run goes on). It stops when standard input ends.
+
+use std::io::{BufRead, Write};
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
+
+use bevy_app::{AppExit, ScheduleRunnerPlugin, Update};
+use bevy_ecs::prelude::*;
+use oxeon::ModReport;
+use oxeon_editor_app::{Core, PluginRefused};
+
+/// The lines read from standard input, by a thread of their own so the
+/// app's frames go on while none comes.
+#[derive(Resource)]
+struct Lines(Mutex<Receiver<String>>);
+
+fn main() {
+    // Plugins are installed in `--config <folder>`, by default
+    // `$OXEON_HOME/editor` (`~/.oxeon/editor`).
+    let mut args = std::env::args().skip(1);
+    let config: Option<std::path::PathBuf> = match (args.next().as_deref(), args.next()) {
+        (Some("--config"), Some(dir)) if args.next().is_none() => Some(dir.into()),
+        (None, _) => oxeon_package::git::oxeon_home()
+            .ok()
+            .map(|home| home.join("editor")),
+        _ => {
+            eprintln!("usage: oxeon-editor [--config <folder>]");
+            std::process::exit(2);
+        }
+    };
+    let editor = match config {
+        Some(config) => oxeon_editor::Editor::with_config(config),
+        None => oxeon_editor::Editor::new(),
+    };
+    let (send, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    oxeon_editor_app::app(editor)
+        .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16)))
+        .insert_resource(Lines(Mutex::new(lines)))
+        .add_systems(Update, (report, command_line).chain())
+        .run();
+}
+
+/// Refused plugins, and what happens to those loaded: on standard error.
+fn report(mut refused: MessageReader<PluginRefused>, mut reports: MessageReader<ModReport>) {
+    for PluginRefused { plugin, error } in refused.read() {
+        match plugin {
+            Some(name) => eprintln!(
+                "error[{}]: plugin `{name}` isn't loaded: {}",
+                error.code, error.message
+            ),
+            None => eprintln!("error[{}]: {}", error.code, error.message),
+        }
+    }
+    for report in reports.read() {
+        match report {
+            ModReport::Loaded { .. } => {}
+            ModReport::CompileFailed { name, errors, .. } => {
+                eprintln!("error: plugin `{name}` doesn't compile");
+                for error in errors {
+                    eprintln!("{error}");
+                }
+            }
+            ModReport::Failed(failure) => eprintln!(
+                "error: plugin `{}`: `{}` failed: {}",
+                failure.name, failure.system, failure.error
+            ),
+        }
+    }
+}
+
+/// Runs the lines read since the last frame; stops the app once standard
+/// input ended.
+fn command_line(lines: Res<Lines>, mut core: ResMut<Core>, mut exit: MessageWriter<AppExit>) {
+    let lines = lines.0.lock().unwrap_or_else(|e| e.into_inner());
+    let stdout = std::io::stdout();
+    loop {
+        let line = match lines.try_recv() {
+            Ok(line) => line,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                exit.write(AppExit::Success);
+                return;
+            }
+        };
+        match core.0.run_line(&line) {
+            Ok(serde_json::Value::Null) => {}
+            Ok(value) => {
+                let pretty = serde_json::to_string_pretty(&value).unwrap_or_default();
+                let _ = writeln!(stdout.lock(), "{pretty}");
+            }
+            Err(error) => eprintln!("error[{}]: {}", error.code, error.message),
+        }
+    }
+}
