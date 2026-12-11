@@ -59,9 +59,10 @@ impl Builder<'_> {
                 return Err("spawns something that isn't a component or a tuple of them".to_owned());
             }
         };
-        for (p, t) in components {
+        // One bundle: each after the first joins the insert before it.
+        for (i, (p, t)) in components.into_iter().enumerate() {
             self.host_call(
-                HostFn::Insert(t),
+                HostFn::Insert(t, i > 0),
                 vec![bits.clone(), Operand::Copy(p)],
                 Ty::Unit,
             );

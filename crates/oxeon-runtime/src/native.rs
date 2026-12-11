@@ -1303,8 +1303,9 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
             let bytes = copy_out(&mut caller, ptr, len)?;
             caller.data_mut().calls.push(HostCall::Insert {
                 entity,
-                component,
+                component: component & !oxeon_host::JOINS_BUNDLE,
                 bytes,
+                joins: component & oxeon_host::JOINS_BUNDLE != 0,
             });
             Ok(())
         },

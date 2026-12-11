@@ -1220,8 +1220,11 @@ impl Emitter<'_, '_> {
                         self.emit(I::Call(import));
                         self.store_result(dest, Scalar::I64 { signed: false })?;
                     }
-                    HostFn::Insert(component) => {
-                        let index = self.calls.borrow_mut().component(component)?;
+                    HostFn::Insert(component, joins) => {
+                        let mut index = self.calls.borrow_mut().component(component)?;
+                        if *joins {
+                            index |= oxeon_host::JOINS_BUNDLE;
+                        }
                         let import = self.calls.borrow_mut().import("insert");
                         // (entity, component index, address, size)
                         self.operand(&args[0])?;
