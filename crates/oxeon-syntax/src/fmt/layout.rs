@@ -354,7 +354,8 @@ impl Layout<'_> {
             close,
             kind,
             tuple: self.roles.tuples.contains(&close_at),
-            macro_args: self.roles.macro_args.contains(&close_at),
+            macro_args: self.roles.macro_args.contains(&close_at)
+                || self.roles.in_macro_args(close_at),
             format_args: self.roles.format_macros.get(&close_at).copied(),
             children,
         }

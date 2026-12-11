@@ -157,10 +157,32 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
     }
 
+    /// The targets of a type parameter's `Into<X>` bounds, when they're
+    /// all known (`None` for other types, whose bounds aren't read here).
+    pub(super) fn bound_into_targets(&self, src: &Ty) -> Option<Vec<Ty>> {
+        let Ty::Param(g) = src else {
+            return None;
+        };
+        let mut out = Vec::new();
+        for tr in self.t.trait_bounds.get(g)? {
+            if self.t.res.def(*tr).name != "Into" {
+                continue;
+            }
+            let to = self.t.bound_args.get(&(*g, *tr))?.first()?;
+            let to = self.finalize(&self.t.lower(to, &self.self_ty, &self.allowed));
+            if !to.is_known() {
+                return None;
+            }
+            out.push(to);
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
     /// For `x.into()` on a value of a generic type (`T: Into<i64>`, or an
     /// associated type), into a known type: the target's `from`s that take
     /// a value of a known, non-generic type, one of which each instance
-    /// calls. `None` otherwise.
+    /// calls (none when the target has no `from`: an instance converts its
+    /// own type, as `impl<T> From<T> for T`). `None` otherwise.
     pub(super) fn generic_from(&self, src: &Ty, target: &Ty) -> Option<Vec<(DefId, Ty, Vec<Ty>)>> {
         let (src, target) = (self.finalize(src), self.finalize(target));
         fn generic(t: &Ty) -> bool {
@@ -195,7 +217,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 (p.is_known() && !generic(&p)).then_some((d, p, args?))
             })
             .collect();
-        (!from.is_empty()).then_some(from)
+        Some(from)
     }
 
     /// The target's `try_from` for a `src`, for `x.try_into()`: `Err(())`

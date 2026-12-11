@@ -118,6 +118,9 @@ pub enum MacroArgs {
         pat: Box<Pat>,
         guard: Option<Box<Expr>>,
     },
+    /// A built-in macro that is an expression of its own: Bevy's
+    /// `children![a, b]` is `bevy::Children::spawn((a, b,))`.
+    Expansion(Box<Expr>),
 }
 
 /// A logging macro's arguments: the format string's pieces, and the

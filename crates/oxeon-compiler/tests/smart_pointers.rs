@@ -429,3 +429,30 @@ pub fn main() {
 "#;
     assert_eq!(run(src), "[N(9), Neg(N(2)), Neg(N(3))] true\n");
 }
+
+/// A slice's methods through `Deref<Target = [T]>` on a reference
+/// (`r.len()` on a `&Row`, as Bevy's `children.len()` on a `&Children`):
+/// the reference is followed before `deref`, as rustc does; the length
+/// was read from the wrong place. And `make(2.5)` with `S: Into<Size>`
+/// takes the one `From` impl for a float, `From<f32>`, as rustc does.
+#[test]
+fn slice_methods_through_deref_on_a_reference() {
+    let out = run(r#"
+use std::ops::Deref;
+struct Row(Vec<i32>);
+impl Deref for Row { type Target = [i32]; fn deref(&self) -> &[i32] { &self.0 } }
+fn size(r: &Row) -> usize { r.len() }
+struct Size(f32);
+impl From<f32> for Size { fn from(v: f32) -> Size { Size(v) } }
+fn make<S: Into<Size>>(s: S) -> Size { s.into() }
+fn main() {
+    let r = Row(vec![4, 5, 6]);
+    let rr = &&r;
+    println!("{} {} {} {:?}", size(&r), rr.len(), r.first().unwrap(), rr.iter().sum::<i32>());
+    let s = make(2.5);
+    println!("{}", s.0 * 2.0);
+}
+"#);
+    // rustc's output.
+    assert_eq!(out, "3 3 4 15\n5\n");
+}

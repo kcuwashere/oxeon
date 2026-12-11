@@ -1175,15 +1175,40 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         for (span, src, target) in &self.into_checks {
             // `T: Into<i64>` vouches for it; each instance picks its `from`.
-            let bounded = {
+            // `T: Into<B>` makes a `B`: anything else expected is E0308.
+            let (bounded, other) = {
                 let src = self.finalize(src);
-                self.generic_from(&src, target).is_some()
-                    && self
-                        .t
-                        .bounds_of(&src)
-                        .iter()
-                        .any(|tr| self.t.res.def(*tr).name == "Into")
+                let to = self.finalize(target);
+                let has_into = self
+                    .t
+                    .bounds_of(&src)
+                    .iter()
+                    .any(|tr| self.t.res.def(*tr).name == "Into");
+                let tos = self.bound_into_targets(&src);
+                let fits = tos.as_ref().is_none_or(|t| t.contains(&to));
+                let other = match tos.as_deref() {
+                    Some([made]) if !fits && to.is_known() => Some(made.clone()),
+                    _ => None,
+                };
+                (
+                    has_into && fits && self.generic_from(&src, target).is_some(),
+                    other,
+                )
             };
+            if let Some(made) = other {
+                out.diagnostics.push(
+                    Diagnostic::error(
+                        format!(
+                            "mismatched types: expected `{}`, found `{}`",
+                            self.finalize(target).display(self.t.res),
+                            made.display(self.t.res)
+                        ),
+                        *span,
+                    )
+                    .with_code("E0308"),
+                );
+                continue;
+            }
             match self.conversion(src, target) {
                 Some(Err(())) if bounded => {}
                 // (An unknown type, from outside the program, isn't one.)

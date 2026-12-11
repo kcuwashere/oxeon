@@ -89,6 +89,7 @@ pub fn walk_macro_call<V: Visitor>(v: &mut V, mac: &MacroCall) {
                 v.visit_expr(g);
             }
         }
+        Some(MacroArgs::Expansion(e)) => v.visit_expr(e),
         None => {}
     }
 }

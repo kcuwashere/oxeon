@@ -337,6 +337,7 @@ impl<'a> Resolver<'a> {
                     }
                 });
             }
+            Some(MacroArgs::Expansion(e)) => self.walk_expr(e),
             None => self.remember_macro_words(mac),
         }
         let path = &mac.path;

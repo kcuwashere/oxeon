@@ -1,6 +1,6 @@
-//! The game the `panel.ox` mod runs in: Bevy UI's `Node`, `Text` and
-//! `Button`, and the button's press (`Activate`), given to mods with
-//! `expose_bevy_to_mods`. A script in the game presses the buttons, as
+//! The game the `panel.ox` mod runs in: Bevy UI's `Node`, `Text`,
+//! `TextFont` and `Button`, and the button's press (`Activate`), given to
+//! mods with `expose_bevy_to_mods`. A script in the game presses the buttons, as
 //! Bevy's button does when it's clicked; the mod counts the presses.
 //!
 //! ```sh
@@ -21,6 +21,7 @@ use bevy_app::{
 };
 use bevy_asset::{AssetPlugin, AssetServer};
 use bevy_ecs::prelude::*;
+use bevy_text::TextFont;
 use bevy_time::TimePlugin;
 use bevy_ui::widget::Text;
 use bevy_ui::{BackgroundColor, BorderColor, Node, Val};
@@ -65,6 +66,8 @@ fn report(
     mut frame: ResMut<Frame>,
     texts: Query<(&Text, Option<&Node>), Without<Button>>,
     buttons: Query<(&Text, &Node), With<Button>>,
+    panels: Query<&Children, With<BackgroundColor>>,
+    fonts: Query<(&Text, &TextFont)>,
     mut exit: MessageWriter<AppExit>,
 ) {
     for report in reports.read() {
@@ -92,7 +95,19 @@ fn report(
         })
         .collect();
     widths.sort_by(|a, b| a.0.cmp(&b.0));
-    println!("frame {n}: {lines:?}, buttons {widths:?}");
+    // The panel's children, in order, with the title's font size.
+    let order: Vec<String> = panels
+        .iter()
+        .flat_map(|children| children.iter())
+        .map(|child| match fonts.get(child) {
+            Ok((text, font)) if font.font_size != TextFont::default().font_size => {
+                format!("{} {:?}", text.0, font.font_size)
+            }
+            Ok((text, _)) => text.0.clone(),
+            Err(_) => "?".to_owned(),
+        })
+        .collect();
+    println!("frame {n}: {lines:?}, buttons {widths:?}, panel {order:?}");
     if *n == 6 {
         exit.write(AppExit::Success);
     }
@@ -114,6 +129,7 @@ fn main() -> AppExit {
     // What Bevy's UI plugin does in a game with a window.
     .register_type::<Node>()
     .register_type::<Text>()
+    .register_type::<TextFont>()
     .register_type::<BackgroundColor>()
     .register_type::<BorderColor>()
     // The grant: Bevy's built-ins, for mods.

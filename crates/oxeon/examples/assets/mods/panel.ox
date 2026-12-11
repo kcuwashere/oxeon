@@ -1,10 +1,12 @@
 // A panel with buttons: Bevy UI's own types. The game exposes them with
-// `app.expose_bevy_to_mods()`; the mod builds the panel, hears each
-// button's presses (Bevy's `Activate`) with an observer, and finds the
-// pressed node by its entity with `Query::get_mut`.
+// `app.expose_bevy_to_mods()`; the mod builds the panel (its children with
+// `children!` and `with_children`), hears each button's presses (Bevy's
+// `Activate`) with an observer, and finds the pressed node by its entity
+// with `Query::get_mut`.
 use bevy::prelude::*;
 // Bevy UI's types, by their crates (the game's `bevy` has no renderer).
 use bevy_color::Color;
+use bevy_text::TextFont;
 use bevy_ui::widget::Text;
 use bevy_ui::{BackgroundColor, FlexDirection, Node, UiRect, Val, px};
 use bevy_ui_widgets::{Activate, Button};
@@ -18,7 +20,7 @@ struct Count;
 struct Trail;
 
 fn setup(mut commands: Commands) {
-    let panel = commands
+    commands
         .spawn((
             Node {
                 flex_direction: FlexDirection::Column,
@@ -27,32 +29,36 @@ fn setup(mut commands: Commands) {
                 ..default()
             },
             BackgroundColor(Color::srgb(0.1, 0.1, 0.15)),
+            // The panel's title and counters, spawned under it.
+            children![
+                (Text::new("Presses"), TextFont::from_font_size(20.0)),
+                (Count, Text::new("0")),
+                (Trail, Text::new("")),
+            ],
         ))
-        .id();
-    commands.spawn((Count, Text::new("0"), ChildOf(panel)));
-    commands.spawn((Trail, Text::new(""), ChildOf(panel)));
-    commands
-        .spawn((
-            Button,
-            Node {
-                width: px(80),
-                ..default()
-            },
-            Text::new("Add"),
-            ChildOf(panel),
-        ))
-        .observe(on_press);
-    commands
-        .spawn((
-            Button,
-            Node {
-                width: px(120),
-                ..default()
-            },
-            Text::new("Wide"),
-            ChildOf(panel),
-        ))
-        .observe(on_press);
+        .with_children(|panel| {
+            // The buttons, each with its own observer.
+            panel
+                .spawn((
+                    Button,
+                    Node {
+                        width: px(80),
+                        ..default()
+                    },
+                    Text::new("Add"),
+                ))
+                .observe(on_press);
+            panel
+                .spawn((
+                    Button,
+                    Node {
+                        width: px(120),
+                        ..default()
+                    },
+                    Text::new("Wide"),
+                ))
+                .observe(on_press);
+        });
 }
 
 /// A press of one of the panel's buttons: count it, and widen the button.
