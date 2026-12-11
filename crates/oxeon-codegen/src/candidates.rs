@@ -438,99 +438,13 @@ pub(crate) fn candidate<'a>(
             oxeon_mir::Param::Pat(_) => def,
         };
         let ty = &types.normalize(&ty.subst(subst));
-        let kind = bevy_param_kind(&p.ty);
-        if let Ty::Query(items) = ty {
-            let mut q = QueryLocal {
-                items: Vec::new(),
-                offsets: Vec::new(),
-                row_size: 0,
-            };
-            let mut components = Vec::new();
-            let mut row_align = 1;
-            for (mutable, item) in items {
-                let Ty::Adt(d, _) = item else {
-                    return Err(format!(
-                        "queries `{}`, which code generation can't handle yet",
-                        item.display(res)
-                    ));
-                };
-                let layout = layouts.get(d).ok_or_else(|| {
-                    format!("queries `{}`, which has no memory layout", res.def(*d).name)
-                })?;
-                let offset = align_to(q.row_size, layout.align);
-                q.items.push((*mutable, *d));
-                q.offsets.push(offset);
-                q.row_size = offset + layout.size;
-                row_align = row_align.max(layout.align);
-                components.push(QueryComponent {
-                    ty: layout.name.clone(),
-                    mutable: *mutable,
-                    offset,
-                });
-            }
-            // `q.get(entity)` finds the row by its entity: a query that
-            // doesn't name `Entity` gets it after its items.
-            let has_entity = items.iter().any(|(_, t)| oxeon_types::is_entity(t, res));
-            if !has_entity
-                && let ast::PatKind::Ident { name, .. } = &p.pat.kind
-                && f.body.as_ref().is_some_and(|b| calls_get(b, &name.name))
-                && let Some(entity) = res.lang(oxeon_types::LangItem::Entity)
-                && let Some(layout) = layouts.get(&entity)
-            {
-                let offset = align_to(q.row_size, layout.align);
-                q.items.push((false, entity));
-                q.offsets.push(offset);
-                q.row_size = offset + layout.size;
-                row_align = row_align.max(layout.align);
-                components.push(QueryComponent {
-                    ty: layout.name.clone(),
-                    mutable: false,
-                    offset,
-                });
-            }
-            q.row_size = align_to(q.row_size, row_align);
-            let filters = query_filters(&p.ty);
-            if kind == Some("MessageReader") {
-                system.push(SystemParam::Messages {
-                    ty: components[0].ty.clone(),
-                    row_size: q.row_size,
-                });
-                params.push((pdef, ParamRepr::Query(q)));
-                param_tys.push(ty.clone());
-                continue;
-            }
-            system.push(SystemParam::Query {
-                row_size: q.row_size,
-                components,
-                with: filters.with,
-                without: filters.without,
-                changed: filters.changed,
-                added: filters.added,
-            });
-            params.push((pdef, ParamRepr::Query(q)));
-        } else {
-            let repr = param_repr(lcx, ty)?;
-            match (kind, ty) {
-                (Some("Res" | "ResMut"), Ty::Ref(mutable, inner)) => {
-                    system.push(SystemParam::Res {
-                        ty: inner.display(res),
-                        mutable: *mutable,
-                    });
-                }
-                (Some("Commands"), Ty::Adt(..)) => system.push(SystemParam::Commands),
-                (Some("On"), Ty::Adt(_, args)) if args.len() == 1 => system.push(SystemParam::On {
-                    ty: args[0].display(res),
-                    lifecycle: is_lifecycle(res, &args[0]),
-                }),
-                (Some("MessageWriter"), Ty::Adt(_, args)) => {
-                    system.push(SystemParam::MessageWriter {
-                        ty: args.first().map_or_else(String::new, |t| t.display(res)),
-                    })
-                }
-                _ => system_params = false,
-            }
-            params.push((pdef, repr));
+        let gets = |name: &str| f.body.as_ref().is_some_and(|b| calls_get(b, name));
+        let (param, repr) = system_param(&p.ty, &p.pat, ty, &gets, res, layouts, lcx)?;
+        match param {
+            Some(param) => system.push(param),
+            None => system_params = false,
         }
+        params.push((pdef, repr));
         param_tys.push(ty.clone());
     }
     let ret_ty = types.normalize(&oxeon_mir::build::return_type(f, res, types).subst(subst));
@@ -567,6 +481,194 @@ pub(crate) fn candidate<'a>(
         reports_err: false,
         data_param: false,
     })
+}
+
+/// One parameter of a system or observer, written `pat: ast_ty`, of type
+/// `ty`: what the host passes for it (`None` when it isn't a system
+/// parameter), and how the body takes it. `gets` says whether the body
+/// calls `get` on the parameter by this name (a query then gets its
+/// entities).
+fn system_param(
+    ast_ty: &ast::Ty,
+    pat: &ast::Pat,
+    ty: &Ty,
+    gets: &dyn Fn(&str) -> bool,
+    res: &Resolution,
+    layouts: &Layouts,
+    lcx: &LayoutCx,
+) -> Result<(Option<SystemParam>, ParamRepr)> {
+    let kind = bevy_param_kind(ast_ty);
+    if let Ty::Query(items) = ty {
+        let mut q = QueryLocal {
+            items: Vec::new(),
+            offsets: Vec::new(),
+            row_size: 0,
+        };
+        let mut components = Vec::new();
+        let mut row_align = 1;
+        for (mutable, item) in items {
+            let Ty::Adt(d, _) = item else {
+                return Err(format!(
+                    "queries `{}`, which code generation can't handle yet",
+                    item.display(res)
+                ));
+            };
+            let layout = layouts.get(d).ok_or_else(|| {
+                format!("queries `{}`, which has no memory layout", res.def(*d).name)
+            })?;
+            let offset = align_to(q.row_size, layout.align);
+            q.items.push((*mutable, *d));
+            q.offsets.push(offset);
+            q.row_size = offset + layout.size;
+            row_align = row_align.max(layout.align);
+            components.push(QueryComponent {
+                ty: layout.name.clone(),
+                mutable: *mutable,
+                offset,
+            });
+        }
+        // `q.get(entity)` finds the row by its entity: a query that
+        // doesn't name `Entity` gets it after its items.
+        let has_entity = items.iter().any(|(_, t)| oxeon_types::is_entity(t, res));
+        if !has_entity
+            && let ast::PatKind::Ident { name, .. } = &pat.kind
+            && gets(&name.name)
+            && let Some(entity) = res.lang(oxeon_types::LangItem::Entity)
+            && let Some(layout) = layouts.get(&entity)
+        {
+            let offset = align_to(q.row_size, layout.align);
+            q.items.push((false, entity));
+            q.offsets.push(offset);
+            q.row_size = offset + layout.size;
+            row_align = row_align.max(layout.align);
+            components.push(QueryComponent {
+                ty: layout.name.clone(),
+                mutable: false,
+                offset,
+            });
+        }
+        q.row_size = align_to(q.row_size, row_align);
+        let filters = query_filters(ast_ty);
+        let param = if kind == Some("MessageReader") {
+            SystemParam::Messages {
+                ty: components[0].ty.clone(),
+                row_size: q.row_size,
+            }
+        } else {
+            SystemParam::Query {
+                row_size: q.row_size,
+                components,
+                with: filters.with,
+                without: filters.without,
+                changed: filters.changed,
+                added: filters.added,
+            }
+        };
+        return Ok((Some(param), ParamRepr::Query(q)));
+    }
+    let repr = param_repr(lcx, ty)?;
+    let param = match (kind, ty) {
+        (Some("Res" | "ResMut"), Ty::Ref(mutable, inner)) => Some(SystemParam::Res {
+            ty: inner.display(res),
+            mutable: *mutable,
+        }),
+        (Some("Commands"), Ty::Adt(..)) => Some(SystemParam::Commands),
+        (Some("On"), Ty::Adt(_, args)) if args.len() == 1 => Some(SystemParam::On {
+            ty: args[0].display(res),
+            lifecycle: is_lifecycle(res, &args[0]),
+        }),
+        (Some("MessageWriter"), Ty::Adt(_, args)) => Some(SystemParam::MessageWriter {
+            ty: args.first().map_or_else(String::new, |t| t.display(res)),
+        }),
+        _ => None,
+    };
+    Ok((param, repr))
+}
+
+/// A closure observing an entity
+/// (`commands.entity(e).observe(move |ev: On<E>, ..| ..)`) as the
+/// observer the host calls ([`crate::instances::Callee::Observer`]): its
+/// environment first ([`SystemParam::Captures`], the host's copy of the
+/// closure value), then its parameters, each a system parameter written
+/// with its type, `On<E>` first.
+pub(crate) fn observer_candidate<'a>(
+    id: u32,
+    closure: &ast::Closure,
+    types: &TypeckResults,
+    layouts: &Layouts,
+    lcx: &LayoutCx,
+) -> Result<Candidate<'a>> {
+    let res = lcx.res;
+    let mut c = crate::instances::closure_candidate_with(id, &[], types, lcx, true)?;
+    let env = Ty::Closure(id, Vec::new());
+    let size = match lcx.class(&env)? {
+        Class::Memory(layout) => layout.size,
+        _ => 0,
+    };
+    let info = types.closures.get(&id).ok_or("has an untyped closure")?;
+    for capture in &info.captures {
+        let ty = types.normalize(&capture.stored_ty());
+        if !plain_data(&ty, res, lcx) {
+            return Err(format!(
+                "captures `{}`, a `{}`: a closure observing an entity captures plain data only yet (numbers, `bool`, `char`, `Entity`, and arrays, tuples and `Copy` structs and enums of them)",
+                res.def(capture.def).name,
+                ty.display(res)
+            ));
+        }
+    }
+    let mut system = vec![SystemParam::Captures { size }];
+    for (i, p) in closure.params.iter().enumerate() {
+        let ast_ty = p.ty.as_ref().ok_or(
+            "observes an entity with a closure whose parameters aren't all written with their types (`|ev: On<E>, q: Query<..>|`)",
+        )?;
+        let ty = &c.param_tys[i + 1];
+        let gets = |name: &str| calls_get_in(&closure.body, name);
+        let (param, repr) = system_param(ast_ty, &p.pat, ty, &gets, res, layouts, lcx)?;
+        let param = param.ok_or_else(|| {
+            format!(
+                "observes an entity with a closure taking `{}`, which isn't a system parameter",
+                ty.display(res)
+            )
+        })?;
+        system.push(param);
+        c.params[i + 1].1 = repr;
+    }
+    if !matches!(system.get(1), Some(SystemParam::On { .. })) {
+        return Err("observes an entity with a closure that doesn't take `On<E>` first".to_owned());
+    }
+    if c.ret != RetRepr::None {
+        return Err(
+            "observes an entity with a closure returning something other than `()`".to_owned(),
+        );
+    }
+    c.export_name = crate::instances::observer_name(id);
+    c.system = Some(system);
+    Ok(c)
+}
+
+/// Whether values of `ty` are plain data the host can keep as bytes
+/// between calls: `Copy`, and holding no reference or pointer into the
+/// mod's memory (which a call's end frees).
+fn plain_data(ty: &Ty, res: &Resolution, lcx: &LayoutCx) -> bool {
+    match ty {
+        Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
+        Ty::Tuple(ts) => ts.iter().all(|t| plain_data(t, res, lcx)),
+        Ty::Array(t, _) => plain_data(t, res, lcx),
+        Ty::Adt(d, _) if res.copy_types.contains(d) => match lcx.layout(ty) {
+            Ok(layout) => match &layout.shape {
+                crate::layout::Shape::Struct(fields) => {
+                    fields.iter().all(|f| plain_data(&f.ty, res, lcx))
+                }
+                crate::layout::Shape::Enum(variants) => variants
+                    .iter()
+                    .all(|(_, fields)| fields.iter().all(|f| plain_data(&f.ty, res, lcx))),
+                crate::layout::Shape::Array { elem, .. } => plain_data(elem, res, lcx),
+                crate::layout::Shape::Scalar => false,
+            },
+            Err(_) => false,
+        },
+        _ => false,
+    }
 }
 
 /// A function's own generic type parameters.
@@ -612,29 +714,41 @@ fn is_lifecycle(res: &Resolution, ty: &Ty) -> bool {
 /// parameter: `q.get(entity)`). Shadowing can make it say yes for another
 /// `q`, which only costs the rows a column.
 fn calls_get(body: &ast::Block, name: &str) -> bool {
-    struct Finder<'n>(&'n str, bool);
-    impl oxeon_syntax::visit::Visitor for Finder<'_> {
-        fn visit_expr(&mut self, e: &ast::Expr) {
-            if let ast::ExprKind::MethodCall {
-                receiver, method, ..
-            } = &e.kind
-                && matches!(method.name.as_str(), "get" | "get_mut")
-                && let ast::ExprKind::Path(p) = &unparen(receiver).kind
-                && p.segments.len() == 1
-                && p.segments[0].ident.name == self.0
-            {
-                self.1 = true;
-            }
-            oxeon_syntax::visit::walk_expr(self, e);
-        }
-    }
-    fn unparen(e: &ast::Expr) -> &ast::Expr {
-        match &e.kind {
-            ast::ExprKind::Paren(inner) => unparen(inner),
-            _ => e,
-        }
-    }
-    let mut finder = Finder(name, false);
-    oxeon_syntax::visit::Visitor::visit_block(&mut finder, body);
+    calls_get_with(name, |f| oxeon_syntax::visit::Visitor::visit_block(f, body))
+}
+
+/// [`calls_get`], in a closure's body.
+fn calls_get_in(body: &ast::Expr, name: &str) -> bool {
+    calls_get_with(name, |f| oxeon_syntax::visit::Visitor::visit_expr(f, body))
+}
+
+fn calls_get_with(name: &str, visit: impl FnOnce(&mut GetFinder)) -> bool {
+    let mut finder = GetFinder(name, false);
+    visit(&mut finder);
     finder.1
+}
+
+/// Finds `name.get(..)` and `name.get_mut(..)`.
+struct GetFinder<'n>(&'n str, bool);
+
+impl oxeon_syntax::visit::Visitor for GetFinder<'_> {
+    fn visit_expr(&mut self, e: &ast::Expr) {
+        fn unparen(e: &ast::Expr) -> &ast::Expr {
+            match &e.kind {
+                ast::ExprKind::Paren(inner) => unparen(inner),
+                _ => e,
+            }
+        }
+        if let ast::ExprKind::MethodCall {
+            receiver, method, ..
+        } = &e.kind
+            && matches!(method.name.as_str(), "get" | "get_mut")
+            && let ast::ExprKind::Path(p) = &unparen(receiver).kind
+            && p.segments.len() == 1
+            && p.segments[0].ident.name == self.0
+        {
+            self.1 = true;
+        }
+        oxeon_syntax::visit::walk_expr(self, e);
+    }
 }

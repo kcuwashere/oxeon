@@ -14,6 +14,20 @@ pub(crate) const DYN_HEADER: usize = 4;
 pub(crate) const DYN_SIZE_SLOT: u32 = 2;
 pub(crate) const DYN_ALIGN_SLOT: u32 = 3;
 
+/// What `commands.entity(e).observe(..)` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Observed {
+    Fn(DefId),
+    /// A closure, by id.
+    Closure(u32),
+}
+
+/// The export name of the observer a closure observing an entity is
+/// compiled as.
+pub(crate) fn observer_name(id: u32) -> String {
+    format!("{{closure@{id}}} observer")
+}
+
 /// What a function instance is the body of.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Callee {
@@ -23,6 +37,11 @@ pub(crate) enum Callee {
     /// A closure that captures nothing, called through a `fn` pointer:
     /// its body without the (empty) environment parameter.
     ClosurePointer(u32),
+    /// A closure observing an entity
+    /// (`commands.entity(e).observe(move |ev: On<E>, ..| ..)`): its body
+    /// as the observer the host calls, its environment (the copy of the
+    /// captures the host keeps) first, then system parameters.
+    Observer(u32),
     /// A function returning `Result<(), E>`, compiled as the system the
     /// host calls: it returns nothing, and reports an `Err`.
     System(DefId),
@@ -61,9 +80,9 @@ pub(crate) struct Instances<'r> {
     pub(crate) components: Vec<String>,
     /// The game's methods called, by the index `oxeon.call_method` gets.
     pub(crate) methods: Vec<crate::MethodUse>,
-    /// The functions `commands.entity(e).observe(..)` names, by the index
-    /// `oxeon.observe` gets.
-    pub(crate) observed: Vec<DefId>,
+    /// The functions and closures `commands.entity(e).observe(..)` names,
+    /// by the index `oxeon.observe` gets.
+    pub(crate) observed: Vec<Observed>,
     /// The logging calls, by the index `oxeon.log` gets.
     pub(crate) log_sites: Vec<oxeon_syntax::format::Site>,
     /// The text of string literals, placed after the stack.
@@ -166,14 +185,26 @@ impl Instances<'_> {
         })
     }
 
-    /// The index of a function observing an entity, for `oxeon.observe`.
-    pub(crate) fn observed(&mut self, def: DefId) -> u32 {
-        match self.observed.iter().position(|d| *d == def) {
+    /// The index of a function or closure observing an entity, for
+    /// `oxeon.observe`.
+    pub(crate) fn observed(&mut self, observer: Observed) -> u32 {
+        match self.observed.iter().position(|o| *o == observer) {
             Some(i) => i as u32,
             None => {
-                self.observed.push(def);
+                self.observed.push(observer);
                 self.observed.len() as u32 - 1
             }
+        }
+    }
+
+    /// A closure observing an entity: its body, compiled as the observer
+    /// ([`Callee::Observer`]) unless it can't be. Its caller compiles
+    /// either way: the host refuses an `observe` of an observer that
+    /// wasn't, and the compiler warns.
+    pub(crate) fn observer_closure(&mut self, id: u32) {
+        let key = (Callee::Observer(id), Vec::new());
+        if !self.skipped.contains_key(&key) && !self.index.contains_key(&key) {
+            self.add(key);
         }
     }
 
@@ -733,6 +764,18 @@ pub(crate) fn closure_candidate<'a>(
     types: &TypeckResults,
     lcx: &LayoutCx,
 ) -> Result<Candidate<'a>> {
+    closure_candidate_with(id, generics, types, lcx, false)
+}
+
+/// [`closure_candidate`]; with `queries`, a query parameter is left for
+/// the caller to give its representation (an observer's, as a system's).
+pub(crate) fn closure_candidate_with<'a>(
+    id: u32,
+    generics: &[Ty],
+    types: &TypeckResults,
+    lcx: &LayoutCx,
+    queries: bool,
+) -> Result<Candidate<'a>> {
     let info = types.closures.get(&id).ok_or("has an untyped closure")?;
     // The generic parameters of the function it's in, for this instance.
     let subst: HashMap<DefId, Ty> = info
@@ -747,7 +790,11 @@ pub(crate) fn closure_candidate<'a>(
     let mut param_tys = vec![Ty::Closure(id, generics.to_vec())];
     for t in &info.params {
         let t = types.normalize(&t.subst(&subst));
-        params.push((none, param_repr(lcx, &t)?));
+        let repr = match &t {
+            Ty::Query(_) if queries => ParamRepr::None,
+            _ => param_repr(lcx, &t)?,
+        };
+        params.push((none, repr));
         param_tys.push(t);
     }
     let ret_ty = types.normalize(&info.ret.subst(&subst));
