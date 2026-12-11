@@ -841,8 +841,10 @@ pub enum Intrinsic {
 pub enum HostFn {
     /// `commands.spawn(..)`: a new entity; returns its (provisional) bits.
     Spawn,
-    /// Adds a component of this type (args: entity bits, the component).
-    Insert(Ty),
+    /// Adds a component of this type (args: entity bits, the component);
+    /// `true` when it goes in with the insert before it, as one bundle
+    /// (the rest of a tuple).
+    Insert(Ty, bool),
     /// `commands.entity(e).despawn()` (args: entity bits).
     Despawn,
     /// `commands.entity(e).observe(f)`: runs the function `f` as an

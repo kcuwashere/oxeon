@@ -299,7 +299,18 @@ fn check_each_command(
 ) -> Result<(), String> {
     // Entities the system spawns don't exist yet: a stand-in for each.
     let mut spawned: HashMap<u64, Entity> = HashMap::new();
+    // The bundle being inserted: its entity and components so far.
+    let mut bundle: Option<(u64, Vec<&str>)> = None;
     for call in calls {
+        let joins = match call {
+            HostCall::Insert { entity, joins, .. } => {
+                *joins && bundle.as_ref().is_some_and(|(e, _)| e == entity)
+            }
+            _ => false,
+        };
+        if !joins {
+            bundle = None;
+        }
         match call {
             HostCall::Spawn(id) => {
                 spawned.insert(*id, Entity::PLACEHOLDER);
@@ -312,12 +323,21 @@ fn check_each_command(
                 }
             }
             HostCall::Insert {
-                component, bytes, ..
+                entity,
+                component,
+                bytes,
+                ..
             } => {
                 let name = m
                     .command_components
                     .get(*component as usize)
                     .ok_or("a command names an unknown component")?;
+                // Bevy panics at a bundle holding a component twice.
+                let (_, names) = bundle.get_or_insert_with(|| (*entity, Vec::new()));
+                if names.contains(&name.as_str()) {
+                    return Err(format!("a bundle has `{name}` twice"));
+                }
+                names.push(name);
                 let layout = m.layout(name)?;
                 let mut bytes = bytes.clone();
                 let mut value = passed(name, layout, &mut bytes)?;
@@ -499,6 +519,51 @@ pub(crate) fn failure(m: &LoadedMod, error: &RuntimeError, calls: &[HostCall]) -
 /// Applies a system's commands in order, after it returned. Entities it
 /// spawned are known by provisional ids until now. `depth` is how deep in
 /// mods' triggers the system ran ([`crate::events::ModTriggers`]).
+/// A component of a bundle a mod inserts, built from the `bytes` it
+/// passed, as [`apply_commands`] inserts one alone.
+fn bundle_part(
+    world: &mut World,
+    registry: &TypeRegistry,
+    m: &LoadedMod,
+    component: u32,
+    bytes: &mut [u8],
+    spawned: &HashMap<u64, Entity>,
+    mem: &mut dyn Memory,
+) -> Result<crate::components::BundlePart, String> {
+    use crate::components::BundlePart;
+    let name = m
+        .command_components
+        .get(component as usize)
+        .ok_or("a command names an unknown component")?;
+    let layout = m.layout(name)?;
+    let mut value = passed(name, layout, bytes)?;
+    resolve_entities(&mut value, spawned);
+    Ok(match m.component(name)?.clone() {
+        ComponentRef::Host {
+            type_id, reflect, ..
+        } => {
+            let registration = registry
+                .get(type_id)
+                .ok_or_else(|| format!("`{name}` isn't registered"))?;
+            let value = component_value(registration.type_info(), value.as_view(), mem)?;
+            // (`check_commands` built one already.)
+            let value = registration
+                .data::<ReflectFromReflect>()
+                .and_then(|f| f.from_reflect(value.as_partial_reflect()))
+                .ok_or_else(|| format!("couldn't build a `{name}`"))?;
+            BundlePart::Host {
+                id: reflect.register_component(world),
+                value,
+                type_id,
+            }
+        }
+        ComponentRef::Mod { id, .. } => BundlePart::Mod {
+            id,
+            bytes: bytes.to_vec(),
+        },
+    })
+}
+
 pub(crate) fn apply_commands(
     world: &mut World,
     registry: &TypeRegistry,
@@ -523,7 +588,8 @@ pub(crate) fn apply_commands(
         };
         world.get_entity(entity).is_ok().then_some(entity)
     };
-    for call in calls {
+    let mut calls = calls.into_iter().peekable();
+    while let Some(call) = calls.next() {
         match call {
             // (Loaded when the call returned: see `load_assets`.)
             HostCall::LoadAsset { .. } => {}
@@ -538,36 +604,63 @@ pub(crate) fn apply_commands(
                 entity,
                 component,
                 mut bytes,
+                ..
             } => {
-                let name = m
-                    .command_components
-                    .get(component as usize)
-                    .ok_or("a command names an unknown component")?;
-                let layout = m.layout(name)?;
-                let mut value = passed(name, layout, &mut bytes)?;
-                resolve_entities(&mut value, &spawned);
-                let component = m.component(name)?.clone();
+                // The rest of its bundle: the inserts joining it.
+                let mut rest = Vec::new();
+                while let Some(HostCall::Insert {
+                    entity: next,
+                    joins: true,
+                    ..
+                }) = calls.peek()
+                    && *next == entity
+                {
+                    let Some(HostCall::Insert {
+                        component, bytes, ..
+                    }) = calls.next()
+                    else {
+                        unreachable!("peeked");
+                    };
+                    rest.push((component, bytes));
+                }
                 // A command for an entity that's gone does nothing, as in Bevy.
                 let Some(e) = resolve(entity, &spawned, world) else {
                     continue;
                 };
-                match component {
-                    ComponentRef::Host {
-                        type_id, reflect, ..
-                    } => {
-                        let registration = registry
-                            .get(type_id)
-                            .ok_or_else(|| format!("`{name}` isn't registered"))?;
-                        let value =
-                            component_value(registration.type_info(), value.as_view(), mem)?;
-                        reflect.insert(
-                            &mut world.entity_mut(e),
-                            value.as_partial_reflect(),
-                            registry,
-                        );
+                if rest.is_empty() {
+                    let name = m
+                        .command_components
+                        .get(component as usize)
+                        .ok_or("a command names an unknown component")?;
+                    let layout = m.layout(name)?;
+                    let mut value = passed(name, layout, &mut bytes)?;
+                    resolve_entities(&mut value, &spawned);
+                    match m.component(name)?.clone() {
+                        ComponentRef::Host {
+                            type_id, reflect, ..
+                        } => {
+                            let registration = registry
+                                .get(type_id)
+                                .ok_or_else(|| format!("`{name}` isn't registered"))?;
+                            let value =
+                                component_value(registration.type_info(), value.as_view(), mem)?;
+                            reflect.insert(
+                                &mut world.entity_mut(e),
+                                value.as_partial_reflect(),
+                                registry,
+                            );
+                        }
+                        ComponentRef::Mod { id, .. } => insert_bytes(world, e, id, &bytes),
                     }
-                    ComponentRef::Mod { id, .. } => insert_bytes(world, e, id, &bytes),
+                    continue;
                 }
+                let mut parts = Vec::with_capacity(1 + rest.len());
+                for (component, mut bytes) in std::iter::once((component, bytes)).chain(rest) {
+                    parts.push(bundle_part(
+                        world, registry, m, component, &mut bytes, &spawned, mem,
+                    )?);
+                }
+                crate::components::insert_bundle(world, e, parts);
             }
             HostCall::Write { ty, mut bytes } => {
                 let name = m
@@ -1033,6 +1126,7 @@ fn refuse_child_of_cycles(world: &World, m: &LoadedMod, calls: &[HostCall]) -> R
             entity,
             component,
             bytes,
+            ..
         } = call
         else {
             continue;
@@ -1486,7 +1580,7 @@ mod tests {
     /// A loaded mod with a component `Pos { x: f32, y: f32 }`, and a
     /// world where it's registered.
     fn loaded() -> (std::sync::Arc<LoadedMod>, World) {
-        let compiled = oxeon_compiler::compile_with_prelude(
+        loaded_from(
             "#[derive(Component)]
 struct Pos {
     x: f32,
@@ -1497,9 +1591,13 @@ fn spawn(mut commands: Commands) {
     commands.spawn(Pos { x: 1.0, y: 2.0 });
 }
 ",
-            oxeon_compiler::bevy_prelude(),
         )
-        .expect("compiles");
+    }
+
+    /// [`loaded`], for the mod `source`.
+    fn loaded_from(source: &str) -> (std::sync::Arc<LoadedMod>, World) {
+        let compiled = oxeon_compiler::compile_with_prelude(source, oxeon_compiler::bevy_prelude())
+            .expect("compiles");
         let runtime = oxeon_runtime::Runtime::new(Default::default()).expect("a runtime");
         let module = runtime.load(&compiled.wasm).expect("loads");
         let layouts = Layouts::new(compiled.layouts.iter().cloned()).expect("valid layouts");
@@ -1568,11 +1666,105 @@ fn spawn(mut commands: Commands) {
                 entity: entity.to_bits(),
                 component,
                 bytes,
+                joins: false,
             }],
             &mut NoMemory,
             0,
         );
         (world, entity, result)
+    }
+
+    /// `JOINS_BUNDLE` a guest forges joins only the insert right before it
+    /// at the same entity: on a first insert it starts a bundle, at another
+    /// entity or after a spawn it's an insert of its own. Each bundle runs
+    /// an `Add` observer of both components once.
+    #[test]
+    fn a_forged_joins_bundle_joins_only_the_insert_before_it() {
+        #[derive(Resource, Default)]
+        struct Adds(u32);
+        let insert = |entity: u64, component: u32, joins: bool| HostCall::Insert {
+            entity,
+            component,
+            bytes: vec![0; 4],
+            joins,
+        };
+        let run = |calls: &dyn Fn(u64, u64, u32, u32) -> Vec<HostCall>| {
+            let (m, mut world) = loaded_from(
+                "#[derive(Component)]
+struct A {
+    a: u32,
+}
+
+#[derive(Component)]
+struct B {
+    b: u32,
+}
+
+fn spawn(mut commands: Commands) {
+    commands.spawn((A { a: 1 }, B { b: 2 }));
+}
+",
+            );
+            let index = |name: &str| {
+                m.command_components
+                    .iter()
+                    .position(|c| c == name)
+                    .expect("used in a command") as u32
+            };
+            let id = |name: &str| match m.component(name) {
+                Ok(ComponentRef::Mod { id, .. }) => *id,
+                _ => panic!("`{name}` is the mod's"),
+            };
+            let (a, b) = (index("A"), index("B"));
+            let ids = [id("A"), id("B")];
+            world.init_resource::<Adds>();
+            world.spawn(
+                Observer::new(|_: On<Add<()>>, mut adds: ResMut<Adds>| adds.0 += 1)
+                    .with_components(ids),
+            );
+            world.flush();
+            let e1 = world.spawn_empty().id().to_bits();
+            let e2 = world.spawn_empty().id().to_bits();
+            let calls = calls(e1, e2, a, b);
+            let registry = TypeRegistry::default();
+            check_commands(&registry, &m, &calls, &mut NoMemory)?;
+            apply_commands(&mut world, &registry, &m, calls, &mut NoMemory, 0)?;
+            world.flush();
+            Ok::<u32, String>(world.resource::<Adds>().0)
+        };
+        // On the first insert: a bundle starts there.
+        assert_eq!(
+            run(&|e1, _, a, b| vec![insert(e1, a, true), insert(e1, b, true)]),
+            Ok(1)
+        );
+        // At another entity: each alone, and `A` twice isn't a duplicate.
+        assert_eq!(
+            run(&|e1, e2, a, _| vec![insert(e1, a, false), insert(e2, a, true)]),
+            Ok(2)
+        );
+        // After a spawn: alone too.
+        assert_eq!(
+            run(&|e1, _, a, b| vec![
+                insert(e1, a, false),
+                HostCall::Spawn(PROVISIONAL | 1),
+                insert(e1, b, true),
+            ]),
+            Ok(2)
+        );
+        // A real bundle at the spawned entity: once.
+        assert_eq!(
+            run(&|_, _, a, b| vec![
+                HostCall::Spawn(PROVISIONAL | 1),
+                insert(PROVISIONAL | 1, a, false),
+                insert(PROVISIONAL | 1, b, true),
+            ]),
+            Ok(1)
+        );
+        // The same component twice in one bundle: the call is refused.
+        assert_eq!(
+            run(&|e1, _, a, _| vec![insert(e1, a, false), insert(e1, a, true)]),
+            Err("a bundle has `A` twice".to_owned())
+        );
     }
 
     /// A command that can't be carried out is found before any is: the
@@ -1593,6 +1785,7 @@ fn spawn(mut commands: Commands) {
                 entity: spawned,
                 component,
                 bytes: vec![0; 3],
+                joins: false,
             },
         ];
         let checked = check_commands(&TypeRegistry::default(), &m, &calls, &mut NoMemory);
@@ -1606,6 +1799,7 @@ fn spawn(mut commands: Commands) {
             entity: spawned,
             component,
             bytes: vec![0; 8],
+            joins: false,
         };
         let checked = check_commands(&TypeRegistry::default(), &m, &good, &mut NoMemory);
         assert_eq!(checked, Ok(()));

@@ -2191,6 +2191,48 @@ fn systems_in_modules_and_helpers_run() {
     assert_eq!(health(&app, e), (before + 1.0) * 2.0);
 }
 
+/// Systems named by any path run as a bare name would: a module path,
+/// `self::`, `crate::`, `super::` from a helper in a module, a `use`d name
+/// (renamed, or `use`d in `plugin`'s body), in tuples, and ordered by the
+/// same paths.
+#[test]
+fn systems_added_by_any_path_run() {
+    let mut app = game("tests");
+    let e = app.world_mut().spawn(Health(1.0)).id();
+    load_source(
+        &mut app,
+        "mod s {\n    use super::*;\n\n    \
+         pub fn add(mut q: Query<&mut Health>) {\n        for mut h in &mut q {\n            h.0 += 1.0;\n        }\n    }\n\n    \
+         pub fn double(mut q: Query<&mut Health>) {\n        for mut h in &mut q {\n            h.0 *= 2.0;\n        }\n    }\n\n    \
+         pub mod inner {\n        use super::super::*;\n\n        \
+         pub fn ten(mut q: Query<&mut Health>) {\n            for mut h in &mut q {\n                h.0 += 10.0;\n            }\n        }\n\n        \
+         pub fn setup(app: &mut App) {\n            app.add_systems(Update, super::super::less.after(super::double));\n        }\n    }\n}\n\n\
+         fn triple(mut q: Query<&mut Health>) {\n    for mut h in &mut q {\n        h.0 *= 3.0;\n    }\n}\n\n\
+         fn less(mut q: Query<&mut Health>) {\n    for mut h in &mut q {\n        h.0 -= 1.0;\n    }\n}\n\n\
+         use s::inner::ten as bonus;\n\n\
+         pub fn plugin(app: &mut App) {\n    use s::add;\n    \
+         app.add_systems(Startup, (bonus, crate::triple).chain());\n    \
+         app.add_systems(Update, (add, self::s::double.after(crate::s::add)));\n    \
+         s::inner::setup(app);\n}\n",
+    );
+    match &next_reports(&mut app)[..] {
+        [ModReport::Loaded { systems, notes, .. }] => {
+            let mut systems = systems.clone();
+            systems.sort();
+            assert_eq!(
+                systems,
+                ["less", "s::add", "s::double", "s::inner::ten", "triple"],
+                "{notes:?}"
+            );
+            assert!(!notes.iter().any(|n| n.contains("won't run")), "{notes:?}");
+        }
+        r => panic!("{r:?}"),
+    }
+    let before = health(&app, e);
+    app.update();
+    assert_eq!(health(&app, e), (before + 1.0) * 2.0 - 1.0, "from {before}");
+}
+
 /// A mod that names the operating system (`std::env` here) doesn't
 /// compile: the compiler refuses it where it's named, before the runtime
 /// would refuse the module.
