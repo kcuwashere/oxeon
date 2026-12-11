@@ -1,0 +1,209 @@
+//! The editor's UI as Bevy UI in its world (docs/editor/API.md, "UI"): the
+//! core's frame (a root, the docks, the centre and the command line) and a
+//! node per panel, which the plugin fills. The frame, the panels' outer
+//! nodes and their title rows are [`HiddenFromMods`]; a panel's own node is
+//! [`OwnedByMod`] by its plugin, so no other plugin can reach into it.
+
+use std::collections::HashMap;
+
+use bevy_app::{App, Last};
+use bevy_ecs::prelude::*;
+use bevy_ui::widget::Text;
+use bevy_ui::{Display, FlexDirection, Node, Val};
+use oxeon::{HiddenFromMods, ModReport, OwnedByMod};
+use oxeon_editor::{Dock, UiChange};
+
+use crate::Core;
+
+/// The core's nodes, and each panel's.
+#[derive(Resource, Debug)]
+pub struct Frame {
+    /// The window's whole: the docks, the centre and the command line
+    /// under it.
+    pub root: Entity,
+    pub left: Entity,
+    pub right: Entity,
+    pub bottom: Entity,
+    /// Between the side docks: the command line's lines and answers.
+    pub centre: Entity,
+    pub command_line: Entity,
+    /// Each panel's outer node (with its title row), by the panel's own.
+    pub panels: HashMap<Entity, Entity>,
+}
+
+impl Frame {
+    pub fn dock(&self, dock: Dock) -> Entity {
+        match dock {
+            Dock::Left => self.left,
+            Dock::Right => self.right,
+            Dock::Bottom => self.bottom,
+        }
+    }
+}
+
+/// Makes the frame, gives the core the world's entities for panels, and
+/// keeps the panels' nodes as the core's panels are.
+pub(crate) fn build(app: &mut App) {
+    let world = app.world_mut();
+    let core = |world: &mut World, node: Node| world.spawn((node, HiddenFromMods)).id();
+    let column = |grow: f32| Node {
+        flex_direction: FlexDirection::Column,
+        flex_grow: grow,
+        ..Node::default()
+    };
+    let hidden = |mut node: Node| {
+        // No panel yet: a dock without one takes no space.
+        node.display = Display::None;
+        node
+    };
+    let root = core(
+        world,
+        Node {
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            ..column(0.0)
+        },
+    );
+    let middle = core(
+        world,
+        Node {
+            flex_direction: FlexDirection::Row,
+            flex_grow: 1.0,
+            ..Node::default()
+        },
+    );
+    let left = core(world, hidden(column(0.0)));
+    let centre = core(world, column(1.0));
+    let right = core(world, hidden(column(0.0)));
+    let bottom = core(world, hidden(column(0.0)));
+    let command_line = world
+        .spawn((Node::default(), Text::new(":"), HiddenFromMods))
+        .id();
+    for (child, parent) in [
+        (middle, root),
+        (left, middle),
+        (centre, middle),
+        (right, middle),
+        (bottom, root),
+        (command_line, root),
+    ] {
+        world.entity_mut(child).insert(ChildOf(parent));
+    }
+    let allocator = world.entity_allocator().build_remote_allocator();
+    app.insert_resource(Frame {
+        root,
+        left,
+        right,
+        bottom,
+        centre,
+        command_line,
+        panels: HashMap::new(),
+    });
+    app.world_mut()
+        .resource_mut::<Core>()
+        .editor
+        .set_ui_entities(std::sync::Arc::new(move || allocator.alloc().to_bits()));
+    app.add_systems(Last, (close_failed, apply).chain());
+}
+
+/// A plugin that fails loses its panels (it may make them again).
+fn close_failed(mut reports: MessageReader<ModReport>, mut core: ResMut<Core>) {
+    for report in reports.read() {
+        match report {
+            ModReport::Failed(failure) => core.editor.close_panels_of(&failure.name),
+            ModReport::CompileFailed {
+                name,
+                kept_previous: false,
+                ..
+            } => core.editor.close_panels_of(name),
+            _ => {}
+        }
+    }
+}
+
+/// Makes in the world what changed in the core's panels.
+pub(crate) fn apply(world: &mut World) {
+    let changes = world.resource_mut::<Core>().editor.take_ui_changes();
+    for change in changes {
+        match change {
+            UiChange::Opened { panel, owner } => {
+                let Some(entity) = Entity::try_from_bits(panel.entity) else {
+                    continue;
+                };
+                let dock = world.resource::<Frame>().dock(panel.dock);
+                let outer = world
+                    .spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            flex_grow: 1.0,
+                            ..Node::default()
+                        },
+                        HiddenFromMods,
+                        ChildOf(dock),
+                    ))
+                    .id();
+                world.spawn((
+                    Node::default(),
+                    Text::new(panel.title),
+                    HiddenFromMods,
+                    ChildOf(outer),
+                ));
+                let own = (
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 1.0,
+                        ..Node::default()
+                    },
+                    ChildOf(outer),
+                );
+                // (The entity was allocated for this world by the core's
+                // call: it's free until now.)
+                let spawned = match owner {
+                    Some(owner) => world.spawn_at(entity, (own, OwnedByMod(owner))).is_ok(),
+                    // The user's: drawn by the editor's own code.
+                    None => world.spawn_at(entity, (own, HiddenFromMods)).is_ok(),
+                };
+                if spawned {
+                    world.resource_mut::<Frame>().panels.insert(entity, outer);
+                } else {
+                    world.despawn(outer);
+                }
+            }
+            UiChange::Closed { entity } => {
+                let Some(entity) = Entity::try_from_bits(entity) else {
+                    continue;
+                };
+                if let Some(outer) = world.resource_mut::<Frame>().panels.remove(&entity) {
+                    world.despawn(outer);
+                }
+            }
+            UiChange::Shown { entity, shown } => {
+                let Some(entity) = Entity::try_from_bits(entity) else {
+                    continue;
+                };
+                let outer = world.resource::<Frame>().panels.get(&entity).copied();
+                if let Some(mut node) = outer.and_then(|o| world.get_mut::<Node>(o)) {
+                    node.display = if shown { Display::Flex } else { Display::None };
+                }
+            }
+        }
+    }
+    // A dock with no panel shown takes no space.
+    let frame = world.resource::<Frame>();
+    let docks = [frame.left, frame.right, frame.bottom];
+    let outers: Vec<Entity> = frame.panels.values().copied().collect();
+    for dock in docks {
+        let shown = outers.iter().any(|&o| {
+            world.get::<ChildOf>(o).is_some_and(|c| c.parent() == dock)
+                && world
+                    .get::<Node>(o)
+                    .is_some_and(|n| n.display != Display::None)
+        });
+        let display = if shown { Display::Flex } else { Display::None };
+        if let Some(mut node) = world.get_mut::<Node>(dock)
+            && node.display != display
+        {
+            node.display = display;
+        }
+    }
+}
