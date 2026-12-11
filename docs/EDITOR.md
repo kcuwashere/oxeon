@@ -1,6 +1,6 @@
 # The editor: a design
 
-Status: the agreed design. Its first thin step is built: attaching to a game, reading an entity and editing it through the edit log from the command line (`editor/`), with grants for plugins and an installer that records the user's approval of them.
+Status: the agreed design. Its first thin step is built: attaching to a game, reading an entity and editing it through the edit log from the command line (`editor/`), with grants for plugins and an installer that records the user's approval of them. How plugins run in the editor, the events they hear, and the UI and theme they use are designed below and in [editor/API.md](editor/API.md), before their code.
 
 ## In one paragraph
 
@@ -37,7 +37,8 @@ Plugins from different authors have to look like one editor, so theming is part 
 - **Tokens, not colors.** The theme is a set of named tokens (surface, text, muted text, accent, selection, warning, error, borders; spacing steps; font sizes; line height). Plugins use tokens only; a hard-coded color or size is a bug.
 - **A theme is a plugin.** It defines the tokens' values. Changing theme changes every panel at once, the examples' and the user's.
 - **Contrast is a rule, not a taste.** Text against its surface meets a minimum contrast ratio (WCAG's 7:1 for body text in the default theme, 4.5:1 for any theme), and state never shows by color alone (selection, errors and warnings also have a shape, mark or text).
-- **The default theme** (itself an example) is dark and high-contrast, and puts productivity before looks: dense layouts, every action reachable from the keyboard and the command line, no animation that delays input, and no decoration that costs space.
+- **How a theme is named and read** is in [editor/API.md](editor/API.md), "Theme".
+- **The default theme** is the core's (`core.default`), so the editor has one with nothing installed; the theme example defines its own through the same API, to copy. It is dark and high-contrast, and puts productivity before looks: dense layouts, every action reachable from the keyboard and the command line, no animation that delays input, and no decoration that costs space.
 
 ## The core
 
@@ -105,6 +106,32 @@ The thinnest installer that keeps the user in charge: it reads a plugin from a f
   *Why refuse rather than drop the new grant:* a plugin that asks for more has changed what it does; running it with less would fail in ways the user can't trace to the update.
 - **Not yet:** a digest of a folder's files, removing a plugin by command (delete its entry), plugin dependencies' grants (a library a plugin uses is compiled as its code, so it has the plugin's), and the machine's grants (with plugins running in the editor).
 
+### Running in the editor
+
+The design for plugins' code running in the editor, before its code; the roadmap's M11 lists it as steps, each one pull request.
+
+- **The editor is a Bevy app with `OxeonPlugin`.** A plugin is a mod, so it runs as one: the editor's app adds `OxeonPlugin`, with fuel and memory limits of its own, and each installed plugin is loaded as a mod is in a game, its `plugin(app)` adding its systems and observers to the editor's world. At start the app loads every plugin in `Plugins.lock` through `Editor::plugin`, so the checks of an install (level, grants that grew, the package at its place) hold at every start, and a refused plugin is reported and not run. A plugin package is built into one module with its dependencies, as `oxeon build` builds a mod package.
+  *Why:* the mod rules (a version that doesn't compile leaves the old one running, a crashing system is disabled, fuel and memory limits), reloading, observers and Bevy UI for mods all exist; a runtime of the editor's own would redo them.
+- **Where it lives.** A new crate, `editor/app`, the Bevy app: it owns the core's `Editor` as a resource, adds `OxeonPlugin` (the main workspace's `oxeon` crate, by path, as `oxeon-game` uses it, so Wasmtime stays pinned by it), and later the window and the UI. The `oxeon-editor` executable moves there. `editor/core` stays as it is, with no Bevy and no Wasmtime.
+  *Why:* the core's calls and checks are tested in seconds without a world; the app is the only place that needs a runtime, and it is what would be replaced if the API were served over RPC.
+- **Editor calls are one host function, made as the plugin.** A new module in `oxeon-host`, `oxeon_editor`, has two functions: `call` takes a request (the API's JSON message, as in [editor/API.md](editor/API.md)) and gives the length of the response, and `response` copies the response into memory the plugin allocated. Only the editor's app gives this module; a game's mod can't import it, and the compiler gives the `editor` library only to a package with `[editor]`. The host knows which plugin's code is running, and makes every call with `Editor::call_as` and that plugin's approved grants, so a plugin can't claim another's, and the grants are checked where they are now: by the core, before each call and where it takes effect. In the host table the two need nothing beyond the module, as a call's grants depend on the call, not on the function.
+  On the Oxeon side, the `editor` library (Oxeon source, like `bevy`) has a JSON value type, its parser and printer, and a typed function per call (`editor::world::get(session, entity)`), each building a message and reading its response.
+  *Why one function, with JSON:* the API's calls are already plain messages with one JSON form; values from a game are reflection's JSON of any type, which no fixed layout could hold; a new call at a later level needs core code only, not a new host function; and the module adds one entry point to review, not one per call.
+- **When plugin code runs.** In the editor's frame, as a mod's runs in a game. A call blocks the plugin's code until it answers, which for a game is at the game's next frame (BRP answers between frames); panels refresh on events, not every frame, so calls stay few. A plugin's systems that call the editor take the core's resource mutably, so Bevy runs them one at a time and the core needs no lock. A plugin's command (registered with `command.register`, its handler a public function of the plugin) runs inside the core's `command.run`, with the core's state, as the plugin.
+  *Why blocking:* a call that answers later needs a callback, which the events give for what changes; reads stay simple, and the messages allow an asynchronous form later without changing.
+- **The machine stays out of reach.** Plugins are mods: refused the OS layer (files, sockets, processes, threads). The machine's grants (`fs`, `net`, `process`) come later, on top of this.
+
+### Events
+
+A plugin hears what changes in the editor through observers, as a mod hears a game's events: `app.add_observer(on_edit)` with `fn on_edit(e: On<editor::EditApplied>)`.
+
+- **Level 0's events**, named as commands are (`core.` for the core's): `core.session_attached`, `core.session_detached` and `core.session_lost` (a session's id); `core.selection_changed` (the session and its selected entities: the selection is the core's, set and read with `selection.set` and `selection.get`, so panels agree on it); `core.edit_applied` and `core.edit_reverted` (the log entry's number, a replay's steps included); and with the UI, `core.theme_changed`.
+- **Ids, not values.** An event says what changed; the plugin reads it with a call. So an event needs the grant its read needs (`read` for all of level 0's), checked when a plugin's observer of it loads (`not_granted`), and the grants stay the calls'.
+- **Delivered after the call, in order.** The core queues events while a call runs; the app triggers them in the editor's world once per frame, in order, before the plugins' systems run. An observer's own calls see the state after the call that caused the event, and the core is never re-entered from inside a call.
+  *Why the game's mechanism:* observers of the host's events are already how mods are called back (`expose_event_to_mods`), with their limits; a callback registered by name would be a second way.
+- Plugins talking to each other use their own events (`commands.trigger`), which every plugin declaring the same event hears; the core isn't involved.
+- The exact messages are specified in [editor/API.md](editor/API.md) before the events' code.
+
 ## Attaching to a game
 
 - The game adds Bevy's remote protocol (BRP, `bevy_remote`) and a small companion plugin of ours. BRP ships with each Bevy version, so it always matches the game's Bevy. In Bevy 0.20 it offers queries, getting, inserting, removing and mutating components and resources (down to a field), spawning, despawning, reparenting, the type registry's schema, and watches that stream changes. It speaks JSON over HTTP, on `127.0.0.1:15702` by default.
@@ -157,7 +184,7 @@ In this repository, because it depends on Oxeon and on APIs that still change in
 
 - `editor/` is its own Cargo workspace with its own `Cargo.lock`, like `playground/`, so the main workspace doesn't build windowing and rendering;
 - its own CI job (`.github/workflows/editor.yml`), run only when `editor/` changes;
-- the core in `editor/core`, the protocol (no Bevy in it) in `editor/protocol`, the companion plugin in `editor/companion`, the examples in `editor/examples/`. The companion is in the editor's workspace, not the main one, because Bevy 0.20's remote protocol depends on Bevy's dev tools, and they on Bevy's audio, UI and picking (and ALSA on Linux): the main workspace would build all of that for every pull request. Games depend on the companion as on any crate.
+- the core in `editor/core` (no Bevy), the editor's Bevy app, which runs plugins and draws the UI, in `editor/app` (see "Running in the editor"), the protocol (no Bevy in it) in `editor/protocol`, the companion plugin in `editor/companion`, the examples in `editor/examples/`. The companion is in the editor's workspace, not the main one, because Bevy 0.20's remote protocol depends on Bevy's dev tools, and they on Bevy's audio, UI and picking (and ALSA on Linux): the main workspace would build all of that for every pull request. Games depend on the companion as on any crate.
 
 It can move to its own repository once the API reaches level 1.
 

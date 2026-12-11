@@ -1,6 +1,6 @@
 # The editor's API, level 0: sessions, commands, reading and editing an entity
 
-Status: the spec of the first building blocks, before their code. The rest of the API (events, keymaps, UI, theme, storage) gets a spec of its own before it is built. The design behind it is [EDITOR.md](../EDITOR.md).
+Status: the spec of the first building blocks, before their code; the UI and the theme are specified, not built. The rest of the API (events, keymaps, storage) gets a spec of its own before it is built. The design behind it is [EDITOR.md](../EDITOR.md).
 
 This is API level 0: breaking changes are allowed, each with a migration note in the changelog. Level 1 is the first stable one.
 
@@ -248,7 +248,7 @@ A plugin's calls are checked against its grants: `editor = [..]` in its `Oxeon.t
 | `sessions` | `session.attach`, `session.detach` |
 | `scene` | `session.scene`, and with the above, `log.keep` and `scene.move` |
 | `full` | every grant, now and at later levels |
-| none | `command.list`, `command.run` |
+| none | `command.list`, `command.run`; the UI's and the theme's calls (`ui.*`, `theme.*`) |
 
 - A call is checked before it starts, so a refused call changes nothing. It is checked again where it takes effect: each request to a game needs `read` for the methods a read-only game serves (see "Access limits") and `edit` for the rest, and the scene file needs `scene`. So a command has the grants of the plugin that runs it (`command.run` of `set` needs `edit`), and a core command needs its call's grants.
 - A call made while another plugin's call runs (one plugin's command run by another) may do only what both plugins may.
@@ -334,6 +334,68 @@ Access is full by default. The game restricts it, and the companion enforces the
 - **A known gap:** `registry.schema` still names a hidden type inside other types' `$ref` and `typePath` strings (a field of that type, say): names and structure, never values.
 - The editor learns `read_only` from `oxeon.hello`; the hidden list stays in the game, as the names are part of what it hides.
 
+## UI
+
+Status: specified, not built. It needs plugins running in the editor ([EDITOR.md](../EDITOR.md), "Running in the editor").
+
+The editor's UI is Bevy UI in the editor's own world. The core draws the frame: a window split into docks, and the command line. A plugin draws inside panels, with the Bevy UI components mods already have (`Node`, `Text`, `BackgroundColor`, `BorderColor`, `ChildOf`).
+
+```text
+Dock  = "left" | "right" | "bottom"
+Panel = { name: string, title: string, dock: Dock, entity: u64, shown: bool }
+```
+
+- **A panel** is a node the core makes for a plugin, in a dock, with a title row the core draws. The plugin fills it: its own nodes, parented to the panel's `entity` with `ChildOf`. The core places, shows and hides the panel; the plugin decides what is in it.
+  *Why the core makes the node:* the call says which plugin asks, so the name is checked against its namespace, and the dock's layout stays the core's; the plugin needs only an entity to parent to.
+- **Docks.** `left` and `right` beside the centre, `bottom` above the command line. The centre shows the command line's lines and answers. A dock with no panel shown takes no space; a dock's panels are stacked in the order they were made, each with an equal share. Resizing, tabs and floating panels come later, as the core's.
+- **Names** are `namespace.name`, the namespace the plugin's package, as commands' are. One panel per name: a plugin reloading makes its panels again, replacing its old ones.
+
+| Call | Request | Response | Errors |
+|---|---|---|---|
+| `ui.panel` | `{ name, title, dock }` | `Panel` | `bad_name`, `taken` |
+| `ui.close` | `{ name }` | `{}` | `no_panel` |
+| `ui.panels` | `{}` | `[Panel]`, by name | |
+
+- `ui.close` despawns the panel and everything in it. `bad_name` is a name outside the caller's namespace (the user's calls may use any); `taken`, one another plugin has.
+- The user shows and hides panels: `core.panels` (`ui.panels`), `core.hide <name>` and `core.show <name>`. A hidden panel keeps its nodes (`Display::None` on its node); its plugin's systems still run.
+- **The core's own nodes are out of plugins' reach**: the window's root, the docks, the panels' title rows and the command line. A plugin's queries don't see them and its commands on them are refused, with a report. Plugins may change each other's nodes, as mods in a game share its world.
+  *Why:* what the user approves (installs, grants) and types (tokens on `:attach`) goes through the command line, which a plugin must not be able to draw over or read.
+- **Input.** Keys reach plugins as commands (on the command line, and later through keymaps), not as raw input: the editor doesn't give plugins `ButtonInput`. Pointer presses on a plugin's own nodes come with buttons (Bevy UI for mods).
+- **Lists.** A panel that lists many things makes rows only for what shows; a virtualized list for that comes with the first panel that needs it (the hierarchy), with its own spec.
+- **Grants.** None: panels reach neither a game nor the machine.
+- **Tests** run the editor headless: a panel's nodes, their parents and their colours are read from the world, without a window.
+
+## Theme
+
+Status: specified, not built; with the UI.
+
+The theme is a set of named tokens ([EDITOR.md](../EDITOR.md), "Theming"). Plugins read the current theme's values and use nothing else for colours and sizes.
+
+```text
+Theme  = { name: string, tokens: Tokens }
+Tokens = { surface, surface_raised, text, text_muted, accent, selection, warning, error, border: Color,
+           space: [f32; 4], font_size_small, font_size, font_size_large, line_height: f32 }
+Color  = "#rrggbb"
+```
+
+- `surface` is a panel's background, `surface_raised` the title rows' and the command line's; `selection` is the background of what is selected. `space` is four spacing steps, smallest first, and the font sizes are in logical pixels; `line_height` is a multiple of the font size.
+- **Names** are `namespace.name`, the namespace the defining plugin's package. The core has one, `core.default`, the default theme: the editor has a theme with nothing installed.
+- **Reading.** The current theme is a resource of the editor's world, `editor::Theme`, its colours as Bevy's `Color`: a plugin's system takes `Res<editor::Theme>` and writes `BackgroundColor(theme.surface)`. When the theme changes, the core triggers `core.theme_changed` (see [EDITOR.md](../EDITOR.md), "Events"), and a plugin restyles its nodes in an observer of it.
+  *Why a resource:* it's how mods already read a world's state, with no call per frame; the event says when to read it again.
+- **Defining.** A theme plugin calls `theme.define` with its tokens. The core checks contrast, as [EDITOR.md](../EDITOR.md) makes it a rule: `text`, `text_muted`, `accent`, `warning` and `error` against `surface`, `text` against `surface_raised` and against `selection`, each at least 4.5:1 (WCAG's ratio); `core.default` meets 7:1 for `text`. A theme that fails is refused with `low_contrast`, naming the pair and its ratio.
+  *Why checked:* a rule a theme can break by accident is a taste; checked, every theme any plugin defines is readable.
+- **Choosing.** `theme.set` makes a theme the current one; `core.theme <name>` is the user's. At start the theme is `core.default` until the storage block keeps the user's choice.
+
+| Call | Request | Response | Errors |
+|---|---|---|---|
+| `theme.define` | `{ name, tokens: Tokens }` | `{}` | `bad_name`, `taken`, `low_contrast`, `bad_argument` |
+| `theme.set` | `{ name }` | `Theme` | `no_theme` |
+| `theme.get` | `{}` | `Theme`, the current one | |
+| `theme.list` | `{}` | `[string]`, the names, sorted | |
+
+- `bad_argument` is a colour that isn't `#rrggbb`, or a size that isn't positive. A plugin defining a theme again (reloading) replaces it; if it's the current one, `core.theme_changed` follows.
+- **Grants.** None, as for panels.
+
 ## Not in level 0's first blocks
 
-Starting a game, watches, events, edits of assets, setting a handle, keymaps, UI, theme and storage. Each gets a spec like this one before its code.
+Starting a game, watches, events, edits of assets, setting a handle, keymaps and storage. Each gets a spec like this one before its code (the events' design is in [EDITOR.md](../EDITOR.md), "Events").
