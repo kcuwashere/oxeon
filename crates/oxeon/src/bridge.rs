@@ -1580,7 +1580,7 @@ mod tests {
     /// A loaded mod with a component `Pos { x: f32, y: f32 }`, and a
     /// world where it's registered.
     fn loaded() -> (std::sync::Arc<LoadedMod>, World) {
-        let compiled = oxeon_compiler::compile_with_prelude(
+        loaded_from(
             "#[derive(Component)]
 struct Pos {
     x: f32,
@@ -1591,9 +1591,13 @@ fn spawn(mut commands: Commands) {
     commands.spawn(Pos { x: 1.0, y: 2.0 });
 }
 ",
-            oxeon_compiler::bevy_prelude(),
         )
-        .expect("compiles");
+    }
+
+    /// [`loaded`], for the mod `source`.
+    fn loaded_from(source: &str) -> (std::sync::Arc<LoadedMod>, World) {
+        let compiled = oxeon_compiler::compile_with_prelude(source, oxeon_compiler::bevy_prelude())
+            .expect("compiles");
         let runtime = oxeon_runtime::Runtime::new(Default::default()).expect("a runtime");
         let module = runtime.load(&compiled.wasm).expect("loads");
         let layouts = Layouts::new(compiled.layouts.iter().cloned()).expect("valid layouts");
@@ -1668,6 +1672,99 @@ fn spawn(mut commands: Commands) {
             0,
         );
         (world, entity, result)
+    }
+
+    /// `JOINS_BUNDLE` a guest forges joins only the insert right before it
+    /// at the same entity: on a first insert it starts a bundle, at another
+    /// entity or after a spawn it's an insert of its own. Each bundle runs
+    /// an `Add` observer of both components once.
+    #[test]
+    fn a_forged_joins_bundle_joins_only_the_insert_before_it() {
+        #[derive(Resource, Default)]
+        struct Adds(u32);
+        let insert = |entity: u64, component: u32, joins: bool| HostCall::Insert {
+            entity,
+            component,
+            bytes: vec![0; 4],
+            joins,
+        };
+        let run = |calls: &dyn Fn(u64, u64, u32, u32) -> Vec<HostCall>| {
+            let (m, mut world) = loaded_from(
+                "#[derive(Component)]
+struct A {
+    a: u32,
+}
+
+#[derive(Component)]
+struct B {
+    b: u32,
+}
+
+fn spawn(mut commands: Commands) {
+    commands.spawn((A { a: 1 }, B { b: 2 }));
+}
+",
+            );
+            let index = |name: &str| {
+                m.command_components
+                    .iter()
+                    .position(|c| c == name)
+                    .expect("used in a command") as u32
+            };
+            let id = |name: &str| match m.component(name) {
+                Ok(ComponentRef::Mod { id, .. }) => *id,
+                _ => panic!("`{name}` is the mod's"),
+            };
+            let (a, b) = (index("A"), index("B"));
+            let ids = [id("A"), id("B")];
+            world.init_resource::<Adds>();
+            world.spawn(
+                Observer::new(|_: On<Add<()>>, mut adds: ResMut<Adds>| adds.0 += 1)
+                    .with_components(ids),
+            );
+            world.flush();
+            let e1 = world.spawn_empty().id().to_bits();
+            let e2 = world.spawn_empty().id().to_bits();
+            let calls = calls(e1, e2, a, b);
+            let registry = TypeRegistry::default();
+            check_commands(&registry, &m, &calls, &mut NoMemory)?;
+            apply_commands(&mut world, &registry, &m, calls, &mut NoMemory, 0)?;
+            world.flush();
+            Ok::<u32, String>(world.resource::<Adds>().0)
+        };
+        // On the first insert: a bundle starts there.
+        assert_eq!(
+            run(&|e1, _, a, b| vec![insert(e1, a, true), insert(e1, b, true)]),
+            Ok(1)
+        );
+        // At another entity: each alone, and `A` twice isn't a duplicate.
+        assert_eq!(
+            run(&|e1, e2, a, _| vec![insert(e1, a, false), insert(e2, a, true)]),
+            Ok(2)
+        );
+        // After a spawn: alone too.
+        assert_eq!(
+            run(&|e1, _, a, b| vec![
+                insert(e1, a, false),
+                HostCall::Spawn(PROVISIONAL | 1),
+                insert(e1, b, true),
+            ]),
+            Ok(2)
+        );
+        // A real bundle at the spawned entity: once.
+        assert_eq!(
+            run(&|_, _, a, b| vec![
+                HostCall::Spawn(PROVISIONAL | 1),
+                insert(PROVISIONAL | 1, a, false),
+                insert(PROVISIONAL | 1, b, true),
+            ]),
+            Ok(1)
+        );
+        // The same component twice in one bundle: the call is refused.
+        assert_eq!(
+            run(&|e1, _, a, _| vec![insert(e1, a, false), insert(e1, a, true)]),
+            Err("a bundle has `A` twice".to_owned())
+        );
     }
 
     /// A command that can't be carried out is found before any is: the
