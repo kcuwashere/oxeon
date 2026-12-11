@@ -846,3 +846,55 @@ fn children_cant_be_built_with_entities() {
         refused("q: Query<&Children>) { for c in &q { let _ = c.iter().count() + c.len(); } }");
     assert!(ok, "{seen}");
 }
+
+/// What a game's entity and its children look like: whether it has a
+/// `Children` (and how many), and how many of its texts keep a `ChildOf`.
+fn family(world: &mut World) -> (Option<usize>, usize, usize) {
+    let mut parents = world.query_filtered::<Option<&Children>, (With<Node>, Without<Text>)>();
+    let children = parents.single(world).unwrap().map(|c| c.len());
+    let mut texts = world.query::<(&Text, Option<&ChildOf>)>();
+    let all = texts.iter(world).count();
+    let kept = texts.iter(world).filter(|(_, c)| c.is_some()).count();
+    (children, all, kept)
+}
+
+/// A mod may insert an empty `Children` on a game's entity: as in Bevy,
+/// it replaces the entity's children, whose `ChildOf` goes (they stay,
+/// parentless). Not refused, since Bevy allows it.
+#[test]
+fn an_empty_children_strips_the_children_as_in_bevy() {
+    let spawn = |world: &mut World| {
+        world.spawn((Node::default(), children![Text::new("a"), Text::new("b")]));
+    };
+    // Bevy itself.
+    let mut bevy = World::new();
+    spawn(&mut bevy);
+    let parent = bevy
+        .query_filtered::<Entity, (With<Node>, Without<Text>)>()
+        .single(&bevy)
+        .unwrap();
+    // (The mod's system inserts it each frame: the second finds no
+    // children, and stays.)
+    bevy.entity_mut(parent).insert(Children::default());
+    bevy.entity_mut(parent).insert(Children::default());
+    let expected = family(&mut bevy);
+    assert_eq!(expected.1, 2);
+    assert_eq!(expected.2, 0);
+
+    let mut app = game();
+    spawn(app.world_mut());
+    let loaded_reports = load(
+        &mut app,
+        "use bevy::prelude::*;\n\
+         fn strip(nodes: Query<Entity, (With<Node>, Without<Text>)>, mut commands: Commands) {\n\
+             for e in &nodes { commands.entity(e).insert(Children::default()); }\n\
+         }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, strip); }\n",
+    );
+    assert!(loaded(&loaded_reports), "{loaded_reports:?}");
+    app.update();
+    app.update();
+    let failed = reports(&mut app);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(family(app.world_mut()), expected);
+}
