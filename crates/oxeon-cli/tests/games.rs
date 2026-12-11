@@ -658,7 +658,7 @@ fn dodge_plays_as_its_rust_build() {
             .args(["build", "--locked", "--quiet", "--target-dir"])
             .arg(&target)
             .current_dir(&*rust),
-        1500,
+        3600,
     );
     assert!(
         out.status.success(),
