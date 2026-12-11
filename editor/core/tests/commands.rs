@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use oxeon_editor::{
-    ApiError, Call, CommandSpec, Editor, EditorGrant, MAX_COMMAND_DEPTH, MAX_COMMANDS_PER_PLUGIN,
-    Plugin, PluginCode,
+    ApiError, Call, CommandSpec, Editor, EditorGrant, MAX_COMMAND_DEPTH, MAX_COMMAND_VALUE,
+    MAX_COMMANDS_PER_PLUGIN, Plugin, PluginCode,
 };
 use serde_json::{Value, json};
 
@@ -16,10 +16,25 @@ struct Code;
 
 impl PluginCode for Code {
     fn has(&self, _plugin: &str, function: &str) -> bool {
-        function.starts_with("run:") || function == "log"
+        function.starts_with("run:")
+            || function.starts_with("reply:")
+            || function == "log"
+            || function.starts_with("oxeon_")
     }
 
     fn run(&self, editor: &mut Editor, plugin: &Plugin, function: &str) -> Result<(), ApiError> {
+        if let Some(size) = function.strip_prefix("reply:") {
+            let big = "x".repeat(size.parse().unwrap());
+            return editor
+                .call_as(
+                    plugin,
+                    Call::CommandReply {
+                        value: Some(Value::String(big)),
+                        error: None,
+                    },
+                )
+                .map(|_| ());
+        }
         let outcome = match function.strip_prefix("run:") {
             Some(line) => editor.call_as(
                 plugin,
@@ -138,4 +153,57 @@ fn args_and_reply_are_the_handlers() {
     assert_eq!(refused.code, "no_command", "{refused}");
     let refused = editor.call(Call::CommandArgs).unwrap_err();
     assert_eq!(refused.code, "no_command", "{refused}");
+}
+
+/// A handler naming the runtime's own exports (`oxeon_init`, ...) is
+/// refused, even where the module has them.
+#[test]
+fn oxeon_exports_arent_handlers() {
+    let mut editor = editor();
+    let plugin = Plugin::new("p", []);
+    let refused = register(&mut editor, &plugin, "init", "oxeon_init").unwrap_err();
+    assert_eq!(refused.code, "bad_handler", "{refused}");
+}
+
+/// A command's arguments and its reply are at most `MAX_COMMAND_VALUE`
+/// bytes each, as JSON: past it, `too_large`.
+#[test]
+fn args_and_reply_are_capped() {
+    let mut editor = editor();
+    let plugin = Plugin::new("p", []);
+    register(
+        &mut editor,
+        &plugin,
+        "big",
+        &format!("reply:{}", MAX_COMMAND_VALUE + 1),
+    )
+    .unwrap();
+    register(&mut editor, &plugin, "fits", "reply:1000").unwrap();
+    register(&mut editor, &plugin, "echo", "log").unwrap();
+    let refused = editor.run_line(":big").unwrap_err();
+    // The reply was refused, so the command has none: the handler's
+    // error is the reply call's.
+    assert_eq!(refused.code, "too_large", "{refused}");
+    assert_eq!(
+        editor.run_line(":fits").unwrap().as_str().unwrap().len(),
+        1000
+    );
+    // Arguments: a line past the limit.
+    let spec = CommandSpec {
+        name: "p.words".to_owned(),
+        summary: String::new(),
+        args: vec![oxeon_editor::ArgSpec::new("w", oxeon_editor::ArgKind::String).many()],
+    };
+    editor
+        .call_as(
+            &plugin,
+            Call::CommandRegister {
+                spec,
+                handler: "log".to_owned(),
+            },
+        )
+        .unwrap();
+    let line = format!(":p.words {}", "y".repeat(MAX_COMMAND_VALUE));
+    let refused = editor.run_line(&line).unwrap_err();
+    assert_eq!(refused.code, "too_large", "{refused}");
 }

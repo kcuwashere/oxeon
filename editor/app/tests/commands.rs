@@ -349,7 +349,7 @@ fn a_failing_handler_fails_the_command() {
     let root = folder("fails");
     let mut editor = Editor::with_config(root.join("config"));
     let register = format!(
-        "{}\n{}",
+        "{}\n{}\n{}",
         logs(
             "boom",
             "command::register(\"boom\", \"\", Vec::new(), \"boom\")"
@@ -357,9 +357,13 @@ fn a_failing_handler_fails_the_command() {
         logs(
             "spin",
             "command::register(\"spin\", \"\", Vec::new(), \"spin\")"
+        ),
+        logs(
+            "fine",
+            "command::register(\"fine\", \"\", Vec::new(), \"fine\")"
         )
     );
-    let rest = "pub fn boom() {\n    panic!(\"no luck\");\n}\n\npub fn spin() {\n    let mut n: u64 = 0;\n    loop {\n        n = n.wrapping_add(1);\n    }\n}\n\npub fn fine() {}\n";
+    let rest = "pub fn boom() {\n    panic!(\"no luck\");\n}\n\npub fn spin() {\n    let mut n: u64 = 0;\n    loop {\n        n = n.wrapping_add(1);\n    }\n}\n\npub fn fine() {\n    command::reply(Json::Str(\"fine\".to_string())).unwrap();\n}\n";
     plugin(
         &mut editor,
         &root,
@@ -367,6 +371,20 @@ fn a_failing_handler_fails_the_command() {
         "",
         "",
         &source(&register, rest, false),
+    );
+    // Runs `broken.boom` from its handler: the trap is in a nested one.
+    let go = "pub fn go() {\n    let value = match command::run(\"broken.boom\") {\n        Ok(v) => v,\n        Err(e) => Json::Str(e.code),\n    };\n    command::reply(value).unwrap();\n}\n";
+    plugin(
+        &mut editor,
+        &root,
+        "caller",
+        "",
+        "",
+        &source(
+            &logs("go", "command::register(\"go\", \"\", Vec::new(), \"go\")"),
+            go,
+            false,
+        ),
     );
 
     let (mut app, logs, reports) = start(editor, 2);
@@ -382,4 +400,12 @@ fn a_failing_handler_fails_the_command() {
     assert_eq!(spin.code, "command_failed", "{spin}");
     app.update();
     assert_eq!(line(&mut app, ":boom").unwrap_err().code, "command_failed");
+    // After a trap in a nested handler, the core is back (its plugins
+    // listed from its configuration folder) and commands run on.
+    for _ in 0..2 {
+        assert_eq!(line(&mut app, ":caller.go"), Ok(json!("command_failed")));
+        assert_eq!(line(&mut app, ":fine"), Ok(json!("fine")));
+    }
+    let installed = line(&mut app, ":plugins").unwrap();
+    assert_eq!(installed.as_array().map(Vec::len), Some(2), "{installed}");
 }

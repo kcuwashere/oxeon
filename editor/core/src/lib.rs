@@ -46,7 +46,8 @@ struct Command {
     /// The grants a plugin needs to run it, checked before it runs (its
     /// code is checked again where it takes effect).
     needs: &'static [EditorGrant],
-    /// The plugin that registered it; `None` for the core's, and those
+    /// The namespace of the plugin that registered it (one plugin per
+    /// namespace: `install.rs`); `None` for the core's, and those
     /// registered from Rust.
     owner: Option<String>,
 }
@@ -69,6 +70,10 @@ pub const MAX_COMMANDS_PER_PLUGIN: usize = 256;
 
 /// The most bytes a plugin's command's spec may take, as JSON.
 pub const MAX_COMMAND_SPEC: usize = 4096;
+
+/// The most bytes a plugin's command's arguments, and its reply, may take
+/// each, as JSON.
+pub const MAX_COMMAND_VALUE: usize = 1 << 20;
 
 /// How many plugins' commands may run one inside another (a command run by
 /// a command's handler): each holds a plugin's code, and its stack, on the
@@ -1305,7 +1310,7 @@ impl Editor {
             ));
         }
         let replaces = match self.commands.get(&spec.name) {
-            Some(command) if command.owner.as_deref() == Some(plugin.name()) => true,
+            Some(command) if command.owner.as_deref() == Some(namespace.as_str()) => true,
             Some(_) => {
                 return Err(ApiError::new(
                     "taken",
@@ -1327,7 +1332,7 @@ impl Editor {
         let owned = self
             .commands
             .values()
-            .filter(|c| c.owner.as_deref() == Some(plugin.name()))
+            .filter(|c| c.owner.as_deref() == Some(namespace.as_str()))
             .count();
         if !replaces && owned >= MAX_COMMANDS_PER_PLUGIN {
             return Err(ApiError::new(
@@ -1354,7 +1359,7 @@ impl Editor {
                 ),
             ));
         }
-        let owner = plugin.name().to_owned();
+        let owner = namespace;
         let name = spec.name.clone();
         self.commands.insert(
             spec.name.clone(),
@@ -1391,6 +1396,10 @@ impl Editor {
                     plugin.name()
                 ),
             ));
+        }
+        let size = serde_json::to_vec(&args).map_or(usize::MAX, |a| a.len());
+        if size > MAX_COMMAND_VALUE {
+            return Err(too_large_value(name, "arguments", size));
         }
         let depth = self.running.len();
         if depth >= MAX_COMMAND_DEPTH {
@@ -1453,7 +1462,16 @@ fn check_spec(spec: &CommandSpec) -> Result<(), ApiError> {
 /// A plugin's commands' namespace: its package's name, `-` as `_` (as
 /// Rust names a crate).
 fn namespace(plugin: &Plugin) -> String {
-    plugin.name().replace('-', "_")
+    grants::namespace(plugin.name())
+}
+
+fn too_large_value(what: &str, part: &str, size: usize) -> ApiError {
+    ApiError::new(
+        "too_large",
+        format!(
+            "`{what}`'s {part} take {size} bytes as JSON, more than the {MAX_COMMAND_VALUE} a command's may"
+        ),
+    )
 }
 
 impl Editor {
@@ -1593,6 +1611,10 @@ impl Editor {
             }
             Call::CommandArgs => Value::Array(self.running_mine("command.args")?.args.clone()),
             Call::CommandReply { value, error } => {
+                let size = serde_json::to_vec(&(&value, &error)).map_or(usize::MAX, |r| r.len());
+                if size > MAX_COMMAND_VALUE {
+                    return Err(too_large_value("command.reply", "reply", size));
+                }
                 let running = self.running_mine("command.reply")?;
                 running.reply = Some(match error {
                     Some(error) => Err(error),

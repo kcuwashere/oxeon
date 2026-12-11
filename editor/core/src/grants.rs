@@ -47,6 +47,12 @@ impl Plugin {
     }
 }
 
+/// The namespace of a plugin's commands: its package's name, `-` as `_`
+/// (as Rust names a crate). One plugin per namespace (`install.rs`).
+pub(crate) fn namespace(name: &str) -> String {
+    name.replace('-', "_")
+}
+
 /// The refusal of `what` (a call, a command or a game's method, in
 /// backticks) to `plugin`, which lacks `grant`.
 pub(crate) fn not_granted(plugin: &Plugin, grant: EditorGrant, what: &str) -> ApiError {
