@@ -279,6 +279,221 @@ impl Builder<'_> {
         matches!(self.locals[local.index()].ty, Ty::Query(_)).then_some(local)
     }
 
+    /// The query parameter `e` names (`q`, `(q)`).
+    pub(super) fn query_local(&self, e: &ast::Expr) -> Option<Local> {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.query_local(inner),
+            ExprKind::Path(p) => {
+                let local = *self.vars.get(&self.path_def(p)?)?;
+                matches!(self.locals[local.index()].ty, Ty::Query(_)).then_some(local)
+            }
+            _ => None,
+        }
+    }
+
+    /// Borrows the query `q` as Rust does for a `for` loop over it or a
+    /// `get`/`get_mut` (`&q`, `&mut q`), at `span` (where rustc points):
+    /// the reference its items hold, for the borrow checker only.
+    pub(super) fn borrow_query(&mut self, q: Local, mutable: bool, span: Span) -> Local {
+        let ty = Ty::Ref(mutable, Box::new(self.locals[q.index()].ty.clone()));
+        let r = self.temp(ty);
+        let outer = std::mem::replace(&mut self.span, span);
+        self.assign_as(
+            Place::local(r),
+            Rvalue::Ref(mutable, Place::local(q)),
+            StatementKind::QueryBorrow,
+        );
+        self.span = outer;
+        r
+    }
+
+    /// `q.get(entity)` / `q.get_mut(entity)`: `Ok` of the row whose entity
+    /// it is (its items as a `for` loop binds them), or
+    /// `Err(QueryEntityError::QueryDoesNotMatch(entity))`. The rows' entities
+    /// are the query's `Entity` item, or one after its items that code
+    /// generation adds for a query `get` is called on
+    /// (`oxeon_codegen`'s `calls_get`).
+    /// `get_mut` borrows the query mutably, `get` shared (Bevy's `&mut
+    /// self` and `&self`), at the `receiver`.
+    pub(super) fn query_get(
+        &mut self,
+        q: Local,
+        receiver: &ast::Expr,
+        mutable: bool,
+        arg: &ast::Expr,
+        ty: Ty,
+    ) -> Result<Operand> {
+        let Ty::Query(items) = self.locals[q.index()].ty.clone() else {
+            unreachable!("query_local checks the type");
+        };
+        let Ty::Adt(result, rargs) = &ty else {
+            return Err("calls `get` on a query, which isn't typed as a `Result`".to_owned());
+        };
+        let (item_ty, error_ty) = match rargs.as_slice() {
+            [item, error] => (item.clone(), error.clone()),
+            _ => return Err("calls `get` on a query, which isn't typed as a `Result`".to_owned()),
+        };
+        let variant = |this: &Self, enum_def: DefId, which: Option<DefId>| {
+            let variants = this.adts.enums.get(&enum_def)?;
+            variants
+                .iter()
+                .enumerate()
+                .find(|(_, (v, _))| which.is_none_or(|w| *v == w))
+                .map(|(i, (v, _))| (*v, i))
+        };
+        let (ok_def, ok_index) = variant(self, *result, self.res.lang(LangItem::Ok))
+            .ok_or("calls `get` on a query without `Result`'s `Ok`")?;
+        let (err_def, err_index) = variant(self, *result, self.res.lang(LangItem::Err))
+            .ok_or("calls `get` on a query without `Result`'s `Err`")?;
+        let Ty::Adt(error_def, _) = error_ty else {
+            return Err("calls `get` on a query without `QueryEntityError`".to_owned());
+        };
+        let (no_match_def, no_match_index) = variant(self, error_def, None)
+            .ok_or("calls `get` on a query without `QueryEntityError`")?;
+        let entity_def = self
+            .res
+            .lang(LangItem::Entity)
+            .ok_or("calls `get` on a query without `Entity`")?;
+        let entity_ty = Ty::Adt(entity_def, vec![]);
+        let column = items
+            .iter()
+            .position(|(_, t)| oxeon_types::is_entity(t, self.res))
+            .unwrap_or(items.len());
+        let wanted = self.temp(entity_ty.clone());
+        let arg = self.expr(arg)?;
+        self.assign(Place::local(wanted), Rvalue::Use(arg));
+        let borrow = Some(self.borrow_query(q, mutable, receiver.span));
+        let bits = |mut place: Place| {
+            place.projection.push(Projection::Field {
+                name: "bits".to_owned(),
+                ty: Ty::Int(IntTy::U64),
+            });
+            Operand::Copy(place)
+        };
+        let out = self.temp(ty.clone());
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let len = self.rvalue_temp(usize_ty.clone(), Rvalue::QueryLen(q));
+        let i = self.temp(usize_ty.clone());
+        self.assign(
+            Place::local(i),
+            Rvalue::Use(Self::int_const(usize_ty.clone(), 0)),
+        );
+        let header = self.new_block();
+        let test = self.new_block();
+        let found = self.new_block();
+        let latch = self.new_block();
+        let missing = self.new_block();
+        let join = self.new_block();
+        self.goto(header);
+        self.current = header;
+        let more = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(BinaryOp::Lt, Operand::Copy(Place::local(i)), len),
+        );
+        self.terminate(Terminator::SwitchInt {
+            discr: more,
+            targets: vec![(0, missing)],
+            otherwise: test,
+        });
+        // Is row `i` the entity's?
+        self.current = test;
+        let row_entity = self.temp(Ty::Ref(false, Box::new(entity_ty.clone())));
+        self.assign(
+            Place::local(row_entity),
+            Rvalue::QueryItem {
+                query: q,
+                index: Operand::Copy(Place::local(i)),
+                item: column,
+                borrow: None,
+            },
+        );
+        let mut row_place = Place::local(row_entity);
+        row_place.projection.push(Projection::Deref);
+        let same = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(BinaryOp::Eq, bits(row_place), bits(Place::local(wanted))),
+        );
+        self.terminate(Terminator::SwitchInt {
+            discr: same,
+            targets: vec![(0, latch)],
+            otherwise: found,
+        });
+        self.current = latch;
+        self.assign(
+            Place::local(i),
+            Rvalue::Binary(
+                BinaryOp::Add,
+                Operand::Copy(Place::local(i)),
+                Self::int_const(usize_ty, 1),
+            ),
+        );
+        self.goto(header);
+        // `Ok` of its items.
+        self.current = found;
+        let item_tys: Vec<Ty> = match &item_ty {
+            Ty::Tuple(ts) if items.len() > 1 => ts.clone(),
+            t => vec![t.clone()],
+        };
+        let mut values = Vec::new();
+        for (item, t) in item_tys.iter().enumerate() {
+            let query_item = Rvalue::QueryItem {
+                query: q,
+                index: Operand::Copy(Place::local(i)),
+                item,
+                borrow,
+            };
+            if oxeon_types::is_entity(t, self.res) {
+                let r = self.temp(Ty::Ref(false, Box::new(t.clone())));
+                self.assign(Place::local(r), query_item);
+                let mut p = Place::local(r);
+                p.projection.push(Projection::Deref);
+                values.push(Operand::Copy(p));
+            } else {
+                values.push(self.rvalue_temp(t.clone(), query_item));
+            }
+        }
+        let value = if items.len() > 1 {
+            let fields = values
+                .into_iter()
+                .enumerate()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            self.rvalue_temp(
+                item_ty.clone(),
+                Rvalue::Aggregate(AggregateKind::Tuple, fields),
+            )
+        } else {
+            values.pop().ok_or("calls `get` on a query with no items")?
+        };
+        self.assign(
+            Place::local(out),
+            Rvalue::Aggregate(
+                AggregateKind::Variant(ok_def, ok_index),
+                vec![("0".to_owned(), value)],
+            ),
+        );
+        self.goto(join);
+        // `Err(QueryEntityError::QueryDoesNotMatch(entity))`.
+        self.current = missing;
+        let error = self.rvalue_temp(
+            Ty::Adt(error_def, vec![]),
+            Rvalue::Aggregate(
+                AggregateKind::Variant(no_match_def, no_match_index),
+                vec![("0".to_owned(), Operand::Copy(Place::local(wanted)))],
+            ),
+        );
+        self.assign(
+            Place::local(out),
+            Rvalue::Aggregate(
+                AggregateKind::Variant(err_def, err_index),
+                vec![("0".to_owned(), error)],
+            ),
+        );
+        self.goto(join);
+        self.current = join;
+        Ok(Operand::Copy(Place::local(out)))
+    }
+
     /// `for (a, b) in &mut q`: visits each row; each binding is a reference
     /// to that row's component.
     pub(super) fn for_query(
@@ -286,6 +501,7 @@ impl Builder<'_> {
         label: Option<&ast::Lifetime>,
         pat: &ast::Pat,
         q: Local,
+        iter: &ast::Expr,
         body: &ast::Block,
     ) -> Result<Operand> {
         let Ty::Query(items) = self.locals[q.index()].ty.clone() else {
@@ -311,6 +527,20 @@ impl Builder<'_> {
             (PatKind::Wild, n) => vec![None; n],
             _ => return Err("uses a pattern that doesn't match the query's items".to_owned()),
         };
+        // `&q`/`q.iter()` borrows the query for the loop, `&mut
+        // q`/`q.iter_mut()` mutably (a `MessageReader`'s `read` isn't one).
+        let mut iter_expr = iter;
+        while let ExprKind::Paren(inner) = &iter_expr.kind {
+            iter_expr = inner;
+        }
+        let mutable = match &iter_expr.kind {
+            ExprKind::Ref { mutability, .. } => Some(*mutability == ast::Mutability::Mut),
+            ExprKind::MethodCall { method, .. } if method.name != "read" => {
+                Some(method.name == "iter_mut")
+            }
+            _ => None,
+        };
+        let borrow = mutable.map(|m| self.borrow_query(q, m, iter.span));
         let usize_ty = Ty::Int(IntTy::Usize);
         let len = self.rvalue_temp(usize_ty.clone(), Rvalue::QueryLen(q));
         let i = self.new_local(usize_ty.clone(), None);
@@ -341,6 +571,7 @@ impl Builder<'_> {
                     query: q,
                     index: Operand::Copy(Place::local(i)),
                     item,
+                    borrow,
                 };
                 if oxeon_types::is_entity(&items[item].1, self.res) {
                     // `Entity` items are copied out of the row.

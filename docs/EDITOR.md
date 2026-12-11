@@ -203,7 +203,7 @@ On the website: until the editor's first working step, only its roadmap mileston
 Language and package work, which becomes roadmap items, in this order:
 
 - events and callbacks in a host API (begun: mods' observers of the game's events, `On<E>` with `app.add_observer`, and of Bevy's lifecycle events, `On<Add<T>>`; mods triggering events, `commands.trigger`, the game's and their own, which mods declaring the same event share, so plugins can talk to each other);
-- mods building UI through the bridge (Bevy UI components exposed to mods; nodes, text, colors and nesting are in, buttons come with observers);
+- mods building UI through the bridge (Bevy UI components exposed to mods; nodes, text, colors, nesting, buttons heard through observers and `Query::get` are in);
 - packages that depend on other packages, and plugins calling each other's code;
 - grants for editor plugins, reusing the programs' `[sandbox]` (begun: the editor's own, `editor = [..]`, enforced by the core; the machine's come with plugins running in the editor).
 

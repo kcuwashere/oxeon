@@ -142,7 +142,9 @@ fn rvalue_str(rvalue: &Rvalue, res: &Resolution) -> String {
             };
             format!("{name} {{ {} }}", fields.join(", "))
         }
-        Rvalue::QueryItem { query, index, item } => {
+        Rvalue::QueryItem {
+            query, index, item, ..
+        } => {
             format!(
                 "query_item(_{}, {}, {item})",
                 query.0,

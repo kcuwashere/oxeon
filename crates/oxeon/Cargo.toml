@@ -27,6 +27,8 @@ bevy_tasks.workspace = true
 bevy_time.workspace = true
 # `ButtonInput`'s methods for mods (`expose_bevy_to_mods`).
 bevy_input = { workspace = true, features = ["keyboard", "mouse"] }
+# Bevy UI's `Button` and its `Activate` for mods (`expose_bevy_to_mods`).
+bevy_ui_widgets = { workspace = true, optional = true }
 oxeon-diagnostics.workspace = true
 serde = { workspace = true, features = ["derive"] }
 
@@ -44,19 +46,24 @@ bevy_image.workspace = true
 bevy_sprite.workspace = true
 bevy_text.workspace = true
 bevy_ui.workspace = true
+bevy_ui_widgets.workspace = true
 
 # `rand`'s randomness in the browser, where clippy checks the examples too.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [features]
-default = ["compiler"]
+default = ["compiler", "ui"]
 # Compiling mods as they load: their `.ox` sources, and modules compiled
 # ahead of time without their native code. Without it, the plugin loads
 # only a game's own module with its native code (`LoadGameModule`), as a
 # built game (`oxeon build` on a `[game]`) does on `oxeon-game`: Wasmtime's
 # compiler (Cranelift) is left out, and Oxeon's compiler isn't called.
 compiler = ["oxeon-runtime/compiler"]
+# Bevy UI's widgets for mods: `expose_bevy_to_mods` gives them `Button`
+# and its press, `Activate` (Bevy's `ui` feature has them too). Without it
+# the plugin doesn't depend on Bevy UI.
+ui = ["dep:bevy_ui_widgets"]
 # Recompile mods when their files change (Bevy's asset file watcher).
 hot-reload = ["bevy_asset/file_watcher"]
 # A game's own module reaching the operating system as its grants allow

@@ -43,6 +43,10 @@ fn every_example_game_runs_its_mod() {
         ),
         ("ecs", "healed "),
         (
+            "panel",
+            "frame 6: [\"3\", \"button 80 button 90 button 120 other \"], buttons [(\"Add\", 100.0), (\"Wide\", 130.0)]",
+        ),
+        (
             "sprites",
             "frame 6: 1 camera, [\"Arrows move, Space fires\"], sprites [(20.0, -132.0), (30.0, -200.0), (30.0, -168.0)]",
         ),
@@ -88,7 +92,7 @@ fn every_example_mod_has_its_game() {
 #[test]
 fn every_example_mod_runs_as_rust() {
     for name in [
-        "commands", "changes", "poison", "tiers", "option", "terrain", "badges", "sprites",
+        "commands", "changes", "poison", "tiers", "option", "terrain", "badges", "sprites", "panel",
     ] {
         let modded: String = run(name)
             .lines()

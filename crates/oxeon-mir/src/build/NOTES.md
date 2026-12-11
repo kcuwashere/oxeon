@@ -7,7 +7,7 @@ Facts only; a PR that changes this area keeps this file current. Line numbers ar
 - `expr.rs`: blocks, statements, `let`, expressions, `coerced` (~l.243, unsizing and other coercions), constants. The biggest file; start here for a construct nothing else owns.
 - `place.rs`: fields, indexing, slices, derefs, `Index` trait places. `pat.rs`: patterns in two passes (`test`, then bindings). `control.rs`: `?`, `&&`/`||`, `if`, loops, `match`. `for_loop.rs`: `for` over arrays, `Vec`s, ranges, iterators.
 - `call.rs`: calls and methods. `intrinsics.rs`: `#[intrinsic]` functions become MIR here (see below). `fmt.rs`: `format!`, logging, `panic!`.
-- `derive.rs`: field-by-field compare, clone, hash. `array.rs`: `map`, `each_ref`, `from_fn`. `boxed.rs`: `Box::new` built in the heap. `wide.rs`: `u128`/`i128` as library calls. `overflow.rs`: debug overflow checks. `ecs.rs`: Bevy commands, host calls (`host_call`), queries. `scope.rs`: drop scopes.
+- `derive.rs`: field-by-field compare, clone, hash. `array.rs`: `map`, `each_ref`, `from_fn`. `boxed.rs`: `Box::new` built in the heap. `wide.rs`: `u128`/`i128` as library calls. `overflow.rs`: debug overflow checks. `ecs.rs`: Bevy commands, host calls (`host_call`), queries (`for` loops, `query_get` for `q.get(e)`: a search of the rows by their `Entity` column; both borrow the query with `borrow_query`, a `QueryBorrow` statement only borrowck sees, removed by the `query borrows` lowering in `passes.rs`). `scope.rs`: drop scopes.
 - Outside this directory: `borrowck.rs`, `drops.rs`; the MIR types (`Op`, `Intrinsic`, `Rvalue`, `Terminator`) are in `crates/oxeon-mir/src/lib.rs`.
 
 ## Recipes

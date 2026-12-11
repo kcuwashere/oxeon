@@ -726,6 +726,19 @@ const BUILTINS: &[Builtin] = {
             "Clone, Debug, PartialEq, Eq",
             lib::CHILD_OF,
         ),
+        // (Without the `ui` feature these two rows are never read: only
+        // registered types are declared to mods, and `expose_bevy_to_mods`
+        // registers them only with it.)
+        b(
+            "bevy_ui_widgets::button::Button",
+            "Clone, Copy, Debug, Default",
+            "",
+        ),
+        b(
+            "bevy_ui_widgets::Activate",
+            "Clone, Copy, Debug, PartialEq",
+            "",
+        ),
         b(
             "bevy_input::keyboard::KeyCode",
             "Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash",
@@ -757,6 +770,7 @@ pub(crate) const BEVY_COMPONENTS: &[&str] = &[
     "bevy_ui::ui_node::BackgroundColor",
     "bevy_ui::ui_node::BorderColor",
     "bevy_ecs::hierarchy::ChildOf",
+    "bevy_ui_widgets::button::Button",
 ];
 
 /// Set by [`crate::OxeonAppExt::expose_bevy_to_mods`].
