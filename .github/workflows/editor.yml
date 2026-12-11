@@ -6,9 +6,9 @@ name: Editor
 on:
   push:
     branches: [main]
-    paths: ["editor/**", "examples/programs/dodge/**", "crates/oxeon-game/**", ".github/workflows/editor.yml", "scripts/check.sh"]
+    paths: ["editor/**", "examples/programs/dodge/**", "crates/oxeon-game/**", "crates/oxeon-package/**", ".github/workflows/editor.yml", "scripts/check.sh"]
   pull_request:
-    paths: ["editor/**", "examples/programs/dodge/**", "crates/oxeon-game/**", ".github/workflows/editor.yml", "scripts/check.sh"]
+    paths: ["editor/**", "examples/programs/dodge/**", "crates/oxeon-game/**", "crates/oxeon-package/**", ".github/workflows/editor.yml", "scripts/check.sh"]
   workflow_dispatch:
 
 env:

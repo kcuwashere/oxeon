@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::EditorGrant;
+
 /// The API level this editor implements.
 pub const API_LEVEL: u32 = 0;
 
@@ -313,4 +315,42 @@ pub enum Call {
     CommandList,
     #[serde(rename = "command.run")]
     CommandRun { line: String },
+}
+
+impl Call {
+    /// Its name, as its message has it (`world.get`).
+    pub fn name(&self) -> String {
+        serde_json::to_value(self)
+            .ok()
+            .and_then(|v| v["call"].as_str().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    /// The grants a plugin needs to make it (`docs/editor/API.md`,
+    /// "Grants"). The editor checks them before the call starts, and again
+    /// where it takes effect.
+    pub fn needs(&self) -> &'static [EditorGrant] {
+        use EditorGrant::{Edit, Read, Scene, Sessions};
+        match self {
+            Call::SessionList | Call::CommandList | Call::CommandRun { .. } => &[],
+            Call::SessionAttach { .. } | Call::SessionDetach { .. } => &[Sessions],
+            Call::SessionScene { .. } => &[Scene],
+            Call::SessionTiming { .. }
+            | Call::WorldGet { .. }
+            | Call::WorldGetResource { .. }
+            | Call::LogList
+            | Call::LogReplayState => &[Read],
+            Call::WorldSet { .. }
+            | Call::LogRevert { .. }
+            | Call::LogRevertAll
+            | Call::LogReplay { .. }
+            | Call::LogStep
+            | Call::LogBack
+            | Call::LogReplayEnd => &[Edit],
+            // Reads the game, writes the file.
+            Call::LogKeep { .. } => &[Read, Scene],
+            // Writes the file, and gives the entity its stable id in the game.
+            Call::SceneMove { .. } => &[Edit, Scene],
+        }
+    }
 }

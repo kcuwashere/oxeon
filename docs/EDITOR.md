@@ -70,9 +70,23 @@ The API has a level, starting at 0. Until level 1, breaking changes are allowed,
 ## Plugins
 
 - A plugin is an Oxeon package. Plugins can depend on other plugins as libraries.
-- A plugin declares the grants it needs in its `Oxeon.toml`, as Oxeon programs do (`[sandbox]`, `process = ["cargo"]`, file paths, network). The installer shows them; the user approves once and can widen or narrow them at any time. A plugin may declare `full` access: that is allowed, but always visible. No plugin gets access it hasn't declared.
+- A plugin declares the grants it needs in its `Oxeon.toml`'s `[sandbox]`, as Oxeon programs do (below). The installer shows them; the user approves once and can widen or narrow them at any time. A plugin may declare `full` access: that is allowed, but always visible. No plugin gets access it hasn't declared.
 - Editor plugins get their own fuel and memory limits, separate from a game's mods'.
 - Plugins follow the mod rules: a version that doesn't compile leaves the previous one running, and a system that crashes is disabled, with a report. A broken plugin can't break the editor you'd use to fix it.
+
+### Grants
+
+What a plugin may do beyond its own code and state is a short list of grants, each of which a user can judge at install.
+
+- **What a grant names.** Through the editor, one grant per kind of reach: `read` (the attached games' worlds, their time per frame, and the edit log, which holds their values), `edit` (changing those games: `world.set`, reverting and replaying edits; it gives `read` too, as every edit reads first, and as `fs`'s `write` gives reading), `sessions` (attaching to games and detaching), `scene` (naming a game's scene file and writing kept edits into it: a file on this machine), and `full`, every grant the editor has, now and in later versions. What says nothing of a game (`session.list`, `command.list`, running a command) needs none. Of the machine, the programs' grants (`fs`, `net`, `process`, `env`, `threads`) come when plugins run in the editor; until then a plugin is refused them, as every mod is.
+  *Why coarse:* five names a user can decide on at install. Finer limits (which components, read-only) are the game's, set with the companion's access limits, which hold for every plugin and the user alike.
+- **Where a plugin declares them.** In its `Oxeon.toml`: `editor = ["read", "edit"]` in `[sandbox]`. A plugin is a mod (`kind = "mod"`): Oxeon code the editor loads, which reaches nothing but through the editor; `editor` in a program's or a game's manifest is an error.
+  *Why `[sandbox]`:* it's where every package's grants are, so the installer shows one table, and a plugin's machine grants will join it there. *Why a key of its own, not `allow`:* a mod's capabilities (`allow`) are on unless denied, because they act in the world that loads it; the editor's reach other processes' games and the user's files, so they're off unless declared.
+- **How it's enforced, and where.** In the editor, where a call takes effect: every request to a game goes through one function, which needs `read` for the methods that only read (the companion's read-only list, now shared by both in the protocol crate) and `edit` for the rest; attaching and detaching need `sessions`; naming the scene file and reading or writing it need `scene`. Each call (and each core command) also checks its grants before it starts ([editor/API.md](editor/API.md), "Grants"), so a refused one changes nothing, not even the editor's state.
+  *Why both:* the check before a call keeps a refusal clean; the check where it takes effect means no path around it, so a command a plugin runs (`command.run` of `:set`) has the plugin's grants, not the user's.
+- **Who has what.** The user (the command line, the editor's own code) has every grant. A plugin's call has the plugin's grants; a plugin's code always runs as the plugin, a command of its run by the user included (when plugins load, their commands' handlers make their calls with `call_as`), and a call made while another plugin's runs (one plugin's command run by another) has only what both have, so grants narrow along a chain and never widen.
+- **What is refused without one:** the call, with `not_granted`, naming the plugin, the grant, what needed it, and the line to add to `[sandbox]`.
+- **At install** (the installer, next): it shows a plugin's `[sandbox]` with each grant's meaning, and records what the user approved in the lockfile, beside the plugin's commit. The editor enforces what was approved, not what the manifest asks for, so an update that asks for more is asked about again, and the user can narrow any plugin's grants in their configuration.
 
 ## Attaching to a game
 
@@ -139,7 +153,7 @@ Language and package work, which becomes roadmap items, in this order:
 - events and callbacks in a host API (begun: mods' observers of the game's events, `On<E>` with `app.add_observer`, and of Bevy's lifecycle events, `On<Add<T>>`; mods triggering events, `commands.trigger`, the game's and their own, which mods declaring the same event share, so plugins can talk to each other);
 - mods building UI through the bridge (Bevy UI components exposed to mods; nodes, text, colors and nesting are in, buttons come with observers);
 - packages that depend on other packages, and plugins calling each other's code;
-- grants for editor plugins, reusing the programs' `[sandbox]`.
+- grants for editor plugins, reusing the programs' `[sandbox]` (begun: the editor's own, `editor = [..]`, enforced by the core; the machine's come with plugins running in the editor).
 
 The first thin step needs none of them: its core is Rust. The first plugin needs only events and callbacks, and commands. So the editor and language tracks unblock each other step by step, and neither waits for the other to finish.
 

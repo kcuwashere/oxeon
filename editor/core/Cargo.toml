@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 oxeon-editor-protocol.workspace = true
+oxeon-package.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

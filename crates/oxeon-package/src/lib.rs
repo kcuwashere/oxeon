@@ -508,6 +508,79 @@ pub struct Sandbox {
     /// The programs a program may run (`std::process::Command`): names
     /// found on the `PATH`, or paths relative to the manifest's folder.
     pub process: Option<Vec<String>>,
+    /// What an editor plugin (a mod the editor loads) may do through the
+    /// editor: `editor = ["read", "edit"]`. None unless given.
+    pub editor: Option<Vec<EditorGrant>>,
+}
+
+/// A grant in `editor = [..]` in `[sandbox]`: what an editor plugin may do
+/// through the editor (docs/EDITOR.md, "Grants"). A plugin has only the
+/// ones it declares; the editor's user has them all.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum EditorGrant {
+    /// Read the attached games: their worlds, their time per frame, and
+    /// the edit log, which holds their values.
+    Read,
+    /// Change the attached games (`world.set`, reverting and replaying
+    /// edits), and read them, as every edit reads first.
+    Edit,
+    /// Attach to games and detach from them.
+    Sessions,
+    /// Name a game's scene file and write kept edits into it: a file on
+    /// this machine.
+    Scene,
+    /// Every grant the editor has, now and later.
+    Full,
+}
+
+impl EditorGrant {
+    /// Every grant but `full`.
+    pub const ALL: [EditorGrant; 4] = [
+        EditorGrant::Read,
+        EditorGrant::Edit,
+        EditorGrant::Sessions,
+        EditorGrant::Scene,
+    ];
+
+    /// Its name in `editor = [..]`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            EditorGrant::Read => "read",
+            EditorGrant::Edit => "edit",
+            EditorGrant::Sessions => "sessions",
+            EditorGrant::Scene => "scene",
+            EditorGrant::Full => "full",
+        }
+    }
+
+    /// What it lets a plugin do, as the installer shows it.
+    pub const fn summary(self) -> &'static str {
+        match self {
+            EditorGrant::Read => "read the games the editor is attached to, and the edit log",
+            EditorGrant::Edit => "change the games the editor is attached to (and read them)",
+            EditorGrant::Sessions => "attach the editor to games and detach it",
+            EditorGrant::Scene => "name a game's scene file and write kept edits into it",
+            EditorGrant::Full => "everything the editor can do, now and in later versions",
+        }
+    }
+
+    /// The grants it gives: `edit` gives `read` too, `full` every one.
+    pub fn gives(self) -> &'static [EditorGrant] {
+        match self {
+            EditorGrant::Read => &[EditorGrant::Read],
+            EditorGrant::Edit => &[EditorGrant::Edit, EditorGrant::Read],
+            EditorGrant::Sessions => &[EditorGrant::Sessions],
+            EditorGrant::Scene => &[EditorGrant::Scene],
+            EditorGrant::Full => &EditorGrant::ALL,
+        }
+    }
+}
+
+impl fmt::Display for EditorGrant {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 /// `fuel` in `[sandbox]` (and `oxeon run --fuel`): how many instructions,
@@ -701,6 +774,17 @@ impl Manifest {
         }
         if let Some(message) = mod_problem(&manifest) {
             return Err(message);
+        }
+        if manifest.sandbox.editor.is_some()
+            && manifest
+                .package
+                .as_ref()
+                .is_none_or(|p| p.kind != Kind::Mod)
+        {
+            return Err(
+                "`editor` in `[sandbox]` grants an editor plugin, which is a mod: add `kind = \"mod\"` to `[package]` (a program reaches the editor through nothing)"
+                    .to_owned(),
+            );
         }
         if !manifest.extensions.is_empty() && manifest.package.is_none() {
             return Err("`[extensions]` are a package's: it needs a `[package]`".to_owned());
@@ -2028,6 +2112,36 @@ mod tests {
             e.to_string().contains("there's a `Oxeon.toml` here too"),
             "{e}"
         );
+    }
+
+    /// `editor = [..]` grants an editor plugin, a mod: its names are
+    /// checked, and a program or a game can't have it.
+    #[test]
+    fn editor_grants_are_a_plugins() {
+        let plugin = "[package]\nname = \"inspector\"\nkind = \"mod\"\n[sandbox]\n";
+        let m = Manifest::parse(&format!("{plugin}editor = [\"read\", \"edit\"]\n")).unwrap();
+        assert_eq!(
+            m.sandbox.editor,
+            Some(vec![EditorGrant::Read, EditorGrant::Edit])
+        );
+        let m = Manifest::parse(plugin).unwrap();
+        assert_eq!(m.sandbox.editor, None);
+        let e = Manifest::parse(&format!("{plugin}editor = [\"write\"]\n")).unwrap_err();
+        assert!(e.contains("unknown variant `write`"), "{e}");
+        assert!(e.contains("`read`, `edit`, `sessions`, `scene`"), "{e}");
+        for program in [
+            "[package]\nname = \"tool\"\n[sandbox]\neditor = [\"read\"]\n",
+            "[sandbox]\neditor = []\n",
+            "[package]\nname = \"g\"\n[game]\n[sandbox]\neditor = [\"full\"]\n",
+        ] {
+            let e = Manifest::parse(program).unwrap_err();
+            assert!(e.contains("add `kind = \"mod\"`"), "{program}: {e}");
+        }
+        assert_eq!(
+            EditorGrant::Edit.gives(),
+            [EditorGrant::Edit, EditorGrant::Read]
+        );
+        assert_eq!(EditorGrant::Full.gives(), EditorGrant::ALL);
     }
 
     /// `oxeon new` writes `Oxeon.toml`.

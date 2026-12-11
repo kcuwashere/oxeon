@@ -11,7 +11,7 @@ These hold for every block, including the ones still to come.
 - **Calls are messages.** Every call is a request and a response, both plain data with one JSON form. A plugin makes them as Oxeon function calls; the core, tests and (later, perhaps) other processes send the same messages. Nothing in a message is a live object, a closure or a pointer: functions are named, entities and sessions are ids.
 - **Names.** A command (and later an event) is named `namespace.name`. Both parts are lowercase ASCII letters, digits and `_`, starting with a letter. The namespace is the plugin's package name; `core` is the core's. A plugin can register names only in its own namespace, so two plugins never clash and every name says where it comes from.
 - **Calls** are named after their block: `session.attach`, `command.run`, `world.get`. Only the core defines calls.
-- **Errors** are `{ "code": "...", "message": "..." }`. Codes are strings, listed below for each call, and stable: a plugin can match on them. The message is for people and may change. Two codes can come from any call: `bad_call`, a message that isn't a call or whose fields don't fit it, and `bad_argument`, a field the call can't use (an address that isn't `host:port`, an entity that isn't one); a call that works on a game can also give `game_error`, an error from the game the call has no code of its own for (the message names the BRP method and the game's message).
+- **Errors** are `{ "code": "...", "message": "..." }`. Codes are strings, listed below for each call, and stable: a plugin can match on them. The message is for people and may change. Two codes can come from any call: `bad_call`, a message that isn't a call or whose fields don't fit it, and `bad_argument`, a field the call can't use (an address that isn't `host:port`, an entity that isn't one); a call that works on a game can also give `game_error`, an error from the game the call has no code of its own for (the message names the BRP method and the game's message). A call a plugin makes can also give `not_granted` (see "Grants").
 - **Values from the game** are the JSON that Bevy's reflection serializer writes, keyed by full type path (`bevy_transform::components::transform::Transform`). At level 0 the editor passes them through unchanged.
 - **Optional fields** may be left out of a request. A response may gain fields at the same level; plugins ignore fields they don't know.
 
@@ -235,6 +235,24 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 | `core.scene` | `path` | `session.scene` on the current session |
 | `core.timing` | `session?` | `session.timing`, the current session by default |
 | `core.help` | `command?` | the command's spec, or every command's name and summary |
+
+## Grants
+
+A plugin's calls are checked against its grants: `editor = [..]` in its `Oxeon.toml`'s `[sandbox]` ([EDITOR.md](../EDITOR.md), "Grants"). The user's calls (the command line, the editor's own code) have every grant.
+
+| Grant | Calls that need it |
+|---|---|
+| `read` | `session.timing`, `world.get`, `world.get_resource`, `log.list`, `log.replay_state`; `log.keep` (with `scene`) |
+| `edit` (gives `read`) | `world.set`, `log.revert`, `log.revert_all`, `log.replay`, `log.step`, `log.back`, `log.replay_end`; `scene.move` (with `scene`) |
+| `sessions` | `session.attach`, `session.detach` |
+| `scene` | `session.scene`, and with the above, `log.keep` and `scene.move` |
+| `full` | every grant, now and at later levels |
+| none | `session.list`, `command.list`, `command.run` |
+
+- A call is checked before it starts, so a refused call changes nothing. It is checked again where it takes effect: each request to a game needs `read` for the methods a read-only game serves (see "Access limits") and `edit` for the rest, and the scene file needs `scene`. So a command has the grants of the plugin that runs it (`command.run` of `set` needs `edit`), and a core command needs its call's grants.
+- A call made while another plugin's call runs (one plugin's command run by another) may do only what both plugins may.
+- The refusal is `not_granted`; its message names the plugin, the grant, what needed it, and the line that asks for it (`editor = ["edit"]` in `[sandbox]`).
+- In Rust, `Plugin::from_manifest` reads a plugin's `Oxeon.toml` (a mod's: `kind = "mod"`; anything else is `bad_plugin`), and `Editor::call_as` (or `call_json_as`) makes a call as that plugin.
 
 ## The companion
 

@@ -11,6 +11,7 @@
 mod api;
 mod bevy;
 mod brp;
+mod grants;
 mod line;
 mod scene;
 
@@ -21,10 +22,11 @@ use std::sync::Arc;
 
 pub use api::*;
 use brp::{BrpFailure, Client};
+pub use grants::{EditorGrant, Plugin};
 /// `session.timing`'s answer.
 pub use oxeon_editor_protocol::Timing;
 use oxeon_editor_protocol::{
-    FROM_RON_METHOD, HELLO_METHOD, HIDDEN_CODE, Hello, PROTOCOL, READ_ONLY_CODE,
+    FROM_RON_METHOD, HELLO_METHOD, HIDDEN_CODE, Hello, PROTOCOL, READ_ONLY_CODE, READING_METHODS,
     STABLE_ID_TYPE_PATH, TIMING_METHOD, TO_RON_METHOD,
 };
 use scene::Scene;
@@ -38,6 +40,9 @@ type HandlerFn = dyn Fn(&mut Editor, Vec<Value>) -> Result<Value, ApiError> + Se
 struct Command {
     spec: CommandSpec,
     handler: Arc<HandlerFn>,
+    /// The grants a plugin needs to run it, checked before it runs (its
+    /// code is checked again where it takes effect).
+    needs: &'static [EditorGrant],
 }
 
 struct Attached {
@@ -54,6 +59,10 @@ pub struct Editor {
     /// The edit log, oldest first.
     log: Vec<LogEntry>,
     replay: Option<Replaying>,
+    /// The plugins making the call that runs, outermost first: it may do
+    /// what every one of them was granted. None: the user's call, which may
+    /// do everything.
+    callers: Vec<Plugin>,
 }
 
 /// A replay of the edit log: `edits[..at]` are applied, the rest reverted.
@@ -91,6 +100,7 @@ impl Editor {
             commands: BTreeMap::new(),
             log: Vec::new(),
             replay: None,
+            callers: Vec::new(),
         };
         core_commands(&mut editor);
         editor
@@ -101,6 +111,7 @@ impl Editor {
     /// `session.attach`: attaches to the game whose companion listens on
     /// `address`, with its token.
     pub fn attach(&mut self, address: &str, token: &str) -> Result<Session, ApiError> {
+        self.need(EditorGrant::Sessions, "`session.attach`")?;
         let addr = loopback(address)?;
         let client = Client::new(addr, token.to_owned());
         let hello = client
@@ -152,6 +163,7 @@ impl Editor {
 
     /// `session.detach`: the game keeps running, unchanged.
     pub fn detach(&mut self, session: SessionId) -> Result<(), ApiError> {
+        self.need(EditorGrant::Sessions, "`session.detach`")?;
         let index = self.index(session)?;
         self.sessions.remove(index);
         Ok(())
@@ -159,6 +171,7 @@ impl Editor {
 
     /// `session.scene`: names the game's scene file, where kept edits go.
     pub fn set_scene(&mut self, session: SessionId, path: &str) -> Result<Session, ApiError> {
+        self.need(EditorGrant::Scene, "`session.scene`")?;
         let index = self.index(session)?;
         let session = &mut self.sessions[index].session;
         session.scene = Some(path.to_owned());
@@ -188,6 +201,14 @@ impl Editor {
     /// Calls a BRP method on a session's game. A game that doesn't answer
     /// makes the session `lost`.
     fn brp(&mut self, index: usize, method: &str, params: Value) -> Result<Value, ApiError> {
+        // Every request to a game comes here: a plugin's needs its grant,
+        // whichever call or command makes it.
+        let grant = if READING_METHODS.contains(&method) {
+            EditorGrant::Read
+        } else {
+            EditorGrant::Edit
+        };
+        self.need(grant, &format!("the game's `{method}`"))?;
         let attached = &mut self.sessions[index];
         if attached.session.state == SessionState::Lost {
             return Err(lost(&attached.session));
@@ -646,6 +667,7 @@ impl Editor {
         };
         let path = Path::new(&path);
         let scene_error = |e: String| ApiError::new("scene_error", e);
+        self.need(EditorGrant::Scene, "the scene file")?;
         let mut scene = Scene::read(path).map_err(scene_error)?;
         // The entity's number in the file; none for a resource.
         let number = match &entry.id {
@@ -758,6 +780,7 @@ impl Editor {
         };
         let path = Path::new(&path);
         let scene_error = |e: String| ApiError::new("scene_error", e);
+        self.need(EditorGrant::Scene, "the scene file")?;
         let mut scene = Scene::read(path).map_err(scene_error)?;
         if let Some(number) = scene
             .entity_with_id(&id)
@@ -1180,6 +1203,7 @@ impl Editor {
             Command {
                 spec,
                 handler: Arc::from(handler),
+                needs: &[],
             },
         );
         Ok(())
@@ -1233,6 +1257,10 @@ impl Editor {
         };
         let name = self.command_name(name)?;
         let command = &self.commands[&name];
+        for &grant in command.needs {
+            self.need(grant, &format!("`{name}`"))?;
+        }
+        let command = &self.commands[&name];
         let args = arguments(&command.spec, typed)?;
         let handler = command.handler.clone();
         handler(self, args)
@@ -1248,6 +1276,9 @@ impl Editor {
 
     /// Any call; its response, as JSON.
     pub fn call(&mut self, call: Call) -> Result<Value, ApiError> {
+        for &grant in call.needs() {
+            self.need(grant, &format!("`{}`", call.name()))?;
+        }
         Ok(match call {
             Call::SessionAttach { address, token } => to_json(self.attach(&address, &token)?),
             Call::SessionDetach { session } => {
@@ -1303,6 +1334,37 @@ impl Editor {
             Call::CommandList => to_json(self.commands()),
             Call::CommandRun { line } => self.run_line(&line)?,
         })
+    }
+}
+
+impl Editor {
+    // Grants
+
+    /// [`Editor::call`], made by `plugin`: refused with `not_granted` where
+    /// it needs a grant the plugin hasn't. A call made while another
+    /// plugin's runs (a command of one, run by another) may do only what
+    /// both may.
+    pub fn call_as(&mut self, plugin: &Plugin, call: Call) -> Result<Value, ApiError> {
+        self.callers.push(plugin.clone());
+        let result = self.call(call);
+        self.callers.pop();
+        result
+    }
+
+    /// [`Editor::call_json`], made by `plugin`, as [`Editor::call_as`].
+    pub fn call_json_as(&mut self, plugin: &Plugin, message: Value) -> Result<Value, ApiError> {
+        let call: Call = serde_json::from_value(message)
+            .map_err(|e| ApiError::new("bad_call", e.to_string()))?;
+        self.call_as(plugin, call)
+    }
+
+    /// Whether the call that runs may do what `grant` allows: `what` (in
+    /// backticks) is what needs it, for the refusal.
+    fn need(&self, grant: EditorGrant, what: &str) -> Result<(), ApiError> {
+        match self.callers.iter().find(|p| !p.has(grant)) {
+            None => Ok(()),
+            Some(plugin) => Err(grants::not_granted(plugin, grant, what)),
+        }
     }
 }
 
@@ -1679,6 +1741,23 @@ fn split_field(typed: &str) -> (&str, Option<&str>) {
 }
 
 /// Level 0's core commands (`docs/editor/API.md`).
+/// The grants a plugin needs to run one of the core's commands: those of
+/// the call it makes.
+fn core_needs(name: &str) -> &'static [EditorGrant] {
+    use EditorGrant::{Edit, Read, Scene, Sessions};
+    match name.strip_prefix("core.").unwrap_or(name) {
+        "attach" | "detach" => &[Sessions],
+        "get" | "resource" | "timing" | "log" => &[Read],
+        "set" | "set_resource" | "revert" | "revert_all" | "replay" | "step" | "back"
+        | "replay_end" => &[Edit],
+        "keep" => &[Read, Scene],
+        "move" => &[Edit, Scene],
+        "scene" => &[Scene],
+        "sessions" | "help" => &[],
+        _ => unreachable!("the core's command `{name}` has no grants listed"),
+    }
+}
+
 fn core_commands(editor: &mut Editor) {
     let command = |name: &str, summary: &str, args: Vec<ArgSpec>| CommandSpec {
         name: format!("core.{name}"),
@@ -1940,9 +2019,15 @@ fn core_commands(editor: &mut Editor) {
         ),
     ];
     for (spec, handler) in core {
+        let needs = core_needs(&spec.name);
         editor
-            .register(spec, handler)
+            .register(spec.clone(), handler)
             .expect("the core's commands are valid");
+        editor
+            .commands
+            .get_mut(&spec.name)
+            .expect("registered")
+            .needs = needs;
     }
 }
 

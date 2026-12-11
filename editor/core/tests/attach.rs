@@ -7,7 +7,7 @@ use std::time::Duration;
 use bevy_app::{App, ScheduleRunnerPlugin, TaskPoolPlugin, Update};
 use bevy_ecs::prelude::*;
 use bevy_reflect::Reflect;
-use oxeon_editor::{ApiError, ArgKind, ArgSpec, CommandSpec, Editor};
+use oxeon_editor::{ApiError, ArgKind, ArgSpec, CommandSpec, Editor, EditorGrant, Plugin};
 use oxeon_editor_companion::{CompanionAddress, OxeonEditorCompanion, StableId};
 use serde_json::{Value, json};
 
@@ -814,4 +814,279 @@ fn replaying_into_the_next_run_of_the_game() {
         .run_line(&format!("attach {} {TOKEN}", first.addr))
         .unwrap();
     assert_eq!(score_and_x(&mut again), (json!(9), json!(2.0)));
+}
+
+// Grants (docs/EDITOR.md, "Grants"): what each plugin may do through the
+// editor, from `editor = [..]` in its `Oxeon.toml`'s `[sandbox]`.
+
+/// A plugin, from an `Oxeon.toml` that asks for `grants`.
+fn plugin(name: &str, grants: &str) -> Plugin {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("grants-{name}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut toml = format!("[package]\nname = \"{name}\"\nkind = \"mod\"\n");
+    if !grants.is_empty() {
+        toml += &format!("\n[sandbox]\neditor = [{grants}]\n");
+    }
+    let manifest = dir.join("Oxeon.toml");
+    std::fs::write(&manifest, toml).unwrap();
+    Plugin::from_manifest(&manifest).unwrap()
+}
+
+fn get_player() -> Value {
+    json!({ "call": "world.get", "session": 1, "entity": { "id": "player" } })
+}
+
+fn set_score(score: u32) -> Value {
+    json!({
+        "call": "world.set", "session": 1, "entity": { "id": "player" },
+        "component": SCORE, "value": score,
+    })
+}
+
+fn run(line: &str) -> Value {
+    json!({ "call": "command.run", "line": line })
+}
+
+fn score(editor: &mut Editor) -> Value {
+    editor.run_line("get #player Score").unwrap()["components"][SCORE].clone()
+}
+
+#[test]
+fn a_plugin_without_grants_is_refused_the_game() {
+    let (mut editor, _game) = attached();
+    let theme = plugin("theme", "");
+    assert!(theme.grants().is_empty());
+    let refused = editor.call_json_as(&theme, get_player()).unwrap_err();
+    assert_eq!(refused.code, "not_granted");
+    for part in ["`theme`", "`read`", "`world.get`", "editor = [\"read\"]"] {
+        assert!(refused.message.contains(part), "{part}: {refused}");
+    }
+    for call in [
+        json!({ "call": "session.timing", "session": 1 }),
+        json!({ "call": "world.get_resource", "session": 1, "resource": "x::R" }),
+        json!({ "call": "log.list" }),
+        json!({ "call": "log.replay_state" }),
+        set_score(8),
+        json!({ "call": "log.revert_all" }),
+    ] {
+        assert_eq!(
+            code(editor.call_json_as(&theme, call.clone())),
+            "not_granted",
+            "{call}"
+        );
+    }
+    // What says nothing of a game needs no grant.
+    assert!(
+        editor
+            .call_json_as(&theme, json!({ "call": "session.list" }))
+            .is_ok()
+    );
+    assert!(
+        editor
+            .call_json_as(&theme, json!({ "call": "command.list" }))
+            .is_ok()
+    );
+    // The user has every grant.
+    assert_eq!(
+        editor.call_json(get_player()).unwrap()["components"][SCORE],
+        json!(7)
+    );
+}
+
+#[test]
+fn read_lets_a_plugin_read_and_not_edit() {
+    let (mut editor, _game) = attached();
+    let inspector = plugin("inspector", "\"read\"");
+    let player = editor.call_json_as(&inspector, get_player()).unwrap();
+    assert_eq!(player["components"][SCORE], json!(7));
+    assert!(
+        editor
+            .call_json_as(
+                &inspector,
+                json!({ "call": "session.timing", "session": 1 })
+            )
+            .is_ok()
+    );
+    assert!(
+        editor
+            .call_json_as(&inspector, json!({ "call": "log.list" }))
+            .is_ok()
+    );
+    let refused = editor.call_json_as(&inspector, set_score(8)).unwrap_err();
+    assert_eq!(refused.code, "not_granted");
+    assert!(refused.message.contains("`edit`"), "{refused}");
+    for call in [
+        json!({ "call": "log.revert", "n": 1 }),
+        json!({ "call": "log.revert_all" }),
+        json!({ "call": "log.replay", "session": 1 }),
+        json!({ "call": "log.step" }),
+    ] {
+        assert_eq!(
+            code(editor.call_json_as(&inspector, call.clone())),
+            "not_granted",
+            "{call}"
+        );
+    }
+    // Nothing changed, and nothing was logged.
+    assert_eq!(score(&mut editor), json!(7));
+    assert!(editor.log().is_empty());
+}
+
+#[test]
+fn edit_lets_a_plugin_edit_and_read() {
+    let (mut editor, _game) = attached();
+    let mover = plugin("mover", "\"edit\"");
+    assert_eq!(mover.grants(), [EditorGrant::Read, EditorGrant::Edit]);
+    let entry = editor.call_json_as(&mover, set_score(8)).unwrap();
+    assert_eq!(entry["state"], json!("applied"), "{entry}");
+    let player = editor.call_json_as(&mover, get_player()).unwrap();
+    assert_eq!(player["components"][SCORE], json!(8));
+    let reverted = editor
+        .call_json_as(&mover, json!({ "call": "log.revert", "n": 1 }))
+        .unwrap();
+    assert_eq!(reverted["state"], json!("reverted"));
+    assert_eq!(score(&mut editor), json!(7));
+}
+
+/// A command a plugin runs has the plugin's grants, not the user's: no
+/// command gets a plugin what a call wouldn't.
+#[test]
+fn a_command_has_the_grants_of_the_plugin_running_it() {
+    let (mut editor, game) = attached();
+    let inspector = plugin("inspector2", "\"read\"");
+    let player = editor.call_json_as(&inspector, run("get #player")).unwrap();
+    assert_eq!(player["components"][SCORE], json!(7));
+    for line in [
+        "set #player Score 9".to_owned(),
+        "revert_all".to_owned(),
+        "replay".to_owned(),
+        format!("attach {} {TOKEN}", game.addr),
+        "detach".to_owned(),
+        "scene dodge.scn.ron".to_owned(),
+    ] {
+        assert_eq!(
+            code(editor.call_json_as(&inspector, run(&line))),
+            "not_granted",
+            "{line}"
+        );
+    }
+    let theme = plugin("theme2", "");
+    for line in ["get #player", "log", "timing", "resource x::R"] {
+        assert_eq!(
+            code(editor.call_json_as(&theme, run(line))),
+            "not_granted",
+            "{line}"
+        );
+    }
+    assert_eq!(score(&mut editor), json!(7));
+    assert_eq!(editor.sessions().len(), 1);
+    assert_eq!(editor.sessions()[0].scene, None);
+}
+
+/// Code calling for another has what both have: grants only narrow.
+#[test]
+fn grants_narrow_along_a_chain_of_calls() {
+    let (mut editor, _game) = attached();
+    let everything = plugin("everything", "\"full\"");
+    let spec = CommandSpec {
+        name: "test.peek".into(),
+        summary: "Reads the player as a plugin with every grant.".into(),
+        args: vec![],
+    };
+    editor
+        .register(
+            spec,
+            Box::new(move |editor, _| editor.call_json_as(&everything, get_player())),
+        )
+        .unwrap();
+    assert!(editor.run_line("peek").is_ok());
+    let theme = plugin("theme3", "");
+    let refused = editor.call_json_as(&theme, run("peek")).unwrap_err();
+    assert_eq!(refused.code, "not_granted");
+    assert!(refused.message.contains("`theme3`"), "{refused}");
+    // The user's grants are back after a plugin's call.
+    assert!(editor.run_line("peek").is_ok());
+}
+
+#[test]
+fn sessions_and_the_scene_file_need_their_grants() {
+    let game = start_game();
+    let mut editor = Editor::new();
+    let attach =
+        json!({ "call": "session.attach", "address": game.addr.to_string(), "token": TOKEN });
+    let reader = plugin("reader", "\"read\", \"edit\"");
+    let refused = editor.call_json_as(&reader, attach.clone()).unwrap_err();
+    assert_eq!(refused.code, "not_granted");
+    assert!(refused.message.contains("`sessions`"), "{refused}");
+    assert!(editor.sessions().is_empty());
+    let host = plugin("host", "\"sessions\"");
+    let session = editor.call_json_as(&host, attach).unwrap();
+    assert_eq!(session["id"], json!(1));
+
+    let scene = json!({ "call": "session.scene", "session": 1, "path": "dodge.scn.ron" });
+    let refused = editor.call_json_as(&reader, scene.clone()).unwrap_err();
+    assert_eq!(refused.code, "not_granted");
+    assert!(refused.message.contains("`scene`"), "{refused}");
+    let entry = editor.call_json_as(&reader, set_score(8)).unwrap();
+    assert_eq!(entry["n"], json!(1));
+    for call in [
+        json!({ "call": "log.keep", "n": 1 }),
+        json!({ "call": "scene.move", "session": 1, "entity": { "id": "player" } }),
+    ] {
+        assert_eq!(
+            code(editor.call_json_as(&reader, call.clone())),
+            "not_granted",
+            "{call}"
+        );
+    }
+    let keeper = plugin("keeper", "\"scene\"");
+    let named = editor.call_json_as(&keeper, scene).unwrap();
+    assert_eq!(named["scene"], json!("dodge.scn.ron"));
+
+    let detach = json!({ "call": "session.detach", "session": 1 });
+    assert_eq!(
+        code(editor.call_json_as(&reader, detach.clone())),
+        "not_granted"
+    );
+    assert!(editor.call_json_as(&host, detach).is_ok());
+}
+
+#[test]
+fn full_is_every_grant() {
+    let game = start_game();
+    let mut editor = Editor::new();
+    let everything = plugin("everything2", "\"full\"");
+    assert_eq!(everything.grants(), EditorGrant::ALL);
+    let attach =
+        json!({ "call": "session.attach", "address": game.addr.to_string(), "token": TOKEN });
+    for call in [
+        attach,
+        get_player(),
+        set_score(8),
+        json!({ "call": "session.scene", "session": 1, "path": "dodge.scn.ron" }),
+        json!({ "call": "log.revert_all" }),
+        json!({ "call": "session.detach", "session": 1 }),
+    ] {
+        let result = editor.call_json_as(&everything, call.clone());
+        assert!(result.is_ok(), "{call}: {result:?}");
+    }
+}
+
+/// A manifest that isn't a plugin's is refused when it's loaded.
+#[test]
+fn a_plugin_is_a_mod_package() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("grants-program");
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = dir.join("Oxeon.toml");
+    std::fs::write(
+        &manifest,
+        "[package]\nname = \"tool\"\n[sandbox]\neditor = [\"read\"]\n",
+    )
+    .unwrap();
+    let error = Plugin::from_manifest(&manifest).unwrap_err();
+    assert_eq!(error.code, "bad_plugin");
+    assert!(error.message.contains("kind = \"mod\""), "{error}");
+    std::fs::write(&manifest, "[sandbox]\nfuel = 5\n").unwrap();
+    let error = Plugin::from_manifest(&manifest).unwrap_err();
+    assert!(error.message.contains("[package]"), "{error}");
 }

@@ -1907,7 +1907,8 @@ mod tests {
                 "fs",
                 "net",
                 "threads",
-                "process"
+                "process",
+                "editor"
             ]
         );
         let hover = send(
