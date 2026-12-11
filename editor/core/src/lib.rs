@@ -35,7 +35,7 @@ use oxeon_editor_protocol::{
 };
 use scene::Scene;
 use serde_json::{Value, json};
-pub use ui::{Dock, Entities as UiEntities, MAX_TITLE, Panel, UiChange};
+pub use ui::{Dock, Entities as UiEntities, MAX_PANEL_NAME, MAX_PANELS, MAX_TITLE, Panel, UiChange};
 
 /// A command's code: the editor, and one JSON value per argument typed.
 pub type Handler = Box<HandlerFn>;

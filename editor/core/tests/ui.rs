@@ -164,3 +164,65 @@ fn without_the_app_there_are_no_panels() {
         .unwrap_err();
     assert_eq!(error.code, "unavailable");
 }
+
+/// A plugin has at most `MAX_PANELS` panels, each name at most
+/// `MAX_PANEL_NAME` bytes; replacing one of its own is no new one.
+#[test]
+fn panels_are_limited() {
+    let mut editor = editor();
+    let alpha = Plugin::new("alpha", []);
+    let open =
+        |name: &str| json!({ "call": "ui.panel", "name": name, "title": "", "dock": "left" });
+    for i in 0..oxeon_editor::MAX_PANELS {
+        call(&mut editor, &alpha, open(&format!("p{i}"))).unwrap();
+    }
+    assert_eq!(
+        call(&mut editor, &alpha, open("one_more")),
+        Err("too_many_panels".into())
+    );
+    call(&mut editor, &alpha, open("p0")).unwrap();
+    // Another plugin's count is its own; the user's isn't limited.
+    call(&mut editor, &Plugin::new("beta", []), open("main")).unwrap();
+    editor.call_json(open("user.extra")).unwrap();
+    call(&mut editor, &alpha, json!({ "call": "ui.close", "name": "p1" })).unwrap();
+    call(&mut editor, &alpha, open("one_more")).unwrap();
+
+    let long = "n".repeat(oxeon_editor::MAX_PANEL_NAME);
+    assert_eq!(
+        call(&mut editor, &Plugin::new("beta", []), open(&long)),
+        Err("bad_name".into())
+    );
+    assert_eq!(
+        editor.call_json(open(&format!("user.{long}"))).unwrap_err().code,
+        "bad_name"
+    );
+    let fits = "n".repeat(oxeon_editor::MAX_PANEL_NAME - "beta.".len());
+    call(&mut editor, &Plugin::new("beta", []), open(&fits)).unwrap();
+}
+
+/// A plugin unloaded, or reloaded without making its panels again, loses
+/// them; the others' stay.
+#[test]
+fn an_unloaded_plugins_panels_go() {
+    let mut editor = editor();
+    let open =
+        |name: &str| json!({ "call": "ui.panel", "name": name, "title": "", "dock": "left" });
+    call(&mut editor, &Plugin::new("alpha", []), open("a")).unwrap();
+    call(&mut editor, &Plugin::new("alpha", []), open("b")).unwrap();
+    call(&mut editor, &Plugin::new("beta", []), open("main")).unwrap();
+    editor.call_json(open("user.mine")).unwrap();
+    editor.take_ui_changes();
+    editor.plugin_unloaded("alpha");
+    assert_eq!(
+        editor.take_ui_changes(),
+        [
+            UiChange::Closed { entity: 100 },
+            UiChange::Closed { entity: 101 }
+        ]
+    );
+    let names: Vec<String> = editor.panels().into_iter().map(|p| p.name).collect();
+    assert_eq!(names, ["beta.main", "user.mine"]);
+    // Loaded again, it starts with none and may make them again.
+    call(&mut editor, &Plugin::new("alpha", []), open("a")).unwrap();
+    assert_eq!(editor.panels().len(), 3);
+}

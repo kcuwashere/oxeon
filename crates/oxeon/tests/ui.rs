@@ -967,3 +967,123 @@ fn a_mod_cant_reach_what_the_host_keeps() {
     assert!(world.get::<Children>(theirs).is_none());
     assert_eq!(world.get::<Children>(mine).map(|c| c.len()), Some(1));
 }
+
+/// The other ways in to another mod's entity, each refused: an empty
+/// `Children` inserted on it (which would strip its children), a `ChildOf`
+/// inserted on it (moving it) or on an entity of the mod's own naming it,
+/// a bundle joining a `ChildOf` to it, and observing it; and the owner
+/// moving its own root. Nothing of theirs changes.
+#[test]
+fn a_mod_cant_reach_another_mods_entity_any_other_way() {
+    use oxeon::OwnedByMod;
+    let mut app = game();
+    let theirs = app
+        .world_mut()
+        .spawn((Node::default(), OwnedByMod("other.ox".to_owned())))
+        .id();
+    let inside = app
+        .world_mut()
+        .spawn((Text::new("theirs"), ChildOf(theirs)))
+        .id();
+    let mine = app
+        .world_mut()
+        .spawn((Node::default(), OwnedByMod("panel.ox".to_owned())))
+        .id();
+    let free = app.world_mut().spawn(Node::default()).id();
+    let source = format!(
+        "use bevy::prelude::*;\n\
+         fn strip_theirs(mut commands: Commands) {{ commands.entity(Entity::from_bits({t})).insert(Children::default()); }}\n\
+         fn move_theirs(mut commands: Commands) {{ commands.entity(Entity::from_bits({t})).insert(ChildOf(Entity::from_bits({f}))); }}\n\
+         fn move_inside(mut commands: Commands) {{ commands.entity(Entity::from_bits({i})).insert(ChildOf(Entity::from_bits({f}))); }}\n\
+         fn adopt_into_theirs(mut commands: Commands) {{ let e = commands.spawn(Text::new(\"x\")).id(); commands.entity(e).insert(ChildOf(Entity::from_bits({t}))); }}\n\
+         fn bundle_into_theirs(mut commands: Commands) {{ commands.entity(Entity::from_bits({f})).insert((Node::default(), ChildOf(Entity::from_bits({t})))); }}\n\
+         fn observe_theirs(mut commands: Commands) {{ commands.entity(Entity::from_bits({t})).observe(on_remove); }}\n\
+         fn move_mine(mut commands: Commands) {{ commands.entity(Entity::from_bits({m})).insert(ChildOf(Entity::from_bits({f}))); }}\n\
+         fn on_remove(_remove: On<Remove<Node>>) {{ info!(\"heard\"); }}\n\
+         pub fn plugin(app: &mut App) {{ app.add_systems(Update, (strip_theirs, move_theirs, move_inside, adopt_into_theirs, bundle_into_theirs, observe_theirs, move_mine)); }}\n",
+        t = theirs.to_bits(),
+        i = inside.to_bits(),
+        m = mine.to_bits(),
+        f = free.to_bits(),
+    );
+    let mut seen = load(&mut app, &source);
+    assert!(loaded(&seen), "{seen:?}");
+    for _ in 0..3 {
+        app.update();
+        seen.extend(reports(&mut app));
+    }
+    let mut failed: Vec<String> = seen
+        .iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => {
+                assert!(f.error.contains("out of this mod's reach"), "{f:?}");
+                Some(f.system.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    failed.sort();
+    failed.dedup();
+    assert_eq!(
+        failed,
+        [
+            "adopt_into_theirs",
+            "bundle_into_theirs",
+            "move_inside",
+            "move_mine",
+            "move_theirs",
+            "observe_theirs",
+            "strip_theirs",
+        ]
+    );
+    let world = app.world_mut();
+    assert_eq!(
+        world.get::<Children>(theirs).map(|c| c.to_vec()),
+        Some(vec![inside])
+    );
+    assert!(world.get::<ChildOf>(theirs).is_none());
+    assert!(world.get::<ChildOf>(mine).is_none());
+    assert!(world.get::<ChildOf>(free).is_none());
+    assert_eq!(world.get::<ChildOf>(inside).map(|c| c.parent()), Some(theirs));
+}
+
+/// Without the editor (no entity marked), a game's mod still parents under
+/// the game's entities, moves and despawns them, as before.
+#[test]
+fn a_game_mod_still_parents_under_the_games_entities() {
+    let mut app = game();
+    let root = app.world_mut().spawn(Node::default()).id();
+    let other = app.world_mut().spawn(Node::default()).id();
+    let gone = app.world_mut().spawn((Node::default(), ChildOf(root))).id();
+    let source = format!(
+        "use bevy::prelude::*;\n\
+         fn setup(mut commands: Commands) {{\n\
+             commands.spawn((Text::new(\"a\"), ChildOf(Entity::from_bits({r}))));\n\
+             commands.entity(Entity::from_bits({o})).insert(ChildOf(Entity::from_bits({r})));\n\
+             commands.entity(Entity::from_bits({g})).despawn();\n\
+         }}\n\
+         pub fn plugin(app: &mut App) {{ app.add_systems(Startup, setup); }}\n",
+        r = root.to_bits(),
+        o = other.to_bits(),
+        g = gone.to_bits(),
+    );
+    let mut seen = load(&mut app, &source);
+    assert!(loaded(&seen), "{seen:?}");
+    app.update();
+    seen.extend(reports(&mut app));
+    assert!(
+        !seen.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{seen:?}"
+    );
+    let world = app.world_mut();
+    assert!(world.get_entity(gone).is_err());
+    assert_eq!(world.get::<ChildOf>(other).map(|c| c.parent()), Some(root));
+    let children = world.get::<Children>(root).unwrap().to_vec();
+    assert_eq!(children.len(), 2);
+    assert!(children.contains(&other));
+    assert!(
+        children
+            .iter()
+            .any(|c| world.get::<Text>(*c).is_some_and(|t| t.0 == "a"))
+    );
+}

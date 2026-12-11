@@ -52,6 +52,12 @@ pub enum UiChange {
 /// The longest title a panel may have, in bytes.
 pub const MAX_TITLE: usize = 256;
 
+/// The longest name a panel may have (`namespace.name`), in bytes.
+pub const MAX_PANEL_NAME: usize = 64;
+
+/// The most panels a plugin may have at once (the user's aren't limited).
+pub const MAX_PANELS: usize = 16;
+
 /// Gives a new entity of the app's world, as its bits.
 pub type Entities = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -120,6 +126,15 @@ impl Editor {
     /// of that name.
     pub fn open_panel(&mut self, name: &str, title: &str, dock: Dock) -> Result<Panel, ApiError> {
         let name = self.panel_name("ui.panel", name)?;
+        if name.len() > MAX_PANEL_NAME {
+            return Err(ApiError::new(
+                "bad_name",
+                format!(
+                    "a panel's name takes at most {MAX_PANEL_NAME} bytes, and this one {}",
+                    name.len()
+                ),
+            ));
+        }
         if !line::valid_name(&name) {
             return Err(ApiError::new(
                 "bad_name",
@@ -148,6 +163,21 @@ impl Editor {
                         .as_deref()
                         .map_or("the user".to_owned(), |o| format!("plugin `{o}`"))
                 ),
+            ));
+        }
+        if let Some(plugin) = &owner
+            && !self.ui.panels.contains_key(&name)
+            && self
+                .ui
+                .panels
+                .values()
+                .filter(|e| e.owner.as_ref() == Some(plugin))
+                .count()
+                >= MAX_PANELS
+        {
+            return Err(ApiError::new(
+                "too_many_panels",
+                format!("plugin `{plugin}` has {MAX_PANELS} panels, the most it may have"),
             ));
         }
         let Some(entities) = self.ui.entities.clone() else {
@@ -196,6 +226,14 @@ impl Editor {
             }
             None => Err(no_panel(&name)),
         }
+    }
+
+    /// `plugin` is unloaded, or about to be reloaded: what it made in the
+    /// core's UI goes (its panels, with their nodes). A reloaded plugin
+    /// makes its panels again if it wants them. The app calls this where
+    /// it unloads or reloads a plugin.
+    pub fn plugin_unloaded(&mut self, plugin: &str) {
+        self.close_panels_of(plugin);
     }
 
     /// Closes every panel of `plugin`'s: it was refused or failed.

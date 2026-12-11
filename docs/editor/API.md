@@ -385,12 +385,12 @@ Panel = { name: string, title: string, dock: Dock, entity: u64, shown: bool }
 - **A panel** is a node the core makes for a plugin, in a dock, with a title row the core draws. The plugin fills it: its own nodes, parented to the panel's `entity` with `ChildOf`. The core places, shows and hides the panel; the plugin decides what is in it.
   *Why the core makes the node:* the call says which plugin asks, so the name is checked against its namespace, and the dock's layout stays the core's; the plugin needs only an entity to parent to.
 - **Docks.** `left` and `right` beside the centre, `bottom` above the command line. The centre shows the command line's lines and answers. A dock with no panel shown takes no space; a dock's panels are stacked in the order they were made, each with an equal share. Resizing, tabs and floating panels come later, as the core's.
-- **Names** are `namespace.name`, the namespace the plugin's package, as commands' are (a name alone, `log`, is put in it). One panel per name: a plugin making a panel it has again replaces it, with a new, empty node (as a plugin reloading does). A title takes at most 256 bytes (`bad_argument` past it).
-- **A panel goes** when its plugin fails (any of its calls, as `ModReport::Failed` reports, or a compile that keeps nothing running): the plugin may make it again. A plugin refused at start never runs, so has none.
+- **Names** are `namespace.name`, the namespace the plugin's package, as commands' are (a name alone, `log`, is put in it). One panel per name: a plugin making a panel it has again replaces it, with a new, empty node (as a plugin reloading does). A name takes at most 64 bytes, namespace included (`bad_name` past it), a title at most 256 (`bad_argument`), and a plugin has at most 16 panels at once (`too_many_panels`; replacing one of its own is no new one, and the user's aren't limited).
+- **A panel goes** when its plugin fails (any of its calls, as `ModReport::Failed` reports, or a compile that keeps nothing running), and when its plugin is unloaded or reloaded (a reloaded plugin makes its panels again if it wants them; `Editor::plugin_unloaded`, for the unload and reload the editor doesn't have yet): the plugin may make it again. A plugin refused at start never runs, so has none.
 
 | Call | Request | Response | Errors |
 |---|---|---|---|
-| `ui.panel` | `{ name, title, dock }` | `Panel` | `bad_name`, `taken`, `bad_argument`, `unavailable` (an editor without the app) |
+| `ui.panel` | `{ name, title, dock }` | `Panel` | `bad_name`, `taken`, `bad_argument`, `too_many_panels`, `unavailable` (an editor without the app) |
 | `ui.close` | `{ name }` | `{}` | `no_panel` |
 | `ui.panels` | `{}` | `[Panel]`, by name | |
 
@@ -400,6 +400,7 @@ Panel = { name: string, title: string, dock: Dock, entity: u64, shown: bool }
   *Why:* what the user approves (installs, grants) and types (tokens on `:attach`) goes through the command line, which a plugin must not be able to draw over or read.
 - **A panel is its plugin's**: its node is `oxeon::OwnedByMod`. Another plugin's commands can't put an entity under it, nor insert on, despawn or observe it or anything under it, refused as above. Its plugin can do all of these but despawn or move the panel's node itself (`ui.close` does that). Other plugins' queries still see a panel's nodes and may write them, as mods in a game share its world.
   *Why:* a plugin can't take over or empty another's panel by mistake; queries stay as Bevy's, without a filter per plugin.
+  *Known gap:* so another plugin's query can still read a panel's `Text` and rewrite its `Text`, `Node` or `BackgroundColor`. Next on the roadmap: panels isolated from other plugins' queries.
   *Known gap:* observers of Bevy's lifecycle events (`On<Add<Node>>`) still hear the core's nodes being made: they get the entity, and nothing they can do with it.
 - **Input.** Keys reach plugins as commands (on the command line, and later through keymaps), not as raw input: the editor doesn't give plugins `ButtonInput`. Pointer presses on a plugin's own nodes come with buttons (Bevy UI for mods).
 - **Lists.** A panel that lists many things makes rows only for what shows; a virtualized list for that comes with the first panel that needs it (the hierarchy), with its own spec.
