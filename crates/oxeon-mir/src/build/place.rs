@@ -175,8 +175,8 @@ impl Builder<'_> {
     }
 
     /// An index's value (`w[0]` in `v[w[0]] = x`): read, whatever is done
-    /// with the place it picks.
-    /// Read into a temporary when it's behind a reference (`a[a[0]] += 1`),
+    /// with the place it picks, into a temporary when it's behind a
+    /// reference (`a[a[0]] += 1`),
     /// as Rust's MIR does, so the borrow it's read through ends before what
     /// is indexed is borrowed mutably.
     pub(super) fn index_value(&mut self, index: &ast::Expr) -> Result<Operand> {
