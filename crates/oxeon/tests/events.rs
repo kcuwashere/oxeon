@@ -822,6 +822,136 @@ fn own_lifecycle_in_rust() -> u32 {
     app.world().resource::<Tally>().n
 }
 
+/// A tuple a mod spawns or inserts goes in as one bundle, as in Rust:
+/// an observer of `Add<(Health, Marker)>` or `Insert<(..)>` runs once for
+/// it, and one of `Add<Marker>` sees the `Health` added with it, whichever
+/// comes first in the tuple. Inserts chained one by one stay apart.
+#[test]
+fn a_tuple_a_mod_spawns_is_one_bundle() {
+    let mut app = game();
+    let loaded = load(&mut app, BUNDLES);
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    let expected = bundles_in_rust();
+    assert_eq!(app.world().resource::<Tally>().n, expected);
+    assert!(failures(&mut app).is_empty());
+}
+
+const BUNDLES: &str = r#"
+#[derive(Component)]
+struct Marker {
+    n: u32,
+}
+
+fn setup(mut commands: Commands) {
+    commands.spawn((Marker { n: 3 }, Health { hp: 1.0, hits: 0 }));
+    commands
+        .spawn(Marker { n: 4 })
+        .insert((Health { hp: 2.0, hits: 0 }, Marker { n: 5 }));
+    commands
+        .spawn(Marker { n: 6 })
+        .insert(Health { hp: 3.0, hits: 0 });
+}
+
+fn on_marker(add: On<Add<Marker>>, q: Query<(Entity, &Health)>, mut tally: ResMut<Tally>) {
+    for (e, _) in &q {
+        if e == add.entity {
+            tally.n += 1;
+        }
+    }
+}
+
+fn on_both(_add: On<Add<(Health, Marker)>>, mut tally: ResMut<Tally>) {
+    tally.n += 100;
+}
+
+fn on_insert(_insert: On<Insert<(Health, Marker)>>, mut tally: ResMut<Tally>) {
+    tally.n += 10000;
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+    app.add_observer(on_marker);
+    app.add_observer(on_both);
+    app.add_observer(on_insert);
+}
+"#;
+
+/// What [`BUNDLES`] does, in Rust: the tally after `Startup`.
+fn bundles_in_rust() -> u32 {
+    #[derive(Component)]
+    struct Marker {
+        #[allow(dead_code)]
+        n: u32,
+    }
+    fn setup(mut commands: Commands) {
+        commands.spawn((Marker { n: 3 }, Health { hp: 1.0, hits: 0 }));
+        commands
+            .spawn(Marker { n: 4 })
+            .insert((Health { hp: 2.0, hits: 0 }, Marker { n: 5 }));
+        commands
+            .spawn(Marker { n: 6 })
+            .insert(Health { hp: 3.0, hits: 0 });
+    }
+    fn on_marker(add: On<Add<Marker>>, q: Query<(Entity, &Health)>, mut tally: ResMut<Tally>) {
+        for (e, _) in &q {
+            if e == add.entity {
+                tally.n += 1;
+            }
+        }
+    }
+    fn on_both(_add: On<Add<(Health, Marker)>>, mut tally: ResMut<Tally>) {
+        tally.n += 100;
+    }
+    fn on_insert(_insert: On<Insert<(Health, Marker)>>, mut tally: ResMut<Tally>) {
+        tally.n += 10000;
+    }
+    let mut app = game_with(|app| {
+        app.add_systems(bevy_app::Startup, setup)
+            .add_observer(on_marker)
+            .add_observer(on_both)
+            .add_observer(on_insert);
+    });
+    app.update();
+    app.world().resource::<Tally>().n
+}
+
+/// A bundle holding a component twice is reported, as Bevy panics at
+/// it, and nothing of the call is done.
+#[test]
+fn a_bundle_holding_a_component_twice_is_reported() {
+    let mut app = game();
+    let loaded = load(
+        &mut app,
+        r#"
+fn setup(mut commands: Commands) {
+    commands.spawn(Health { hp: 9.0, hits: 0 });
+    commands.spawn((Health { hp: 1.0, hits: 0 }, Health { hp: 2.0, hits: 0 }));
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#,
+    );
+    let failed = failed(loaded);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0].error.contains("a bundle has `Health` twice"),
+        "{failed:?}"
+    );
+    let mut q = app.world_mut().query::<&Health>();
+    assert_eq!(q.iter(app.world()).count(), 0);
+    // Rust: Bevy panics.
+    let rust = std::panic::catch_unwind(|| {
+        let mut world = World::new();
+        world.spawn((Health { hp: 1.0, hits: 0 }, Health { hp: 2.0, hits: 0 }));
+    });
+    assert!(rust.is_err());
+}
+
 /// A lifecycle event of a type that isn't a component (Rust doesn't
 /// compile it: `u32: Component` isn't satisfied) is reported, and the
 /// observer doesn't run.

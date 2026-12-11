@@ -515,11 +515,14 @@ pub enum HostCall {
     /// A new entity, known by this provisional id ([`PROVISIONAL`] set).
     Spawn(u64),
     /// Adds the component with index `component` (in the module's list),
-    /// whose bytes were copied from the mod's memory.
+    /// whose bytes were copied from the mod's memory. `joins` when it goes
+    /// in with the insert before it, as one bundle
+    /// ([`oxeon_host::JOINS_BUNDLE`]).
     Insert {
         entity: u64,
         component: u32,
         bytes: Vec<u8>,
+        joins: bool,
     },
     Despawn(u64),
     /// `commands.entity(e).observe(f)`: runs the module's observer with
@@ -1307,6 +1310,7 @@ mod tests {
                     entity: PROVISIONAL,
                     component: 7,
                     bytes: vec![1, 2, 3],
+                    joins: false,
                 },
             ]
         );

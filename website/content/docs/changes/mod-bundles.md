@@ -1,0 +1,1 @@
+- A tuple a mod spawns or inserts (`commands.spawn((A, B))`) goes in as one bundle, as in Rust: an observer of `Add<(A, B)>` or `Insert<(A, B)>` runs once for it, and one of `Add<A>` sees the `B` added with it. A bundle holding a component twice fails the call, where Bevy panics.

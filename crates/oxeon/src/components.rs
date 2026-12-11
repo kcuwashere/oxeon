@@ -16,7 +16,7 @@ use bevy_ecs::component::{ComponentCloneBehavior, ComponentDescriptor, Component
 use bevy_ecs::prelude::*;
 use bevy_ecs::ptr::OwningPtr;
 use bevy_ecs::reflect::ReflectComponent;
-use bevy_reflect::TypeRegistry;
+use bevy_reflect::{Reflect, TypeRegistry};
 use oxeon_compiler::Layout;
 use oxeon_compiler::layout::{LayoutRef, Layouts};
 
@@ -244,6 +244,94 @@ pub(crate) fn insert_bytes(world: &mut World, entity: Entity, id: ComponentId, b
             .entity_mut(entity)
             .insert_by_id(id, OwningPtr::new(ptr));
         std::alloc::dealloc(ptr.as_ptr(), layout);
+    }
+}
+
+/// A component of a bundle a mod inserts: the game's, built, or the mod's
+/// own, as its bytes.
+pub(crate) enum BundlePart {
+    Host {
+        id: ComponentId,
+        /// Of the component's own type (checked by `insert_bundle`).
+        value: Box<dyn Reflect>,
+        type_id: TypeId,
+    },
+    Mod {
+        id: ComponentId,
+        bytes: Vec<u8>,
+    },
+}
+
+/// Adds (or replaces) `parts` on `entity` as one bundle, as Bevy inserts
+/// a tuple: its lifecycle observers run once for them all, each seeing
+/// every part in place.
+///
+/// # Panics
+///
+/// If a mod part's bytes are longer than its component, or a part's
+/// value isn't of its component's type.
+pub(crate) fn insert_bundle(world: &mut World, entity: Entity, parts: Vec<BundlePart>) {
+    // Each value at an address of its own, which Bevy moves it out of.
+    // (`dealloc` frees the memory after, not the value.)
+    let mut ids = Vec::with_capacity(parts.len());
+    let mut values: Vec<(NonNull<u8>, MemoryLayout)> = Vec::with_capacity(parts.len());
+    for part in parts {
+        match part {
+            BundlePart::Host { id, value, type_id } => {
+                assert_eq!(
+                    value.as_any().type_id(),
+                    type_id,
+                    "a bundle's value isn't of its component's type"
+                );
+                let layout = MemoryLayout::for_value(&*value);
+                // A `Box` of a value of this layout: freed with it below
+                // (a zero-sized one has no allocation).
+                let ptr =
+                    NonNull::new(Box::into_raw(value).cast::<u8>()).expect("a box isn't null");
+                ids.push(id);
+                values.push((ptr, layout));
+            }
+            BundlePart::Mod { id, bytes } => {
+                let layout = registered_layout(world, id);
+                assert!(
+                    bytes.len() <= layout.size(),
+                    "inserting {} bytes as a {}-byte component",
+                    bytes.len(),
+                    layout.size()
+                );
+                let ptr = if layout.size() == 0 {
+                    NonNull::new(std::ptr::without_provenance_mut::<u8>(layout.align()))
+                        .expect("an alignment isn't zero")
+                } else {
+                    // SAFETY: `layout` has a non-zero size; the allocation
+                    // holds `layout.size() >= bytes.len()` bytes, zeroed then
+                    // `bytes`, and a mod's component has no Rust type, so
+                    // any bytes are a valid value.
+                    unsafe {
+                        let ptr = NonNull::new(std::alloc::alloc_zeroed(layout))
+                            .unwrap_or_else(|| std::alloc::handle_alloc_error(layout));
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.as_ptr(), bytes.len());
+                        ptr
+                    }
+                };
+                ids.push(id);
+                values.push((ptr, layout));
+            }
+        }
+    }
+    // SAFETY: each pointer holds a valid value of its component's type
+    // (the game's checked above to be of its `TypeId`, whose component is
+    // `id`; a mod's laid out as registered), owned here and moved out by
+    // Bevy, so each allocation is only freed after, never dropped.
+    unsafe {
+        world
+            .entity_mut(entity)
+            .insert_by_ids(&ids, values.iter().map(|(ptr, _)| OwningPtr::new(*ptr)));
+        for (ptr, layout) in values {
+            if layout.size() != 0 {
+                std::alloc::dealloc(ptr.as_ptr(), layout);
+            }
+        }
     }
 }
 

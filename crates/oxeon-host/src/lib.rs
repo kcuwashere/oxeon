@@ -232,7 +232,8 @@ pub const IMPORTS: &[Import] = &[
         COMMANDS,
         true,
     ),
-    // entity, component index, address, size
+    // entity, component index (with [`JOINS_BUNDLE`] set when it goes in
+    // with the insert before it), address, size
     f(
         O,
         "insert",
@@ -885,6 +886,12 @@ pub fn asset_id(path: impl AsRef<[u8]>) -> u64 {
 }
 
 pub const EXTENSION_PREFIX: &str = "oxeon_ext_";
+
+/// Set in `oxeon.insert`'s component index when the component goes in
+/// with the insert before it, at the same entity, as one bundle (the
+/// rest of a tuple: `commands.spawn((a, b))`), so its lifecycle
+/// observers run once for them all, as in Bevy.
+pub const JOINS_BUNDLE: u32 = 1 << 31;
 
 /// The extension a module name is an extension's module for
 /// (`oxeon_ext_sqlite` is `sqlite`'s).

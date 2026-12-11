@@ -772,8 +772,9 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
             if let Some(bytes) = state.copy_out(ptr, len) {
                 state.calls.push(HostCall::Insert {
                     entity,
-                    component,
+                    component: component & !oxeon_host::JOINS_BUNDLE,
                     bytes,
+                    joins: component & oxeon_host::JOINS_BUNDLE != 0,
                 });
             }
         })

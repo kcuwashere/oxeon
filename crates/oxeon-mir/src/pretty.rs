@@ -220,7 +220,11 @@ fn terminator_str(t: &Terminator, res: &Resolution) -> String {
             let args: Vec<String> = args.iter().map(|a| operand_str(a, res)).collect();
             let name = match func {
                 crate::HostFn::Spawn => "host::spawn".to_owned(),
-                crate::HostFn::Insert(t) => format!("host::insert::<{}>", t.display(res)),
+                crate::HostFn::Insert(t, joins) => format!(
+                    "host::insert::<{}>{}",
+                    t.display(res),
+                    if *joins { " (bundled)" } else { "" }
+                ),
                 crate::HostFn::Despawn => "host::despawn".to_owned(),
                 crate::HostFn::Observe(f) => format!("host::observe::<{}>", res.def(*f).name),
                 crate::HostFn::Write(t) => format!("host::write::<{}>", t.display(res)),
