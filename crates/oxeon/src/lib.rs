@@ -441,6 +441,11 @@ impl OxeonAppExt for App {
         self.world_mut().insert_resource(bindings::ExposeBevy);
         // (`ChildOf` puts UI nodes in panels; Bevy's UI plugin registers
         // the rest.)
+        // Bevy UI's button, and its press (what Bevy's `ButtonPlugin`
+        // triggers when the button is clicked), for mods' observers.
+        #[cfg(feature = "ui")]
+        self.register_type::<bevy_ui_widgets::Button>()
+            .expose_event_to_mods::<bevy_ui_widgets::Activate>();
         self.register_type::<KeyCode>()
             .register_type::<MouseButton>()
             .register_type::<bevy_ecs::hierarchy::ChildOf>()

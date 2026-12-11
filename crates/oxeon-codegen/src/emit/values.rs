@@ -387,7 +387,9 @@ impl Emitter<'_, '_> {
                 self.emit(I::LocalGet(count));
                 Ok(())
             }
-            Rvalue::QueryItem { query, index, item } => {
+            Rvalue::QueryItem {
+                query, index, item, ..
+            } => {
                 let Repr::Query {
                     rows, query: ref q, ..
                 } = self.reprs[query.index()]

@@ -713,6 +713,20 @@ impl Builder<'_> {
                     .collect::<Result<Vec<_>>>()?;
                 Ok(self.call(def, args, ty, e.span))
             }
+            // `q.get(entity)` / `q.get_mut(entity)` on a query parameter.
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } if matches!(method.name.as_str(), "get" | "get_mut")
+                && args.len() == 1
+                && self.query_local(receiver).is_some() =>
+            {
+                let q = self.query_local(receiver).expect("checked");
+                let mutable = method.name == "get_mut";
+                self.query_get(q, receiver, mutable, &args[0], ty)
+            }
             // `str`'s method on a `String`: on its text.
             ExprKind::MethodCall {
                 receiver,
@@ -905,6 +919,22 @@ impl Builder<'_> {
                     if self.checking {
                         return self.opaque(std::iter::once(&**receiver).chain(args.iter()), ty);
                     }
+                    // `q.get(e)` on a `&Query` a helper is given: only a
+                    // system's own query parameter is compiled so far.
+                    if matches!(method.name.as_str(), "get" | "get_mut")
+                        && let Ok(mut recv) = self.ty(receiver)
+                    {
+                        while let Ty::Ref(_, inner) = recv {
+                            recv = *inner;
+                        }
+                        if matches!(recv, Ty::Query(_)) {
+                            return Err(format!(
+                                "calls `{}` on a query passed by reference, which isn't \
+                                 supported yet: call it in the system that takes the query",
+                                method.name
+                            ));
+                        }
+                    }
                     return Err(format!(
                         "calls the method `{}`, which isn't defined in this file",
                         method.name
@@ -1081,7 +1111,7 @@ impl Builder<'_> {
                 iter,
                 body,
             } => match self.query_of(iter) {
-                Some(q) => self.for_query(label.as_ref(), pat, q, body),
+                Some(q) => self.for_query(label.as_ref(), pat, q, iter, body),
                 // `for i in a..b`: a counting loop, not `Range::next` calls.
                 None if matches!(
                     iter.kind,

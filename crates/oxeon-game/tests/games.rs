@@ -164,6 +164,23 @@ fn the_runner_has_the_builtins_games_are_compiled_with() {
     );
 }
 
+/// The runner has Bevy UI's widgets and picking on UI nodes: a game's
+/// `Button` triggers `Activate` when it's clicked, as in a Rust game with
+/// Bevy's `ui` feature.
+#[test]
+fn the_runner_has_bevys_buttons() {
+    let dir = folder("buttons");
+    let harness = Harness {
+        mode: Mode::Headless { frames: 1 },
+        keys: Keys::default(),
+        snapshots: None,
+        started: false,
+    };
+    let app = oxeon_game::app(game(&dir, FALL).into(), harness, None);
+    assert!(app.is_plugin_added::<bevy::ui_widgets::ButtonPlugin>());
+    assert!(app.is_plugin_added::<bevy::ui::picking_backend::UiPickingPlugin>());
+}
+
 /// A game runs: its systems move its sprite each frame by its time, its
 /// `println!`s print, and it writes the folder it's granted.
 #[test]

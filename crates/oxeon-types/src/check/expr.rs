@@ -631,6 +631,39 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 {
                     return Ty::Ref(method.name == "iter_mut", Box::new(base));
                 }
+                // `q.get(entity)` / `q.get_mut(entity)`: the entity's row,
+                // as Bevy's `Result<Item, QueryEntityError>` (`get`'s items
+                // read-only, `Entity` by value).
+                if let Ty::Query(items) = &base
+                    && matches!(method.name.as_str(), "get" | "get_mut")
+                    && let [arg] = args.as_slice()
+                    && let (Some(result), Some(entity), Some(error)) = (
+                        self.t.result_def(),
+                        self.t.res.lang(LangItem::Entity),
+                        self.t.res.lang(LangItem::QueryEntityError),
+                    )
+                {
+                    let entity = Ty::Adt(entity, vec![]);
+                    let arg_ty = self.expr_expecting(arg, &entity);
+                    self.coerce(&arg_ty, &entity, arg.span);
+                    let writes = method.name == "get_mut";
+                    let mut row: Vec<Ty> = items
+                        .iter()
+                        .map(|(m, t)| {
+                            if is_entity(t, self.t.res) {
+                                t.clone()
+                            } else {
+                                Ty::Ref(*m && writes, Box::new(t.clone()))
+                            }
+                        })
+                        .collect();
+                    let item = if row.len() == 1 {
+                        row.pop().expect("one item")
+                    } else {
+                        Ty::Tuple(row)
+                    };
+                    return Ty::Adt(result, vec![item, Ty::Adt(error, vec![])]);
+                }
                 // An array's own: `a.map(f)`, `a.each_ref()`.
                 if let Ty::Array(elem, n) = &base
                     && let Some(t) = self.array_fn(e.span, method, args, elem, *n)

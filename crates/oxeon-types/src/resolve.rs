@@ -195,6 +195,9 @@ pub enum LangItem {
     Vec4,
     Quat,
     Entity,
+    /// Bevy's `QueryEntityError`: what `Query::get` gives for an entity
+    /// the query doesn't match.
+    QueryEntityError,
     Handle,
     OrderingFromSign,
     PartialOrderingFromSign,
@@ -276,6 +279,7 @@ impl LangItem {
         ("vec4", LangItem::Vec4),
         ("quat", LangItem::Quat),
         ("entity", LangItem::Entity),
+        ("query_entity_error", LangItem::QueryEntityError),
         ("handle", LangItem::Handle),
         ("ordering_from_sign", LangItem::OrderingFromSign),
         (

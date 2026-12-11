@@ -603,6 +603,11 @@ pub enum StatementKind {
     /// A closure's capture of a `&mut` reference it changes only through
     /// (Rust's unique borrow): the variable needn't be declared `mut`.
     UniqueCapture,
+    /// The borrow of a query parameter a `for` loop over it or a
+    /// `get`/`get_mut` takes, as Rust's `&q`/`&mut q` (`get_mut(&mut
+    /// self)`): only the borrow checker sees it; a lowering pass removes it
+    /// before code generation (a query has no address).
+    QueryBorrow,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -681,10 +686,14 @@ pub enum Rvalue {
     /// The number of items a Bevy query parameter matched.
     QueryLen(Local),
     /// A reference to component `item` of the query's row `index`.
+    /// `borrow` is the reference a `for` loop over the query or a
+    /// `get`/`get_mut` borrowed it with (a [`StatementKind::QueryBorrow`]):
+    /// the item holds its loan, for the borrow checker only.
     QueryItem {
         query: Local,
         index: Operand,
         item: usize,
+        borrow: Option<Local>,
     },
     /// Builds a struct, enum variant or tuple from its fields (by name, or
     /// index for tuples and tuple structs).

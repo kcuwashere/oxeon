@@ -33,10 +33,38 @@ pub const ANALYSES: &[Analysis] = &[Analysis {
 
 /// The lowering passes run on each function before code generation, in
 /// order.
-pub const LOWERINGS: &[Lowering] = &[Lowering {
-    name: "drop elaboration",
-    run: drops::elaborate,
-}];
+pub const LOWERINGS: &[Lowering] = &[
+    Lowering {
+        name: "query borrows",
+        run: remove_query_borrows,
+    },
+    Lowering {
+        name: "drop elaboration",
+        run: drops::elaborate,
+    },
+];
+
+/// Removes the borrows of query parameters only the borrow checker reads
+/// ([`crate::StatementKind::QueryBorrow`]): a query has no address.
+fn remove_query_borrows(_: &Context, body: &mut Body) -> Result<(), String> {
+    for block in &mut body.blocks {
+        if !block
+            .info
+            .iter()
+            .any(|i| i.kind == crate::StatementKind::QueryBorrow)
+        {
+            continue;
+        }
+        let (statements, info) = std::mem::take(&mut block.statements)
+            .into_iter()
+            .zip(std::mem::take(&mut block.info))
+            .filter(|(_, i)| i.kind != crate::StatementKind::QueryBorrow)
+            .unzip();
+        block.statements = statements;
+        block.info = info;
+    }
+    Ok(())
+}
 
 /// Runs every analysis on `body`.
 pub fn analyze(cx: &Context, body: &Body) -> Vec<Diagnostic> {
