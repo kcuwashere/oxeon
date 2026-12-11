@@ -3908,6 +3908,7 @@ dependencies = [
  "bevy_world_serialization",
  "oxeon-editor-companion",
  "oxeon-editor-protocol",
+ "oxeon-package",
  "serde",
  "serde_json",
 ]
@@ -3953,6 +3954,14 @@ name = "oxeon-game"
 version = "0.0.14"
 dependencies = [
  "bevy",
+]
+
+[[package]]
+name = "oxeon-package"
+version = "0.0.14"
+dependencies = [
+ "serde",
+ "toml",
 ]
 
 [[package]]

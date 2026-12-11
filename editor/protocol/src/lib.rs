@@ -38,6 +38,26 @@ pub const TO_RON_METHOD: &str = "oxeon.to_ron";
 /// reference, `{ "Path": "ship.png" }`.
 pub const FROM_RON_METHOD: &str = "oxeon.from_ron";
 
+/// The methods that only read a game: the ones a read-only game serves,
+/// and a plugin with the editor's `read` grant (not `edit`) may call. A list
+/// of what is allowed, so a method a later Bevy adds is refused until it is
+/// known to only read.
+pub const READING_METHODS: &[&str] = &[
+    HELLO_METHOD,
+    TIMING_METHOD,
+    // Translations: they read the type registry, a component, and the
+    // asset server's handles (starting no load).
+    TO_RON_METHOD,
+    FROM_RON_METHOD,
+    "rpc.discover",
+    "registry.schema",
+    "world.query",
+    "world.get_components",
+    "world.list_components",
+    "world.get_resources",
+    "world.list_resources",
+];
+
 /// The JSON-RPC error code of a request naming a type the game hides.
 pub const HIDDEN_CODE: i16 = -23901;
 
