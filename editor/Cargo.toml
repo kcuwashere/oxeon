@@ -16,6 +16,8 @@ publish = false
 
 [workspace.dependencies]
 oxeon-editor-protocol = { path = "protocol" }
+# Plugins' `Oxeon.toml`, with their grants.
+oxeon-package = { path = "../crates/oxeon-package" }
 oxeon-editor-companion = { path = "companion" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

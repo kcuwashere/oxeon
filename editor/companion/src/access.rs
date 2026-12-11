@@ -4,28 +4,8 @@
 use std::collections::BTreeSet;
 
 use bevy_remote::BrpError;
-use oxeon_editor_protocol::{
-    FROM_RON_METHOD, HELLO_METHOD, HIDDEN_CODE, READ_ONLY_CODE, TIMING_METHOD, TO_RON_METHOD,
-};
+use oxeon_editor_protocol::{HIDDEN_CODE, READ_ONLY_CODE, READING_METHODS};
 use serde_json::Value;
-
-/// The methods a read-only game serves: a list of what is allowed, so a
-/// method a later Bevy adds is refused until it is known to only read.
-const READING_METHODS: &[&str] = &[
-    HELLO_METHOD,
-    TIMING_METHOD,
-    // Translations: they read the type registry, a component, and the
-    // asset server's handles (starting no load).
-    TO_RON_METHOD,
-    FROM_RON_METHOD,
-    "rpc.discover",
-    "registry.schema",
-    "world.query",
-    "world.get_components",
-    "world.list_components",
-    "world.get_resources",
-    "world.list_resources",
-];
 
 /// How deep into an answer hidden type paths are taken out as keys: the
 /// answer's own object (depth 0, `registry.schema`), `world.get_components`'

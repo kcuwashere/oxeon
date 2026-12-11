@@ -488,8 +488,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Edit log, kept: an edit of an entity of the game's scene file written into it (`log.keep`, `:keep`; the file named with `session.scene`, `:scene`), in Bevy's own `.scn.ron` format, sorted so diffs stay small; entities the game's code spawns refused as live only
 - [x] Bevy UI components for mods, enough to build panels: `Node` and its layout types, `Text`, `BackgroundColor`, `BorderColor`, `ChildOf` for nesting, Bevy's constructors and defaults
 - [ ] Bevy UI for mods, the rest: buttons and their presses (`bevy_ui_widgets::Button`, through observers), `Query::get` to find a node by its entity, `with_children` and `children!`, `Node`'s grid fields, `TextFont`, images in nodes
-- [ ] Grants for editor plugins: what each plugin may read, write and run, asked for at install
-- [ ] Plugin installer with a lockfile, an API-level check and grants
+- [x] Grants for editor plugins: what each plugin may do through the editor (`editor = ["read", "edit"]` in its `Oxeon.toml`'s `[sandbox]`: `read`, `edit`, `sessions`, `scene`, `full`), checked by the core before each call and where it takes effect, so a command a plugin runs has the plugin's grants; refused with `not_granted`
+- [ ] Plugin installer with a lockfile, an API-level check and grants (shown at install, the approved ones recorded and enforced)
+- [ ] Grants for editor plugins, the machine's: `fs`, `net` and `process` in a plugin's `[sandbox]`, once plugins run in the editor, with fuel and memory limits of their own
 - [x] Edit log, replayed one at a time (`log.replay`, `:replay`, `:step`, `:back`, `:replay_end`): from all reverted, one edit forward or back, the current one shown; into the next run of the game by stable id; edits it can't make skipped and listed with why
 - [x] Resource edits: read and changed (`world.get_resource`, `world.set` with `resource`; `:resource`, `:set_resource`), logged, reverted and replayed like a component's, and kept in the scene file's resources
 - [x] Moving an entity the game's code spawns into the scene file (`scene.move`, `:move`): written under a stable id with every component the game can serialize, the rest listed; the user removes the spawning code

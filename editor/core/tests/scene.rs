@@ -16,7 +16,7 @@ use bevy_reflect::Reflect;
 use bevy_sprite::Sprite;
 use bevy_transform::components::Transform;
 use bevy_world_serialization::{DynamicWorldRoot, WorldSerializationPlugin};
-use oxeon_editor::{ApiError, Editor};
+use oxeon_editor::{ApiError, Editor, EditorGrant, Plugin};
 use oxeon_editor_companion::{CompanionAddress, OxeonEditorCompanion, StableId};
 use serde_json::{Value, json};
 
@@ -874,4 +874,64 @@ fn handles_are_kept_by_their_path() {
     assert_eq!(ship["components"][SPRITE]["flip_y"], json!(true), "{ship}");
     let drawn = wait_for(&mut editor, "drawn");
     assert!(drawn["components"].get(SPRITE).is_none(), "{drawn}");
+}
+
+/// Keeping and moving write the scene file: a plugin needs `scene` for
+/// them, by call and by command, besides `read` (keeping) or `edit`
+/// (moving, which gives the entity its stable id in the game).
+#[test]
+fn keeping_and_moving_need_their_grants() {
+    use EditorGrant::{Edit, Read, Scene};
+    let (assets, file) = level("grants");
+    let game = start_game(&assets);
+    let mut editor = attach(&game, &file);
+    editor
+        .run_line("set #ball Transform.translation.1 100")
+        .unwrap();
+    let run = |line: &str| json!({ "call": "command.run", "line": line });
+    let editing = Plugin::new("editing", [Edit]);
+    assert_eq!(
+        code(editor.call_json_as(&editing, run("keep 1"))),
+        "not_granted"
+    );
+    let moving = format!("move {} crate", game.unnamed);
+    assert_eq!(
+        code(editor.call_json_as(&editing, run(&moving))),
+        "not_granted"
+    );
+    let before = std::fs::read_to_string(&file).unwrap();
+
+    let keeper = Plugin::new("keeper", [Read, Scene]);
+    let kept = editor
+        .call_json_as(&keeper, json!({ "call": "log.keep", "n": 1 }))
+        .unwrap();
+    assert_eq!(kept["kept"], json!(true), "{kept}");
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert_ne!(before, after);
+    assert!(after.contains("translation: (0.0, 100.0, 0.0)"), "{after}");
+    // Moving changes the game: `read` and `scene` aren't enough.
+    assert_eq!(
+        code(editor.call_json_as(&keeper, run(&moving))),
+        "not_granted"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+
+    let mover = Plugin::new("mover", [Edit, Scene]);
+    let bits = entity_bits(&mut editor, &game.unnamed);
+    let moved = editor
+        .call_json_as(
+            &mover,
+            json!({ "call": "scene.move", "session": 1, "entity": { "entity": bits }, "id": "crate" }),
+        )
+        .unwrap();
+    assert_eq!(moved["id"], json!("crate"), "{moved}");
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("\"crate\"")
+    );
+}
+
+fn entity_bits(editor: &mut Editor, shown: &str) -> Value {
+    editor.run_line(&format!("get {shown}")).unwrap()["entity"].clone()
 }

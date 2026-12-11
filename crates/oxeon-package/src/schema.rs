@@ -142,6 +142,11 @@ pub const TABLES: &[Table] = &[
                 doc: "The programs a program can run (`std::process::Command`), by the name it runs them by: a name is found on the `PATH` when it runs, a path (`./tools/build.sh`) from this file. There's no shell. What it runs isn't sandboxed: grant only what you'd run yourself with any arguments.",
                 snippet: "[\"${1:git}\"]",
             },
+            Key {
+                name: "editor",
+                doc: "What an editor plugin (a mod, `kind = \"mod\"`) may do through the editor: `read` the attached games and the edit log, `edit` them (reading too), attach and detach `sessions`, write the `scene` file, or `full`, everything. None unless given; the editor refuses the rest with `not_granted`.",
+                snippet: "[\"${1:read}\"]",
+            },
         ],
     },
     Table {
