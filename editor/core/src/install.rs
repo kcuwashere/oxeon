@@ -36,6 +36,11 @@ pub struct Asks {
     pub commit: Option<String>,
     pub api: u32,
     pub grants: Vec<GrantAsked>,
+    /// The source at what was read: a git source at its commit
+    /// (`?rev=..`), so what's installed is what was shown.
+    pub pinned: String,
+    /// The line installing it with every grant it asks for.
+    pub install: String,
 }
 
 /// A grant a plugin asks for, and what it allows.
@@ -65,6 +70,10 @@ pub struct Installed {
     pub asked: Vec<EditorGrant>,
     /// The grants the user approved.
     pub grants: Vec<EditorGrant>,
+    /// In `core.install`'s answer: the source of the entry it replaced,
+    /// when that was another. Never in the lockfile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -157,6 +166,18 @@ pub(crate) fn inspect(config: &Path, source: &str) -> Result<Asks, ApiError> {
     let source = Source::parse(source)?;
     let fetched = fetch(config, &source, None)?;
     let declared = read(&fetched.dir, &source)?;
+    let pinned = match (&source, &fetched.commit) {
+        (Source::Git(git), Some(commit)) => Source::Git(GitSource {
+            url: git.url.clone(),
+            reference: GitRef::Rev(commit.clone()),
+        }),
+        (Source::Folder(dir), _) => Source::Folder(dir.clone()),
+        (Source::Git(_), None) => unreachable!("a git source is fetched at a commit"),
+    };
+    let mut install = format!(":install {}", pinned.typed());
+    for grant in &declared.grants {
+        install += &format!(" {grant}");
+    }
     Ok(Asks {
         grants: declared
             .grants
@@ -171,6 +192,8 @@ pub(crate) fn inspect(config: &Path, source: &str) -> Result<Asks, ApiError> {
         version: declared.version,
         commit: fetched.commit,
         api: declared.api,
+        pinned: pinned.typed(),
+        install,
     })
 }
 
@@ -203,7 +226,7 @@ pub(crate) fn install(
         }
     }
     let mut lock = read_lock(config)?;
-    let entry = Installed {
+    let mut entry = Installed {
         name: declared.name,
         source: source.key(),
         version: declared.version,
@@ -211,7 +234,12 @@ pub(crate) fn install(
         api: declared.api,
         asked: sorted(&declared.grants),
         grants: sorted(approved),
+        replaced: None,
     };
+    entry.replaced = lock
+        .iter()
+        .find(|p| p.name == entry.name && p.source != entry.source)
+        .map(|p| p.source.clone());
     lock.retain(|p| p.name != entry.name);
     lock.push(entry.clone());
     lock.sort_by(|a, b| a.name.cmp(&b.name));

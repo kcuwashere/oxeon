@@ -344,3 +344,133 @@ fn git_plugins_load_from_the_locked_commit() {
         [EditorGrant::Read, EditorGrant::Sessions]
     );
 }
+
+/// `:inspect` gives a git source pinned to the commit it read, and the
+/// line installing it: a branch that moves in between changes nothing.
+#[test]
+fn inspect_pins_the_commit_it_shows() {
+    let root = folder("pinned");
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    write_plugin(&repo, 0, "\"read\"");
+    git(&repo, &["add", "Oxeon.toml"]);
+    git(&repo, &["commit", "--quiet", "-m", "one"]);
+    let mut editor = Editor::with_config(root.join("config"));
+    let asks = editor
+        .run_line(&format!(":inspect \"git+{}?branch=main\"", repo.display()))
+        .unwrap();
+    let commit = asks["commit"].as_str().unwrap().to_owned();
+    let pinned = format!("git+{}?rev={commit}", repo.display());
+    assert_eq!(asks["pinned"], pinned);
+    let install = asks["install"].as_str().unwrap();
+    assert!(install.starts_with(":install "), "{install}");
+    assert!(
+        install.contains(&pinned) && install.ends_with(" read"),
+        "{install}"
+    );
+
+    // The branch moves on, asking for more.
+    write_plugin(&repo, 0, "\"read\", \"sessions\"");
+    git(&repo, &["commit", "--quiet", "-am", "two"]);
+    let installed = editor.run_line(install).unwrap();
+    assert_eq!(installed["commit"], commit.as_str());
+    assert_eq!(installed["asked"], json!(["read"]));
+    assert_eq!(
+        editor.plugin("inspector").unwrap().grants(),
+        [EditorGrant::Read]
+    );
+}
+
+/// Installing a plugin of the same name from elsewhere says what it
+/// replaces.
+#[test]
+fn install_says_what_it_replaces() {
+    let (plugin, config) = setup("replaces", "\"read\"");
+    let other = plugin.parent().unwrap().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    write_plugin(&other, 0, "\"read\"");
+    let mut editor = Editor::with_config(&config);
+    let first = editor
+        .run_line(&format!(":install {} read", quoted(&plugin)))
+        .unwrap();
+    assert_eq!(first.get("replaced"), None);
+    let again = editor
+        .run_line(&format!(":install {} read", quoted(&plugin)))
+        .unwrap();
+    assert_eq!(again.get("replaced"), None);
+    let moved = editor
+        .run_line(&format!(":install {} read", quoted(&other)))
+        .unwrap();
+    assert_eq!(moved["replaced"], first["source"]);
+    assert_eq!(editor.installed().unwrap().len(), 1);
+}
+
+/// Sources `git` could take as options or run as commands are refused.
+#[test]
+fn bad_git_sources_are_refused() {
+    let root = folder("bad-git");
+    let mut editor = Editor::with_config(root.join("config"));
+    let error = editor
+        .run_line(":inspect git+--upload-pack=touch")
+        .unwrap_err();
+    assert_eq!(error.code, "bad_argument");
+    let marker = root.join("ran");
+    let error = editor
+        .run_line(&format!(
+            ":inspect \"git+ext::sh -c touch% {}\"",
+            marker.display()
+        ))
+        .unwrap_err();
+    assert_eq!(error.code, "fetch_failed");
+    assert!(!marker.exists());
+    let error = editor.run_line(":inspect git+x?commit=1").unwrap_err();
+    assert_eq!(error.code, "bad_argument");
+}
+
+/// A lock entry that doesn't fit its source is `bad_lock`.
+#[test]
+fn bad_lock_entries() {
+    let root = folder("bad-lock");
+    let config = root.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let editor = Editor::with_config(&config);
+    let entry = |source: &str, commit: &str| {
+        format!(
+            "version = 1\n[[plugin]]\nname = \"inspector\"\nsource = {}\n{commit}api = 0\nasked = []\ngrants = []\n",
+            toml_string(source)
+        )
+    };
+    let commit = format!("commit = \"{}\"\n", "a".repeat(40));
+    for lock in [
+        entry("git+https://example.com/x", ""),
+        entry(&format!("path+{}", root.display()), &commit),
+        "version = 2\n".to_owned(),
+        "version = 1\n[[plugin]]\nname = \"inspector\"\n".to_owned(),
+    ] {
+        std::fs::write(config.join(PLUGINS_LOCK), &lock).unwrap();
+        assert_eq!(
+            editor.plugin("inspector").unwrap_err().code,
+            "bad_lock",
+            "{lock}"
+        );
+    }
+}
+
+/// A folder whose name starts with `git+` is typed with `./`.
+#[test]
+fn a_folder_named_like_git() {
+    let root = folder("git-named");
+    let plugin = root.join("git+x");
+    std::fs::create_dir_all(&plugin).unwrap();
+    write_plugin(&plugin, 0, "\"read\"");
+    let mut editor = Editor::with_config(root.join("config"));
+    let asks = editor
+        .run_line(&format!(":inspect {}", quoted(&plugin)))
+        .unwrap();
+    assert_eq!(asks["name"], "inspector");
+    assert!(
+        asks["source"].as_str().unwrap().starts_with("path+"),
+        "{asks}"
+    );
+}

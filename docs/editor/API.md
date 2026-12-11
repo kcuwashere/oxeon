@@ -277,11 +277,11 @@ The user installs it from the command line. These commands are the user's only: 
 
 | Command | Arguments | Does |
 |---|---|---|
-| `core.inspect` | `source` | What the plugin asks for: `{ name, source, version?, commit?, api, grants: [{ grant, allows }] }`; installs nothing |
-| `core.install` | `source`, `grant*` | Installs it with the grants named, each one it asks for (`edit` approves `read` too, as it gives it): its entry in `Plugins.lock`, `{ name, source, version?, commit?, api, asked, grants }`. Installing again replaces the entry: a git plugin is fetched again, and the grants named are the ones approved |
+| `core.inspect` | `source` | What the plugin asks for: `{ name, source, version?, commit?, api, grants: [{ grant, allows }], pinned, install }`; installs nothing. `pinned` is the source at what was read (a git source at its commit, `?rev=..`), and `install` the line installing it with every grant it asks for: install that line, so a branch that moves in between changes nothing |
+| `core.install` | `source`, `grant*` | Installs it with the grants named, each one it asks for (`edit` approves `read` too, as it gives it): its entry in `Plugins.lock`, `{ name, source, version?, commit?, api, asked, grants, replaced? }`. Installing again replaces the entry: a git plugin is fetched again, and the grants named are the ones approved; `replaced` is the old entry's source when it was another |
 | `core.plugins` | | The installed plugins' entries, by name |
 
-- `source` is a plugin's folder (kept as its absolute path) or a git repository, `git+<url>`, with `?branch=..`, `?tag=..` or `?rev=..` (the default branch without). A git plugin is fetched into the configuration folder's `git/`, and its entry records the commit installed.
+- `source` is a plugin's folder (kept as its absolute path; a relative one whose name starts with `git+` or `path+` is written with `./`) or a git repository, `git+<url>`, with `?branch=..`, `?tag=..` or `?rev=..` (the default branch without). A git plugin is fetched into the configuration folder's `git/`, and its entry records the commit installed.
 - The configuration folder holds `Plugins.lock`: `--config <folder>` for `oxeon-editor`, by default `$OXEON_HOME/editor` (`~/.oxeon/editor`); `Editor::with_config` in Rust.
 - `Editor::plugin(name)` loads an installed plugin from its folder, or from its git commit as recorded (an update upstream changes nothing until it's installed again), and checks it again. Its grants are the approved ones it still asks for.
 
