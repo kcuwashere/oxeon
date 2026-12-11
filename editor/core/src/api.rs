@@ -332,10 +332,12 @@ impl Call {
     pub fn needs(&self) -> &'static [EditorGrant] {
         use EditorGrant::{Edit, Read, Scene, Sessions};
         match self {
-            Call::SessionList | Call::CommandList | Call::CommandRun { .. } => &[],
+            Call::CommandList | Call::CommandRun { .. } => &[],
             Call::SessionAttach { .. } | Call::SessionDetach { .. } => &[Sessions],
             Call::SessionScene { .. } => &[Scene],
-            Call::SessionTiming { .. }
+            // Sessions name the games' addresses and scene files.
+            Call::SessionList
+            | Call::SessionTiming { .. }
             | Call::WorldGet { .. }
             | Call::WorldGetResource { .. }
             | Call::LogList

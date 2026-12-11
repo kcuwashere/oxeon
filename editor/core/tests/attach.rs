@@ -875,12 +875,16 @@ fn a_plugin_without_grants_is_refused_the_game() {
             "{call}"
         );
     }
-    // What says nothing of a game needs no grant.
-    assert!(
-        editor
-            .call_json_as(&theme, json!({ "call": "session.list" }))
-            .is_ok()
+    // The sessions name the games' addresses and scene files: `read` too.
+    assert_eq!(
+        code(editor.call_json_as(&theme, json!({ "call": "session.list" }))),
+        "not_granted"
     );
+    assert_eq!(
+        code(editor.call_json_as(&theme, run("sessions"))),
+        "not_granted"
+    );
+    // What says nothing of a game needs no grant.
     assert!(
         editor
             .call_json_as(&theme, json!({ "call": "command.list" }))
@@ -910,6 +914,11 @@ fn read_lets_a_plugin_read_and_not_edit() {
     assert!(
         editor
             .call_json_as(&inspector, json!({ "call": "log.list" }))
+            .is_ok()
+    );
+    assert!(
+        editor
+            .call_json_as(&inspector, json!({ "call": "session.list" }))
             .is_ok()
     );
     let refused = editor.call_json_as(&inspector, set_score(8)).unwrap_err();

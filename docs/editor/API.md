@@ -242,12 +242,12 @@ A plugin's calls are checked against its grants: `editor = [..]` in its `Oxeon.t
 
 | Grant | Calls that need it |
 |---|---|
-| `read` | `session.timing`, `world.get`, `world.get_resource`, `log.list`, `log.replay_state`; `log.keep` (with `scene`) |
+| `read` | `session.list`, `session.timing`, `world.get`, `world.get_resource`, `log.list`, `log.replay_state`; `log.keep` (with `scene`) |
 | `edit` (gives `read`) | `world.set`, `log.revert`, `log.revert_all`, `log.replay`, `log.step`, `log.back`, `log.replay_end`; `scene.move` (with `scene`) |
 | `sessions` | `session.attach`, `session.detach` |
 | `scene` | `session.scene`, and with the above, `log.keep` and `scene.move` |
 | `full` | every grant, now and at later levels |
-| none | `session.list`, `command.list`, `command.run` |
+| none | `command.list`, `command.run` |
 
 - A call is checked before it starts, so a refused call changes nothing. It is checked again where it takes effect: each request to a game needs `read` for the methods a read-only game serves (see "Access limits") and `edit` for the rest, and the scene file needs `scene`. So a command has the grants of the plugin that runs it (`command.run` of `set` needs `edit`), and a core command needs its call's grants.
 - A call made while another plugin's call runs (one plugin's command run by another) may do only what both plugins may.

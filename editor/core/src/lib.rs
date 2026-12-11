@@ -1345,10 +1345,17 @@ impl Editor {
     /// plugin's runs (a command of one, run by another) may do only what
     /// both may.
     pub fn call_as(&mut self, plugin: &Plugin, call: Call) -> Result<Value, ApiError> {
+        /// Takes the plugin off the callers when the call ends, even by
+        /// a panic, so a caught panic can't leave its grants in place.
+        struct As<'a>(&'a mut Editor);
+        impl Drop for As<'_> {
+            fn drop(&mut self) {
+                self.0.callers.pop();
+            }
+        }
         self.callers.push(plugin.clone());
-        let result = self.call(call);
-        self.callers.pop();
-        result
+        let editor = As(self);
+        editor.0.call(call)
     }
 
     /// [`Editor::call_json`], made by `plugin`, as [`Editor::call_as`].
@@ -1747,13 +1754,13 @@ fn core_needs(name: &str) -> &'static [EditorGrant] {
     use EditorGrant::{Edit, Read, Scene, Sessions};
     match name.strip_prefix("core.").unwrap_or(name) {
         "attach" | "detach" => &[Sessions],
-        "get" | "resource" | "timing" | "log" => &[Read],
+        "sessions" | "get" | "resource" | "timing" | "log" => &[Read],
         "set" | "set_resource" | "revert" | "revert_all" | "replay" | "step" | "back"
         | "replay_end" => &[Edit],
         "keep" => &[Read, Scene],
         "move" => &[Edit, Scene],
         "scene" => &[Scene],
-        "sessions" | "help" => &[],
+        "help" => &[],
         _ => unreachable!("the core's command `{name}` has no grants listed"),
     }
 }
