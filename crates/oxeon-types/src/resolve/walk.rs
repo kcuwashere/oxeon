@@ -77,6 +77,48 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// A tuple struct's constructor, called or matched (`shapes::Wrap(1,
+    /// 2)`, `Wrap(a, _)`), where one of its fields is private: E0603
+    /// through a module's path, E0423 or E0532 through a `use`, as rustc
+    /// says.
+    fn check_ctor_privacy(&mut self, res: Res, path: &Path, pattern: bool) {
+        let Res::Def(owner) = res else { return };
+        let def = &self.out.defs[owner.0 as usize];
+        if def.kind != DefKind::Struct {
+            return;
+        }
+        let from = self.code_module();
+        let fields = def.params.len();
+        if (0..fields).all(|i| self.field_visible(owner, &i.to_string(), from)) {
+            return;
+        }
+        let Some(last) = path.segments.last() else {
+            return;
+        };
+        let span = last.ident.span;
+        let d = if path.segments.len() > 1 {
+            Diagnostic::error(
+                format!("tuple struct constructor `{}` is private", last.ident.name),
+                span,
+            )
+            .with_code("E0603")
+            .with_label(span, "private tuple struct constructor")
+        } else if pattern {
+            Diagnostic::error(
+                "cannot match against a tuple struct which contains private fields".to_owned(),
+                span,
+            )
+            .with_code("E0532")
+        } else {
+            Diagnostic::error(
+                "cannot initialize a tuple struct which contains private fields".to_owned(),
+                span,
+            )
+            .with_code("E0423")
+        };
+        self.out.diagnostics.push(d);
+    }
+
     /// E0451: a struct literal's `..base` filling fields that are private
     /// here.
     fn check_base_privacy(&mut self, owner: Res, given: &[FieldInit], base: &Expr) {
@@ -566,7 +608,8 @@ impl<'a> Resolver<'a> {
                 if let Some(qself) = &p.qself {
                     self.walk_ty(qself);
                 }
-                self.resolve_path(p, Ns::Value)
+                let res = self.resolve_path_res(p, Ns::Value);
+                self.check_ctor_privacy(res, p, false);
             }
             ExprKind::Unary { expr, .. }
             | ExprKind::Ref { expr, .. }
@@ -779,7 +822,8 @@ impl<'a> Resolver<'a> {
             }
             PatKind::Path(p) => self.resolve_path(p, Ns::Value),
             PatKind::TupleStruct { path, elems } => {
-                self.resolve_path(path, Ns::Value);
+                let res = self.resolve_path_res(path, Ns::Value);
+                self.check_ctor_privacy(res, path, true);
                 elems.iter().for_each(|e| self.bind_pat(e, e.span));
             }
             PatKind::Struct { path, fields, .. } => {

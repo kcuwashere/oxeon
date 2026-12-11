@@ -1647,6 +1647,90 @@ pub fn plugin(app: &mut App) {
     assert_eq!(app.world().resource::<Tally>().n, 0);
 }
 
+/// A module that triggers from `plugin` anyway (the compiler refuses
+/// building `Commands` there, and a mod can't forge one through a raw
+/// pointer: reading through one isn't there yet) is refused by the host,
+/// which is the boundary. The module is a mod compiled ahead of time whose
+/// `plugin` export is swapped for a function that takes `&mut Commands`:
+/// both take one pointer.
+#[test]
+fn a_trigger_from_plugin_in_a_patched_module_is_refused_by_the_host() {
+    let dir = std::env::temp_dir().join(format!("oxeon-plugin-trigger-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        bevy_asset::AssetPlugin {
+            file_path: dir.to_str().unwrap().into(),
+            ..Default::default()
+        },
+        OxeonPlugin::default(),
+    ));
+    app.finish();
+    app.cleanup();
+    let prelude = app
+        .world()
+        .resource::<oxeon::OxeonBindings>()
+        .prelude
+        .clone();
+    let source = r#"
+#[derive(Event)]
+struct Ping {
+    n: u32,
+}
+
+pub fn plugin(app: &mut App) {}
+
+pub fn plugix(commands: &mut Commands) {
+    commands.trigger(Ping { n: 1 });
+}
+"#;
+    let mut compiled = oxeon_compiler::compile_with_prelude(source, &prelude).unwrap();
+    // Swap the exports' names (of one length, so the module stays valid).
+    let swap = |wasm: &mut Vec<u8>, from: &[u8], to: &[u8]| {
+        let mut found = 0;
+        for i in 0..wasm.len().saturating_sub(from.len() - 1) {
+            if &wasm[i..i + from.len()] == from {
+                wasm[i..i + from.len()].copy_from_slice(to);
+                found += 1;
+            }
+        }
+        assert!(
+            found > 0,
+            "no {:?} in the module",
+            String::from_utf8_lossy(from)
+        );
+    };
+    swap(&mut compiled.wasm, b"plugin", b"plugiy");
+    swap(&mut compiled.wasm, b"plugix", b"plugin");
+    std::fs::write(
+        dir.join("trigger.wasm"),
+        oxeon_compiler::metadata::embed(&compiled, &prelude),
+    )
+    .unwrap();
+    let handle = app
+        .world()
+        .resource::<bevy_asset::AssetServer>()
+        .load::<OxeonSource>("trigger.wasm");
+    app.world_mut().spawn(OxeonMod(handle));
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        app.update();
+        seen.extend(reports(&mut app));
+        if !seen.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(
+        seen.iter().any(|r| matches!(r, ModReport::Failed(f)
+            if f.system == "plugin" && f.error.contains("`plugin` triggers an event"))),
+        "{seen:?}"
+    );
+}
+
 /// The game's bindings name an event (from a bindings file, say) it
 /// didn't expose in this run: a mod's trigger of it fails saying so,
 /// rather than passing it as the mod's own event.

@@ -111,6 +111,46 @@ fn main() {{
     assert_eq!(errors(&src), Vec::<String>::new());
 }
 
+/// A tuple struct with a private field has a private constructor
+/// (E0603): calling it or matching it outside the field's module is
+/// refused; inside, and through a function of that module, it isn't.
+#[test]
+fn a_tuple_structs_private_constructor_is_refused() {
+    let call =
+        format!("{SHAPES}fn main() {{ let w = shapes::Wrap(1, 2); println!(\"{{}}\", w.0); }}\n");
+    assert_eq!(
+        errors(&call),
+        ["E0603: tuple struct constructor `Wrap` is private [Wrap]"]
+    );
+    let pat = format!(
+        "{SHAPES}fn main() {{ let shapes::Wrap(a, _) = shapes::wrap(); println!(\"{{a}}\"); }}\n"
+    );
+    assert_eq!(
+        errors(&pat),
+        ["E0603: tuple struct constructor `Wrap` is private [Wrap]"]
+    );
+    let used = format!(
+        "{SHAPES}use shapes::Wrap;\nfn main() {{ let Wrap(a, _) = Wrap(1, 2); println!(\"{{a}}\"); }}\n"
+    );
+    let mut used = errors(&used);
+    used.sort();
+    assert_eq!(
+        used,
+        [
+            "E0423: cannot initialize a tuple struct which contains private fields [Wrap]",
+            "E0532: cannot match against a tuple struct which contains private fields [Wrap]",
+        ]
+    );
+    let inside = "mod shapes {
+    pub struct Wrap(pub i32, i32);
+    pub fn swap(w: Wrap) -> Wrap { let Wrap(a, b) = w; Wrap(b, a) }
+    pub mod inner { pub fn make() -> super::Wrap { super::Wrap(3, 4) } }
+}
+pub struct Open(pub i32);
+fn main() { let w = shapes::swap(shapes::inner::make()); let o = Open(w.0); let Open(v) = o; println!(\"{v}\"); }\n";
+    assert_eq!(errors(inside), Vec::<String>::new());
+}
+
 #[test]
 fn the_librarys_private_fields_are_refused() {
     let src = "fn main() { let v: Vec<i32> = Vec::new(); println!(\"{}\", v.len); }\n";
