@@ -5,7 +5,23 @@
 use std::io::{BufRead, Write};
 
 fn main() {
-    let mut editor = oxeon_editor::Editor::new();
+    // Plugins are installed in `--config <folder>`, by default
+    // `$OXEON_HOME/editor` (`~/.oxeon/editor`).
+    let mut args = std::env::args().skip(1);
+    let config: Option<std::path::PathBuf> = match (args.next().as_deref(), args.next()) {
+        (Some("--config"), Some(dir)) if args.next().is_none() => Some(dir.into()),
+        (None, _) => oxeon_package::git::oxeon_home()
+            .ok()
+            .map(|home| home.join("editor")),
+        _ => {
+            eprintln!("usage: oxeon-editor [--config <folder>]");
+            std::process::exit(2);
+        }
+    };
+    let mut editor = match config {
+        Some(config) => oxeon_editor::Editor::with_config(config),
+        None => oxeon_editor::Editor::new(),
+    };
     let stdout = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };

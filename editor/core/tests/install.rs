@@ -1,0 +1,346 @@
+//! The plugin installer (docs/EDITOR.md, "The installer"): what a plugin
+//! asks for is shown, what the user approves is recorded in `Plugins.lock`,
+//! and a plugin loaded from it has the approved grants, not the declared.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use oxeon_editor::{API_LEVEL, Editor, EditorGrant, PLUGINS_LOCK};
+use serde_json::{Value, json};
+
+/// An empty folder of the test's own.
+fn folder(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("install-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Writes a plugin's `Oxeon.toml` into `dir`: `inspector`, version 0.1.0,
+/// for API level `api`, asking for `grants`.
+fn write_plugin(dir: &Path, api: u32, grants: &str) {
+    std::fs::write(
+        dir.join("Oxeon.toml"),
+        format!(
+            "[package]\nname = \"inspector\"\nversion = \"0.1.0\"\nkind = \"mod\"\n\n[editor]\napi = {api}\n\n[sandbox]\neditor = [{grants}]\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// A test's plugin folder and the editor's configuration folder.
+fn setup(name: &str, grants: &str) -> (PathBuf, PathBuf) {
+    let root = folder(name);
+    let plugin = root.join("inspector");
+    std::fs::create_dir_all(&plugin).unwrap();
+    write_plugin(&plugin, 0, grants);
+    (plugin, root.join("config"))
+}
+
+fn quoted(path: &Path) -> String {
+    format!("\"{}\"", path.display())
+}
+
+fn set_score() -> Value {
+    json!({
+        "call": "world.set", "session": 1, "entity": { "id": "player" },
+        "component": "Score", "value": 1
+    })
+}
+
+/// `:inspect` shows what a plugin asks for; `:install` records the grants
+/// approved, with the plugin's version and API level, in `Plugins.lock`.
+#[test]
+fn install_records_the_approved_grants() {
+    let (plugin, config) = setup("records", "\"edit\", \"scene\"");
+    let mut editor = Editor::with_config(&config);
+    let asks = editor
+        .run_line(&format!(":inspect {}", quoted(&plugin)))
+        .unwrap();
+    assert_eq!(asks["name"], "inspector");
+    assert_eq!(asks["version"], "0.1.0");
+    assert_eq!(asks["api"], 0);
+    assert_eq!(
+        asks["grants"],
+        json!([
+            { "grant": "edit", "allows": EditorGrant::Edit.summary() },
+            { "grant": "scene", "allows": EditorGrant::Scene.summary() },
+        ])
+    );
+    // Inspecting installs nothing.
+    assert!(!config.join(PLUGINS_LOCK).exists());
+
+    let installed = editor
+        .run_line(&format!(":install {} read scene", quoted(&plugin)))
+        .unwrap();
+    assert_eq!(installed["asked"], json!(["edit", "scene"]));
+    assert_eq!(installed["grants"], json!(["read", "scene"]));
+    let lock = std::fs::read_to_string(config.join(PLUGINS_LOCK)).unwrap();
+    let source = format!("path+{}", std::path::absolute(&plugin).unwrap().display());
+    for line in [
+        "version = 1".to_owned(),
+        "[[plugin]]".to_owned(),
+        "name = \"inspector\"".to_owned(),
+        format!("source = {}", toml_string(&source)),
+        "version = \"0.1.0\"".to_owned(),
+        "api = 0".to_owned(),
+        "asked = [\"edit\", \"scene\"]".to_owned(),
+        "grants = [\"read\", \"scene\"]".to_owned(),
+    ] {
+        assert!(lock.lines().any(|l| l == line), "no `{line}` in:\n{lock}");
+    }
+    assert_eq!(
+        editor.run_line(":plugins").unwrap(),
+        json!([installed.clone()])
+    );
+    // A new editor reads it back.
+    let again = Editor::with_config(&config);
+    assert_eq!(again.installed().unwrap().len(), 1);
+
+    // A grant it doesn't ask for can't be approved; nothing changes.
+    let error = editor
+        .run_line(&format!(":install {} sessions", quoted(&plugin)))
+        .unwrap_err();
+    assert_eq!(error.code, "bad_argument");
+    assert!(
+        error.message.contains("doesn't ask for `sessions`"),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(config.join(PLUGINS_LOCK)).unwrap(),
+        lock
+    );
+}
+
+/// TOML's basic string, as the lockfile writes one.
+fn toml_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// A loaded plugin has what the user approved, not what it declares.
+#[test]
+fn approved_grants_are_enforced() {
+    let (plugin, config) = setup("enforced", "\"edit\", \"sessions\"");
+    let mut editor = Editor::with_config(&config);
+    editor
+        .run_line(&format!(":install {} read", quoted(&plugin)))
+        .unwrap();
+    let loaded = editor.plugin("inspector").unwrap();
+    assert_eq!(loaded.grants(), [EditorGrant::Read]);
+    // `edit` is declared but not approved.
+    let error = editor.call_json_as(&loaded, set_score()).unwrap_err();
+    assert_eq!(error.code, "not_granted");
+    assert!(error.message.contains("`edit`"), "{error}");
+    let error = editor
+        .call_json_as(
+            &loaded,
+            json!({ "call": "session.attach", "address": "127.0.0.1:1", "token": "t" }),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "not_granted");
+    // `read` is approved.
+    assert_eq!(
+        editor
+            .call_json_as(&loaded, json!({ "call": "session.list" }))
+            .unwrap(),
+        json!([])
+    );
+
+    // Approving none installs it with none.
+    editor
+        .run_line(&format!(":install {}", quoted(&plugin)))
+        .unwrap();
+    assert_eq!(editor.plugin("inspector").unwrap().grants(), []);
+
+    // A grant it stops asking for is lost, even approved.
+    editor
+        .run_line(&format!(":install {} edit sessions", quoted(&plugin)))
+        .unwrap();
+    write_plugin(&plugin, 0, "\"read\"");
+    assert_eq!(
+        editor.plugin("inspector").unwrap().grants(),
+        [EditorGrant::Read]
+    );
+
+    let error = editor.plugin("hierarchy").unwrap_err();
+    assert_eq!(error.code, "not_installed");
+}
+
+/// A plugin that asks for more than was approved is refused until the user
+/// approves again.
+#[test]
+fn grown_grants_are_refused() {
+    let (plugin, config) = setup("grown", "\"read\"");
+    let mut editor = Editor::with_config(&config);
+    editor
+        .run_line(&format!(":install {} read", quoted(&plugin)))
+        .unwrap();
+    write_plugin(&plugin, 0, "\"read\", \"sessions\"");
+    let error = editor.plugin("inspector").unwrap_err();
+    assert_eq!(error.code, "grants_grew");
+    assert!(error.message.contains("`sessions`"), "{error}");
+    assert!(error.message.contains(":install"), "{error}");
+    // Also when it asks for `full`, which covers later grants too.
+    write_plugin(&plugin, 0, "\"full\"");
+    assert_eq!(editor.plugin("inspector").unwrap_err().code, "grants_grew");
+    // Approved again, it loads.
+    write_plugin(&plugin, 0, "\"read\", \"sessions\"");
+    editor
+        .run_line(&format!(":install {} read sessions", quoted(&plugin)))
+        .unwrap();
+    assert_eq!(
+        editor.plugin("inspector").unwrap().grants(),
+        [EditorGrant::Read, EditorGrant::Sessions]
+    );
+}
+
+/// A plugin for an API level the editor doesn't support is refused, at
+/// install and when it's loaded.
+#[test]
+fn api_level_is_checked() {
+    let (plugin, config) = setup("level", "\"read\"");
+    write_plugin(&plugin, API_LEVEL + 1, "\"read\"");
+    let mut editor = Editor::with_config(&config);
+    for line in [
+        format!(":inspect {}", quoted(&plugin)),
+        format!(":install {} read", quoted(&plugin)),
+    ] {
+        let error = editor.run_line(&line).unwrap_err();
+        assert_eq!(error.code, "api_level", "{line}");
+        assert!(
+            error
+                .message
+                .contains(&format!("API level {}", API_LEVEL + 1)),
+            "{error}"
+        );
+    }
+    assert!(!config.join(PLUGINS_LOCK).exists());
+
+    write_plugin(&plugin, API_LEVEL, "\"read\"");
+    editor
+        .run_line(&format!(":install {} read", quoted(&plugin)))
+        .unwrap();
+    write_plugin(&plugin, API_LEVEL + 1, "\"read\"");
+    assert_eq!(editor.plugin("inspector").unwrap_err().code, "api_level");
+}
+
+/// What isn't an editor plugin is refused.
+#[test]
+fn a_plugin_is_a_mod_with_an_api_level() {
+    let (plugin, config) = setup("not-a-plugin", "");
+    let mut editor = Editor::with_config(&config);
+    let inspect = format!(":inspect {}", quoted(&plugin));
+    std::fs::write(
+        plugin.join("Oxeon.toml"),
+        "[package]\nname = \"tool\"\n[sandbox]\neditor = [\"read\"]\n",
+    )
+    .unwrap();
+    let error = editor.run_line(&inspect).unwrap_err();
+    assert_eq!(error.code, "bad_plugin");
+    assert!(error.message.contains("kind = \"mod\""), "{error}");
+    std::fs::write(
+        plugin.join("Oxeon.toml"),
+        "[package]\nname = \"tool\"\nkind = \"mod\"\n",
+    )
+    .unwrap();
+    let error = editor.run_line(&inspect).unwrap_err();
+    assert_eq!(error.code, "bad_plugin");
+    assert!(error.message.contains("[editor]"), "{error}");
+    std::fs::remove_file(plugin.join("Oxeon.toml")).unwrap();
+    assert_eq!(editor.run_line(&inspect).unwrap_err().code, "bad_plugin");
+}
+
+/// Only the user installs plugins and approves grants: a plugin can't,
+/// even with `full`.
+#[test]
+fn plugins_cannot_install() {
+    let (plugin, config) = setup("user-only", "\"full\"");
+    let mut editor = Editor::with_config(&config);
+    editor
+        .run_line(&format!(":install {} full", quoted(&plugin)))
+        .unwrap();
+    let full = editor.plugin("inspector").unwrap();
+    assert_eq!(full.grants(), EditorGrant::ALL);
+    for line in [
+        format!(":install {} full", quoted(&plugin)),
+        format!(":inspect {}", quoted(&plugin)),
+        ":plugins".to_owned(),
+    ] {
+        let error = editor
+            .call_json_as(&full, json!({ "call": "command.run", "line": line }))
+            .unwrap_err();
+        assert_eq!(error.code, "not_granted", "{line}");
+        assert!(error.message.contains("only the user"), "{error}");
+    }
+}
+
+/// Without a configuration folder there's nowhere to install.
+#[test]
+fn no_config_no_install() {
+    let (plugin, _) = setup("no-config", "\"read\"");
+    let mut editor = Editor::new();
+    let error = editor
+        .run_line(&format!(":install {} read", quoted(&plugin)))
+        .unwrap_err();
+    assert_eq!(error.code, "no_config");
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+/// A plugin from git is pinned to the commit installed: an update upstream
+/// changes nothing until it's installed again.
+#[test]
+fn git_plugins_load_from_the_locked_commit() {
+    let root = folder("git");
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    write_plugin(&repo, 0, "\"read\"");
+    git(&repo, &["add", "Oxeon.toml"]);
+    git(&repo, &["commit", "--quiet", "-m", "one"]);
+    let config = root.join("config");
+    let mut editor = Editor::with_config(&config);
+    let source = format!("git+{}?branch=main", repo.display());
+    let installed = editor
+        .run_line(&format!(":install \"{source}\" read"))
+        .unwrap();
+    let commit = installed["commit"].as_str().unwrap().to_owned();
+    assert_eq!(commit.len(), 40, "{installed}");
+    assert_eq!(installed["source"], source);
+    let lock = std::fs::read_to_string(config.join(PLUGINS_LOCK)).unwrap();
+    assert!(lock.contains(&format!("commit = \"{commit}\"")), "{lock}");
+
+    // Upstream asks for more; the locked commit doesn't.
+    write_plugin(&repo, 0, "\"read\", \"sessions\"");
+    git(&repo, &["commit", "--quiet", "-am", "two"]);
+    assert_eq!(
+        editor.plugin("inspector").unwrap().grants(),
+        [EditorGrant::Read]
+    );
+    // Updating shows the new grant, and approving it moves the lock.
+    let asks = editor.run_line(&format!(":inspect \"{source}\"")).unwrap();
+    assert_eq!(asks["grants"][1]["grant"], "sessions");
+    let updated = editor
+        .run_line(&format!(":install \"{source}\" read sessions"))
+        .unwrap();
+    assert_ne!(updated["commit"], commit.as_str());
+    assert_eq!(
+        editor.plugin("inspector").unwrap().grants(),
+        [EditorGrant::Read, EditorGrant::Sessions]
+    );
+}

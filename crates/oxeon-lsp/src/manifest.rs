@@ -599,6 +599,7 @@ mod tests {
                 "workspace",
                 "sandbox",
                 "run",
+                "editor",
                 "game",
                 "profile"
             ]

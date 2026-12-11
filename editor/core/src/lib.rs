@@ -12,17 +12,19 @@ mod api;
 mod bevy;
 mod brp;
 mod grants;
+mod install;
 mod line;
 mod scene;
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use api::*;
 use brp::{BrpFailure, Client};
 pub use grants::{EditorGrant, Plugin};
+pub use install::{Asks, GrantAsked, Installed, MIN_API_LEVEL, PLUGINS_LOCK};
 /// `session.timing`'s answer.
 pub use oxeon_editor_protocol::Timing;
 use oxeon_editor_protocol::{
@@ -63,6 +65,9 @@ pub struct Editor {
     /// what every one of them was granted. None: the user's call, which may
     /// do everything.
     callers: Vec<Plugin>,
+    /// The configuration folder: `Plugins.lock` and the plugins' git
+    /// cache. None: plugins can't be installed.
+    config: Option<PathBuf>,
 }
 
 /// A replay of the edit log: `edits[..at]` are applied, the rest reverted.
@@ -101,9 +106,19 @@ impl Editor {
             log: Vec::new(),
             replay: None,
             callers: Vec::new(),
+            config: None,
         };
         core_commands(&mut editor);
         editor
+    }
+
+    /// An editor whose configuration folder is `config`: its installed
+    /// plugins are recorded there, in `Plugins.lock`.
+    pub fn with_config(config: impl Into<PathBuf>) -> Editor {
+        Editor {
+            config: Some(config.into()),
+            ..Editor::new()
+        }
     }
 
     // Sessions
@@ -1365,6 +1380,64 @@ impl Editor {
         self.call_as(plugin, call)
     }
 
+    /// Refuses `what` (in backticks) to every plugin: what only the user
+    /// may do, whatever a plugin's grants.
+    fn user_only(&self, what: &str) -> Result<(), ApiError> {
+        match self.callers.first() {
+            None => Ok(()),
+            Some(plugin) => Err(ApiError::new(
+                "not_granted",
+                format!(
+                    "plugin `{}` can't run {what}: only the user installs plugins and approves their grants, whatever a plugin's grants",
+                    plugin.name()
+                ),
+            )),
+        }
+    }
+
+    // Plugins
+
+    fn config(&self) -> Result<&Path, ApiError> {
+        self.config.as_deref().ok_or_else(|| {
+            ApiError::new(
+                "no_config",
+                "the editor has no configuration folder to install plugins in: start it with `--config <folder>`",
+            )
+        })
+    }
+
+    /// `core.inspect`: what the plugin at `source` (a folder, or
+    /// `git+<url>`) asks for. Only the user's.
+    pub fn inspect(&mut self, source: &str) -> Result<Asks, ApiError> {
+        self.user_only("`core.inspect`")?;
+        install::inspect(self.config()?, source)
+    }
+
+    /// `core.install`: installs the plugin at `source` with the grants
+    /// `approved`, each one it asks for, recording them in `Plugins.lock`.
+    /// Only the user's.
+    pub fn install(
+        &mut self,
+        source: &str,
+        approved: &[EditorGrant],
+    ) -> Result<Installed, ApiError> {
+        self.user_only("`core.install`")?;
+        install::install(self.config()?, source, approved)
+    }
+
+    /// `core.plugins`: the installed plugins, by name.
+    pub fn installed(&self) -> Result<Vec<Installed>, ApiError> {
+        self.user_only("`core.plugins`")?;
+        install::installed(self.config()?)
+    }
+
+    /// The installed plugin `name`, with the grants the user approved that
+    /// it still asks for; refused if it asks for more than was approved,
+    /// or targets an API level this editor doesn't support.
+    pub fn plugin(&self, name: &str) -> Result<Plugin, ApiError> {
+        install::load(self.config()?, name)
+    }
+
     /// Whether the call that runs may do what `grant` allows: `what` (in
     /// backticks) is what needs it, for the refusal.
     fn need(&self, grant: EditorGrant, what: &str) -> Result<(), ApiError> {
@@ -1760,7 +1833,8 @@ fn core_needs(name: &str) -> &'static [EditorGrant] {
         "keep" => &[Read, Scene],
         "move" => &[Edit, Scene],
         "scene" => &[Scene],
-        "help" => &[],
+        // Only the user's, whatever a plugin's grants.
+        "help" | "inspect" | "install" | "plugins" => &[],
         _ => unreachable!("the core's command `{name}` has no grants listed"),
     }
 }
@@ -1771,7 +1845,7 @@ fn core_commands(editor: &mut Editor) {
         summary: summary.to_owned(),
         args,
     };
-    let core: [(CommandSpec, Handler); 19] = [
+    let core: [(CommandSpec, Handler); 22] = [
         (
             command(
                 "attach",
@@ -2003,6 +2077,52 @@ fn core_commands(editor: &mut Editor) {
                 };
                 Ok(to_json(editor.timing(session)?))
             }),
+        ),
+        (
+            command(
+                "inspect",
+                "What a plugin asks for: its folder, or `git+<url>` (with `?branch=..`, `?tag=..` or `?rev=..`).",
+                vec![ArgSpec::new("source", ArgKind::String)],
+            ),
+            Box::new(|editor, args| {
+                let source = args[0].as_str().unwrap_or_default();
+                Ok(to_json(editor.inspect(source)?))
+            }),
+        ),
+        (
+            command(
+                "install",
+                "Install a plugin (as for `inspect`) with the grants named, each one it asks for; installing again updates it.",
+                vec![
+                    ArgSpec::new("source", ArgKind::String),
+                    ArgSpec::new("grant", ArgKind::String).optional().many(),
+                ],
+            ),
+            Box::new(|editor, args| {
+                let source = args[0].as_str().unwrap_or_default().to_owned();
+                let grants = args[1..]
+                    .iter()
+                    .map(|g| {
+                        serde_json::from_value::<EditorGrant>(g.clone()).map_err(|_| {
+                            ApiError::new(
+                                "bad_argument",
+                                format!(
+                                    "{g} isn't a grant: `read`, `edit`, `sessions`, `scene` or `full`"
+                                ),
+                            )
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(to_json(editor.install(&source, &grants)?))
+            }),
+        ),
+        (
+            command(
+                "plugins",
+                "The installed plugins, with their approved grants.",
+                vec![],
+            ),
+            Box::new(|editor, _| Ok(to_json(editor.installed()?))),
         ),
         (
             command(
