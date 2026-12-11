@@ -307,6 +307,8 @@ The user may edit `grants` to narrow a plugin's (or widen it, up to `asked`).
 | `api_level` | the plugin is written for an API level this editor doesn't support (level 0 only, now): at install and at every load |
 | `bad_argument` | a grant it doesn't ask for, a name that isn't a grant, or a source that can't be read |
 | `grants_grew` | the plugin now asks for a grant it didn't ask for when installed (`full` included, as it covers later grants); the message names them and the `:install` line that approves them |
+| `bad_dependency` | a path dependency outside the plugin's folder (links followed), a git dependency its `Oxeon.lock` doesn't pin to a commit, or host extensions: at inspect, install and every load |
+| `plugin_changed` | the plugin's `Oxeon.toml` changed between the check at start and its build: it isn't run (restart the editor to load it as it is now) |
 | `not_installed` | `Editor::plugin` of a name not installed |
 | `fetch_failed` | `git` couldn't fetch or check out the plugin |
 | `bad_lock` | `Plugins.lock` can't be read or written, or an entry doesn't fit its source |

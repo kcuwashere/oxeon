@@ -1435,13 +1435,13 @@ impl Editor {
     /// it still asks for; refused if it asks for more than was approved,
     /// or targets an API level this editor doesn't support.
     pub fn plugin(&self, name: &str) -> Result<Plugin, ApiError> {
-        self.plugin_package(name).map(|p| p.plugin)
+        install::load(self.config()?, name)
     }
 
     /// [`Editor::plugin`], with the folder its package is in, at its locked
     /// commit for a git plugin: what the editor's app compiles and loads.
     pub fn plugin_package(&self, name: &str) -> Result<PluginPackage, ApiError> {
-        install::load(self.config()?, name)
+        install::package(self.config()?, name)
     }
 
     /// Whether the call that runs may do what `grant` allows: `what` (in

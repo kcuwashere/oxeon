@@ -18,7 +18,7 @@ use bevy_time::TimePlugin;
 use oxeon::{
     FailureAction, ModFailurePolicy, ModReport, OxeonBindings, OxeonMod, OxeonPlugin, OxeonSource,
 };
-use oxeon_editor::{ApiError, Editor, Plugin};
+use oxeon_editor::{ApiError, Editor, Plugin, PluginPackage};
 use oxeon_runtime::{Capabilities, RuntimeConfig};
 
 /// The fuel one call of a plugin's (a system, an observer, its `plugin`)
@@ -96,11 +96,11 @@ pub fn app(editor: Editor) -> App {
     app
 }
 
-/// Loads every plugin in `Plugins.lock`, each checked again by the core.
+/// Loads every plugin in `Plugins.lock`, each checked again by the core
+/// right before it's built, and built from what was checked ([`build`]).
 /// (Without a configuration folder there are none.)
 fn load_plugins(world: &mut World) {
-    let core = &world.resource::<Core>().0;
-    let installed = match core.installed() {
+    let installed = match world.resource::<Core>().0.installed() {
         Ok(installed) => installed,
         Err(error) if error.code == "no_config" => return,
         Err(error) => {
@@ -108,12 +108,10 @@ fn load_plugins(world: &mut World) {
             return;
         }
     };
-    let checked: Vec<_> = installed
-        .iter()
-        .map(|entry| (entry.name.clone(), core.plugin_package(&entry.name)))
-        .collect();
     let prelude = world.resource::<OxeonBindings>().prelude.clone();
-    for (name, checked) in checked {
+    for entry in installed {
+        let name = entry.name;
+        let checked = world.resource::<Core>().0.plugin_package(&name);
         let package = match checked {
             Ok(package) => package,
             Err(error) => {
@@ -121,9 +119,13 @@ fn load_plugins(world: &mut World) {
                 continue;
             }
         };
-        let module = match compile(&package.dir, &prelude) {
+        let module = match build(&package, &prelude) {
             Ok(module) => module,
-            Err(failed) => {
+            Err(BuildFailed::Refused(error)) => {
+                refuse(world, Some(name), error);
+                continue;
+            }
+            Err(BuildFailed::Compile(failed)) => {
                 for line in &failed.errors {
                     bevy_log::error!("{line}");
                 }
@@ -159,12 +161,23 @@ fn refuse(world: &mut World, plugin: Option<String>, error: ApiError) {
         .write(PluginRefused { plugin, error });
 }
 
+/// Why a plugin wasn't built.
+#[derive(Debug)]
+pub enum BuildFailed {
+    /// It changed since it was checked: reported as [`PluginRefused`].
+    Refused(ApiError),
+    /// It didn't compile, or the compiler failed on it: reported as
+    /// [`ModReport::CompileFailed`].
+    Compile(CompileFailed),
+}
+
 /// Why a plugin's package didn't compile: as [`ModReport::CompileFailed`]
 /// gives it.
-struct CompileFailed {
-    errors: Vec<String>,
-    diagnostics: Vec<oxeon::diagnostics::Diagnostic>,
-    source: String,
+#[derive(Debug)]
+pub struct CompileFailed {
+    pub errors: Vec<String>,
+    pub diagnostics: Vec<oxeon::diagnostics::Diagnostic>,
+    pub source: String,
 }
 
 impl CompileFailed {
@@ -180,22 +193,24 @@ impl CompileFailed {
     }
 }
 
-/// The plugin package in `dir` built into one module with its
-/// dependencies, as `oxeon build` builds a mod package, against the
-/// editor's bindings `prelude`, with its metadata (which `OxeonPlugin`
-/// loads a module compiled ahead of time with).
-fn compile(dir: &Path, prelude: &str) -> Result<Vec<u8>, CompileFailed> {
-    let path = dir.join(oxeon_package::MANIFEST);
-    let manifest = oxeon_package::Manifest::read(&path)
-        .map_err(|e| CompileFailed::new(format!("{}: {e}", path.display())))?;
-    // Its git dependencies as cached: loading a plugin fetches nothing.
-    let project = oxeon_package::Project::load(dir, manifest)
-        .map_err(|e| CompileFailed::new(e.to_string()))?;
+/// The plugin `package` (as [`Editor::plugin_package`] checked it) built
+/// into one module with its dependencies, as `oxeon build` builds a mod
+/// package, against the editor's bindings `prelude`, with its metadata
+/// (which `OxeonPlugin` loads a module compiled ahead of time with).
+///
+/// It's built from the project the core checked, whose `Oxeon.toml` was
+/// read once: grants or dependencies changed since can't reach the build.
+/// Its sources are read only inside its packages' folders (links followed).
+/// A plugin whose `Oxeon.toml` changed meanwhile is refused all the same
+/// (`plugin_changed`), so what runs is what's on disk. A compiler panic is
+/// the plugin's failure, not the editor's.
+pub fn build(package: &PluginPackage, prelude: &str) -> Result<Vec<u8>, BuildFailed> {
+    let project = &package.project;
     // The plugin is the project's first package (its own).
     let index = 0;
     let crates = project
         .crates(index, oxeon_package::Target::Lib)
-        .map_err(|e| CompileFailed::new(e.to_string()))?
+        .map_err(|e| BuildFailed::Compile(CompileFailed::new(e.to_string())))?
         .into_iter()
         .map(|s| oxeon_compiler::sources::Crate {
             name: s.name,
@@ -206,7 +221,13 @@ fn compile(dir: &Path, prelude: &str) -> Result<Vec<u8>, CompileFailed> {
             modules: s.modules,
         })
         .collect::<Vec<_>>();
-    let program = oxeon_compiler::sources::load(&crates, &oxeon_compiler::sources::Disk);
+    let files = Confined(
+        project
+            .packages
+            .iter()
+            .filter_map(|p| std::fs::canonicalize(&p.dir).ok())
+            .collect(),
+    );
     let options = oxeon_compiler::Options {
         target: oxeon_compiler::Target::Mod,
         root: Some(project.root.clone()),
@@ -218,9 +239,21 @@ fn compile(dir: &Path, prelude: &str) -> Result<Vec<u8>, CompileFailed> {
             .unwrap_or(true),
         ..Default::default()
     };
-    let compiled =
-        on_compiler_stack(|| oxeon_compiler::compile_program_with(&program, prelude, &options))
-            .map_err(|errors| CompileFailed {
+    let name = package.plugin.name();
+    let compiled = on_compiler_stack(|| {
+        let program = oxeon_compiler::sources::load(&crates, &files);
+        let compiled = oxeon_compiler::compile_program_with(&program, prelude, &options);
+        (program, compiled)
+    })
+    .map_err(|panic| {
+        BuildFailed::Compile(CompileFailed::new(format!(
+            "plugin `{name}`: the compiler failed on it (an internal compiler error, a bug in Oxeon): {panic}"
+        )))
+    })?;
+    let compiled = match compiled {
+        (_, Ok(compiled)) => compiled,
+        (program, Err(errors)) => {
+            return Err(BuildFailed::Compile(CompileFailed {
                 errors: errors
                     .iter()
                     .map(|e| {
@@ -230,25 +263,82 @@ fn compile(dir: &Path, prelude: &str) -> Result<Vec<u8>, CompileFailed> {
                     .collect(),
                 diagnostics: errors,
                 source: program.text.clone(),
-            })?;
+            }));
+        }
+    };
+    let path = package.dir.join(oxeon_package::MANIFEST);
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(package.manifest.as_str()) {
+        return Err(BuildFailed::Refused(ApiError::new(
+            "plugin_changed",
+            format!(
+                "plugin `{name}`: `{}` changed while the plugin was loading: restart the editor to load it as it is now",
+                path.display()
+            ),
+        )));
+    }
     Ok(oxeon_compiler::metadata::embed(&compiled, prelude))
+}
+
+/// Source files read from disk, only inside the folders given (canonical),
+/// links followed: a plugin's module can't be a link to the user's files.
+struct Confined(Vec<std::path::PathBuf>);
+
+impl Confined {
+    fn inside(&self, path: &Path) -> Option<std::path::PathBuf> {
+        let real = std::fs::canonicalize(path).ok()?;
+        self.0
+            .iter()
+            .any(|dir| real.starts_with(dir))
+            .then_some(real)
+    }
+}
+
+impl oxeon_compiler::sources::Files for Confined {
+    fn read(&self, path: &Path) -> Option<String> {
+        std::fs::read_to_string(self.inside(path)?).ok()
+    }
+    fn read_bytes(&self, path: &Path) -> Option<Vec<u8>> {
+        std::fs::read(self.inside(path)?).ok()
+    }
+    fn real_path(&self, path: &Path) -> Option<std::path::PathBuf> {
+        std::fs::canonicalize(path).ok()
+    }
 }
 
 /// The compiler's stack, as `OxeonPlugin` gives it.
 const COMPILER_STACK: usize = 64 << 20;
 
-/// Runs `f` (a compile) on a thread of its own with [`COMPILER_STACK`].
-fn on_compiler_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+/// Runs `f` (a compile) on a thread of its own with [`COMPILER_STACK`]: its
+/// value, or the message it panicked with.
+fn on_compiler_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T, String> {
     std::thread::scope(|scope| {
-        match std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("oxeon-compile".to_owned())
             .stack_size(COMPILER_STACK)
             .spawn_scoped(scope, f)
-            .expect("a thread for the compiler")
-            .join()
-        {
-            Ok(value) => value,
-            Err(panic) => std::panic::resume_unwind(panic),
-        }
+            .map_err(|e| format!("no thread for the compiler: {e}"))?;
+        thread.join().map_err(|panic| {
+            panic
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "it panicked".to_owned())
+        })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A compiler panic (an internal compiler error) is returned, not
+    /// passed on: the plugin fails, the editor doesn't.
+    #[test]
+    fn a_compiler_panic_is_the_plugins_failure() {
+        assert_eq!(on_compiler_stack(|| 7), Ok(7));
+        let failed = on_compiler_stack(|| -> u32 { panic!("ICE: no layout for `T`") });
+        assert_eq!(failed, Err("ICE: no layout for `T`".to_owned()));
+        let failed = on_compiler_stack(|| -> u32 { panic!("{} broke", "codegen") });
+        assert_eq!(failed, Err("codegen broke".to_owned()));
+    }
 }

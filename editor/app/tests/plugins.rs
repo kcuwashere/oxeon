@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use bevy_app::App;
 use bevy_ecs::message::{Message, Messages};
-use oxeon::{ModLog, ModReport};
+use oxeon::{ModFailureKind, ModLog, ModReport, OxeonBindings};
 use oxeon_editor::{Editor, EditorGrant};
-use oxeon_editor_app::{LoadedPlugins, PluginRefused};
+use oxeon_editor_app::{BuildFailed, LoadedPlugins, PluginRefused};
 
 /// An empty folder of the test's own.
 fn folder(name: &str) -> PathBuf {
@@ -100,7 +100,7 @@ fn drain<M: Message + Clone>(app: &mut App) -> Vec<M> {
 #[test]
 fn a_locked_plugin_loads_and_its_system_runs() {
     let root = folder("loads");
-    let common = root.join("common");
+    let common = root.join("ticker/common");
     std::fs::create_dir_all(common.join("src")).unwrap();
     std::fs::write(
         common.join("Oxeon.toml"),
@@ -127,7 +127,7 @@ fn a_locked_plugin_loads_and_its_system_runs() {
     let manifest = std::fs::read_to_string(dir.join("Oxeon.toml")).unwrap();
     std::fs::write(
         dir.join("Oxeon.toml"),
-        format!("{manifest}\n[dependencies]\ncommon = {{ path = \"../common\" }}\n"),
+        format!("{manifest}\n[dependencies]\ncommon = {{ path = \"common\" }}\n"),
     )
     .unwrap();
     let mut editor = Editor::with_config(root.join("config"));
@@ -252,4 +252,158 @@ fn no_config_no_plugins() {
         "{seen:?}"
     );
     assert!(app.world().resource::<LoadedPlugins>().0.is_empty());
+}
+
+/// Appends `text` to plugin `dir`'s `Oxeon.toml`.
+fn append_manifest(dir: &Path, text: &str) {
+    let path = dir.join("Oxeon.toml");
+    let manifest = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{manifest}\n{text}")).unwrap();
+}
+
+/// A plugin is built from the `Oxeon.toml` the core checked: one that asks
+/// for more grants after the check and before the build isn't built, and
+/// isn't loaded.
+#[test]
+fn a_manifest_changed_after_the_check_is_not_built() {
+    let root = folder("changed");
+    let mut editor = Editor::with_config(root.join("config"));
+    let dir = write_plugin(&root, "sly", 0, "\"read\"", &logs("sly"));
+    install(&mut editor, &dir, "read");
+    let package = editor.plugin_package("sly").unwrap();
+    write_plugin(&root, "sly", 0, "\"read\", \"edit\"", &logs("sly"));
+
+    let prelude = {
+        let mut app = oxeon_editor_app::app(Editor::new());
+        app.finish();
+        app.world().resource::<OxeonBindings>().prelude.clone()
+    };
+    match oxeon_editor_app::build(&package, &prelude) {
+        Err(BuildFailed::Refused(error)) => {
+            assert_eq!(error.code, "plugin_changed", "{error:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A plugin's path dependency outside its own folder is refused, at
+/// install and at start, even through a link inside the folder.
+#[test]
+fn a_path_dependency_outside_the_plugin_is_refused() {
+    let root = folder("outside");
+    let common = root.join("common");
+    std::fs::create_dir_all(common.join("src")).unwrap();
+    std::fs::write(
+        common.join("Oxeon.toml"),
+        "[package]\nname = \"common\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(common.join("src/lib.ox"), "pub fn f() {}\n").unwrap();
+    let mut editor = Editor::with_config(root.join("config"));
+
+    let up = write_plugin(&root, "up", 0, "", &logs("up"));
+    append_manifest(&up, "[dependencies]\ncommon = { path = \"../common\" }\n");
+    let error = editor
+        .run_line(&format!(":install \"{}\"", up.display()))
+        .unwrap_err();
+    assert_eq!(error.code, "bad_dependency", "{error:?}");
+    assert!(
+        error.message.contains("outside the plugin's folder"),
+        "{error:?}"
+    );
+
+    #[cfg(unix)]
+    {
+        let linked = write_plugin(&root, "linked", 0, "", &logs("linked"));
+        std::os::unix::fs::symlink(&common, linked.join("common")).unwrap();
+        append_manifest(&linked, "[dependencies]\ncommon = { path = \"common\" }\n");
+        let error = editor
+            .run_line(&format!(":install \"{}\"", linked.display()))
+            .unwrap_err();
+        assert_eq!(error.code, "bad_dependency", "{error:?}");
+    }
+
+    // Installed without, then given one: refused at start.
+    let later = write_plugin(&root, "later", 0, "", &logs("later"));
+    install(&mut editor, &later, "");
+    append_manifest(
+        &later,
+        "[dependencies]\ncommon = { path = \"../common\" }\n",
+    );
+    let (_, seen) = run(editor, 3);
+    let refused: Vec<(Option<&str>, &str)> = seen
+        .refused
+        .iter()
+        .map(|r| (r.plugin.as_deref(), r.error.code.as_str()))
+        .collect();
+    assert_eq!(refused, [(Some("later"), "bad_dependency")]);
+    assert!(!seen.loaded("later"), "{seen:?}");
+}
+
+/// A plugin's git dependency is pinned to a commit by its `Oxeon.lock`:
+/// without one it's refused.
+#[test]
+fn an_unpinned_git_dependency_is_refused() {
+    let root = folder("unpinned");
+    let mut editor = Editor::with_config(root.join("config"));
+    let dir = write_plugin(&root, "loose", 0, "", &logs("loose"));
+    append_manifest(
+        &dir,
+        "[dependencies]\nfar = { git = \"https://example.com/far\", branch = \"main\" }\n",
+    );
+    let error = editor
+        .run_line(&format!(":install \"{}\"", dir.display()))
+        .unwrap_err();
+    assert_eq!(error.code, "bad_dependency", "{error:?}");
+    assert!(error.message.contains("isn't pinned"), "{error:?}");
+}
+
+/// A plugin's memory and time limits hold for the module the editor
+/// compiled ahead of time: one that allocates past its memory and one that
+/// never returns fail and are disabled, and the editor and its other
+/// plugins keep running.
+#[test]
+fn a_plugin_past_its_limits_is_stopped_and_the_editor_runs_on() {
+    let root = folder("limits");
+    let mut editor = Editor::with_config(root.join("config"));
+    let hungry = write_plugin(
+        &root,
+        "hungry",
+        0,
+        "",
+        "use bevy::prelude::*;\n\nfn eat() {\n    let v: Vec<u8> = vec![1u8; 64 << 20];\n    info!(\"{}\", v.len());\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, eat);\n}\n",
+    );
+    install(&mut editor, &hungry, "");
+    let spin = write_plugin(
+        &root,
+        "spin",
+        0,
+        "",
+        "use bevy::prelude::*;\n\nfn spin() {\n    let mut n: u64 = 0;\n    loop {\n        n = n.wrapping_add(1);\n    }\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, spin);\n}\n",
+    );
+    install(&mut editor, &spin, "");
+    let fine = write_plugin(&root, "fine", 0, "", &logs("fine"));
+    install(&mut editor, &fine, "");
+
+    let (_, seen) = run(editor, 6);
+    let failed = |name: &str| -> Vec<ModFailureKind> {
+        seen.reports
+            .iter()
+            .filter_map(|r| match r {
+                ModReport::Failed(f) if f.name == name => Some(f.kind),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(failed("hungry"), [ModFailureKind::OutOfMemory], "{seen:?}");
+    let spun = failed("spin");
+    assert!(
+        matches!(
+            spun.as_slice(),
+            [ModFailureKind::OutOfFuel | ModFailureKind::TimedOut]
+        ),
+        "{seen:?}"
+    );
+    assert_eq!(seen.logged("hungry"), 0, "{seen:?}");
+    assert!(seen.logged("fine") >= 5, "{seen:?}");
 }
