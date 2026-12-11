@@ -93,6 +93,125 @@ pub mod world {
     }
 }
 
+/// Commands (API.md, "Commands and the command line"): a plugin's own,
+/// registered with a handler, a public function of the plugin taking
+/// nothing and returning nothing, which reads its arguments with `args`
+/// and gives its value with `reply` (or `fail`). It runs as the plugin,
+/// from the command line and from other plugins' `run`.
+pub mod command {
+    use super::{Error, Json};
+
+    /// A command's argument: its name and kind (`"string"`, `"integer"`,
+    /// `"entity"` or `"session"`).
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Arg {
+        pub name: String,
+        pub kind: String,
+        pub optional: bool,
+        pub many: bool,
+    }
+
+    impl Arg {
+        pub fn new(name: &str, kind: &str) -> Arg {
+            Arg {
+                name: name.to_string(),
+                kind: kind.to_string(),
+                optional: false,
+                many: false,
+            }
+        }
+
+        /// It may be left out (optional ones come last).
+        pub fn optional(self) -> Arg {
+            Arg {
+                optional: true,
+                ..self
+            }
+        }
+
+        /// It takes the rest of the line (only the last one).
+        pub fn many(self) -> Arg {
+            Arg { many: true, ..self }
+        }
+
+        fn to_json(&self) -> Json {
+            Json::Object(vec![
+                ("name".to_string(), Json::Str(self.name.clone())),
+                ("kind".to_string(), Json::Str(self.kind.clone())),
+                ("optional".to_string(), Json::Bool(self.optional)),
+                ("many".to_string(), Json::Bool(self.many)),
+            ])
+        }
+    }
+
+    /// `command.register`: the command `name` (in the plugin's namespace:
+    /// `greet` is `<package>.greet`), run by the plugin's function named
+    /// `handler`. A name the plugin registered already is replaced.
+    pub fn register(name: &str, summary: &str, args: Vec<Arg>, handler: &str) -> Result<(), Error> {
+        let mut specs = Vec::new();
+        for arg in args.iter() {
+            specs.push(arg.to_json());
+        }
+        let spec = Json::Object(vec![
+            ("name".to_string(), Json::Str(name.to_string())),
+            ("summary".to_string(), Json::Str(summary.to_string())),
+            ("args".to_string(), Json::Array(specs)),
+        ]);
+        super::call(&super::message(
+            "command.register",
+            vec![
+                ("spec".to_string(), spec),
+                ("handler".to_string(), Json::Str(handler.to_string())),
+            ],
+        ))?;
+        Ok(())
+    }
+
+    /// `command.args`: in a handler, its command's arguments, an array
+    /// (an optional one left out isn't there; a `many` one is an array).
+    pub fn args() -> Result<Json, Error> {
+        super::call(&super::message("command.args", Vec::new()))
+    }
+
+    /// `command.reply`: in a handler, its command's value (the last one
+    /// given; `null` without one).
+    pub fn reply(value: Json) -> Result<(), Error> {
+        super::call(&super::message(
+            "command.reply",
+            vec![("value".to_string(), value)],
+        ))?;
+        Ok(())
+    }
+
+    /// `command.reply` with an error: in a handler, its command fails with
+    /// `code` and `message`.
+    pub fn fail(code: &str, message: &str) -> Result<(), Error> {
+        let error = Json::Object(vec![
+            ("code".to_string(), Json::Str(code.to_string())),
+            ("message".to_string(), Json::Str(message.to_string())),
+        ]);
+        super::call(&super::message(
+            "command.reply",
+            vec![("error".to_string(), error)],
+        ))?;
+        Ok(())
+    }
+
+    /// `command.run`: runs a command line (`"get 12v0 Transform"`), as the
+    /// command line would, with this plugin's grants.
+    pub fn run(line: &str) -> Result<Json, Error> {
+        super::call(&super::message(
+            "command.run",
+            vec![("line".to_string(), Json::Str(line.to_string()))],
+        ))
+    }
+
+    /// `command.list`: every command's spec, sorted by name.
+    pub fn list() -> Result<Json, Error> {
+        super::call(&super::message("command.list", Vec::new()))
+    }
+}
+
 /// JSON values, as the editor's messages carry them: a number keeps its
 /// text, so an entity's 64 bits or a value from the game reads back as
 /// written.

@@ -46,6 +46,40 @@ struct Command {
     /// The grants a plugin needs to run it, checked before it runs (its
     /// code is checked again where it takes effect).
     needs: &'static [EditorGrant],
+    /// The plugin that registered it; `None` for the core's, and those
+    /// registered from Rust.
+    owner: Option<String>,
+}
+
+/// Runs plugins' code, for their commands: the editor's app gives it
+/// ([`Editor::set_plugin_code`]), as the core has no runtime.
+pub trait PluginCode: Send + Sync {
+    /// Whether `plugin` has the function `function`, taking nothing and
+    /// returning nothing, to run as a command's handler.
+    fn has(&self, plugin: &str, function: &str) -> bool;
+
+    /// Runs `plugin`'s `function` with `editor` answering its calls, each
+    /// made with [`Editor::call_as`] as `plugin`. `Err` if it failed
+    /// (panicked, ran out of fuel or time) or couldn't run.
+    fn run(&self, editor: &mut Editor, plugin: &Plugin, function: &str) -> Result<(), ApiError>;
+}
+
+/// The most commands a plugin may register.
+pub const MAX_COMMANDS_PER_PLUGIN: usize = 256;
+
+/// The most bytes a plugin's command's spec may take, as JSON.
+pub const MAX_COMMAND_SPEC: usize = 4096;
+
+/// How many plugins' commands may run one inside another (a command run by
+/// a command's handler): each holds a plugin's code, and its stack, on the
+/// thread that runs them.
+pub const MAX_COMMAND_DEPTH: usize = 2;
+
+/// A plugin's command that runs: its arguments, and what it replied.
+struct Running {
+    plugin: String,
+    args: Vec<Value>,
+    reply: Option<Result<Value, ApiError>>,
 }
 
 struct Attached {
@@ -66,6 +100,11 @@ pub struct Editor {
     /// what every one of them was granted. None: the user's call, which may
     /// do everything.
     callers: Vec<Plugin>,
+    /// The plugins' commands that run, outermost first.
+    running: Vec<Running>,
+    /// What runs plugins' code, for their commands. None: plugins can't
+    /// register commands.
+    code: Option<Arc<dyn PluginCode>>,
     /// The configuration folder: `Plugins.lock` and the plugins' git
     /// cache. None: plugins can't be installed.
     config: Option<PathBuf>,
@@ -107,6 +146,8 @@ impl Editor {
             log: Vec::new(),
             replay: None,
             callers: Vec::new(),
+            running: Vec::new(),
+            code: None,
             config: None,
         };
         core_commands(&mut editor);
@@ -1213,28 +1254,11 @@ impl Editor {
 
     /// Registers a command. Its name must be `namespace.name`, and new.
     pub fn register(&mut self, spec: CommandSpec, handler: Handler) -> Result<(), ApiError> {
-        if !line::valid_name(&spec.name) {
-            return Err(ApiError::new(
-                "bad_name",
-                format!(
-                    "`{}` isn't `namespace.name` (lowercase letters, digits and `_`)",
-                    spec.name
-                ),
-            ));
-        }
+        check_spec(&spec)?;
         if self.commands.contains_key(&spec.name) {
             return Err(ApiError::new(
                 "taken",
                 format!("`{}` is registered already", spec.name),
-            ));
-        }
-        let args = &spec.args;
-        let many_last = args.iter().rev().skip(1).all(|a| !a.many);
-        let optional_last = args.windows(2).all(|w| w[0].optional <= w[1].optional);
-        if !many_last || !optional_last {
-            return Err(ApiError::new(
-                "bad_name",
-                "only the last argument may be `many`, and optional ones come last",
             ));
         }
         self.commands.insert(
@@ -1243,11 +1267,196 @@ impl Editor {
                 spec,
                 handler: Arc::from(handler),
                 needs: &[],
+                owner: None,
             },
         );
         Ok(())
     }
 
+    /// What runs plugins' code for their commands (the editor's app).
+    pub fn set_plugin_code(&mut self, code: Arc<dyn PluginCode>) {
+        self.code = Some(code);
+    }
+
+    /// `command.register`, by the plugin making the call: a command in its
+    /// own namespace (a name alone is put in it), new or its own already
+    /// (which it replaces), whose handler is a function the plugin has.
+    fn register_plugins(&mut self, mut spec: CommandSpec, handler: String) -> Result<(), ApiError> {
+        let Some(plugin) = self.callers.last().cloned() else {
+            return Err(ApiError::new(
+                "bad_call",
+                "`command.register` names a plugin's function: only a plugin makes it (the editor's own commands are registered from Rust)",
+            ));
+        };
+        let namespace = namespace(&plugin);
+        if !spec.name.contains('.') {
+            spec.name = format!("{namespace}.{}", spec.name);
+        }
+        check_spec(&spec)?;
+        let (given, _) = spec.name.split_once('.').expect("checked");
+        if given != namespace || namespace == "core" {
+            return Err(ApiError::new(
+                "bad_name",
+                format!(
+                    "plugin `{}` registers commands in its own namespace, `{namespace}.`, never another's or `core.`: `{}` isn't in it",
+                    plugin.name(),
+                    spec.name
+                ),
+            ));
+        }
+        let replaces = match self.commands.get(&spec.name) {
+            Some(command) if command.owner.as_deref() == Some(plugin.name()) => true,
+            Some(_) => {
+                return Err(ApiError::new(
+                    "taken",
+                    format!("`{}` is registered already", spec.name),
+                ));
+            }
+            None => false,
+        };
+        let size = serde_json::to_vec(&spec).map_or(usize::MAX, |s| s.len());
+        if size > MAX_COMMAND_SPEC {
+            return Err(ApiError::new(
+                "too_large",
+                format!(
+                    "`{}`'s spec is {size} bytes, more than the {MAX_COMMAND_SPEC} a command's may take",
+                    spec.name
+                ),
+            ));
+        }
+        let owned = self
+            .commands
+            .values()
+            .filter(|c| c.owner.as_deref() == Some(plugin.name()))
+            .count();
+        if !replaces && owned >= MAX_COMMANDS_PER_PLUGIN {
+            return Err(ApiError::new(
+                "too_many_commands",
+                format!(
+                    "plugin `{}` has {MAX_COMMANDS_PER_PLUGIN} commands, the most a plugin may register",
+                    plugin.name()
+                ),
+            ));
+        }
+        let Some(code) = self.code.clone() else {
+            return Err(ApiError::new(
+                "unavailable",
+                "this editor runs no plugin code: plugins' commands need the editor's app",
+            ));
+        };
+        if handler.starts_with("oxeon_") || !code.has(plugin.name(), &handler) {
+            return Err(ApiError::new(
+                "bad_handler",
+                format!(
+                    "plugin `{}` has no public function `{handler}` taking nothing and returning nothing, to run as `{}`",
+                    plugin.name(),
+                    spec.name
+                ),
+            ));
+        }
+        let owner = plugin.name().to_owned();
+        let name = spec.name.clone();
+        self.commands.insert(
+            spec.name.clone(),
+            Command {
+                spec,
+                handler: Arc::new(move |editor: &mut Editor, args| {
+                    editor.run_plugins(&code, &plugin, &handler, &name, args)
+                }),
+                needs: &[],
+                owner: Some(owner),
+            },
+        );
+        Ok(())
+    }
+
+    /// Runs `plugin`'s command `name` (its function `function`) with
+    /// `args`: its reply, `null` without one. Refused (`reentered`) while
+    /// the plugin's code waits for this call further up: a command can't
+    /// run itself, nor a chain of them come back to a plugin, so a chain
+    /// is at most as long as there are plugins.
+    fn run_plugins(
+        &mut self,
+        code: &Arc<dyn PluginCode>,
+        plugin: &Plugin,
+        function: &str,
+        name: &str,
+        args: Vec<Value>,
+    ) -> Result<Value, ApiError> {
+        if self.callers.iter().any(|p| p.name() == plugin.name()) {
+            return Err(ApiError::new(
+                "reentered",
+                format!(
+                    "`{name}` can't run now: plugin `{}`'s code is running already, waiting for this call (a command running itself, or a chain of commands coming back to it)",
+                    plugin.name()
+                ),
+            ));
+        }
+        let depth = self.running.len();
+        if depth >= MAX_COMMAND_DEPTH {
+            return Err(ApiError::new(
+                "too_deep",
+                format!(
+                    "`{name}` can't run now: {MAX_COMMAND_DEPTH} plugins' commands run already, one inside another, the most that may"
+                ),
+            ));
+        }
+        self.running.push(Running {
+            plugin: plugin.name().to_owned(),
+            args,
+            reply: None,
+        });
+        let ran = code.run(self, plugin, function);
+        let running = self.running.drain(depth..).next();
+        ran?;
+        running.and_then(|r| r.reply).unwrap_or(Ok(Value::Null))
+    }
+
+    /// The plugin's command that runs, if the plugin making the call is
+    /// the one whose command it is.
+    fn running_mine(&mut self, call: &str) -> Result<&mut Running, ApiError> {
+        let caller = self.callers.last().map(|p| p.name().to_owned());
+        match self.running.last_mut() {
+            Some(running) if Some(&running.plugin) == caller.as_ref() => Ok(running),
+            _ => Err(ApiError::new(
+                "no_command",
+                format!("`{call}` is for a plugin's command's handler, while it runs"),
+            )),
+        }
+    }
+}
+
+/// A command's spec, checked: its name `namespace.name`, and only its last
+/// argument `many`, its optional ones last.
+fn check_spec(spec: &CommandSpec) -> Result<(), ApiError> {
+    if !line::valid_name(&spec.name) {
+        return Err(ApiError::new(
+            "bad_name",
+            format!(
+                "`{}` isn't `namespace.name` (lowercase letters, digits and `_`)",
+                spec.name
+            ),
+        ));
+    }
+    let args = &spec.args;
+    let many_last = args.iter().rev().skip(1).all(|a| !a.many);
+    let optional_last = args.windows(2).all(|w| w[0].optional <= w[1].optional);
+    if !many_last || !optional_last {
+        return Err(ApiError::new(
+            "bad_name",
+            "only the last argument may be `many`, and optional ones come last",
+        ));
+    }
+    Ok(())
+}
+
+/// A plugin's commands' namespace: its package's name, `-` as `_` (as
+/// Rust names a crate).
+fn namespace(plugin: &Plugin) -> String {
+    plugin.name().replace('-', "_")
+}
+
+impl Editor {
     /// `command.list`, sorted by name.
     pub fn commands(&self) -> Vec<CommandSpec> {
         self.commands.values().map(|c| c.spec.clone()).collect()
@@ -1257,6 +1466,12 @@ impl Editor {
     fn command_name(&self, name: &str) -> Result<String, ApiError> {
         if self.commands.contains_key(name) {
             return Ok(name.to_owned());
+        }
+        // A name alone the core has is the core's, whatever plugins add:
+        // a plugin can't take `:get` from the user.
+        let core = format!("core.{name}");
+        if !name.contains('.') && self.commands.contains_key(&core) {
+            return Ok(core);
         }
         let suffix = format!(".{name}");
         let found: Vec<&String> = if name.contains('.') {
@@ -1372,6 +1587,19 @@ impl Editor {
             } => to_json(self.move_to_scene(session, &entity, id)?),
             Call::CommandList => to_json(self.commands()),
             Call::CommandRun { line } => self.run_line(&line)?,
+            Call::CommandRegister { spec, handler } => {
+                self.register_plugins(spec, handler)?;
+                json!({})
+            }
+            Call::CommandArgs => Value::Array(self.running_mine("command.args")?.args.clone()),
+            Call::CommandReply { value, error } => {
+                let running = self.running_mine("command.reply")?;
+                running.reply = Some(match error {
+                    Some(error) => Err(error),
+                    None => Ok(value.unwrap_or(Value::Null)),
+                });
+                json!({})
+            }
         })
     }
 }

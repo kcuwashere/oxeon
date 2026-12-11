@@ -188,12 +188,18 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 
 | Call | Request | Response | Errors |
 |---|---|---|---|
-| `command.register` | `{ spec: CommandSpec, handler: string }` | `{}` | `bad_name`, `taken` |
+| `command.register` | `{ spec: CommandSpec, handler: string }` | `{}` | `bad_name`, `taken`, `bad_handler`, `bad_call`, `too_many_commands`, `too_large`, `unavailable` |
 | `command.list` | `{}` | `[CommandSpec]`, sorted by name | |
-| `command.run` | `{ line: string }` | the command's value | `unknown_command`, `ambiguous_command`, `bad_argument`, the command's own |
+| `command.run` | `{ line: string }` | the command's value | `unknown_command`, `ambiguous_command`, `bad_argument`, `reentered`, `too_deep`, `command_failed`, `unavailable`, the command's own |
+| `command.args` | `{}` | the running command's arguments, an array | `no_command` |
+| `command.reply` | `{ value?: any, error?: { code, message } }` | `{}` | `no_command` |
 
-- `handler` names a public function of the registering plugin's package. Naming it, rather than passing it, keeps the message plain data.
-- `taken` is a name already registered: the first registration stays (a plugin reloading its own commands replaces them; that comes with plugins).
+- `handler` names a public function of the registering plugin's package that takes nothing and returns nothing (`pub fn greet()`); one it hasn't is `bad_handler`. Naming it, rather than passing it, keeps the message plain data. Only a plugin registers this way (the user's `command.register` is `bad_call`); the core's commands are registered from Rust.
+- A plugin registers only in its own namespace, its package's name with `-` as `_`: a name alone (`greet`) is put in it, and another namespace, `core`'s included, is `bad_name`.
+- `taken` is a name another plugin registered: the first registration stays. A plugin registering one of its own names again replaces it. (Those it no longer registers go when plugins reload, which comes later.)
+- The handler runs as the plugin that registered it, whoever runs the command: its calls have that plugin's grants, and, run by another plugin, only what both have. It reads its arguments with `command.args` and gives the command's value with `command.reply` (the last one given; `null` without one), or its error with `command.reply`'s `error`. Both are for the handler while it runs (`no_command` otherwise).
+- A handler that panics, or runs out of fuel or time, fails the command with `command_failed`, its message saying why; the plugin and the editor run on. A plugin that isn't loaded, or was stopped, is `unavailable`. Its Bevy commands aren't applied: it runs outside the world.
+- **Limits.** A handler's calls count as its plugin's, within the plugin's 64 calls and 100 ms of calls a frame, and it runs on the plugin's fuel for the frame, as its systems do; run by another plugin, its time counts in the caller's too. A plugin's code can't run while it waits further up: a command running itself, or a chain of commands back to a plugin whose code is running, is refused with `reentered`; and at most 2 plugins' commands run one inside another (`too_deep`), as each holds its plugin's code and stack on the thread running them. A plugin registers at most 256 commands (`too_many_commands`), each spec at most 4 KiB as JSON (`too_large`).
 
 ### The command line
 
@@ -204,7 +210,7 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 ```
 
 - A line is a command name and its arguments, separated by spaces. A leading `:` is allowed and ignored. An argument with spaces is quoted with `"`; inside quotes only `\"` and `\\` escape; any other backslash is literal, so a Windows path is typed as it is (`:scene "C:\games\level.scn.ron"`). A path ending in a backslash writes it twice (`"C:\dir\\"`), as `\"` would be a quote.
-- A command can be named in full (`core.get`) or by its name alone (`get`) when only one namespace has a command of that name. When more than one does, the line fails with `ambiguous_command`, listing the full names.
+- A command can be named in full (`core.get`) or by its name alone (`get`) when only one namespace has a command of that name. When more than one does, the line fails with `ambiguous_command`, listing the full names. The core's commands keep their names alone: `get` is `core.get` whatever plugins add, so a plugin can't take a core command's name from the user.
 - Argument kinds as typed:
   - `entity`: `12v0`, Bevy's own display of an `Entity` (index `v` generation), or `#player` for a stable id;
   - `session`: its number;
@@ -248,7 +254,7 @@ A plugin's calls are checked against its grants: `editor = [..]` in its `Oxeon.t
 | `sessions` | `session.attach`, `session.detach` |
 | `scene` | `session.scene`, and with the above, `log.keep` and `scene.move` |
 | `full` | every grant, now and at later levels |
-| none | `command.list`, `command.run`; the UI's and the theme's calls (`ui.*`, `theme.*`) |
+| none | `command.list`, `command.run`, `command.register`, `command.args`, `command.reply`; the UI's and the theme's calls (`ui.*`, `theme.*`) |
 
 - A call is checked before it starts, so a refused call changes nothing. It is checked again where it takes effect: each request to a game needs `read` for the methods a read-only game serves (see "Access limits") and `edit` for the rest, and the scene file needs `scene`. So a command has the grants of the plugin that runs it (`command.run` of `set` needs `edit`), and a core command needs its call's grants.
 - A call made while another plugin's call runs (one plugin's command run by another) may do only what both plugins may.

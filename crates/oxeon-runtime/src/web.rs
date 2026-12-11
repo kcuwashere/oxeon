@@ -208,6 +208,12 @@ impl LoadedModule {
     pub fn calls_editor(&self) -> bool {
         false
     }
+
+    /// Whether it exports a command's handler: never, as the browser runs
+    /// no editor plugin.
+    pub fn exports_unit_fn(&self, _name: &str) -> bool {
+        false
+    }
 }
 
 /// What the sandbox needs to know about a module, read from its binary
