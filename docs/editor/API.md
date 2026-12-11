@@ -235,6 +235,7 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 | `core.scene` | `path` | `session.scene` on the current session |
 | `core.timing` | `session?` | `session.timing`, the current session by default |
 | `core.help` | `command?` | the command's spec, or every command's name and summary |
+| `core.inspect`, `core.install`, `core.plugins` | | see "Plugins" |
 
 ## Grants
 
@@ -252,7 +253,63 @@ A plugin's calls are checked against its grants: `editor = [..]` in its `Oxeon.t
 - A call is checked before it starts, so a refused call changes nothing. It is checked again where it takes effect: each request to a game needs `read` for the methods a read-only game serves (see "Access limits") and `edit` for the rest, and the scene file needs `scene`. So a command has the grants of the plugin that runs it (`command.run` of `set` needs `edit`), and a core command needs its call's grants.
 - A call made while another plugin's call runs (one plugin's command run by another) may do only what both plugins may.
 - The refusal is `not_granted`; its message names the plugin, the grant, what needed it, and the line that asks for it (`editor = ["edit"]` in `[sandbox]`).
-- In Rust, `Plugin::from_manifest` reads a plugin's `Oxeon.toml` (a mod's: `kind = "mod"`; anything else is `bad_plugin`), and `Editor::call_as` (or `call_json_as`) makes a call as that plugin.
+- A plugin has the grants the user approved when installing it, of those it still asks for (see "Plugins"); declaring a grant gives nothing by itself.
+- In Rust, `Editor::plugin(name)` loads an installed plugin with its approved grants, and `Editor::call_as` (or `call_json_as`) makes a call as that plugin.
+
+## Plugins
+
+A plugin is a mod package (`kind = "mod"`) whose `Oxeon.toml` names the API level it's written for and asks for its grants:
+
+```toml
+[package]
+name = "inspector"
+version = "0.1.0"
+kind = "mod"
+
+[editor]
+api = 0
+
+[sandbox]
+editor = ["read"]
+```
+
+The user installs it from the command line. These commands are the user's only: run by a plugin (`command.run`), whatever its grants, they're refused with `not_granted`.
+
+| Command | Arguments | Does |
+|---|---|---|
+| `core.inspect` | `source` | What the plugin asks for: `{ name, source, version?, commit?, api, grants: [{ grant, allows }], pinned, install }`; installs nothing. `pinned` is the source at what was read (a git source at its commit, `?rev=..`), and `install` the line installing it with every grant it asks for: install that line, so a branch that moves in between changes nothing |
+| `core.install` | `source`, `grant*` | Installs it with the grants named, each one it asks for (`edit` approves `read` too, as it gives it): its entry in `Plugins.lock`, `{ name, source, version?, commit?, api, asked, grants, replaced? }`. Installing again replaces the entry: a git plugin is fetched again, and the grants named are the ones approved; `replaced` is the old entry's source when it was another |
+| `core.plugins` | | The installed plugins' entries, by name |
+
+- `source` is a plugin's folder (kept as its absolute path; a relative one whose name starts with `git+` or `path+` is written with `./`) or a git repository, `git+<url>`, with `?branch=..`, `?tag=..` or `?rev=..` (the default branch without). A git plugin is fetched into the configuration folder's `git/`, and its entry records the commit installed.
+- The configuration folder holds `Plugins.lock`: `--config <folder>` for `oxeon-editor`, by default `$OXEON_HOME/editor` (`~/.oxeon/editor`); `Editor::with_config` in Rust.
+- `Editor::plugin(name)` loads an installed plugin from its folder, or from its git commit as recorded (an update upstream changes nothing until it's installed again), and checks it again. Its grants are the approved ones it still asks for.
+
+```toml
+version = 1
+
+[[plugin]]
+name = "inspector"
+source = "git+https://example.com/inspector?tag=v1"
+version = "0.1.0"
+commit = "4f1c0d6e2b..."
+api = 0
+asked = ["edit"]
+grants = ["read"]
+```
+
+The user may edit `grants` to narrow a plugin's (or widen it, up to `asked`).
+
+| Error | When |
+|---|---|
+| `bad_plugin` | the source has no `Oxeon.toml`, or it isn't a mod's, or has no `[editor]`; or the plugin at an installed source is now another package |
+| `api_level` | the plugin is written for an API level this editor doesn't support (level 0 only, now): at install and at every load |
+| `bad_argument` | a grant it doesn't ask for, a name that isn't a grant, or a source that can't be read |
+| `grants_grew` | the plugin now asks for a grant it didn't ask for when installed (`full` included, as it covers later grants); the message names them and the `:install` line that approves them |
+| `not_installed` | `Editor::plugin` of a name not installed |
+| `fetch_failed` | `git` couldn't fetch or check out the plugin |
+| `bad_lock` | `Plugins.lock` can't be read or written, or an entry doesn't fit its source |
+| `no_config` | the editor has no configuration folder |
 
 ## The companion
 

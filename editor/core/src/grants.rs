@@ -1,12 +1,11 @@
 //! Grants (`docs/EDITOR.md`, "Grants"): what each plugin may do through the
 //! editor. A plugin asks for them in its `Oxeon.toml` (`[sandbox]`,
-//! `editor = ["read"]`); the editor checks them where a call takes effect.
+//! `editor = ["read"]`), the user approves them when installing it
+//! (`install.rs`), and the editor checks them where a call takes effect.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 pub use oxeon_package::EditorGrant;
-use oxeon_package::{Kind, Manifest};
 
 use crate::ApiError;
 
@@ -20,7 +19,9 @@ pub struct Plugin {
 }
 
 impl Plugin {
-    /// A plugin named `name` (its package's name) with `grants`.
+    /// A plugin named `name` (its package's name) with `grants`. An
+    /// installed plugin is loaded with [`crate::Editor::plugin`], which
+    /// gives it the grants the user approved.
     pub fn new(name: impl Into<String>, grants: impl IntoIterator<Item = EditorGrant>) -> Plugin {
         Plugin {
             name: name.into(),
@@ -29,30 +30,6 @@ impl Plugin {
                 .flat_map(|g| g.gives().iter().copied())
                 .collect(),
         }
-    }
-
-    /// The plugin whose `Oxeon.toml` is at `path`, with the grants it asks
-    /// for. It must be a mod's (`kind = "mod"`): code the editor loads,
-    /// which reaches nothing but through its grants.
-    pub fn from_manifest(path: &Path) -> Result<Plugin, ApiError> {
-        let bad = |message: String| ApiError::new("bad_plugin", message);
-        let manifest = Manifest::read(path).map_err(|e| bad(e.to_string()))?;
-        let Some(package) = manifest.package else {
-            return Err(bad(format!(
-                "{}: a plugin is a package: give it a `[package]` with its name",
-                path.display()
-            )));
-        };
-        if package.kind != Kind::Mod {
-            return Err(bad(format!(
-                "{}: a plugin is a mod: add `kind = \"mod\"` to `[package]`",
-                path.display()
-            )));
-        }
-        Ok(Plugin::new(
-            package.name,
-            manifest.sandbox.editor.unwrap_or_default(),
-        ))
     }
 
     pub fn name(&self) -> &str {

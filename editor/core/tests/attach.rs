@@ -326,9 +326,12 @@ fn short_names_and_namespaces() {
             "core.detach",
             "core.get",
             "core.help",
+            "core.inspect",
+            "core.install",
             "core.keep",
             "core.log",
             "core.move",
+            "core.plugins",
             "core.replay",
             "core.replay_end",
             "core.resource",
@@ -819,17 +822,23 @@ fn replaying_into_the_next_run_of_the_game() {
 // Grants (docs/EDITOR.md, "Grants"): what each plugin may do through the
 // editor, from `editor = [..]` in its `Oxeon.toml`'s `[sandbox]`.
 
-/// A plugin, from an `Oxeon.toml` that asks for `grants`.
+/// A plugin, from an `Oxeon.toml` that asks for `grants`, installed with
+/// them all approved.
 fn plugin(name: &str, grants: &str) -> Plugin {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("grants-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut toml = format!("[package]\nname = \"{name}\"\nkind = \"mod\"\n");
+    let mut toml = format!("[package]\nname = \"{name}\"\nkind = \"mod\"\n\n[editor]\napi = 0\n");
     if !grants.is_empty() {
         toml += &format!("\n[sandbox]\neditor = [{grants}]\n");
     }
-    let manifest = dir.join("Oxeon.toml");
-    std::fs::write(&manifest, toml).unwrap();
-    Plugin::from_manifest(&manifest).unwrap()
+    std::fs::write(dir.join("Oxeon.toml"), toml).unwrap();
+    let mut installer = Editor::with_config(dir.join("config"));
+    let approved = grants.replace([',', '"'], " ");
+    installer
+        .run_line(&format!(":install \"{}\" {approved}", dir.display()))
+        .unwrap();
+    installer.plugin(name).unwrap()
 }
 
 fn get_player() -> Value {
@@ -1079,23 +1088,4 @@ fn full_is_every_grant() {
         let result = editor.call_json_as(&everything, call.clone());
         assert!(result.is_ok(), "{call}: {result:?}");
     }
-}
-
-/// A manifest that isn't a plugin's is refused when it's loaded.
-#[test]
-fn a_plugin_is_a_mod_package() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("grants-program");
-    std::fs::create_dir_all(&dir).unwrap();
-    let manifest = dir.join("Oxeon.toml");
-    std::fs::write(
-        &manifest,
-        "[package]\nname = \"tool\"\n[sandbox]\neditor = [\"read\"]\n",
-    )
-    .unwrap();
-    let error = Plugin::from_manifest(&manifest).unwrap_err();
-    assert_eq!(error.code, "bad_plugin");
-    assert!(error.message.contains("kind = \"mod\""), "{error}");
-    std::fs::write(&manifest, "[sandbox]\nfuel = 5\n").unwrap();
-    let error = Plugin::from_manifest(&manifest).unwrap_err();
-    assert!(error.message.contains("[package]"), "{error}");
 }

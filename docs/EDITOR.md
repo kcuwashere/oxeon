@@ -1,6 +1,6 @@
 # The editor: a design
 
-Status: the agreed design. Its first thin step is built: attaching to a game, reading an entity and editing it through the edit log from the command line (`editor/`).
+Status: the agreed design. Its first thin step is built: attaching to a game, reading an entity and editing it through the edit log from the command line (`editor/`), with grants for plugins and an installer that records the user's approval of them.
 
 ## In one paragraph
 
@@ -46,7 +46,7 @@ Only what plugins can't do for themselves, and what an ecosystem needs to form:
 - **A command line**, for running commands and loading plugins. With nothing installed, the editor is still usable from it.
 - **Attaching** to a running game, and starting one.
 - **A plugin installer**, with:
-  - plugins from git, pinned in a lockfile to an exact commit and its hash, so a setup is reproducible and an update never changes under the user;
+  - plugins from a folder or git, git ones pinned in a lockfile to an exact commit, so a setup is reproducible and an update never changes under the user;
   - a check of the editor API level each plugin needs, refusing one that won't work;
   - each plugin's grants, shown at install for the user to approve.
 - **The API** plugins are written against (next section).
@@ -86,7 +86,24 @@ What a plugin may do beyond its own code and state is a short list of grants, ea
   *Why both:* the check before a call keeps a refusal clean; the check where it takes effect means no path around it, so a command a plugin runs (`command.run` of `:set`) has the plugin's grants, not the user's.
 - **Who has what.** The user (the command line, the editor's own code) has every grant. A plugin's call has the plugin's grants; a plugin's code always runs as the plugin, a command of its run by the user included (when plugins load, their commands' handlers make their calls with `call_as`), and a call made while another plugin's runs (one plugin's command run by another) has only what both have, so grants narrow along a chain and never widen.
 - **What is refused without one:** the call, with `not_granted`, naming the plugin, the grant, what needed it, and the line to add to `[sandbox]`.
-- **Until the installer, declared is granted.** Today a plugin has exactly the grants its `Oxeon.toml` declares (`Plugin::from_manifest`); no user approves them yet. The installer (next) changes that: it shows a plugin's `[sandbox]` with each grant's meaning and records what the user approved in the lockfile, beside the plugin's commit; from then the editor enforces the approved grants, not the declared ones, so an update that asks for more is asked about again, and the user can narrow any plugin's grants in their configuration.
+- **Approved, not declared.** A plugin has the grants the user approved when installing it (below), and only those it still declares: a plugin that stops asking for a grant loses it. One that declares more than was approved is refused until the user approves again.
+
+### The installer
+
+The thinnest installer that keeps the user in charge: it reads a plugin from a folder or a git repository, shows what it asks for, and records what the user approved in a lockfile. Plugins don't run in the editor yet, so installing one records it and loading one gives its grants ([editor/API.md](editor/API.md), "Plugins").
+
+- **Where from.** A folder on this machine (`:install ../inspector`, kept as its absolute path) or a git repository, `git+<url>`, with `?branch=..`, `?tag=..` or `?rev=..` (`:install git+https://example.com/inspector?tag=v1`), named as `Oxeon.lock` names a git dependency. No registry, as packages have none.
+  *Why:* the package format already has both, and the git cache and checkout code with them.
+- **What it reads.** The plugin's `Oxeon.toml`: a mod package (`kind = "mod"`), its `editor = [..]` in `[sandbox]`, and the API level it targets, `[editor] api = 0`. A plugin without `[editor]` is refused: a plugin that doesn't say which level it was written for can't be checked.
+  *Why a table:* the rest of what the editor reads from a plugin (its entry point, its commands) will join it, as `[game]` holds a game's.
+- **The API level.** The editor supports levels from `MIN_API_LEVEL` to `API_LEVEL` (both 0 now); a plugin for another is refused with `api_level`, at install and again at every load (an editor update can drop a level). Until level 1 a level-0 plugin can break with any release (its migration note says how); from level 1 a level stays supported through its deprecation period.
+- **Approval.** `:inspect <source>` shows the plugin's name, version, level and each grant it asks for with what it allows. It also gives the `:install` line for what it read, a git source pinned to the commit shown (`?rev=..`), so a branch that moves between the two can't change what's approved. `:install <source> <grant>..` installs it with the grants named, each one it asks for (`edit` approves `read` too, as it gives it); none named installs it with none. Installing again (an update) replaces the record, with the grants named then. Only the user can inspect or install: a plugin, even one granted `full`, is refused with `not_granted`, since approving grants is the user's decision and installing fetches code and runs `git`.
+  *Why approval is a list typed, not a yes:* the user can narrow at install as at any time, and the line says exactly what was approved.
+- **The lockfile**, `Plugins.lock`, in the editor's configuration folder (`--config`, by default `$OXEON_HOME/editor`, `~/.oxeon/editor`), beside its git cache (`git/`, laid out as oxeon's own). One entry per plugin: its name, its source, its version (from `[package]`, if it has one), the commit for a git source, the API level, the grants it asked for, and the grants approved. A git plugin loads from its locked commit, so an update upstream changes nothing until the user installs again. A folder is the user's own code, changing as they work: it's recorded by version, not pinned, and its grants and level are checked at each load like any plugin's.
+  *Why a lockfile of its own, not `Oxeon.lock`:* `Oxeon.lock` is oxeon's, for builds, and holds commits only; the approvals are the user's decisions, and outlive a configuration package's rewrites. The user can narrow a plugin's grants by editing its `grants` (the file is plain TOML), and commit the file with their configuration.
+- **Loading** (`Editor::plugin(name)`) reads the record and the plugin's `Oxeon.toml` at its folder or locked commit, and refuses: a plugin not installed (`not_installed`), a level the editor doesn't support (`api_level`), a different package at that place (`bad_plugin`), and a plugin that now asks for a grant it didn't ask for when approved (`grants_grew`, naming the new grants and the `:install` line approving them). Otherwise it has the approved grants it still asks for.
+  *Why refuse rather than drop the new grant:* a plugin that asks for more has changed what it does; running it with less would fail in ways the user can't trace to the update.
+- **Not yet:** a digest of a folder's files, removing a plugin by command (delete its entry), plugin dependencies' grants (a library a plugin uses is compiled as its code, so it has the plugin's), and the machine's grants (with plugins running in the editor).
 
 ## Attaching to a game
 
