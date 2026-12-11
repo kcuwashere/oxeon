@@ -92,8 +92,8 @@ impl<'a> Resolver<'a> {
         } else {
             match first.name.as_str() {
                 "crate" => Res::Module(self.modules[module].crate_root),
-                "self" => Res::Module(module),
-                "super" => self.modules[module]
+                "self" => Res::Module(self.named_module(module)),
+                "super" => self.modules[self.named_module(module)]
                     .parent
                     .map_or(Res::NotFound, Res::Module),
                 name => {
@@ -454,6 +454,18 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// The module `self::` and `super::` start from in `module`: a
+    /// block's module (`fn main() { use s::f; self::s::g() }`) has no name
+    /// of its own, so as in Rust it's the named module around it.
+    pub(super) fn named_module(&self, mut module: ModId) -> ModId {
+        while self.modules[module].def.is_none()
+            && let Some(parent) = self.modules[module].parent
+        {
+            module = parent;
+        }
+        module
+    }
+
     pub(super) fn lookup_path(&self, path: &Path, ns: Ns) -> Res {
         let Some((first, rest)) = path.segments.split_first() else {
             return Res::NotFound;
@@ -465,8 +477,8 @@ impl<'a> Resolver<'a> {
         let first_ns = if rest.is_empty() { ns } else { Ns::Type };
         let mut current = match first.ident.name.as_str() {
             "crate" => Res::Module(self.modules[module].crate_root),
-            "self" if !rest.is_empty() => Res::Module(module),
-            "super" => self.modules[module]
+            "self" if !rest.is_empty() => Res::Module(self.named_module(module)),
+            "super" => self.modules[self.named_module(module)]
                 .parent
                 .map_or(Res::NotFound, Res::Module),
             name => self.or_primitive(name, !rest.is_empty(), self.lookup_name(name, first_ns)),
@@ -508,8 +520,8 @@ impl<'a> Resolver<'a> {
             let next = if i == 0 {
                 match name {
                     "crate" => Res::Module(self.modules[module].crate_root),
-                    "self" if !last => Res::Module(module),
-                    "super" => self.modules[module]
+                    "self" if !last => Res::Module(self.named_module(module)),
+                    "super" => self.modules[self.named_module(module)]
                         .parent
                         .map_or(Res::NotFound, Res::Module),
                     "Self" => {

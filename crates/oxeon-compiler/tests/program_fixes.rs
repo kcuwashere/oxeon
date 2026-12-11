@@ -2894,3 +2894,17 @@ fn main() {
         "{\n    1,\n    2,\n}\n[\n    1,\n]\n{\n    1: 2,\n}\n{\n    1,\n}\n[\n    3,\n]\n{} {1, 2}\nS {\n    m: {\n        1: [\n            2,\n            3,\n        ],\n        4: [],\n    },\n    h: {\n        \"k\": (\n            1,\n            true,\n        ),\n    },\n    e: {},\n    q: [\n        5,\n    ],\n    r: [\n        6,\n    ],\n    l: Mutex {\n        data: Some(\n            7,\n        ),\n        poisoned: false,\n        ..\n    },\n    c: \"c\",\n    g: 0..2,\n}\nS { m: {1: [2, 3], 4: []}, h: {\"k\": (1, true)}, e: {}, q: [5], r: [6], l: Mutex { data: Some(7), poisoned: false, .. }, c: \"c\", g: 0..2 }\n[\n    RwLock {\n        data: 1..=2,\n        poisoned: false,\n        ..\n    },\n]\n"
     );
 }
+
+/// In a block with a `use` (a module of its own for the resolver),
+/// `self::` and `super::` start from the module around it, as in Rust;
+/// before, `self::s::two()` there was "cannot find `s`".
+#[test]
+fn self_and_super_in_a_block_with_a_use() {
+    let src = "mod s {\n    pub fn one() -> i32 { 1 }\n    pub fn two() -> i32 { 2 }\n    \
+        pub mod inner {\n        pub fn ten() -> i32 {\n            use super::one;\n            \
+        one() + self::nine() + super::two() * 0 + 0\n        }\n        \
+        pub fn nine() -> i32 { 9 }\n    }\n}\n\
+        fn main() {\n    use s::one;\n    let a = one() + self::s::two() + crate::s::one();\n    {\n        \
+        use s::inner::ten;\n        println!(\"{} {}\", a, ten() + self::s::inner::nine());\n    }\n}\n";
+    assert_eq!(run(src), "4 19\n");
+}
