@@ -21,8 +21,11 @@ bevy_app.workspace = true
 bevy_ecs.workspace = true
 bevy_asset.workspace = true
 bevy_log.workspace = true
+bevy_reflect.workspace = true
 bevy_time.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+# A headless game to attach to, for the events' tests.
+oxeon-editor-companion.workspace = true

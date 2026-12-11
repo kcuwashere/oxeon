@@ -7,7 +7,10 @@
 //! does, its `plugin(app)` adding its systems to the editor's world, and
 //! its systems and observers make the editor's calls (the `editor`
 //! library, over `oxeon_editor`) as the plugin, with its approved grants
-//! ([`Core`]'s [`EditorHost`]). No UI yet.
+//! ([`Core`]'s [`EditorHost`]). Their observers hear the core's events
+//! ([`events`]). No UI yet.
+
+pub mod events;
 
 use std::collections::HashMap;
 
@@ -155,6 +158,7 @@ pub fn app(mut editor: Editor) -> App {
     .init_resource::<LoadedPlugins>()
     .add_message::<PluginRefused>()
     .add_systems(Startup, load_plugins);
+    events::add(&mut app);
     let plugins = oxeon::editor::serve::<Core>(&mut app);
     editor.set_plugin_code(Arc::new(Handlers(plugins)));
     app.insert_resource(Core {
@@ -352,6 +356,8 @@ pub fn build(package: &PluginPackage, prelude: &str) -> Result<Vec<u8>, BuildFai
             }));
         }
     };
+    // Hearing a core event needs the grant its read needs.
+    events::check_observers(&package.plugin, &compiled).map_err(BuildFailed::Refused)?;
     let path = package.dir.join(oxeon_package::MANIFEST);
     if std::fs::read_to_string(&path).ok().as_deref() != Some(package.manifest.as_str()) {
         return Err(BuildFailed::Refused(ApiError::new(

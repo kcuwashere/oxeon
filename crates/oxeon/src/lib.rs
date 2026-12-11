@@ -316,6 +316,20 @@ pub trait OxeonAppExt {
         &mut self,
     ) -> &mut Self;
 
+    /// [`OxeonAppExt::expose_event_to_mods`], for an event only the host
+    /// triggers: mods observe it, and a mod's `commands.trigger(..)` of it
+    /// fails the mod's call (so no mod can make another hear one the host
+    /// didn't send, as the editor's events for its plugins).
+    fn expose_host_event_to_mods<
+        E: for<'a> Event<Trigger<'a>: Default>
+            + Reflect
+            + bevy_reflect::FromReflect
+            + GetTypeRegistration
+            + TypePath,
+    >(
+        &mut self,
+    ) -> &mut Self;
+
     /// Gives mods a method of the resource `R`: a Rust function of the
     /// game's, which a mod's system that takes `Res<R>` calls as Rust code
     /// does. `params` names its arguments (for the declarations mods and
@@ -549,6 +563,28 @@ impl OxeonAppExt for App {
             .get_resource_or_init::<events::EventFnsMap>()
             .0
             .insert(id, events::EventFns::of::<E>());
+        self
+    }
+
+    fn expose_host_event_to_mods<
+        E: for<'a> Event<Trigger<'a>: Default>
+            + Reflect
+            + bevy_reflect::FromReflect
+            + GetTypeRegistration
+            + TypePath,
+    >(
+        &mut self,
+    ) -> &mut Self {
+        self.expose_event_to_mods::<E>();
+        let id = std::any::TypeId::of::<E>();
+        if let Some(fns) = self
+            .world_mut()
+            .resource_mut::<events::EventFnsMap>()
+            .0
+            .get_mut(&id)
+        {
+            fns.mods_trigger = false;
+        }
         self
     }
 }

@@ -134,14 +134,16 @@ The design for plugins' code running in the editor; the roadmap's M11 lists it a
 
 ### Events
 
-A plugin hears what changes in the editor through observers, as a mod hears a game's events: `app.add_observer(on_edit)` with `fn on_edit(e: On<editor::EditApplied>)`.
+A plugin hears what changes in the editor through observers, as a mod hears a game's events: `app.add_observer(on_edit)` with `fn on_edit(e: On<editor::EditApplied>)`. Every plugin granted `read` hears every one, the plugin whose call caused it too: events carry no author.
 
 - **Level 0's events**, named as commands are (`core.` for the core's): `core.session_attached`, `core.session_detached` and `core.session_lost` (a session's id); `core.selection_changed` (the session and its selected entities: the selection is the core's, set and read with `selection.set` and `selection.get`, so panels agree on it); `core.edit_applied` and `core.edit_reverted` (the log entry's number, a replay's steps included); and with the UI, `core.theme_changed`.
 - **Ids, not values.** An event says what changed; the plugin reads it with a call. So an event needs the grant its read needs (`read` for all of level 0's), checked when a plugin's observer of it loads (`not_granted`), and the grants stay the calls'.
 - **Delivered after the call, in order.** The core queues events while a call runs; the app triggers them in the editor's world once per frame, in order, before the plugins' systems run. An observer's own calls see the state after the call that caused the event, and the core is never re-entered from inside a call.
   *Why the game's mechanism:* observers of the host's events are already how mods are called back (`expose_event_to_mods`), with their limits; a callback registered by name would be a second way.
 - Plugins talking to each other use their own events (`commands.trigger`), which every plugin declaring the same event hears; the core isn't involved.
-- The exact messages are specified in [editor/API.md](editor/API.md) before the events' code.
+- **Only the editor triggers them.** A plugin may observe the core's events but not trigger them (`expose_host_event_to_mods`), so no plugin can make another hear an edit that wasn't made.
+- **Bounded.** At most 64 a frame are triggered, the rest waiting in order; the core keeps at most 1024 waiting and drops (and counts) past that, so a flood can't grow the editor's memory or a frame's work.
+- Built: the sessions' and the edit log's events ([editor/API.md](editor/API.md), "Events"); `core.selection_changed` comes with the selection, `core.theme_changed` with the theme. A plugin names them `editor::EditApplied` (the library re-exports the editor's event types, which the app gives as a game gives its events).
 
 ## Attaching to a game
 

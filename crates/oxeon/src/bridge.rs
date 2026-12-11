@@ -396,6 +396,11 @@ fn check_each_command(
                 match m.event_fns.get(name) {
                     Some(Err(e)) => return Err(e.clone()),
                     Some(&Ok((type_id, fns))) => {
+                        if !fns.mods_trigger {
+                            return Err(format!(
+                                "`{name}` is triggered only by the host: mods observe it"
+                            ));
+                        }
                         let registration = registry
                             .get(type_id)
                             .ok_or_else(|| format!("`{name}` isn't registered"))?;

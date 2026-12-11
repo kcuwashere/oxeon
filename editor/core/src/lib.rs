@@ -11,6 +11,7 @@
 mod api;
 mod bevy;
 mod brp;
+pub mod events;
 mod grants;
 mod install;
 mod line;
@@ -24,6 +25,7 @@ use std::time::Duration;
 
 pub use api::*;
 use brp::{BrpFailure, Client};
+pub use events::Event;
 pub use grants::{EditorGrant, Plugin};
 pub use install::{Asks, GrantAsked, Installed, MIN_API_LEVEL, PLUGINS_LOCK, PluginPackage};
 /// `session.timing`'s answer.
@@ -113,6 +115,8 @@ pub struct Editor {
     /// The configuration folder: `Plugins.lock` and the plugins' git
     /// cache. None: plugins can't be installed.
     config: Option<PathBuf>,
+    /// The events queued for the app to trigger ([`Editor::take_events`]).
+    events: events::Queue,
 }
 
 /// A replay of the edit log: `edits[..at]` are applied, the rest reverted.
@@ -154,6 +158,7 @@ impl Editor {
             running: Vec::new(),
             code: None,
             config: None,
+            events: events::Queue::default(),
         };
         core_commands(&mut editor);
         editor
@@ -223,6 +228,9 @@ impl Editor {
             session: session.clone(),
             client,
         });
+        self.events.push(Event::SessionAttached {
+            session: session.id,
+        });
         Ok(session)
     }
 
@@ -231,6 +239,7 @@ impl Editor {
         self.need(EditorGrant::Sessions, "`session.detach`")?;
         let index = self.index(session)?;
         self.sessions.remove(index);
+        self.events.push(Event::SessionDetached { session });
         Ok(())
     }
 
@@ -300,7 +309,12 @@ impl Editor {
                     format!("the game didn't answer a plugin's call within {t:?}"),
                 ),
                 BrpFailure::Unreachable(_) | BrpFailure::TimedOut(_) => {
+                    // (A lost session refuses every request first: this
+                    // happens once per session.)
                     attached.session.state = SessionState::Lost;
+                    self.events.push(Event::SessionLost {
+                        session: attached.session.id,
+                    });
                     lost(&attached.session)
                 }
                 BrpFailure::Refused => ApiError::new("refused", "the game refused the token"),
@@ -577,6 +591,7 @@ impl Editor {
             warning: None,
             kept: false,
         });
+        self.events.push(Event::EditApplied { n: k as u32 + 1 });
         self.check(k, index);
         Ok(self.log[k].clone())
     }
@@ -683,6 +698,7 @@ impl Editor {
         self.write(index, &place, &paths, entry.old)?;
         self.log[k].state = EditState::Reverted;
         self.log[k].warning = None;
+        self.events.push(Event::EditReverted { n });
         Ok(self.log[k].clone())
     }
 
@@ -1066,6 +1082,7 @@ impl Editor {
         e.old = old;
         e.state = EditState::Applied;
         e.warning = None;
+        self.events.push(Event::EditApplied { n });
         self.check(k, index);
         Ok(())
     }
@@ -1623,6 +1640,22 @@ impl Editor {
                 json!({})
             }
         })
+    }
+}
+
+impl Editor {
+    // Events
+
+    /// Takes the oldest `max` events queued (at most), for the app to
+    /// trigger in order; the rest wait for the next take.
+    pub fn take_events(&mut self, max: usize) -> Vec<Event> {
+        self.events.take(max)
+    }
+
+    /// How many events were dropped since the last take of it, the queue
+    /// being full ([`events::MAX_QUEUED_EVENTS`]).
+    pub fn take_dropped(&mut self) -> u64 {
+        self.events.take_dropped()
     }
 }
 

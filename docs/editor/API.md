@@ -1,6 +1,6 @@
 # The editor's API, level 0: sessions, commands, reading and editing an entity
 
-Status: the spec of the first building blocks, before their code; the UI and the theme are specified, not built. The rest of the API (events, keymaps, storage) gets a spec of its own before it is built. The design behind it is [EDITOR.md](../EDITOR.md).
+Status: the spec of the first building blocks, before their code; the UI and the theme are specified, not built. The rest of the API (keymaps, storage) gets a spec of its own before it is built. The design behind it is [EDITOR.md](../EDITOR.md).
 
 This is API level 0: breaking changes are allowed, each with a migration note in the changelog. Level 1 is the first stable one.
 
@@ -347,6 +347,25 @@ fn show() {
 | `unavailable` | a call outside a system or observer |
 | `not_granted` | a call needing a grant the plugin hasn't |
 
+## Events
+
+What changes in the editor, for plugins' observers ([EDITOR.md](../EDITOR.md), "Events"). Built: the sessions' and the edit log's events; `core.selection_changed` comes with the selection (`selection.set`, `selection.get`), `core.theme_changed` with the theme.
+
+| Event | In a plugin | Fields | When |
+|---|---|---|---|
+| `core.session_attached` | `editor::SessionAttached` | `session` | `session.attach` |
+| `core.session_detached` | `editor::SessionDetached` | `session` | `session.detach` |
+| `core.session_lost` | `editor::SessionLost` | `session` | a request finds the game gone (once per session) |
+| `core.edit_applied` | `editor::EditApplied` | `n`, the log entry | `world.set`, `world.set_resource`, a replay's `log.step` |
+| `core.edit_reverted` | `editor::EditReverted` | `n` | `log.revert`, `log.revert_all` (one per entry), a replay's `log.back` |
+
+- **Observing.** A plugin's observer takes the event first, as a mod's takes a game's: `app.add_observer(on_edit)` with `fn on_edit(e: On<editor::EditApplied>)` (the bare name, `EditApplied`, works too). An event carries ids only: the plugin reads what changed with a call (`log.list`, `world.get`).
+- **Grants.** Each of these needs `read`, the grant its read needs. A plugin with an observer of one it isn't granted is refused when it loads (`PluginRefused`, `not_granted`, naming the event), so it never hears it.
+- **Delivered after the call, in order.** The core queues events while a call runs (a refused call queues none); the app triggers them in the editor's world at the start of each frame (Bevy's `First`), oldest first, before the plugins' systems run. So an observer's calls see the state after the call that caused the event, and the core is never re-entered from inside a call. Events queued before a plugin has loaded aren't kept for it: a plugin reads the state it starts with.
+- **A plugin's own calls.** An edit a plugin makes (from a system, an observer or a command) is heard by every plugin granted `read`, the one that made it too, in a later frame (events carry no author). An observer that edits in answer to `core.edit_applied` hears its own edit next, so it checks the entry before editing again.
+- **Only the editor triggers them.** A plugin's `commands.trigger(EditApplied { .. })` fails its call (`` `EditApplied` is triggered only by the host ``), so no plugin can make another hear what didn't happen. Plugins' own events (`commands.trigger` of their types) are theirs, as mods' are.
+- **Bounds.** The app triggers at most 64 events a frame (`MAX_EVENTS_PER_FRAME`); the rest wait, in order, for the next frames. The core keeps at most 1024 waiting (`MAX_QUEUED_EVENTS`): past it, new ones are dropped and counted, and the app logs a warning with the count. A plugin's observer runs once per event within the plugin's fuel and its 64 calls for the frame.
+
 ## The companion
 
 The game-side piece is a Bevy plugin, `OxeonEditorCompanion`, added next to Bevy's `RemotePlugin` in place of `RemoteHttpPlugin`. Its wire protocol is internal: plugins never see it, and it can change at any level. It is written down here because its checks are a security boundary.
@@ -434,4 +453,4 @@ Color  = "#rrggbb"
 
 ## Not in level 0's first blocks
 
-Starting a game, watches, events, edits of assets, setting a handle, keymaps and storage. Each gets a spec like this one before its code (the events' design is in [EDITOR.md](../EDITOR.md), "Events").
+Starting a game, watches, edits of assets, setting a handle, keymaps and storage. Each gets a spec like this one before its code.
