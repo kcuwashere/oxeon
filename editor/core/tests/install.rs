@@ -474,3 +474,42 @@ fn a_folder_named_like_git() {
         "{asks}"
     );
 }
+
+/// Two plugins whose names differ only in `-` and `_` would share their
+/// commands' namespace (`foo_bar.`): the second is refused, at install and
+/// at load (a `Plugins.lock` changed by hand).
+#[test]
+fn one_plugin_per_namespace() {
+    let root = folder("namespace");
+    let config = root.join("config");
+    let mut editor = Editor::with_config(&config);
+    for name in ["foo-bar", "foo_bar"] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Oxeon.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nkind = \"mod\"\n\n[editor]\napi = 0\n"),
+        )
+        .unwrap();
+    }
+    editor
+        .run_line(&format!(":install {}", quoted(&root.join("foo-bar"))))
+        .unwrap();
+    let refused = editor
+        .run_line(&format!(":install {}", quoted(&root.join("foo_bar"))))
+        .unwrap_err();
+    assert_eq!(refused.code, "namespace_taken", "{refused}");
+    assert!(refused.message.contains("`foo-bar`"), "{refused}");
+    // Both in the lock, by hand: neither loads.
+    let lock = config.join(PLUGINS_LOCK);
+    let text = std::fs::read_to_string(&lock).unwrap();
+    let entry = &text[text.find("[[plugin]]").unwrap()..];
+    let twin = entry
+        .replace("name = \"foo-bar\"", "name = \"foo_bar\"")
+        .replace("foo-bar\"", "foo_bar\"");
+    std::fs::write(&lock, format!("{text}\n{twin}")).unwrap();
+    for name in ["foo-bar", "foo_bar"] {
+        let refused = editor.plugin(name).unwrap_err();
+        assert_eq!(refused.code, "namespace_taken", "{name}: {refused}");
+    }
+}

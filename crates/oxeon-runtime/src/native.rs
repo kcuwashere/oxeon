@@ -688,6 +688,18 @@ impl LoadedModule {
             .imports()
             .any(|i| i.module() == oxeon_host::Module::Editor.name())
     }
+
+    /// Whether it exports the function `name` taking nothing and returning
+    /// nothing (an editor plugin's command's handler).
+    pub fn exports_unit_fn(&self, name: &str) -> bool {
+        self.module
+            .get_export(name)
+            .and_then(|e| {
+                e.func()
+                    .map(|f| f.params().len() == 0 && f.results().len() == 0)
+            })
+            .unwrap_or(false)
+    }
 }
 
 pub struct ModInstance {

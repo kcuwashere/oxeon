@@ -234,6 +234,7 @@ pub(crate) fn install(
         }
     }
     let mut lock = read_lock(config)?;
+    same_namespace(&lock, &declared.name)?;
     let mut entry = Installed {
         name: declared.name,
         source: source.key(),
@@ -318,6 +319,7 @@ fn check(config: &Path, name: &str) -> Result<Checked, ApiError> {
             format!("plugin `{name}` isn't installed: install it with `:install <source>`"),
         ));
     };
+    same_namespace(&lock, name)?;
     let bad_lock = |message: String| {
         ApiError::new(
             "bad_lock",
@@ -607,6 +609,25 @@ fn read(dir: &Path, source: &Source) -> Result<Declared, ApiError> {
         text,
         manifest,
     })
+}
+
+/// Refuses plugin `name` beside another whose commands' namespace is the
+/// same (`foo-bar` and `foo_bar`): their commands would look alike.
+fn same_namespace(lock: &[Installed], name: &str) -> Result<(), ApiError> {
+    let namespace = crate::grants::namespace(name);
+    match lock
+        .iter()
+        .find(|p| p.name != name && crate::grants::namespace(&p.name) == namespace)
+    {
+        None => Ok(()),
+        Some(other) => Err(ApiError::new(
+            "namespace_taken",
+            format!(
+                "plugin `{name}` would share its commands' namespace, `{namespace}.`, with plugin `{}`: remove one from `{PLUGINS_LOCK}`",
+                other.name
+            ),
+        )),
+    }
 }
 
 fn read_lock(config: &Path) -> Result<Vec<Installed>, ApiError> {

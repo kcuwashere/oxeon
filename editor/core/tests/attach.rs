@@ -290,10 +290,22 @@ fn short_names_and_namespaces() {
     editor
         .register(spec, Box::new(|_, args| Ok(json!({ "demo": args }))))
         .unwrap();
-    // Two commands named `get`: the short name is ambiguous now.
-    let error = editor.run_line("get #player").unwrap_err();
+    // Two commands named `get`: the short name stays the core's.
+    assert!(editor.run_line("get #player").is_ok());
+    // Two others of one name: ambiguous.
+    for name in ["demo.thing", "other.thing"] {
+        let spec = CommandSpec {
+            name: name.into(),
+            summary: String::new(),
+            args: Vec::new(),
+        };
+        editor
+            .register(spec, Box::new(|_, _| Ok(json!(1))))
+            .unwrap();
+    }
+    let error = editor.run_line("thing").unwrap_err();
     assert_eq!(error.code, "ambiguous_command");
-    assert!(error.message.contains("core.get") && error.message.contains("demo.get"));
+    assert!(error.message.contains("demo.thing") && error.message.contains("other.thing"));
     assert!(editor.run_line("core.get #player").is_ok());
     assert_eq!(
         editor.run_line("demo.get \"a b\"").unwrap(),
@@ -352,7 +364,9 @@ fn short_names_and_namespaces() {
             "core.set_resource",
             "core.step",
             "core.timing",
-            "demo.get"
+            "demo.get",
+            "demo.thing",
+            "other.thing",
         ]
     );
 }

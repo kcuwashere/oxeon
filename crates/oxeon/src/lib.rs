@@ -1090,8 +1090,12 @@ fn new_frame(
     mut frame: ResMut<systems::ModFrame>,
     mut messages: ResMut<messages::ModMessages>,
     mut triggers: ResMut<events::ModTriggers>,
+    editor_plugins: Option<Res<editor::EditorPlugins>>,
 ) {
     frame.0 += 1;
+    if let Some(plugins) = editor_plugins {
+        plugins.new_frame(frame.0);
+    }
     messages.new_frame();
     triggers.new_frame();
 }
@@ -1294,6 +1298,10 @@ fn install(
         os,
     });
     m.publish(&bridge::Health::default());
+    // A plugin of the editor's: its commands' handlers run in it.
+    if let Some(plugins) = world.get_resource::<editor::EditorPlugins>() {
+        plugins.loaded(&m);
+    }
     let observes = events::entity_observers(world, &bindings, &m);
     let _ = m.observes.set(observes);
     let mut installed = Installed {

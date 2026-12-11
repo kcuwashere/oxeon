@@ -245,8 +245,9 @@ pub struct CommandSpec {
 
 /// A call as a message: `{ "call": "world.get", ... }`.
 ///
-/// `command.register` names a plugin's function, so it comes with plugins;
-/// the core's own commands are registered from Rust.
+/// `command.register` names a plugin's function, so only a plugin makes it;
+/// the core's own commands are registered from Rust
+/// ([`crate::Editor::register`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "call")]
 pub enum Call {
@@ -315,6 +316,21 @@ pub enum Call {
     CommandList,
     #[serde(rename = "command.run")]
     CommandRun { line: String },
+    /// A plugin's command: `handler` names a public function of the
+    /// plugin's, taking nothing and returning nothing.
+    #[serde(rename = "command.register")]
+    CommandRegister { spec: CommandSpec, handler: String },
+    /// The arguments of the plugin's command that runs.
+    #[serde(rename = "command.args")]
+    CommandArgs,
+    /// The value (or the error) of the plugin's command that runs.
+    #[serde(rename = "command.reply")]
+    CommandReply {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<ApiError>,
+    },
 }
 
 impl Call {
@@ -332,7 +348,11 @@ impl Call {
     pub fn needs(&self) -> &'static [EditorGrant] {
         use EditorGrant::{Edit, Read, Scene, Sessions};
         match self {
-            Call::CommandList | Call::CommandRun { .. } => &[],
+            Call::CommandList
+            | Call::CommandRun { .. }
+            | Call::CommandRegister { .. }
+            | Call::CommandArgs
+            | Call::CommandReply { .. } => &[],
             Call::SessionAttach { .. } | Call::SessionDetach { .. } => &[Sessions],
             Call::SessionScene { .. } => &[Scene],
             // Sessions name the games' addresses and scene files.

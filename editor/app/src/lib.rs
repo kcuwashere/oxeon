@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bevy_app::{App, Startup, TaskPoolPlugin};
@@ -19,11 +20,11 @@ use bevy_asset::{AssetPlugin, Assets};
 use bevy_ecs::message::{Message, Messages};
 use bevy_ecs::prelude::*;
 use bevy_time::TimePlugin;
-use oxeon::editor::EditorHost;
+use oxeon::editor::{EditorHost, EditorPlugins};
 use oxeon::{
     FailureAction, ModFailurePolicy, ModReport, OxeonBindings, OxeonMod, OxeonPlugin, OxeonSource,
 };
-use oxeon_editor::{ApiError, Editor, Plugin, PluginPackage};
+use oxeon_editor::{ApiError, Editor, Plugin, PluginCode, PluginPackage};
 use oxeon_runtime::{Capabilities, RuntimeConfig};
 
 /// The fuel one call of a plugin's (a system, an observer, its `plugin`)
@@ -77,6 +78,27 @@ impl EditorHost for Core {
     }
 }
 
+/// Runs plugins' commands' handlers for the core: each in its plugin's
+/// instance, as the plugin, with the core lent to it as to a system's call
+/// (moved in and back, its `Default` standing in).
+struct Handlers(EditorPlugins);
+
+impl PluginCode for Handlers {
+    fn has(&self, plugin: &str, function: &str) -> bool {
+        self.0.has_handler(plugin, function)
+    }
+
+    fn run(&self, editor: &mut Editor, plugin: &Plugin, function: &str) -> Result<(), ApiError> {
+        let core = Core {
+            editor: std::mem::take(editor),
+            running: HashMap::from([(plugin.name().to_owned(), plugin.clone())]),
+        };
+        let (result, core) = oxeon::editor::run_command(&self.0, plugin.name(), function, core);
+        *editor = core.editor;
+        result.map_err(|(code, message)| ApiError::new(code, message))
+    }
+}
+
 /// The plugins loaded at start, with the grants the user approved that
 /// they still ask for, in `Plugins.lock`'s order. A plugin listed here may
 /// still fail to compile or load: [`ModReport`] says, under its name.
@@ -122,7 +144,7 @@ pub fn oxeon_plugin() -> OxeonPlugin {
 /// The editor's app around `editor`, headless: run it with [`App::run`], or
 /// step it with [`App::update`] after [`App::finish`] and
 /// [`App::cleanup`]. Its first frame loads the installed plugins.
-pub fn app(editor: Editor) -> App {
+pub fn app(mut editor: Editor) -> App {
     let mut app = App::new();
     app.add_plugins((
         TaskPoolPlugin::default(),
@@ -130,14 +152,15 @@ pub fn app(editor: Editor) -> App {
         AssetPlugin::default(),
         oxeon_plugin(),
     ))
-    .insert_resource(Core {
-        editor,
-        running: HashMap::new(),
-    })
     .init_resource::<LoadedPlugins>()
     .add_message::<PluginRefused>()
     .add_systems(Startup, load_plugins);
-    oxeon::editor::serve::<Core>(&mut app);
+    let plugins = oxeon::editor::serve::<Core>(&mut app);
+    editor.set_plugin_code(Arc::new(Handlers(plugins)));
+    app.insert_resource(Core {
+        editor,
+        running: HashMap::new(),
+    });
     app
 }
 

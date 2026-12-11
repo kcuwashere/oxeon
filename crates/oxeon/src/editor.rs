@@ -6,7 +6,8 @@
 //! each call is made as the plugin whose code runs (its module's name).
 
 use std::any::Any;
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use bevy_app::App;
@@ -14,6 +15,8 @@ use bevy_ecs::component::{ComponentId, Mutable};
 use bevy_ecs::prelude::*;
 use bevy_ecs::world::FilteredEntityMut;
 use oxeon_runtime::{EditorCall, ModInstance, RuntimeError, Value};
+
+use crate::bridge::LoadedMod;
 
 /// The most editor calls a plugin's systems and observers may make in one
 /// frame, together: past it, each gets a `too_many_calls` error.
@@ -37,13 +40,17 @@ pub trait EditorHost: Resource<Mutability = Mutable> + Default {
 
 /// Answers plugins' editor calls with the resource `R`. The runtime must
 /// give them too ([`oxeon_runtime::RuntimeConfig::editor_calls`]):
-/// without it, a module importing them is refused when it loads.
-pub fn serve<R: EditorHost>(app: &mut App) {
+/// without it, a module importing them is refused when it loads. The
+/// plugins loaded, for running their commands' handlers ([`run_command`]).
+pub fn serve<R: EditorHost>(app: &mut App) -> EditorPlugins {
     let id = app.world_mut().register_component::<R>();
+    let plugins = EditorPlugins::default();
     app.insert_resource(EditorHook {
         id,
         run: run_with::<R>,
-    });
+    })
+    .insert_resource(plugins.clone());
+    plugins
 }
 
 /// The resource answering editor calls, by id, and how to lend it to a
@@ -154,4 +161,132 @@ fn run_with<R: EditorHost>(
     *plugin.used.lock().expect("not poisoned") = lent.used;
     *spare = Some(Box::new(std::mem::replace(&mut *host, lent.host)));
     result
+}
+
+/// The plugins loaded with the editor's calls, by name, and the frame: for
+/// running their commands' handlers outside their systems
+/// ([`run_command`]). [`serve`] adds it; it's shared, so the editor's core
+/// can hold it.
+#[derive(Resource, Clone, Default)]
+pub struct EditorPlugins(Arc<Mutex<Loaded>>);
+
+#[derive(Default)]
+struct Loaded {
+    frame: u64,
+    mods: HashMap<String, Weak<LoadedMod>>,
+}
+
+impl EditorPlugins {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Loaded> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `m` loaded (or reloaded): its handlers run in it from now on.
+    pub(crate) fn loaded(&self, m: &Arc<LoadedMod>) {
+        self.lock().mods.insert(m.path.clone(), Arc::downgrade(m));
+    }
+
+    pub(crate) fn new_frame(&self, frame: u64) {
+        self.lock().frame = frame;
+    }
+
+    fn get(&self, plugin: &str) -> Option<(Arc<LoadedMod>, u64)> {
+        let loaded = self.lock();
+        Some((loaded.mods.get(plugin)?.upgrade()?, loaded.frame))
+    }
+
+    /// Whether `plugin` is loaded and exports `function`, taking nothing
+    /// and returning nothing: a command's handler.
+    pub fn has_handler(&self, plugin: &str, function: &str) -> bool {
+        self.get(plugin)
+            .is_some_and(|(m, _)| m.module.exports_unit_fn(function))
+    }
+}
+
+/// Why a command's handler didn't run to its end: an error code of the
+/// editor's API (`unavailable`, `command_failed`) and a message.
+pub type HandlerFailed = (&'static str, String);
+
+/// Runs `plugin`'s `function` (a command's handler, taking nothing and
+/// returning nothing) with `host` answering its editor calls, as a system's
+/// call would: within the plugin's fuel and editor calls for the frame,
+/// and its call's time limit. Commands it queues aren't applied (it runs
+/// outside the world). `host` is given back, also when the handler fails.
+///
+/// The caller makes sure the plugin's code isn't running further up (the
+/// editor refuses re-entry): with its one instance busy, this would wait.
+pub fn run_command<R: EditorHost>(
+    plugins: &EditorPlugins,
+    plugin: &str,
+    function: &str,
+    host: R,
+) -> (Result<(), HandlerFailed>, R) {
+    let Some((m, frame)) = plugins.get(plugin) else {
+        return (
+            Err(("unavailable", format!("plugin `{plugin}` isn't loaded"))),
+            host,
+        );
+    };
+    if m.health.lock().expect("not poisoned").disabled {
+        return (
+            Err((
+                "unavailable",
+                format!("plugin `{plugin}` was stopped after it failed"),
+            )),
+            host,
+        );
+    }
+    let fuel = m.draw_fuel(frame, m.runtime.config().fuel_per_instance);
+    if fuel == 0 {
+        return (
+            Err((
+                "command_failed",
+                format!("plugin `{plugin}` used up its fuel for this frame"),
+            )),
+            host,
+        );
+    }
+    let mut instance = match m.take_instance() {
+        Ok(instance) => instance,
+        Err(e) => {
+            m.return_fuel(frame, fuel);
+            return (Err(("command_failed", e)), host);
+        }
+    };
+    if let Err(e) = instance.refuel_with(fuel) {
+        m.give_back(instance);
+        m.return_fuel(frame, fuel);
+        return (Err(("command_failed", e.to_string())), host);
+    }
+    instance.take_host_calls();
+    let base = instance.global_i32("oxeon_data_base").unwrap_or(0) as usize;
+    instance.reset_heap((base.div_ceil(8) * 8) as i32);
+    let mut used = *m.editor_frame.lock().expect("not poisoned");
+    if used.frame != frame {
+        used = FrameUse {
+            frame,
+            ..FrameUse::default()
+        };
+    }
+    let lent = Lent {
+        host,
+        plugin: plugin.to_owned(),
+        used,
+    };
+    let (result, lent) = instance.with_editor(lent, |i| i.call(function, &[]));
+    *m.editor_frame.lock().expect("not poisoned") = lent.used;
+    m.return_fuel(frame, instance.remaining_fuel().min(fuel));
+    let calls = instance.take_host_calls();
+    m.give_back(instance);
+    let result = result.map(|_| ()).map_err(|e| {
+        let failure = crate::bridge::failure(&m, &e, &calls);
+        (
+            "command_failed",
+            format!(
+                "plugin `{plugin}`'s `{function}` failed: {}",
+                failure.message
+            ),
+        )
+    });
+    (result, lent.host)
 }
