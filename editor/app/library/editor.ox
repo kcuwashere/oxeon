@@ -536,16 +536,24 @@ pub mod json {
         }
 
         fn space(&mut self) {
+            self.next();
+        }
+
+        /// Skips spaces; the byte after them (not skipped), or 0 at the
+        /// end. (One call where `space` then `byte` would be two.)
+        fn next(&mut self) -> u8 {
             let bytes = self.bytes;
             let mut at = self.at;
             while at < self.len {
                 let b = bytes[at];
                 if b != b' ' && b != b'\n' && b != b'\r' && b != b'\t' {
-                    break;
+                    self.at = at;
+                    return b;
                 }
                 at += 1;
             }
             self.at = at;
+            0
         }
 
         fn word(&mut self, word: &str, value: Json) -> Result<Json, String> {
@@ -562,8 +570,7 @@ pub mod json {
             if depth > MAX_DEPTH {
                 return Err(self.error("arrays and objects nested too deep"));
             }
-            self.space();
-            let b = self.byte();
+            let b = self.next();
             if b == b'"' {
                 return Ok(Json::Str(self.string()?));
             }
@@ -595,15 +602,13 @@ pub mod json {
             // (At `[`.)
             self.at += 1;
             let mut items = Vec::new();
-            self.space();
-            if self.byte() == b']' {
+            if self.next() == b']' {
                 self.at += 1;
                 return Ok(Json::Array(items));
             }
             loop {
                 items.push(self.value(depth + 1)?);
-                self.space();
-                let b = self.byte();
+                let b = self.next();
                 self.at += 1;
                 if b == b']' {
                     return Ok(Json::Array(items));
@@ -619,26 +624,22 @@ pub mod json {
             // (At `{`.)
             self.at += 1;
             let mut fields = Vec::new();
-            self.space();
-            if self.byte() == b'}' {
+            if self.next() == b'}' {
                 self.at += 1;
                 return Ok(Json::Object(fields));
             }
             loop {
-                self.space();
-                if self.byte() != b'"' {
+                if self.next() != b'"' {
                     return Err(self.error("expected a field's name"));
                 }
                 let key = self.string()?;
-                self.space();
-                if self.byte() != b':' {
+                if self.next() != b':' {
                     return Err(self.error("expected `:`"));
                 }
                 self.at += 1;
                 let value = self.value(depth + 1)?;
                 fields.push((key, value));
-                self.space();
-                let b = self.byte();
+                let b = self.next();
                 self.at += 1;
                 if b == b'}' {
                     return Ok(Json::Object(fields));

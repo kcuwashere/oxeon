@@ -346,9 +346,14 @@ pub(crate) fn function<'r>(
     }
     // Large values that are never alive together share their slots
     // (`frame`): one region of the frame holds them all.
+    // (A local nothing mentions, a temporary the MIR passes did without,
+    // takes no room.)
+    let used = oxeon_mir::used_locals(body);
     let mut sizes = Vec::with_capacity(body.locals.len());
     for (i, decl) in body.locals.iter().enumerate() {
-        let own = !(1..=body.arg_count).contains(&i) && !(i == 0 && ret == RetRepr::Memory);
+        let own = !(1..=body.arg_count).contains(&i)
+            && !(i == 0 && ret == RetRepr::Memory)
+            && (used[i] || i == 0);
         sizes.push(match own.then(|| lcx.class(&decl.ty)) {
             Some(Ok(Class::Memory(layout))) => Some((layout.size, layout.align)),
             _ => None,
@@ -367,6 +372,10 @@ pub(crate) fn function<'r>(
     };
     for (i, decl) in body.locals.iter().enumerate() {
         if (1..=body.arg_count).contains(&i) || (i == 0 && ret == RetRepr::Memory) {
+            continue;
+        }
+        if !used[i] && i != 0 {
+            e.reprs[i] = Repr::None;
             continue;
         }
         if let Some(at) = shared.offset(i) {
