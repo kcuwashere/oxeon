@@ -330,7 +330,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Frame slots shared by values that aren't alive at once, as rustc's stack slots are (values of 64 bytes or more that need no drop; what a reference, an iterator or a closure can still reach stays): two 560 KB arrays used in turn fit the 1 MiB stack
 - [x] Values built where they go, so a large value takes its size of the stack once: a struct literal's field in the struct, a function's result in the caller's memory, `Box::new(value)` in the box when the value can't panic (`Box::new([0u8; 2_000_000])`); indexing a boxed array or `Vec` (`b[i]`)
 - [x] Frame slots shared by values that need dropping: each alive wherever its drop flag may be set, so the cleanup still finds it
-- [ ] Less fuel still, toward a 1,000-row `world.entities` parse within one plugin call (10 million; 11.9 million with #483's parser): an `if`'s two short arms charged as the longer one, small functions inlined in MIR (`len`, `String::new`), `&&` and `||` without a local per operand
+- [ ] Less fuel still, toward a 1,000-row `world.entities` parse within one plugin call (10 million; 11.9 million now): an `if`'s two short arms charged as the longer one, small functions inlined in MIR (`len`, `String::new`), `&&` and `||` without a local per operand
 - [ ] Threads in the browser (Web Workers, cross-origin isolation)
 - [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads (after the editor)
 
@@ -524,7 +524,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The theme example, a theme plugin to copy (`editor/examples/light_theme`): a light theme defined with `theme.define` and chosen at start, every checked pair at 7:1; tested headless against dodge beside the edit log
 - [x] Listing a game's entities for a hierarchy: `world.entities` (each entity with its stable id, `Name`, parent and `12v0` form, Bevy's resources left out), `core.entities`, `editor::world::entities` and `editor::session::list` ([editor/API.md](editor/API.md), "Listing entities")
 - [ ] `world.entities` without Bevy's observers and registered systems (unreflected markers BRP can't filter by): the companion leaves them out
-- [x] The `editor` library's JSON parsed in less fuel: 1,000 `world.entities` rows (75 KB) from 59.0 million fuel to 23.1 million (bytes read in place, strings copied as slices, numbers checked by hand); a test holds it under 30 million
+- [x] The `editor` library's JSON parsed in less fuel: 1,000 `world.entities` rows (75 KB) from 59.0 million fuel to 23.1 million (bytes read in place, strings copied as slices, numbers checked by hand), then 11.9 million with the compiler's fuel work; a test holds it under 15 million
 - [ ] The `editor` library's JSON within one call's fuel for long lists: 1,000 rows still cost more than the 10 million a plugin's call gets (about 400 fit)
 - [ ] Examples, the rest: the other panels it comes with (the hierarchy, then the inspector) as plugins to copy and change; the hierarchy is written (branch `editor-hierarchy-wip`), waiting on the two items above
 - [ ] The oxeon.dev/editor/ section

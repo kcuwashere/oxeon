@@ -1372,3 +1372,106 @@ abc héllo
 "#
     );
 }
+
+/// A value built straight into its destination (moves.rs's collapse) never
+/// overwrites what it's built from: `x = f(&x)` with a result returned in
+/// memory, a struct literal read through `r = &x`, `if`/`match`/block
+/// results, loop bindings and elements, as rustc prints.
+#[test]
+fn values_built_in_place_read_their_inputs_first() {
+    let src = r#"#[derive(Debug, Clone)]
+struct Big { a: u64, b: u64, c: u64, d: u64 }
+fn f(p: &Big) -> Big { Big { a: p.d, b: p.c, c: p.b, d: p.a } }
+#[derive(Debug, Clone)]
+struct Named { name: String, a: u64, b: u64 }
+fn g(p: &Named) -> Named { Named { name: format!("{}!", p.name), a: p.b, b: p.a } }
+impl std::ops::AddAssign<&Big> for Big {
+    fn add_assign(&mut self, o: &Big) { self.a += o.d; self.d += o.a; }
+}
+fn first() {
+
+    let mut x = Big { a: 1, b: 2, c: 3, d: 4 };
+    x = f(&x);
+    println!("{:?}", x);
+    let r = &x;
+    x = Big { a: r.d, b: r.c, c: r.b, d: r.a };
+    println!("{:?}", x);
+    let r = &x;
+    let r2 = r;
+    x = f(r2);
+    println!("{:?}", x);
+    let mut n = Named { name: String::from("n"), a: 1, b: 2 };
+    n = g(&n);
+    println!("{:?}", n);
+    n = h(&n);
+    println!("{:?}", n);
+    let r = &n;
+    n = Named { name: r.name.clone(), a: r.b, b: r.a };
+    println!("{:?}", n);
+    let mut s = String::from("s");
+    s = format!("{}{}", s, s);
+    s = s.clone() + &s;
+    println!("{}", s);
+}
+
+fn h(p: &Named) -> Named {
+    Named { name: p.name.clone(), a: p.b + p.a, b: p.a }
+}
+
+fn main() {
+    first();
+    let mut x = Big { a: 1, b: 2, c: 3, d: 4 };
+    let c = x.a == 1;
+    x = if c { f(&x) } else { Big { a: 0, b: 0, c: 0, d: 0 } };
+    println!("{:?}", x);
+    x = match x.a { 4 => f(&x), _ => x.clone() };
+    println!("{:?}", x);
+    x = { let t = f(&x); t };
+    println!("{:?}", x);
+    let y = x.clone();
+    x += &y;
+    println!("{:?}", x);
+    let mut prev = Big { a: 1, b: 2, c: 3, d: 4 };
+    for _ in 0..3 {
+        let next = f(&prev);
+        prev = Big { a: next.a + prev.a, ..next };
+    }
+    println!("{:?}", prev);
+    let mut n = Named { name: String::from("n"), a: 1, b: 2 };
+    for _ in 0..2 {
+        n = if c { g(&n) } else { n.clone() };
+    }
+    println!("{:?}", n);
+    let mut v = vec![Big { a: 1, b: 2, c: 3, d: 4 }];
+    v[0] = f(&v[0]);
+    println!("{:?}", v);
+    let mut arr = [Big { a: 1, b: 2, c: 3, d: 4 }, Big { a: 5, b: 6, c: 7, d: 8 }];
+    arr[1] = f(&arr[0]);
+    arr[0] = f(&arr[0]);
+    println!("{:?}", arr);
+    let mut t = (Big { a: 1, b: 2, c: 3, d: 4 }, 5u64);
+    t.0 = f(&t.0);
+    println!("{:?}", t);
+}
+"#;
+    assert_eq!(
+        printed(src),
+        r#"Big { a: 4, b: 3, c: 2, d: 1 }
+Big { a: 1, b: 2, c: 3, d: 4 }
+Big { a: 4, b: 3, c: 2, d: 1 }
+Named { name: "n!", a: 2, b: 1 }
+Named { name: "n!", a: 3, b: 2 }
+Named { name: "n!", a: 2, b: 3 }
+ssss
+Big { a: 4, b: 3, c: 2, d: 1 }
+Big { a: 1, b: 2, c: 3, d: 4 }
+Big { a: 4, b: 3, c: 2, d: 1 }
+Big { a: 5, b: 3, c: 2, d: 5 }
+Big { a: 11, b: 3, c: 2, d: 6 }
+Named { name: "n!!", a: 1, b: 2 }
+[Big { a: 4, b: 3, c: 2, d: 1 }]
+[Big { a: 4, b: 3, c: 2, d: 1 }, Big { a: 4, b: 3, c: 2, d: 1 }]
+(Big { a: 4, b: 3, c: 2, d: 1 }, 5)
+"#
+    );
+}

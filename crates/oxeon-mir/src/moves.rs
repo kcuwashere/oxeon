@@ -30,6 +30,7 @@ pub(crate) fn collapse(_: &Context, body: &mut Body) -> Result<(), String> {
     loop {
         let mut gone: HashSet<Local> = HashSet::default();
         let counts = mentions(body);
+        let borrowed = borrowed_locals(body);
         let fixed = |a: Local| a.index() > body.arg_count && Some(a) != body.env;
         // `_a = rv; dest = copy _a`.
         for b in 0..body.blocks.len() {
@@ -51,6 +52,8 @@ pub(crate) fn collapse(_: &Context, body: &mut Body) -> Result<(), String> {
                     && dest.local != a
                     && !dest.projection.contains(&Projection::Deref)
                     && !rvalue_locals(rv).contains(&dest.local)
+                    && (block.info[i + 1].kind == StatementKind::Binding
+                        || !borrowed.contains(&dest.local))
                     && body.locals[a.index()].ty == body.place_ty(dest);
                 if !collapses {
                     i += 1;
@@ -98,6 +101,8 @@ pub(crate) fn collapse(_: &Context, body: &mut Body) -> Result<(), String> {
                 || dest.local == a
                 || !dest.projection.is_empty()
                 || terminator_locals(&body.blocks[b].terminator).contains(&dest.local)
+                || (body.blocks[n].info[0].kind != StatementKind::Binding
+                    && borrowed.contains(&dest.local))
                 || body.locals[a.index()].ty != body.place_ty(dest)
             {
                 continue;
@@ -186,6 +191,25 @@ pub fn used_locals(body: &Body) -> Vec<bool> {
         }
     }
     used
+}
+
+/// The locals whose address is taken anywhere (`&x`, `&x.f`): a value
+/// written straight into one could be read through a reference while it's
+/// being built (`x = f(&x)`, `x = S { a: r.b, .. }` with `r = &x`), so a
+/// temporary's destination mustn't be one. A user's `x = ..` never
+/// collapses, and a `let` needn't be checked: it starts a variable nothing
+/// can borrow yet (in a loop, the last turn's loans ended with its scope),
+/// and checking it costs fuel (`let mut s = ..; s.push(..)` borrows `s`).
+fn borrowed_locals(body: &Body) -> HashSet<Local> {
+    let mut out = HashSet::default();
+    for block in &body.blocks {
+        for Statement::Assign(_, rv) in &block.statements {
+            if let Rvalue::Ref(_, p) = rv {
+                out.insert(p.local);
+            }
+        }
+    }
+    out
 }
 
 /// How many times each local is mentioned, but for whole-local drops.

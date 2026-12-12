@@ -17,6 +17,6 @@ Facts only; a PR that changes this area keeps this file current. Line numbers ar
 
 ## Traps
 - A new place or temp that holds a value needing drop must be registered with the scope, or `drops.rs` leaks or double-drops it.
-- `moves.rs` relies on `StatementKind`: a statement that writes a place already holding a value (one the user reassigns) must be `User`, not `Temp` or `Binding`, or the value would be written straight into it before its old value is dropped.
+- `moves.rs` relies on `StatementKind`: a statement that writes a place already holding a value (one the user reassigns) must be `User`, not `Temp` or `Binding`, or the value would be written straight into it before its old value is dropped. A `Temp` destination whose address is taken anywhere in the body (`&dest`, `&dest.f`) isn't collapsed into either (`borrowed_locals`), so a value is never built in a place a reference to its inputs points to; a `Binding` needn't be checked (nothing can borrow a `let` before it starts), and checking it cost 2% fuel.
 - Unit tests for MIR output live in `oxeon-mir`; language behaviour tests are `crates/oxeon-compiler/tests/*.rs`. Inspect with `oxeon mir <file>`.
 - A value read through a reference (`*r`, an element) and used after a later borrow must be copied first (`read_now` in `place.rs`): compound assignment's right side and indexes are, so `a[1] += a[0]` and `a[a[0]] += 1` pass borrowck as in Rust. An array's index is read before the array is borrowed; a `Vec`'s after (`index_mut` borrows first: `v[v[0]] += 1` is E0502, as in Rust).
