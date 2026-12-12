@@ -139,7 +139,7 @@ pub const TABLES: &[Table] = &[
             },
             Key {
                 name: "process",
-                doc: "The programs a program can run (`std::process::Command`), by the name it runs them by: a name is found on the `PATH` when it runs, a path (`./tools/build.sh`) from this file. There's no shell. What it runs isn't sandboxed: grant only what you'd run yourself with any arguments.",
+                doc: "The programs a program can run (`std::process::Command`), by the name it runs them by: a name is found on the `PATH` before it runs, a path (`./tools/build.sh`) from this file; neither may be in a folder `fs` lets it write. There's no shell, and what it runs gets a clean environment (a fixed `PATH` and the `env` variables). What it runs isn't sandboxed: grant only what you'd run yourself with any arguments.",
                 snippet: "[\"${1:git}\"]",
             },
             Key {

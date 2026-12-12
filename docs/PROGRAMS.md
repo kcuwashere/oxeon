@@ -102,7 +102,7 @@ Programs reach the OS through WASI (Preview 2, `wasmtime-wasi`), each part behin
 | `std::time::SystemTime`, `Instant` | `clock` | |
 | `std::net::{TcpStream, TcpListener, UdpSocket}` | `net = { connect = ["example.com:443"], listen = ["0.0.0.0:8080"] }` | hosts and ports listed |
 | TLS (`native_tls`, built in) | `net` | the host does TLS over a connection the program opened |
-| `std::process::Command` | `process = ["git"]` | programs listed, by name on the host's `PATH` or by path; no shell; not WASI: a host capability of Oxeon's (done) |
+| `std::process::Command` | `process = ["git"]` | programs listed, by name on the host's `PATH` or by path, never in a folder the program may write; a clean environment (fixed `PATH`, granted variables); no shell; not WASI: a host capability of Oxeon's (done) |
 | `crossterm::terminal` (built in): raw mode, size; `std::io::IsTerminal` | `terminal` (`IsTerminal` needs none) | raw mode needs `stdin` too; the host leaves it when the program ends, however it ends; the cursor and colours are ANSI escapes printed to stdout (done) |
 
 - **`std` is library code over the host interface** (ARCHITECTURE.md): `std::fs::read_to_string` is Oxeon calling `wasi:filesystem` through declared imports, not compiler code.
