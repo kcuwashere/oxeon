@@ -298,12 +298,22 @@ impl<'a> Tables<'a> {
     /// parameter not given is its default, which may name the ones before
     /// it): `type Res<T> = Result<T, Error>;`.
     pub(super) fn expand_alias(&self, d: DefId, given: Vec<Ty>, self_ty: &Ty) -> Ty {
-        let Some((ty, generics, defaults)) = self.type_aliases.get(&d) else {
+        let Some((ty, generics, _)) = self.type_aliases.get(&d) else {
             return Ty::Unknown;
         };
         let own: HashSet<DefId> = generics.iter().copied().collect();
         let target = self.lower(ty, self_ty, &own);
+        target.subst(&self.alias_args(d, given, self_ty))
+    }
+
+    /// Type alias `d`'s parameters, each the argument `given` for it or its
+    /// default (which may name the ones before it).
+    fn alias_args(&self, d: DefId, given: Vec<Ty>, self_ty: &Ty) -> HashMap<DefId, Ty> {
         let mut map: HashMap<DefId, Ty> = HashMap::default();
+        let Some((_, generics, defaults)) = self.type_aliases.get(&d) else {
+            return map;
+        };
+        let own: HashSet<DefId> = generics.iter().copied().collect();
         for (i, g) in generics.iter().enumerate() {
             let t = match given.get(i) {
                 Some(t) => t.clone(),
@@ -314,7 +324,21 @@ impl<'a> Tables<'a> {
             };
             map.insert(*g, t);
         }
-        target.subst(&map)
+        map
+    }
+
+    /// The type arguments written on `path`'s last segment.
+    fn written_args(&self, path: &ast::Path, self_ty: &Ty, allowed: &HashSet<DefId>) -> Vec<Ty> {
+        match path.segments.last().and_then(|s| s.args.as_ref()) {
+            Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
+                .iter()
+                .filter_map(|a| match a {
+                    ast::GenericArg::Type(t) => Some(self.lower(t, self_ty, allowed)),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// Converts a written type. Generic parameters outside `allowed` (seen
@@ -571,66 +595,89 @@ impl<'a> Tables<'a> {
                 Vec::new(),
             )),
             "Query" => {
-                let items = match &first.kind {
-                    TyKind::Tuple(ts) => ts.iter().collect(),
-                    _ => vec![first],
+                // `D`: one item or a tuple of them, written out or through
+                // a type alias (`type Row<'a> = (&'a mut A, &'a B);`).
+                let items = match self.lower(first, self_ty, allowed) {
+                    Ty::Tuple(ts) => ts,
+                    t => vec![t],
                 };
-                // `F`: one filter or a tuple of them (`()` for none).
-                let filters = args
+                // `F`: one filter or a tuple of them (`()` for none), also
+                // through type aliases.
+                let mut filters = Vec::new();
+                if let Some(f) = args
                     .iter()
                     .filter_map(|a| match a {
                         ast::GenericArg::Type(t) => Some(t),
                         _ => None,
                     })
                     .nth(1)
-                    .map_or_else(Vec::new, |f| match &f.kind {
-                        TyKind::Tuple(ts) => ts.iter().collect(),
-                        _ => vec![f],
-                    });
+                {
+                    self.lower_query_filters(f, self_ty, allowed, &mut filters, 0);
+                }
                 Some(Ty::Query(
                     items
                         .into_iter()
-                        .map(|t| match &t.kind {
-                            TyKind::Ref { mutability, ty, .. } => (
-                                *mutability == Mutability::Mut,
-                                self.lower(ty, self_ty, allowed),
-                            ),
-                            // `Entity` is yielded by value; it's the only
-                            // non-reference item mods can query so far.
-                            _ => (false, self.lower(t, self_ty, allowed)),
+                        .map(|t| match t {
+                            Ty::Ref(m, t) => (m, *t),
+                            // `Entity` and `Option<&T>` are yielded by value.
+                            t => (false, t),
                         })
                         .collect(),
-                    filters
-                        .into_iter()
-                        .filter_map(|f| self.lower_query_filter(f, self_ty, allowed))
-                        .collect(),
+                    filters,
                 ))
             }
             _ => None,
         }
     }
 
-    /// One of a query's filters, `With<T>` and the like: `None` for one the
-    /// language doesn't know (code generation ignores those too).
-    fn lower_query_filter(
+    /// A query's filters `f`, added to `out`: `With<T>` and the like, a
+    /// tuple of them, or a type alias for either (`type Plain = (With<A>,
+    /// Without<B>);`, generic ones too). Anything else is kept as
+    /// [`QueryFilter::Other`], so code generation refuses the system
+    /// rather than run it unfiltered.
+    fn lower_query_filters(
         &self,
         f: &ast::Ty,
         self_ty: &Ty,
         allowed: &HashSet<DefId>,
-    ) -> Option<(QueryFilter, Ty)> {
-        let TyKind::Path(p) = &f.kind else {
-            return None;
-        };
-        let last = p.segments.last()?;
-        let filter = QueryFilter::from_name(&last.ident.name)?;
-        let Some(ast::GenericArgs::AngleBracketed { args, .. }) = &last.args else {
-            return None;
-        };
-        let component = args.iter().find_map(|a| match a {
-            ast::GenericArg::Type(t) => Some(t),
-            _ => None,
-        })?;
-        Some((filter, self.lower(component, self_ty, allowed)))
+        out: &mut Vec<(QueryFilter, Ty)>,
+        depth: u32,
+    ) {
+        match &f.kind {
+            TyKind::Tuple(ts) => {
+                for t in ts {
+                    self.lower_query_filters(t, self_ty, allowed, out, depth);
+                }
+                return;
+            }
+            TyKind::Path(p) => {
+                if let Some(d) = self.path_def(p)
+                    && self.res.def(d).kind == DefKind::TypeAlias
+                    && let Some((ty, generics, _)) = self.type_aliases.get(&d)
+                {
+                    if depth < 16 {
+                        let own: HashSet<DefId> = generics.iter().copied().collect();
+                        let mut inner = Vec::new();
+                        self.lower_query_filters(ty, self_ty, &own, &mut inner, depth + 1);
+                        let given = self.written_args(p, self_ty, allowed);
+                        let map = self.alias_args(d, given, self_ty);
+                        out.extend(inner.into_iter().map(|(f, t)| (f, t.subst(&map))));
+                    } else {
+                        out.push((QueryFilter::Other, Ty::Unknown));
+                    }
+                    return;
+                }
+                if let Some(last) = p.segments.last()
+                    && let Some(filter) = QueryFilter::from_name(&last.ident.name)
+                    && let [component] = self.written_args(p, self_ty, allowed).as_slice()
+                {
+                    out.push((filter, component.clone()));
+                    return;
+                }
+            }
+            _ => {}
+        }
+        out.push((QueryFilter::Other, self.lower(f, self_ty, allowed)));
     }
 
     /// Parameter and return types of something callable. `None` when it

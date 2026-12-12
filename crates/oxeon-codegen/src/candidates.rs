@@ -342,64 +342,40 @@ pub(crate) struct Filters {
     pub(crate) added: Vec<String>,
 }
 
-/// The `With`, `Without`, `Changed` and `Added` filters of `Query<D, F>`.
-/// `F` is one filter or a tuple of them.
-pub(crate) fn query_filters(ty: &ast::Ty, lcx: &LayoutCx) -> Filters {
+/// The `With`, `Without`, `Changed` and `Added` filters of a query's
+/// checked type (aliases expanded, tuples flattened), by component name.
+/// A filter code generation can't express refuses the system: run
+/// unfiltered, its queries could conflict (Bevy's B0001) or see rows
+/// they shouldn't.
+pub(crate) fn query_filters(
+    filters: &[(oxeon_types::QueryFilter, Ty)],
+    lcx: &LayoutCx,
+) -> Result<Filters> {
+    use oxeon_types::QueryFilter;
     let mut out = Filters::default();
-    let ast::TyKind::Path(path) = &ty.kind else {
-        return out;
-    };
-    let Some(ast::GenericArgs::AngleBracketed { args, .. }) =
-        path.segments.last().and_then(|s| s.args.as_ref())
-    else {
-        return out;
-    };
-    let types: Vec<&ast::Ty> = args
-        .iter()
-        .filter_map(|a| match a {
-            ast::GenericArg::Type(t) => Some(t),
-            _ => None,
-        })
-        .collect();
-    let Some(filter) = types.get(1) else {
-        return out;
-    };
-    let filters: Vec<&ast::Ty> = match &filter.kind {
-        ast::TyKind::Tuple(ts) => ts.iter().collect(),
-        _ => vec![filter],
-    };
-    for f in filters {
-        let ast::TyKind::Path(p) = &f.kind else {
-            continue;
+    for (filter, component) in filters {
+        let refused = |written: String| {
+            format!(
+                "filters its query by `{written}`, which mods can't use yet (they can use `With`, `Without`, `Changed` and `Added` of a component, or a tuple of them)"
+            )
         };
-        let Some(last) = p.segments.last() else {
-            continue;
+        let list = match filter {
+            QueryFilter::With => &mut out.with,
+            QueryFilter::Without => &mut out.without,
+            QueryFilter::Changed => &mut out.changed,
+            QueryFilter::Added => &mut out.added,
+            QueryFilter::Other => return Err(refused(component.display(lcx.res))),
         };
-        let Some(ast::GenericArgs::AngleBracketed { args, .. }) = &last.args else {
-            continue;
-        };
-        let Some(ast::GenericArg::Type(t)) = args.first() else {
-            continue;
-        };
-        let ast::TyKind::Path(cp) = &t.kind else {
-            continue;
-        };
-        let Some(component) = lcx
-            .names
-            .path_name(cp, lcx.res)
-            .or_else(|| cp.segments.last().map(|s| s.ident.name.clone()))
-        else {
-            continue;
-        };
-        match last.ident.name.as_str() {
-            "With" => out.with.push(component),
-            "Without" => out.without.push(component),
-            "Changed" => out.changed.push(component),
-            "Added" => out.added.push(component),
-            _ => {}
+        if !matches!(component, Ty::Adt(..)) {
+            return Err(refused(format!(
+                "{}<{}>",
+                filter.name(),
+                component.display(lcx.res)
+            )));
         }
+        list.push(lcx.host_name(component));
     }
-    out
+    Ok(out)
 }
 
 pub(crate) fn candidate<'a>(
@@ -502,7 +478,7 @@ fn system_param(
     lcx: &LayoutCx,
 ) -> Result<(Option<SystemParam>, ParamRepr)> {
     let kind = bevy_param_kind(ast_ty);
-    if let Ty::Query(items, _) = ty {
+    if let Ty::Query(items, filters) = ty {
         let mut q = QueryLocal {
             items: Vec::new(),
             offsets: Vec::new(),
@@ -554,7 +530,7 @@ fn system_param(
             });
         }
         q.row_size = align_to(q.row_size, row_align);
-        let filters = query_filters(ast_ty, lcx);
+        let filters = query_filters(filters, lcx)?;
         let param = if kind == Some("MessageReader") {
             SystemParam::Messages {
                 ty: components[0].ty.clone(),

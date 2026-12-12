@@ -18,9 +18,6 @@ pub const OWN_PREFIX: &str = "crate::";
 #[derive(Default)]
 pub(crate) struct HostNames {
     own: HashMap<DefId, String>,
-    /// The module's own type aliases (`type H = Health;`), by the type they
-    /// stand for, so a query's `With<H>` names `Health`.
-    aliases: HashMap<DefId, ast::Ty>,
     own_len: usize,
 }
 
@@ -80,13 +77,6 @@ impl Visitor for Collect<'_> {
         match &item.kind {
             ast::ItemKind::Struct(s) => self.declare(&s.name),
             ast::ItemKind::Enum(e) => self.declare(&e.name),
-            ast::ItemKind::TypeAlias(t) if !self.bodies => {
-                if let (Some(ty), Some(def)) =
-                    (&t.ty, self.res.def_named(&t.name.name, t.name.span))
-                {
-                    self.names.aliases.insert(def, ty.clone());
-                }
-            }
             _ => {}
         }
         let seg = match &item.kind {
@@ -136,7 +126,6 @@ impl HostNames {
     pub(crate) fn new(items: &[ast::Item], res: &Resolution, own_len: usize) -> Self {
         let mut names = HostNames {
             own: HashMap::default(),
-            aliases: HashMap::default(),
             own_len,
         };
         let mut collect = Collect {
@@ -190,29 +179,6 @@ impl HostNames {
             }
             _ => ty.display(res),
         }
-    }
-
-    /// The name the host knows the type `path` (as written in a query's
-    /// filter, `With<mine::Health>`) by.
-    pub(crate) fn path_name(&self, path: &ast::Path, res: &Resolution) -> Option<String> {
-        self.path_name_in(path, res, 0)
-    }
-
-    fn path_name_in(&self, path: &ast::Path, res: &Resolution, depth: u32) -> Option<String> {
-        let last = path.segments.last()?;
-        let def = res.use_at(last.ident.span.start)?;
-        // `type H = Health;`: `With<H>` is `With<Health>`.
-        if let Some(ty) = self.aliases.get(&def) {
-            let ast::TyKind::Path(aliased) = &ty.kind else {
-                return None;
-            };
-            return if depth < 16 {
-                self.path_name_in(aliased, res, depth + 1)
-            } else {
-                None
-            };
-        }
-        Some(self.name(&Ty::Adt(def, Vec::new()), res))
     }
 }
 

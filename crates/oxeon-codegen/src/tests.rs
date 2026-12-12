@@ -1676,3 +1676,87 @@ fn query_filters_through_aliases() {
     assert_eq!(with, &["crate::Boss"]);
     assert_eq!(without, &["crate::m::Regen"]);
 }
+
+/// A query's filters written as a type alias (a tuple of them, an alias
+/// of an alias, a generic alias) are the filters written out, and so is
+/// its data: without them, two `&mut` queries of one component would
+/// conflict (Bevy's B0001) and the game would panic.
+#[test]
+fn query_filter_aliases_keep_their_filters() {
+    let src = "struct Health(f32);\n\
+         struct Boss;\n\
+         struct Regen;\n\
+         type Not<T> = Without<T>;\n\
+         type Plain = (Not<Boss>, Without<Regen>);\n\
+         type Minion = Plain;\n\
+         type Row<'a> = (&'a mut Health, &'a Regen);\n\
+         fn heal(mut bosses: Query<&mut Health, (With<Boss>, Changed<Regen>)>, mut rest: Query<&mut Health, Minion>, mut regen: Query<Row, (Not<Boss>, Added<Regen>)>) {}";
+    let out = build(src);
+    let heal = out.systems.iter().find(|s| s.name == "heal").unwrap();
+    let filters = |i: usize| {
+        let SystemParam::Query {
+            with,
+            without,
+            changed,
+            added,
+            components,
+            ..
+        } = &heal.params[i]
+        else {
+            panic!("{:?}", heal.params);
+        };
+        let comps: Vec<(String, bool)> = components
+            .iter()
+            .map(|c| (c.ty.clone(), c.mutable))
+            .collect();
+        (
+            with.clone(),
+            without.clone(),
+            changed.clone(),
+            added.clone(),
+            comps,
+        )
+    };
+    let health = ("crate::Health".to_owned(), true);
+    let (with, without, changed, _, _) = filters(0);
+    assert_eq!(
+        (with, without, changed),
+        (
+            vec!["crate::Boss".to_owned()],
+            vec![],
+            vec!["crate::Regen".to_owned()]
+        )
+    );
+    let (with, without, _, _, comps) = filters(1);
+    assert!(with.is_empty());
+    assert_eq!(without, ["crate::Boss", "crate::Regen"]);
+    assert_eq!(comps, std::slice::from_ref(&health));
+    let (_, without, _, added, comps) = filters(2);
+    assert_eq!(without, ["crate::Boss"]);
+    assert_eq!(added, ["crate::Regen"]);
+    assert_eq!(comps, [health, ("crate::Regen".to_owned(), false)]);
+}
+
+/// A query filter mods can't use yet (here a struct that isn't one) is
+/// never dropped: the system isn't compiled, and a note says why.
+#[test]
+fn unknown_query_filters_refuse_the_system() {
+    let src = "struct Health(f32);\n\
+         struct Score;\n\
+         type F = (Without<Score>, Score);\n\
+         fn heal(mut q: Query<&mut Health, Score>) {}\n\
+         fn regen(mut q: Query<&mut Health, F>) {}\n\
+         fn fine(mut q: Query<&mut Health, Without<Score>>) {}";
+    let out = build(src);
+    let systems: Vec<&str> = out.systems.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(systems, ["fine"]);
+    let notes: Vec<&str> = out.notes.iter().map(|d| d.message.as_str()).collect();
+    let refused = "filters its query by `Score`, which mods can't use yet (they can use `With`, `Without`, `Changed` and `Added` of a component, or a tuple of them)";
+    assert_eq!(
+        notes,
+        [
+            format!("`heal` isn't compiled to WebAssembly yet: it {refused}"),
+            format!("`regen` isn't compiled to WebAssembly yet: it {refused}"),
+        ]
+    );
+}
