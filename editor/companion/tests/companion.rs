@@ -275,6 +275,67 @@ fn a_short_token_is_refused() {
 }
 
 #[test]
+fn a_token_the_editor_cant_send_is_refused() {
+    // Long enough, but with a space: the editor sends only printable ASCII
+    // without spaces, so the companion takes a random token instead.
+    let addr = start_limited_game(|companion| companion.with_token("a token with spaces"));
+    let hello = rpc("oxeon.hello", json!(null));
+    let auth = Some("a token with spaces");
+    assert_eq!(send(addr, &head(addr, auth, ""), &hello).0, 401);
+}
+
+#[test]
+fn refused_requests_free_their_slots_soon() {
+    // Every slot taken by a refused request whose client then sends
+    // nothing more: the answer (401) comes at once, and the server stops
+    // reading the rest well before the request's deadline (10 s here).
+    let addr = start_game();
+    let refused = format!(
+        "{}\r\nContent-Length: 1000\r\n\r\n",
+        head(addr, Some("wrong-token-wrong-token"), "")
+    );
+    let held: Vec<TcpStream> = (0..8)
+        .map(|_| {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream.write_all(refused.as_bytes()).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            let mut answer = [0; 12];
+            stream.read_exact(&mut answer).unwrap();
+            assert_eq!(&answer[9..12], b"401");
+            stream
+        })
+        .collect();
+    let start = Instant::now();
+    let hello = rpc("oxeon.hello", json!(null));
+    loop {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let request = format!(
+            "{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{hello}",
+            head(addr, Some(TOKEN), ""),
+            hello.len()
+        );
+        let _ = stream.write_all(request.as_bytes());
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response);
+        if response.starts_with("HTTP/1.1 200") {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "slots held for {:?}",
+            start.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(held);
+}
+
+#[test]
 fn a_game_that_stops_its_schedule_answers_in_time() {
     let mut app = App::new();
     app.add_plugins((
