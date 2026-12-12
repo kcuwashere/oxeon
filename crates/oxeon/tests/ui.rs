@@ -984,6 +984,87 @@ fn tree(world: &mut World) -> String {
     out
 }
 
+/// `tests/mods/filters.ox`, compiled by rustc: the native side of
+/// [`filter_aliases_match_bevys`].
+#[path = "mods/filters.ox"]
+mod filters_mod;
+
+/// Query filters and data written as type aliases (a tuple, an alias of
+/// an alias, a generic alias) filter as written out: the mod's three
+/// `&mut Text` queries stay apart, as Bevy keeps them for the same code
+/// compiled by rustc, instead of conflicting (B0001) and panicking.
+#[test]
+fn filter_aliases_match_bevys() {
+    let run = |native: bool| {
+        let mut app = game_with(|app| {
+            if native {
+                app.add_plugins(filters_mod::plugin);
+            }
+        });
+        // The frame `load` ends with runs the mod's systems once: the game
+        // gets one too.
+        if native {
+            app.update();
+        } else {
+            let reports = load(&mut app, include_str!("mods/filters.ox"));
+            assert!(loaded(&reports), "{reports:?}");
+        }
+        app.update();
+        app.update();
+        tree(app.world_mut())
+    };
+    let native = run(true);
+    assert_eq!(native, "boss!!!\nguard+++\nminion...\nshielded boss!!!\n");
+    assert_eq!(run(false), native);
+}
+
+/// Only Bevy's filters filter. A mod's own `struct With<T>`, `Or<..>`
+/// (written out, through an alias, or an alias from another module) and
+/// a filter written as a query's data aren't compiled, with a note,
+/// rather than run unfiltered (two `&mut Text` queries would then
+/// conflict, Bevy's B0001). The rest of the mod loads.
+#[test]
+fn filters_mods_cant_use_are_refused() {
+    let mark = "\n#[derive(Component)] struct Mark;";
+    let cases = [
+        (
+            format!("q: Query<&mut Text, With<Mark>>) {{}}{mark}\nstruct With<T>(T);"),
+            "it filters its query by `With<Mark>`, which mods can't use yet",
+        ),
+        (
+            format!("q: Query<&mut Text, Or<(With<Mark>, Without<Text>)>>) {{}}{mark}"),
+            "it filters its query by `Or<(With<Mark>, Without<Text>)>`",
+        ),
+        (
+            format!("q: Query<&mut Text, F>) {{}}{mark}\ntype F = (Or<(With<Mark>,)>,);"),
+            "it filters its query by `Or<(With<Mark>,)>`",
+        ),
+        (
+            format!(
+                "q: Query<&mut Text, m::F>) {{}}{mark}\n\
+                 mod m {{ use bevy::prelude::*; pub type F = Or<(With<super::Mark>, Changed<Text>)>; }}"
+            ),
+            "it filters its query by `Or<(With<Mark>, Changed<Text>)>`",
+        ),
+        (
+            format!("q: Query<With<Mark>>) {{}}{mark}"),
+            "it queries `With<Mark>`, a filter",
+        ),
+        (
+            format!("q: Query<(&mut Text, Or<(With<Mark>,)>)>) {{}}{mark}"),
+            "it queries `Or<(With<Mark>,)>`, a filter",
+        ),
+    ];
+    for (body, note) in cases {
+        let (ok, seen) = refused(&body);
+        assert!(
+            !ok && seen.contains("Loaded")
+                && seen.contains(&format!("`look` isn't compiled to WebAssembly yet: {note}")),
+            "{body}\n{seen}"
+        );
+    }
+}
+
 /// `with_children`, `with_child`, `children!` (nested, and inserted into
 /// an entity that has children) and `TextFont`: the tree a mod builds is
 /// the one Bevy builds from the same code compiled by rustc, children in
@@ -1712,4 +1793,51 @@ fn a_mod_cant_make_up_a_given_handle() {
     assert!(seen.contains("a handle the mod wasn't given"), "{seen}");
     let mut nodes = app.world_mut().query::<&bevy_ui::widget::ImageNode>();
     assert_eq!(nodes.iter(app.world()).count(), 0);
+}
+
+/// `tests/mods/slices.ox`, compiled by rustc: the native side of
+/// [`odd_slices_match_bevys`].
+#[path = "mods/slices.ox"]
+mod slices_mod;
+
+/// Sliced and tiled images whose borders, stretch values and corner
+/// scales are zero, negative, NaN or infinite: the game runs on, and the
+/// nodes are those the same code compiled by rustc makes. (Bevy 0.20
+/// checks none of these: `bevy_ui_render`'s `compute_texture_slices` and
+/// the sprite material only compute the shader's inputs from them, with
+/// no loop or assertion, so a mod may set them as a Rust game may.)
+#[test]
+fn odd_slices_match_bevys() {
+    let run = |native: bool| {
+        let mut app = images_game(|app| {
+            if native {
+                app.add_plugins(slices_mod::plugin);
+            }
+        });
+        if native {
+            app.update();
+        } else {
+            let reports = load(&mut app, include_str!("mods/slices.ox"));
+            assert!(loaded(&reports), "{reports:?}");
+        }
+        for _ in 0..3 {
+            app.update();
+        }
+        let failed = reports(&mut app);
+        assert!(failed.is_empty(), "{failed:?}");
+        let mut rows: Vec<String> = app
+            .world_mut()
+            .query::<(&Text, &bevy_ui::widget::ImageNode)>()
+            .iter(app.world())
+            .map(|(text, image)| format!("{}: {:?}", text.0, image.image_mode))
+            .collect();
+        rows.sort();
+        rows.join("\n")
+    };
+    let native = run(true);
+    assert!(
+        native.contains("tiled nan: Tiled { tile_x: true, tile_y: true, stretch_value: NaN }"),
+        "{native}"
+    );
+    assert_eq!(run(false), native);
 }

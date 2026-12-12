@@ -229,6 +229,14 @@ pub enum LangItem {
     SpawnRelatedBundle,
     /// Bevy's `Spawn`: one bundle of a `SpawnRelatedBundle`'s list.
     BevySpawn,
+    /// Bevy's query filters (`Query<D, With<T>>`): what the checker reads
+    /// as a filter, so a mod's own `struct With<T>` isn't one.
+    QueryWith,
+    QueryWithout,
+    QueryChanged,
+    QueryAdded,
+    /// Bevy's `Or<..>`, which mods can't filter by yet.
+    QueryOr,
 }
 
 impl LangItem {
@@ -310,6 +318,11 @@ impl LangItem {
         ("lifecycle_despawn", LangItem::LifecycleDespawn),
         ("spawn_related_bundle", LangItem::SpawnRelatedBundle),
         ("bevy_spawn", LangItem::BevySpawn),
+        ("query_with", LangItem::QueryWith),
+        ("query_without", LangItem::QueryWithout),
+        ("query_changed", LangItem::QueryChanged),
+        ("query_added", LangItem::QueryAdded),
+        ("query_or", LangItem::QueryOr),
     ];
 
     pub fn from_name(name: &str) -> Option<LangItem> {
@@ -1624,18 +1637,14 @@ const RUST_PRELUDE: &[&str] = &[
 const KNOWN_EXTERNAL: &[&str] = &["std", "core", "alloc"];
 
 /// Bevy's names the compiler knows without the game's items declaring
-/// them: system parameters, query filters and schedules (see
-/// `check::items::lower_bevy`). Known wherever the game's items are (a
+/// them: system parameters and schedules (see `check::items::lower_bevy`;
+/// query filters are the library's, `library/bevy/types.ox`). Known wherever the game's items are (a
 /// mod's, a game's), bare or under `bevy::`.
 const BEVY_KNOWN: &[&str] = &[
     "Res",
     "ResMut",
     "Query",
     "MessageReader",
-    "With",
-    "Without",
-    "Changed",
-    "Added",
     "Startup",
     "PreUpdate",
     "Update",
