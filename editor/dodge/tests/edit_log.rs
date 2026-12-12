@@ -5,135 +5,20 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
-
-use bevy::ecs::message::Messages;
 use bevy::prelude::*;
-use oxeon::ModReport;
-use oxeon_editor::Editor;
-use oxeon_editor_app::{Core, PluginRefused, Theme};
-use serde_json::{Value, json};
+use serde_json::json;
 
-use common::{attach, free_port, start_dodge};
-
-/// The example's folder, as the user would install it.
-fn example() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/edit_log")
-}
-
-struct Run {
-    app: App,
-    reports: Vec<ModReport>,
-    refused: Vec<PluginRefused>,
-}
+use common::{Run, attach, example, first, free_port, start_dodge};
 
 impl Run {
-    /// The editor's app with the example installed (with `read`, all it
-    /// asks for) in a configuration folder of its own, `name`.
-    fn start(name: &str) -> Run {
-        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("edit-log-{name}"));
-        let _ = std::fs::remove_dir_all(&root);
-        let mut editor = Editor::with_config(root.join("config"));
-        let installed = editor
-            .run_line(&format!(":install \"{}\" read", example().display()))
-            .unwrap();
-        assert_eq!(installed["grants"], json!(["read"]), "{installed}");
-        let mut app = oxeon_editor_app::app(editor);
-        app.finish();
-        app.cleanup();
-        let mut run = Run {
-            app,
-            reports: Vec::new(),
-            refused: Vec::new(),
-        };
-        run.frames(2);
-        run
+    /// The editor's app with the edit log installed (with `read`, all it
+    /// asks for), in a configuration folder of its own.
+    fn edit_log(name: &str) -> Run {
+        Run::start(
+            &format!("edit-log-{name}"),
+            &[(example("edit_log"), "read")],
+        )
     }
-
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            self.app.update();
-            let world = self.app.world_mut();
-            self.reports
-                .extend(world.resource_mut::<Messages<ModReport>>().drain());
-            self.refused
-                .extend(world.resource_mut::<Messages<PluginRefused>>().drain());
-        }
-    }
-
-    fn editor(&mut self) -> Mut<'_, Core> {
-        self.app.world_mut().resource_mut::<Core>()
-    }
-
-    fn line(&mut self, line: &str) -> Value {
-        self.editor().editor.run_line(line).unwrap()
-    }
-
-    /// The panel's lines, each with its colour, once `done` holds for them
-    /// (the rows are made again a frame after the event).
-    fn lines_once(&mut self, done: impl Fn(&[(String, Color)]) -> bool) -> Vec<(String, Color)> {
-        for _ in 0..50 {
-            let lines = self.lines();
-            if done(&lines) {
-                return lines;
-            }
-            self.frames(1);
-        }
-        panic!(
-            "not shown: {:?} {:?} {:?}",
-            self.lines(),
-            self.refused,
-            self.reports
-        );
-    }
-
-    /// The text lines in the panel, top first: the panel's one node of rows
-    /// (made again on each refresh), then its children.
-    fn lines(&mut self) -> Vec<(String, Color)> {
-        let Some(panel) = self.panel() else {
-            return Vec::new();
-        };
-        let world = self.app.world();
-        let Some(rows) = world.get::<Children>(panel) else {
-            return Vec::new();
-        };
-        assert_eq!(rows.len(), 1, "one node of rows");
-        let Some(lines) = world.get::<Children>(rows[0]) else {
-            return Vec::new();
-        };
-        lines
-            .iter()
-            .map(|e| {
-                (
-                    world.get::<Text>(e).unwrap().0.clone(),
-                    world.get::<TextColor>(e).unwrap().0,
-                )
-            })
-            .collect()
-    }
-
-    fn panel(&mut self) -> Option<Entity> {
-        let panels = self.line(":panels");
-        panels
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["name"] == "edit_log.log")
-            .map(|p| Entity::from_bits(p["entity"].as_u64().unwrap()))
-    }
-
-    fn rows(&mut self) -> Entity {
-        let panel = self.panel().unwrap();
-        self.app.world().get::<Children>(panel).unwrap()[0]
-    }
-
-    fn theme(&self) -> Theme {
-        self.app.world().resource::<Theme>().clone()
-    }
-}
-
-fn first(lines: &[(String, Color)], text: &str) -> bool {
-    lines.first().is_some_and(|(t, _)| t == text)
 }
 
 /// The panel lists the edits made to dodge, newest first, as they're
@@ -143,10 +28,10 @@ fn first(lines: &[(String, Color)], text: &str) -> bool {
 fn the_edit_log_panel_follows_edits_to_dodge() {
     let port = free_port();
     let _game = start_dodge(port);
-    let mut run = Run::start("panel");
+    let mut run = Run::edit_log("panel");
     let theme = run.theme();
     assert_eq!(
-        run.lines_once(|l| first(l, "No edits yet")),
+        run.log_lines_once(|l| first(l, "No edits yet")),
         [("No edits yet".to_owned(), theme.text_muted)],
         "{:?} {:?}",
         run.refused,
@@ -156,7 +41,7 @@ fn the_edit_log_panel_follows_edits_to_dodge() {
     let panels = run.line(":panels");
     assert_eq!(panels[0]["title"], "Edit log");
     assert_eq!(panels[0]["dock"], "bottom");
-    let rows = run.rows();
+    let rows = run.log_rows();
     assert_eq!(
         run.app.world().get::<BackgroundColor>(rows).map(|b| b.0),
         Some(theme.surface)
@@ -165,7 +50,7 @@ fn the_edit_log_panel_follows_edits_to_dodge() {
     attach(&mut run.editor().editor, port);
     run.line("set #score Transform.translation.1 100");
     assert_eq!(
-        run.lines_once(|l| first(l, "1 edit")),
+        run.log_lines_once(|l| first(l, "1 edit")),
         [
             ("1 edit".to_owned(), theme.text_muted),
             (
@@ -177,7 +62,7 @@ fn the_edit_log_panel_follows_edits_to_dodge() {
 
     // dodge writes its score text every frame: overwritten, a warning.
     run.line("set #score Text2d \"hello there\"");
-    let lines = run.lines_once(|l| first(l, "2 edits, newest first"));
+    let lines = run.log_lines_once(|l| first(l, "2 edits, newest first"));
     assert_eq!(lines.len(), 3, "{lines:?}");
     assert!(
         lines[1]
@@ -189,7 +74,7 @@ fn the_edit_log_panel_follows_edits_to_dodge() {
     assert_eq!(lines[1].1, theme.warning);
 
     run.line("revert 1");
-    let lines = run.lines_once(|l| l.len() == 3 && l[2].0.starts_with("1 reverted"));
+    let lines = run.log_lines_once(|l| l.len() == 3 && l[2].0.starts_with("1 reverted"));
     assert_eq!(
         lines[2],
         (
@@ -215,12 +100,12 @@ fn the_edit_log_panel_follows_edits_to_dodge() {
     run.frames(2);
     let light = run.theme();
     assert_eq!(light.name, "mine.light");
-    let lines = run.lines();
+    let lines = run.log_lines();
     assert_eq!(
         lines.iter().map(|(_, c)| *c).collect::<Vec<_>>(),
         [light.text_muted, light.warning, light.text_muted]
     );
-    let rows = run.rows();
+    let rows = run.log_rows();
     let world = run.app.world();
     assert_eq!(
         world.get::<BackgroundColor>(rows).map(|b| b.0),
@@ -235,13 +120,7 @@ fn the_edit_log_panel_follows_edits_to_dodge() {
         Some(FontSize::Px(13.0))
     );
 
-    assert!(
-        !run.reports
-            .iter()
-            .any(|r| matches!(r, ModReport::Failed(_))),
-        "{:?}",
-        run.reports
-    );
+    run.assert_ran();
 }
 
 /// A long log shows its newest 50 entries, and counts the rest.
@@ -249,12 +128,12 @@ fn the_edit_log_panel_follows_edits_to_dodge() {
 fn the_edit_log_panel_shows_the_newest_entries() {
     let port = free_port();
     let _game = start_dodge(port);
-    let mut run = Run::start("long");
+    let mut run = Run::edit_log("long");
     attach(&mut run.editor().editor, port);
     for i in 0..52 {
         run.line(&format!("set #score Transform.translation.0 {i}"));
     }
-    let lines = run.lines_once(|l| first(l, "52 edits, newest first"));
+    let lines = run.log_lines_once(|l| first(l, "52 edits, newest first"));
     assert_eq!(lines.len(), 52, "{lines:?}");
     assert_eq!(
         lines[1].0,
