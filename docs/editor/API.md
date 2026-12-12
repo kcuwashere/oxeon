@@ -59,6 +59,24 @@ EntityData = { entity: u64, id?: string, components: { <type path>: <value> }, s
 - `ambiguous_id` means two entities carry the same stable id (the game spawned a copy); the message names both.
 - A read sees the world between two frames: after all of the game's systems, before the next frame.
 
+## Listing entities
+
+```text
+EntityRow = { entity: u64, display: string, id?: string, name?: string, parent?: u64 }
+```
+
+| Call | Request | Response | Errors |
+|---|---|---|---|
+| `world.entities` | `{ session }` | `[EntityRow]`, by index | `no_session`, `lost`, `game_error` |
+
+- Every entity of the game, each with what a hierarchy shows: its stable id (`id`), its `Name` (`name`, Bevy's `bevy_ecs::name::Name`) and its parent (`parent`, the entity its `ChildOf` names, as `Entity::to_bits`). `display` is the entity as Bevy displays it and the command line takes it (`12v0`): how an entity's bits hold its index differs between Bevy versions, which the core's adapter knows, so a plugin shows `display` and never decodes `entity`. A field the entity doesn't have is left out. Rows are in the order of the entities' index, as Bevy displays them (`0v0`, `1v0`, `2v3`, ...), mostly the order they were spawned; a parent's children are the rows naming it, in that order.
+  *Why one call for all three:* a hierarchy needs every entity and its parent to draw the tree, and one BRP query gives them in one frame of the game's, so the tree is never half old.
+- **Bevy's own entities.** Bevy 0.20 keeps its resources as entities (`IsResource`); they're left out (in a game that registers `IsResource` for reflection, as Bevy's default plugins do), as they're no part of the game's world (`world.get_resource` reads them). Its observers and registered systems are entities too, and are still listed (with their entity alone): their markers (`Observer`, `SystemIdMarker`) aren't registered for reflection, so BRP can't filter by them. The companion will leave them out, before the hierarchy panel is built on this call: a game like `editor/dodge` has about 140 of them beside its own few entities.
+- A type the game hides (see "The companion") is left out of every row, as if no entity had it; the call doesn't fail. A game that hides `ChildOf` shows a flat list; one that hides `Name`, ids and entities only.
+- It needs `read`, as `world.get`.
+- The whole list is one response, within a plugin's 4 MiB (about 40,000 rows; past it, `too_large`). Paging comes with the virtualized list (see "UI", "Lists"), when a game needs it. A plugin reading it pays fuel for each row it parses (the `editor` library's JSON): a few hundred rows fit in one call's fuel now, fewer than the response allows.
+- **In the `editor` library**: `editor::world::entities(session)`, and `editor::session::list()` (`session.list`) to find the session.
+
 ## Reading a resource
 
 ```text
@@ -226,6 +244,7 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 | `core.detach` | `session?` | `session.detach`, the current session by default |
 | `core.sessions` | | `session.list` |
 | `core.get` | `entity`, `component*` | `world.get` on the current session |
+| `core.entities` | `session?` | `world.entities`, the current session by default |
 | `core.resource` | `resource` | `world.get_resource` on the current session; `resource` is a full type path or the last part of one of the game's resources (`Speed`) |
 | `core.set_resource` | `resource`, `value` | `world.set` of a resource on the current session; `resource` as for `core.resource`, with `.field` after it, if any (`Rules.lives`); `value` as for `core.set` |
 | `core.set` | `entity`, `component`, `value` | `world.set` on the current session; `component` is a component's name with `.field` after it, if any (`Transform.translation.1`); `value` is JSON, or a string when it isn't JSON (`hello` is `"hello"`) |

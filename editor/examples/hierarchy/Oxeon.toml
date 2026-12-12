@@ -1,0 +1,13 @@
+[package]
+name = "hierarchy"
+version = "0.1.0"
+kind = "mod"
+
+[editor]
+api = 0
+
+# Listing the game's entities (`world.entities`), finding the attached game
+# (`session.list`) and hearing the sessions' and the log's events need
+# `read`; a panel and the theme need no grant.
+[sandbox]
+editor = ["read"]

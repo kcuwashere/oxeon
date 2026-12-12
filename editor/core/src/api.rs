@@ -84,6 +84,23 @@ pub struct EntityData {
     pub skipped: Map<String, Value>,
 }
 
+/// An entity as `world.entities` lists it: what a hierarchy shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EntityRow {
+    pub entity: u64,
+    /// As Bevy displays it, and the command line takes it: `12v0`.
+    pub display: String,
+    /// Its stable id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Its `Name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The entity its `ChildOf` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+}
+
 /// A resource, as `world.get_resource` reads it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResourceData {
@@ -268,6 +285,8 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         components: Option<Vec<String>>,
     },
+    #[serde(rename = "world.entities")]
+    WorldEntities { session: SessionId },
     #[serde(rename = "world.get_resource")]
     WorldGetResource {
         session: SessionId,
@@ -385,6 +404,7 @@ impl Call {
             Call::SessionList
             | Call::SessionTiming { .. }
             | Call::WorldGet { .. }
+            | Call::WorldEntities { .. }
             | Call::WorldGetResource { .. }
             | Call::LogList
             | Call::LogReplayState => &[Read],

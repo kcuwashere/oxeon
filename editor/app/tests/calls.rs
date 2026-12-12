@@ -84,11 +84,14 @@ fn outcome(call: &str) -> String {
 fn a_call_is_made_as_the_plugin_with_its_grants() {
     let root = folder("grants");
     let mut editor = Editor::with_config(root.join("config"));
-    let body = format!(
-        "{}\n{}",
-        outcome("editor::log::list()"),
-        outcome("editor::world::get(7, 42)")
-    );
+    let body = [
+        "editor::log::list()",
+        "editor::session::list()",
+        "editor::world::get(7, 42)",
+        "editor::world::entities(7)",
+    ]
+    .map(outcome)
+    .join("\n");
     plugin(
         &mut editor,
         &root,
@@ -100,9 +103,9 @@ fn a_call_is_made_as_the_plugin_with_its_grants() {
     plugin(&mut editor, &root, "blind", "", "", &system(&body));
 
     let (logs, reports) = run(editor, 3);
-    assert!(logged(&logs, "reader", "ok 0") >= 2, "{logs:?} {reports:?}");
-    assert!(logged(&logs, "reader", "no_session") >= 2, "{logs:?}");
-    assert!(logged(&logs, "blind", "not_granted") >= 4, "{logs:?}");
+    assert!(logged(&logs, "reader", "ok 0") >= 4, "{logs:?} {reports:?}");
+    assert!(logged(&logs, "reader", "no_session") >= 4, "{logs:?}");
+    assert!(logged(&logs, "blind", "not_granted") >= 8, "{logs:?}");
     assert_eq!(logged(&logs, "blind", "ok 0"), 0, "{logs:?}");
 }
 
