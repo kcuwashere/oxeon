@@ -39,6 +39,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Crates: a program's dependencies are crates of their own (`crate::` is their root, and each module sees its crate's dependencies by name); in a program loaded from files, a path to an unknown crate is an error (E0433)
 - [x] Field privacy: outside its module (and the module's children), a private field can't be named in a struct literal or a `..base` (E0451), read (E0616) or matched in a struct pattern (E0451), and a tuple struct with a private field can't be called or matched (E0603, or E0423 and E0532 through a `use`); the library's types and the game's (Bevy's `Commands`) count as another crate's
 - [ ] Item privacy: private functions and types used from outside their module (E0603)
+- [ ] Two glob imports bringing one name (`use a::*; use b::*;`, the name used) are E0659, as in rustc: the first glob's is taken now
 - [x] Type checking: supertraits (`trait B: A`, their methods through bounds and default methods, E0277 for a missing supertrait impl), bounds on associated types (in the trait and in `where`), `<T as Trait>::Item`
 - [x] `Deref` and `DerefMut`: `*x`, and methods and fields through them (a chain, `String` to `str` and `Vec<T>` to `[T]` included)
 - [x] Blanket impls: `impl<T: Display> Shout for T` gives its methods (and the trait's defaults) to every type meeting the bound, which then meets the trait's bounds; a type's own impl comes first
@@ -466,6 +467,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Explicit imports in mods (`use bevy::prelude::*;`, `use crate::Health;`), and every example mod compiled by `rustc` in its game, its output compared with the mod's
 - [x] README, DESIGN.md and the home page lead with iteration; Bevy as the first host, not the only one
 - [x] A path into a crate a mod doesn't have (`use bevy::prelude::Nope;`) is an error in the mod, not only under `rustc`
+- [x] A mod's own item at its root shadows the game's of that name (`struct Health` beside the game's `Health`), as an item shadows a glob import in Rust, and an explicit import beats the game's names; an import beside an item of its name is E0255
 - [ ] `oxeon export`: a mod as a Rust module; "Move to Rust" in the language server
 - [ ] Reload and frame times measured against hot-patching (`subsecond`)
 - [ ] The host table open to hosts other than Bevy: a Rust program declares the functions and types scripts may use, and gets their bindings (a Bevy game does so for its resources' methods with `expose_method_to_mods`) (after the editor)
