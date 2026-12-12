@@ -673,6 +673,20 @@ pub(crate) fn apply_commands(
                 let Some(e) = resolve(entity, &spawned, world) else {
                     continue;
                 };
+                // Put under another entity: marked as it'll be there just
+                // before the insert (once its values are built, so a failed
+                // command leaves no mark), so no observer sees it otherwise.
+                let parent = std::iter::once((component, &bytes))
+                    .chain(rest.iter().map(|(c, b)| (*c, b)))
+                    .find(|(c, _)| crate::reach::is_child_of(m, *c))
+                    .and_then(|(_, b)| b.get(..8))
+                    .map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")))
+                    .and_then(|bits| resolve(bits, &spawned, world));
+                let premark = |world: &mut World| {
+                    if let Some(parent) = parent {
+                        crate::reach::premark(world, e, parent);
+                    }
+                };
                 if rest.is_empty() {
                     let name = m
                         .command_components
@@ -690,13 +704,17 @@ pub(crate) fn apply_commands(
                                 .ok_or_else(|| format!("`{name}` isn't registered"))?;
                             let value =
                                 component_value(registration.type_info(), value.as_view(), mem)?;
+                            premark(world);
                             reflect.insert(
                                 &mut world.entity_mut(e),
                                 value.as_partial_reflect(),
                                 registry,
                             );
                         }
-                        ComponentRef::Mod { id, .. } => insert_bytes(world, e, id, &bytes),
+                        ComponentRef::Mod { id, .. } => {
+                            premark(world);
+                            insert_bytes(world, e, id, &bytes);
+                        }
                     }
                     continue;
                 }
@@ -706,6 +724,7 @@ pub(crate) fn apply_commands(
                         world, registry, m, component, &mut bytes, &spawned, mem,
                     )?);
                 }
+                premark(world);
                 crate::components::insert_bundle(world, e, parts);
             }
             HostCall::Write { ty, mut bytes } => {
@@ -1708,7 +1727,7 @@ fn spawn(mut commands: Commands) {
         let component = m
             .command_components
             .iter()
-            .position(|c| c == "Pos")
+            .position(|c| c == "crate::Pos")
             .expect("`Pos` is used in a command") as u32;
         let result = apply_commands(
             &mut world,
@@ -1767,8 +1786,8 @@ fn spawn(mut commands: Commands) {
                 Ok(ComponentRef::Mod { id, .. }) => *id,
                 _ => panic!("`{name}` is the mod's"),
             };
-            let (a, b) = (index("A"), index("B"));
-            let ids = [id("A"), id("B")];
+            let (a, b) = (index("crate::A"), index("crate::B"));
+            let ids = [id("crate::A"), id("crate::B")];
             world.init_resource::<Adds>();
             world.spawn(
                 Observer::new(|_: On<Add<()>>, mut adds: ResMut<Adds>| adds.0 += 1)
@@ -1815,7 +1834,7 @@ fn spawn(mut commands: Commands) {
         // The same component twice in one bundle: the call is refused.
         assert_eq!(
             run(&|e1, _, a, _| vec![insert(e1, a, false), insert(e1, a, true)]),
-            Err("a bundle has `A` twice".to_owned())
+            Err("a bundle has `crate::A` twice".to_owned())
         );
     }
 
@@ -1827,7 +1846,7 @@ fn spawn(mut commands: Commands) {
         let component = m
             .command_components
             .iter()
-            .position(|c| c == "Pos")
+            .position(|c| c == "crate::Pos")
             .expect("`Pos` is used in a command") as u32;
         let before = world.entities().len();
         let spawned = PROVISIONAL | 1;
@@ -1843,7 +1862,7 @@ fn spawn(mut commands: Commands) {
         let checked = check_commands(&TypeRegistry::default(), &m, &calls, &mut NoMemory);
         assert_eq!(
             checked,
-            Err("the mod passed 3 bytes for `Pos`, which has 8".to_owned())
+            Err("the mod passed 3 bytes for `crate::Pos`, which has 8".to_owned())
         );
         assert_eq!(world.entities().len(), before);
         let mut good = calls.clone();
@@ -2081,7 +2100,9 @@ fn spawn(mut commands: Commands) {
             let (world, entity, result) = insert(vec![7; len]);
             assert_eq!(
                 result,
-                Err(format!("the mod passed {len} bytes for `Pos`, which has 8"))
+                Err(format!(
+                    "the mod passed {len} bytes for `crate::Pos`, which has 8"
+                ))
             );
             assert_eq!(world.entity(entity).archetype().component_count(), 0);
         }

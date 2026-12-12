@@ -511,7 +511,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Reloading plugins as their files change, their commands replaced (those no longer registered removed) and their panels closed first (`Editor::plugin_unloaded`)
 - [ ] The `editor` library from the compiler, for packages with `[editor]` (so `oxeon check` and the language server know `editor::`; the editor's app adds it now), and typed calls for the rest of level 0 (`log.list` and `world.get` have theirs)
 - [x] The editor's UI, panels: the docks and the command line as Bevy UI, panels (`ui.panel`, `ui.close`, `ui.panels`; `:panels`, `:hide`, `:show`), the core's own nodes out of plugins' reach and each panel its plugin's (`HiddenFromMods`, `OwnedByMod`); tested headless ([editor/API.md](editor/API.md), "UI")
-- [ ] Panels isolated from other plugins' queries: another plugin can't read or write a panel's nodes (`Text`, `Node`, `BackgroundColor`)
+- [x] Panels isolated from other plugins' queries: another plugin can't read or write a panel's nodes (`Text`, `Node`, `BackgroundColor`)
 - [ ] The editor's UI, the rest: a window, the centre's lines and answers, keys on the command line
 - [x] The theme: `editor::Theme` as a resource, `core.default`, `theme.define` with its contrast check (`low_contrast`), `theme.set`, `:theme` ([editor/API.md](editor/API.md), "Theme")
 - [x] `core.theme_changed`, through the events' queue, for plugins' observers to restyle

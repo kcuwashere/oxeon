@@ -175,12 +175,28 @@ impl Builder<'_> {
     }
 
     /// An index's value (`w[0]` in `v[w[0]] = x`): read, whatever is done
-    /// with the place it picks.
-    fn index_value(&mut self, index: &ast::Expr) -> Result<Operand> {
+    /// with the place it picks, into a temporary when it's behind a
+    /// reference (`a[a[0]] += 1`),
+    /// as Rust's MIR does, so the borrow it's read through ends before what
+    /// is indexed is borrowed mutably.
+    pub(super) fn index_value(&mut self, index: &ast::Expr) -> Result<Operand> {
         let saved = std::mem::replace(&mut self.writing, false);
         let i = self.expr(index);
         self.writing = saved;
-        i
+        Ok(self.read_now(i?))
+    }
+
+    /// `v` read into a temporary, when it's a place reached through a
+    /// projection (`*r`, `s.x`), so a later borrow of where it's read from
+    /// doesn't conflict with reading it.
+    pub(super) fn read_now(&mut self, v: Operand) -> Operand {
+        match v {
+            Operand::Copy(p) if !p.projection.is_empty() => {
+                let ty = self.operand_type(&Operand::Copy(p.clone()));
+                Operand::Copy(Place::local(self.temp_of(ty, Operand::Copy(p))))
+            }
+            v => v,
+        }
     }
 
     /// The place for `e`, or a temporary holding its value.
@@ -345,12 +361,14 @@ impl Builder<'_> {
         let n = Self::array_len(n)?;
         let mutable = self.writing;
         let (place, _, _, _) = self.array_place(arr)?;
+        // The index before the array is borrowed (`a[a[0]] += 1`): Rust's
+        // built-in indexing borrows only the element, after the index.
+        let i = self.index_value(index)?;
         let arr_ty = Ty::Array(Box::new(elem.clone()), n);
         let base = self.rvalue_temp(
             Ty::Ref(mutable, Box::new(arr_ty)),
             Rvalue::Ref(mutable, place),
         );
-        let i = self.index_value(index)?;
         let len = Self::int_const(Ty::Int(IntTy::Usize), n as u128);
         let ok = self.rvalue_temp(
             Ty::Bool,

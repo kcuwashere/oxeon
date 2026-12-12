@@ -51,10 +51,12 @@ mod emit;
 mod frame;
 mod instances;
 mod layout;
+mod names;
 mod schedule;
 mod threads;
 use candidates::*;
 use instances::*;
+pub use names::{OWN_PREFIX, shown as shown_type_names};
 pub use schedule::double_registrations;
 use schedule::*;
 
@@ -455,7 +457,8 @@ fn generate_once(
 ) -> Output {
     // Threads need memory that's freed: the free-list allocator.
     let free_list = options.free_list || options.threads;
-    let lcx = LayoutCx::new(res, &cx.adts, &types.closures);
+    let mut lcx = LayoutCx::new(res, &cx.adts, &types.closures);
+    lcx.names = names::HostNames::new(&file.items, res, own_len);
     let (layouts, host_layouts) = collect_layouts(&file.items, res, &lcx);
     let fns_cx = FnsCx {
         res,
@@ -514,6 +517,7 @@ fn generate_once(
     ) = loop {
         let calls = RefCell::new(Instances {
             res,
+            names: &lcx.names,
             own_len,
             free_list,
             threads: options.threads,
@@ -1607,7 +1611,7 @@ impl HostLayouts<'_, '_> {
             // name.
             Ty::Adt(d, args) if Some(*d) == self.handle => match args.as_slice() {
                 [asset @ Ty::Adt(_, asset_args)] if asset_args.is_empty() => {
-                    Some(format!("Handle<{}>", asset.display(self.res)))
+                    Some(format!("Handle<{}>", self.lcx.host_name(asset)))
                 }
                 _ => None,
             },
@@ -1625,7 +1629,7 @@ impl HostLayouts<'_, '_> {
         {
             return None;
         }
-        let name = ty.display(self.res);
+        let name = self.lcx.host_name(ty);
         if self.done.contains_key(&name) {
             return Some(name);
         }

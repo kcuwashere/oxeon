@@ -172,7 +172,7 @@ Not yet: `Node`'s grid fields (`grid_template_columns`, `grid_row`, ...), `TextF
 
 ## A mod's own components
 
-A struct with `#[derive(Component)]` is a component. It becomes a Bevy component named after the mod (`mods/regen.ox::Shield`), stored as the mod lays it out. The same struct with the same fields in a new version of the mod (after a hot reload) is the same component, so its data stays.
+A struct with `#[derive(Component)]` is a component. It becomes a Bevy component named after the mod and the struct's path in it (`mods/regen.ox::Shield`, `mods/regen.ox::enemy::Shield` for one in `mod enemy`), stored as the mod lays it out. The same struct with the same fields in a new version of the mod (after a hot reload) is the same component, so its data stays.
 
 ```oxeon
 #[derive(Component)]
@@ -193,7 +193,7 @@ pub fn plugin(app: &mut App) {
 }
 ```
 
-Only the mod that declares a component sees it.
+Only the mod that declares a component sees it. A mod's own type is its own whatever its name, as in Rust: a `mine::Health` it declares beside the game's `Health` is another component (another resource, message or event, for those), which the game's systems don't see and which a `Query<&Health>` doesn't match.
 
 ## Commands
 

@@ -1,0 +1,1 @@
+- `a[1] += a[0]` and `a[a[0]] += 1` on arrays, slices, `Vec`s and their elements' fields compile, as in Rust: a built-in compound assignment reads its right side before it borrows the place it changes, and an array's or slice's index is read before the element is borrowed (before, both were refused with E0502). `v[v[0]] += 1` on a `Vec` stays an error, as in Rust.

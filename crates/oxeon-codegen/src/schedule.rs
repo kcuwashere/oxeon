@@ -473,10 +473,10 @@ pub(crate) fn ambiguities(
                 .collect();
             out.push(
                 Diagnostic::warning(
-                    format!(
+                    crate::names::shown(&format!(
                         "`{first}` and `{second}` may run in either order: both use {}",
                         what.join(", ")
-                    ),
+                    )),
                     span,
                 )
                 .with_label(other, format!("`{first}` is added here"))

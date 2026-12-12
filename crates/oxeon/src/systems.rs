@@ -146,6 +146,9 @@ struct QuerySpec {
     writes: Vec<ComponentId>,
     with: Vec<ComponentId>,
     without: Vec<ComponentId>,
+    /// Other mods' entities aren't this one's to see: `Without<Owned>` or
+    /// `With<its marker>` (`crate::reach`).
+    owned: Option<(ComponentId, ComponentId)>,
 }
 
 /// A mutable component (or resource) to copy back after the call, if the
@@ -470,6 +473,8 @@ fn plan(
                     // The host's own entities aren't the mod's to see.
                     spec.without
                         .extend(world.components().component_id::<crate::HiddenFromMods>());
+                    // Nor other mods' (their panels): one archetype filter.
+                    spec.owned = crate::reach::query_filter(world, &m.path);
                     for id in changed.iter().chain(&added) {
                         spec.with.push(*id);
                         if !spec.writes.contains(id) {
@@ -1190,7 +1195,10 @@ pub(crate) fn decide(
         name: m.path.clone(),
         system: system.to_owned(),
         kind: e.kind,
-        error: e.message,
+        error: match e.kind {
+            ModFailureKind::Host => oxeon_compiler::shown_type_names(&e.message),
+            _ => e.message,
+        },
         action: ModFailurePolicy::strict(e.kind),
     };
     failure.action = policy.decide(&failure);
@@ -1373,6 +1381,12 @@ macro_rules! mod_system {
                         }
                         for id in &spec.without {
                             b.without_id(*id);
+                        }
+                        if let Some((owned, mine)) = spec.owned {
+                            b.or(|b| {
+                                b.without_id(owned);
+                                b.with_id(mine);
+                            });
                         }
                     })
                 })

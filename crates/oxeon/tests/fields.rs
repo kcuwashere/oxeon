@@ -423,7 +423,7 @@ fn mods_own_types_hold_enums() {
     assert_eq!(
         types,
         [
-            ("phase", &FieldType::Enum("Phase".into())),
+            ("phase", &FieldType::Enum("crate::Phase".into())),
             ("next", &FieldType::Enum("Option<u32>".into()))
         ]
     );
