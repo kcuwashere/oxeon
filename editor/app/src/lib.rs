@@ -50,6 +50,35 @@ pub const MEMORY_PER_PLUGIN: usize = 32 << 20;
 /// The longest one call of a plugin's may run, however it spends its fuel.
 pub const CALL_TIME_LIMIT: Duration = Duration::from_millis(250);
 
+/// How long the editor's start waits for one plugin's build, by default
+/// ([`PluginBuild::deadline`]).
+pub const BUILD_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How the app builds plugins at start, a resource: replace it before the
+/// first frame to change it (`oxeon-editor --build-deadline <seconds>`).
+#[derive(Resource, Clone, Debug)]
+pub struct PluginBuild {
+    /// How long start waits for each plugin's build (compiling it with its
+    /// dependencies). A plugin not built by then isn't run, and is reported
+    /// as refused with `build_timed_out`; the editor starts without it. The
+    /// compile goes on in the background until it ends or the editor exits
+    /// (a thread can't be stopped from outside), its result dropped.
+    pub deadline: Duration,
+    /// Tests only: the plugins whose compile first sleeps this long, so a
+    /// test can have one outlast the deadline.
+    #[doc(hidden)]
+    pub slow_down: Vec<(String, Duration)>,
+}
+
+impl Default for PluginBuild {
+    fn default() -> PluginBuild {
+        PluginBuild {
+            deadline: BUILD_DEADLINE,
+            slow_down: Vec::new(),
+        }
+    }
+}
+
 /// The editor's core, as the app's resource: it answers plugins' calls,
 /// each made as the plugin with the grants it was loaded with. (Its
 /// `Default` stands in while a plugin's call has it: `EditorHost`.)
@@ -179,6 +208,7 @@ pub fn app(mut editor: Editor) -> App {
     // The current theme, `Res<editor::Theme>`.
     .expose_to_mods::<Theme>()
     .init_resource::<LoadedPlugins>()
+    .init_resource::<PluginBuild>()
     .add_message::<PluginRefused>()
     .add_systems(Startup, load_plugins);
     events::add(&mut app);
@@ -208,6 +238,7 @@ fn load_plugins(world: &mut World) {
         }
     };
     let prelude = world.resource::<OxeonBindings>().prelude.clone();
+    let how = world.resource::<PluginBuild>().clone();
     for entry in installed {
         let name = entry.name;
         let checked = world.resource::<Core>().editor.plugin_package(&name);
@@ -218,7 +249,7 @@ fn load_plugins(world: &mut World) {
                 continue;
             }
         };
-        let module = match build(&package, &prelude) {
+        let module = match build(&package, &prelude, &how) {
             Ok(module) => module,
             Err(BuildFailed::Refused(error)) => {
                 refuse(world, Some(name), error);
@@ -306,8 +337,14 @@ impl CompileFailed {
 /// Its sources are read only inside its packages' folders (links followed).
 /// A plugin whose `Oxeon.toml` changed meanwhile is refused all the same
 /// (`plugin_changed`), so what runs is what's on disk. A compiler panic is
-/// the plugin's failure, not the editor's.
-pub fn build(package: &PluginPackage, prelude: &str) -> Result<Vec<u8>, BuildFailed> {
+/// the plugin's failure, not the editor's, and so is a compile that isn't
+/// done within `how.deadline` (`build_timed_out`, refused; the compile is
+/// left to end on its own thread).
+pub fn build(
+    package: &PluginPackage,
+    prelude: &str,
+    how: &PluginBuild,
+) -> Result<Vec<u8>, BuildFailed> {
     let project = &package.project;
     // The plugin is the project's first package (its own).
     let index = 0;
@@ -357,15 +394,31 @@ pub fn build(package: &PluginPackage, prelude: &str) -> Result<Vec<u8>, BuildFai
         ..Default::default()
     };
     let name = package.plugin.name();
-    let compiled = on_compiler_stack(|| {
+    let slow_down = how
+        .slow_down
+        .iter()
+        .find(|(slow, _)| slow == name)
+        .map(|(_, by)| *by);
+    let bindings = prelude.to_owned();
+    let compiled = on_compiler_thread(how.deadline, move || {
+        if let Some(by) = slow_down {
+            std::thread::sleep(by);
+        }
         let program = oxeon_compiler::sources::load(&crates, &files);
-        let compiled = oxeon_compiler::compile_program_with(&program, prelude, &options);
+        let compiled = oxeon_compiler::compile_program_with(&program, &bindings, &options);
         (program, compiled)
     })
-    .map_err(|panic| {
-        BuildFailed::Compile(CompileFailed::new(format!(
+    .map_err(|stopped| match stopped {
+        Stopped::Panicked(panic) => BuildFailed::Compile(CompileFailed::new(format!(
             "plugin `{name}`: the compiler failed on it (an internal compiler error, a bug in Oxeon): {panic}"
-        )))
+        ))),
+        Stopped::TimedOut => BuildFailed::Refused(ApiError::new(
+            "build_timed_out",
+            format!(
+                "plugin `{name}` wasn't built within {} s, so the editor started without it (a longer deadline: `oxeon-editor --build-deadline <seconds>`)",
+                how.deadline.as_secs_f64()
+            ),
+        )),
     })?;
     let compiled = match compiled {
         (_, Ok(compiled)) => compiled,
@@ -427,37 +480,80 @@ impl oxeon_compiler::sources::Files for Confined {
 /// The compiler's stack, as `OxeonPlugin` gives it.
 const COMPILER_STACK: usize = 64 << 20;
 
-/// Runs `f` (a compile) on a thread of its own with [`COMPILER_STACK`]: its
-/// value, or the message it panicked with.
-fn on_compiler_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T, String> {
-    std::thread::scope(|scope| {
-        let thread = std::thread::Builder::new()
-            .name("oxeon-compile".to_owned())
-            .stack_size(COMPILER_STACK)
-            .spawn_scoped(scope, f)
-            .map_err(|e| format!("no thread for the compiler: {e}"))?;
-        thread.join().map_err(|panic| {
-            panic
-                .downcast_ref::<&str>()
-                .map(|s| (*s).to_owned())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "it panicked".to_owned())
+/// Why [`on_compiler_thread`] has no value.
+#[derive(Debug, PartialEq)]
+enum Stopped {
+    /// `f` panicked, with this message.
+    Panicked(String),
+    /// `f` wasn't done within the deadline.
+    TimedOut,
+}
+
+/// Runs `f` (a compile) on a thread of its own with [`COMPILER_STACK`],
+/// waiting at most `deadline` for it: its value, the message it panicked
+/// with, or [`Stopped::TimedOut`]. A thread can't be stopped from outside,
+/// so one past the deadline is left to end on its own, its value dropped
+/// (it owns all it uses, hence `'static`).
+fn on_compiler_thread<T: Send + 'static>(
+    deadline: Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Stopped> {
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("oxeon-compile".to_owned())
+        .stack_size(COMPILER_STACK)
+        .spawn(move || {
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            // Nobody waits past the deadline: then the value is dropped.
+            let _ = send.send(done.map_err(|panic| {
+                panic
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_owned())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "it panicked".to_owned())
+            }));
         })
-    })
+        .map_err(|e| Stopped::Panicked(format!("no thread for the compiler: {e}")))?;
+    match receive.recv_timeout(deadline) {
+        Ok(done) => done.map_err(Stopped::Panicked),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(Stopped::TimedOut),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err(Stopped::Panicked("it panicked".to_owned()))
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const LONG: Duration = Duration::from_secs(600);
+
     /// A compiler panic (an internal compiler error) is returned, not
     /// passed on: the plugin fails, the editor doesn't.
     #[test]
     fn a_compiler_panic_is_the_plugins_failure() {
-        assert_eq!(on_compiler_stack(|| 7), Ok(7));
-        let failed = on_compiler_stack(|| -> u32 { panic!("ICE: no layout for `T`") });
-        assert_eq!(failed, Err("ICE: no layout for `T`".to_owned()));
-        let failed = on_compiler_stack(|| -> u32 { panic!("{} broke", "codegen") });
-        assert_eq!(failed, Err("codegen broke".to_owned()));
+        assert_eq!(on_compiler_thread(LONG, || 7), Ok(7));
+        let failed = on_compiler_thread(LONG, || -> u32 { panic!("ICE: no layout for `T`") });
+        assert_eq!(
+            failed,
+            Err(Stopped::Panicked("ICE: no layout for `T`".to_owned()))
+        );
+        let failed = on_compiler_thread(LONG, || -> u32 { panic!("{} broke", "codegen") });
+        assert_eq!(failed, Err(Stopped::Panicked("codegen broke".to_owned())));
+    }
+
+    /// A compile that never ends is given up at the deadline, and the
+    /// caller goes on while it runs.
+    #[test]
+    fn a_compile_past_the_deadline_is_left_running() {
+        let start = std::time::Instant::now();
+        let stopped = on_compiler_thread(Duration::from_millis(50), || {
+            loop {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        assert_eq!(stopped, Err::<(), _>(Stopped::TimedOut));
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 }

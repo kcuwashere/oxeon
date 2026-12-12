@@ -1,0 +1,1 @@
+- The editor waits at most 30 seconds for each plugin's build at start (`oxeon-editor --build-deadline <seconds>`): a plugin not built by then is reported (`build_timed_out`) and the editor starts without it.
