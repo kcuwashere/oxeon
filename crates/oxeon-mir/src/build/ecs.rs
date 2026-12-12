@@ -397,9 +397,15 @@ impl Builder<'_> {
         .ok_or_else(|| "breaks out of something that isn't a loop".to_owned())
     }
 
-    /// The query a `for` loop iterates: `&q`, `&mut q`, `q.iter()`, `q.iter_mut()`.
+    /// The query a `for` loop iterates: `&q`, `&mut q`, `q.iter()`,
+    /// `q.iter_mut()`, or `q` when it's a `&Query`/`&mut Query` a helper
+    /// is lent.
     pub(super) fn query_of(&self, iter: &ast::Expr) -> Option<Local> {
         let path = match &iter.kind {
+            ExprKind::Path(_) => {
+                let q = self.query_local(iter)?;
+                return matches!(self.locals[q.index()].ty, Ty::Ref(..)).then_some(q);
+            }
             ExprKind::Ref { expr, .. } => expr,
             ExprKind::MethodCall {
                 receiver,
@@ -414,21 +420,31 @@ impl Builder<'_> {
             ExprKind::Paren(inner) => return self.query_of(inner),
             _ => return None,
         };
-        let ExprKind::Path(p) = &path.kind else {
-            return None;
-        };
-        let local = *self.vars.get(&self.path_def(p)?)?;
-        matches!(self.locals[local.index()].ty, Ty::Query(_)).then_some(local)
+        self.query_local(path)
     }
 
-    /// The query parameter `e` names (`q`, `(q)`).
+    /// The query `e` names (`q`, `(q)`): a system's query parameter, or a
+    /// `&Query`/`&mut Query` a helper is lent (code generation passes it
+    /// as the query's rows and count, as the system has them).
     pub(super) fn query_local(&self, e: &ast::Expr) -> Option<Local> {
         match &e.kind {
             ExprKind::Paren(inner) => self.query_local(inner),
             ExprKind::Path(p) => {
                 let local = *self.vars.get(&self.path_def(p)?)?;
-                matches!(self.locals[local.index()].ty, Ty::Query(_)).then_some(local)
+                self.query_items(local).is_some().then_some(local)
             }
+            _ => None,
+        }
+    }
+
+    /// The items of the query local `q` holds, or lends (`&Query`).
+    pub(super) fn query_items(&self, q: Local) -> Option<Vec<(bool, Ty)>> {
+        match &self.locals[q.index()].ty {
+            Ty::Query(items) => Some(items.clone()),
+            Ty::Ref(_, inner) => match &**inner {
+                Ty::Query(items) => Some(items.clone()),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -436,13 +452,20 @@ impl Builder<'_> {
     /// Borrows the query `q` as Rust does for a `for` loop over it or a
     /// `get`/`get_mut` (`&q`, `&mut q`), at `span` (where rustc points):
     /// the reference its items hold, for the borrow checker only.
+    /// A lent query (`q: &Query`) is borrowed through it (`&*q`), so
+    /// `get_mut` on a `&Query` is rustc's E0596.
     pub(super) fn borrow_query(&mut self, q: Local, mutable: bool, span: Span) -> Local {
-        let ty = Ty::Ref(mutable, Box::new(self.locals[q.index()].ty.clone()));
-        let r = self.temp(ty);
+        let mut place = Place::local(q);
+        let mut query = self.locals[q.index()].ty.clone();
+        if let Ty::Ref(_, inner) = query {
+            place.projection.push(Projection::Deref);
+            query = *inner;
+        }
+        let r = self.temp(Ty::Ref(mutable, Box::new(query)));
         let outer = std::mem::replace(&mut self.span, span);
         self.assign_as(
             Place::local(r),
-            Rvalue::Ref(mutable, Place::local(q)),
+            Rvalue::Ref(mutable, place),
             StatementKind::QueryBorrow,
         );
         self.span = outer;
@@ -465,9 +488,7 @@ impl Builder<'_> {
         arg: &ast::Expr,
         ty: Ty,
     ) -> Result<Operand> {
-        let Ty::Query(items) = self.locals[q.index()].ty.clone() else {
-            unreachable!("query_local checks the type");
-        };
+        let items = self.query_items(q).expect("query_local checks the type");
         let Ty::Adt(result, rargs) = &ty else {
             return Err("calls `get` on a query, which isn't typed as a `Result`".to_owned());
         };
@@ -646,9 +667,7 @@ impl Builder<'_> {
         iter: &ast::Expr,
         body: &ast::Block,
     ) -> Result<Operand> {
-        let Ty::Query(items) = self.locals[q.index()].ty.clone() else {
-            unreachable!("query_of checks the type");
-        };
+        let items = self.query_items(q).expect("query_of checks the type");
         let names: Vec<Option<&ast::Ident>> = match (&pat.kind, items.len()) {
             (PatKind::Tuple(ps), n) if ps.len() == n && n > 1 => ps
                 .iter()
@@ -680,6 +699,11 @@ impl Builder<'_> {
             ExprKind::MethodCall { method, .. } if method.name != "read" => {
                 Some(method.name == "iter_mut")
             }
+            // `for x in q` over a lent `&Query`/`&mut Query`.
+            ExprKind::Path(_) => match &self.locals[q.index()].ty {
+                Ty::Ref(m, _) => Some(*m),
+                _ => None,
+            },
             _ => None,
         };
         let borrow = mutable.map(|m| self.borrow_query(q, m, iter.span));

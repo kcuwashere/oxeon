@@ -1,0 +1,2 @@
+- A mod's system can lend its query to a function (`helper(&q)`, `helper(&mut q)`), which iterates it and calls `get`/`get_mut` on it, as in Bevy; the function wasn't compiled before.
+- Borrowing as mutable through a `&` reference is error E0596 with rustc's message ("cannot borrow `*v` as mutable, as it is behind a `&` reference"); it was E0594, rustc's code for assigning.

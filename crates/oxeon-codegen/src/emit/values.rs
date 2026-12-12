@@ -251,6 +251,12 @@ impl Emitter<'_, '_> {
     /// Pushes a call argument: its value, or for a struct, enum or tuple the
     /// address of a fresh copy.
     pub(super) fn argument(&mut self, op: &Operand) -> Result<()> {
+        // A lent query: its rows and count ([`ParamRepr::Query`]).
+        if let Some((rows, count)) = self.lent_query(op) {
+            self.emit(I::LocalGet(rows));
+            self.emit(I::LocalGet(count));
+            return Ok(());
+        }
         match self.class(&self.body.operand_ty(op))? {
             Class::Memory(layout) => {
                 let slot = self.alloc(&layout);
@@ -259,6 +265,22 @@ impl Emitter<'_, '_> {
                 Ok(())
             }
             _ => self.operand(op),
+        }
+    }
+
+    /// The rows and count locals of a `&Query` operand
+    /// ([`crate::candidates::lent_query`]).
+    pub(super) fn lent_query(&self, op: &Operand) -> Option<(u32, u32)> {
+        let Operand::Copy(p) = op else {
+            return None;
+        };
+        match (&self.reprs[p.local.index()], p.projection.is_empty()) {
+            (Repr::Query { rows, count, .. }, true)
+                if matches!(self.body.locals[p.local.index()].ty, Ty::Ref(..)) =>
+            {
+                Some((*rows, *count))
+            }
+            _ => None,
         }
     }
 

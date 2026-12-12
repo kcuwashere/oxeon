@@ -747,22 +747,81 @@ fn get_mut_borrows_end_where_rustc_ends_them() {
     }
 }
 
-/// A helper given `&Query` can't call `get` yet (only a system's own
-/// query parameter is compiled): the mod is told so, not that `get`
-/// isn't defined.
+/// A helper lent `&Query` can't take its items mutably, as rustc's
+/// `get_mut(&mut self)` can't through a `&` (E0596, at the query); one
+/// lent `&mut Query` can, and so can its own helpers.
 #[test]
-fn get_on_a_borrowed_query_is_not_supported_yet() {
+fn get_mut_through_a_lent_query_is_rustcs() {
     let (ok, seen) = refused(
-        "q: Query<&Text>) { info!(\"{}\", helper(&q, E)); }\n\
-         fn helper(q: &Query<&Text>, e: Entity) -> bool { q.get(e).is_ok() }",
+        "mut q: Query<&mut Text>) { helper(&q); }\n\
+         fn helper(q: &Query<&mut Text>) { let _ = q.get_mut(E); }",
     );
     assert!(
-        !ok && seen.contains(
-            "`helper` isn't compiled to WebAssembly yet: it calls `get` on a query passed \
-             by reference, which isn't supported yet"
-        ),
+        !ok && seen.contains("panel.ox:4:43: error[E0596]: "),
         "{seen}"
     );
+    let (ok, seen) = refused(
+        "mut q: Query<&mut Text>) { helper(&mut q); }\n\
+         fn helper(q: &mut Query<&mut Text>) { if let Ok(mut t) = q.get_mut(E) { t.push('!'); } \
+         more(q); more(&*q); }\n\
+         fn more(q: &Query<&mut Text>) { for t in q.iter() { info!(\"{}\", t.as_str()); } }",
+    );
+    assert!(ok, "{seen}");
+}
+
+/// A query lent other than to a function (captured by a closure, through
+/// a function pointer) isn't compiled yet: the mod is told so, and the
+/// rest of it loads.
+#[test]
+fn a_query_lent_other_ways_is_not_compiled_yet() {
+    for (body, note) in [
+        (
+            "q: Query<&Text>) { let f = |e: Entity| q.get(e).is_ok(); info!(\"{}\", f(E)); }",
+            "`look` isn't compiled to WebAssembly yet",
+        ),
+        (
+            "q: Query<&Text>) { let h: fn(&Query<&Text>, Entity) -> bool = helper; \
+             info!(\"{}\", h(&q, E)); }\n\
+             fn helper(q: &Query<&Text>, e: Entity) -> bool { q.get(e).is_ok() }",
+            "lends a query through a function pointer or `dyn`, which isn't supported yet",
+        ),
+    ] {
+        let (ok, seen) = refused(body);
+        assert!(
+            !ok && seen.contains(note) && seen.contains("Loaded"),
+            "{body}: {seen}"
+        );
+    }
+}
+
+/// `tests/mods/helpers.ox`, compiled by rustc: the native side of
+/// [`helpers_match_bevys`].
+#[path = "mods/helpers.ox"]
+mod helpers_mod;
+
+/// Systems lending their queries to helpers (`&Query`, `&mut Query`),
+/// which call `get`/`get_mut`, iterate them, pass them on and return
+/// references into them: the texts a mod writes are those the same code
+/// compiled by rustc writes.
+#[test]
+fn helpers_match_bevys() {
+    let run = |native: bool| {
+        let mut app = game_with(|app| {
+            if native {
+                app.add_plugins(helpers_mod::plugin);
+            }
+        });
+        if !native {
+            let reports = load(&mut app, include_str!("mods/helpers.ox"));
+            assert!(loaded(&reports), "{reports:?}");
+        }
+        app.update();
+        app.update();
+        tree(app.world_mut())
+    };
+    let native = run(true);
+    assert_eq!(native, "sum 14 a=6 bb!=8 c=0 longest bb![a bb! c]\n");
+    assert_eq!(run(false), native);
 }
 
 /// `tests/mods/tree.ox`, compiled by rustc: the native side of

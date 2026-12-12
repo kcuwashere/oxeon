@@ -678,19 +678,26 @@ impl Checker<'_> {
                     };
                     self.error(Diagnostic::error(message, a.span).with_code(code));
                 } else if let Ty::Ref(false, _) = ty {
-                    let verb = if a.kind == AccessKind::Write {
-                        "assign to"
+                    // As rustc says it: E0594 for an assignment, E0596 for
+                    // a borrow.
+                    let (message, code) = if a.kind == AccessKind::Write {
+                        (
+                            format!("cannot assign to `{what}`, which is behind a `&` reference"),
+                            "E0594",
+                        )
                     } else {
-                        "borrow as mutable"
+                        (
+                            format!(
+                                "cannot borrow `{what}` as mutable, as it is behind a `&` reference"
+                            ),
+                            "E0596",
+                        )
                     };
                     let behind = self.describe(&reference);
                     self.error(
-                        Diagnostic::error(
-                            format!("cannot {verb} `{what}`, which is behind a `&` reference"),
-                            a.span,
-                        )
-                        .with_code("E0594")
-                        .with_help(format!("`{behind}` would need to be a `&mut` reference")),
+                        Diagnostic::error(message, a.span)
+                            .with_code(code)
+                            .with_help(format!("`{behind}` would need to be a `&mut` reference")),
                     );
                 }
                 continue;

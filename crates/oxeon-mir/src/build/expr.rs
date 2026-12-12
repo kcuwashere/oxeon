@@ -922,8 +922,9 @@ impl Builder<'_> {
                     if self.checking {
                         return self.opaque(std::iter::once(&**receiver).chain(args.iter()), ty);
                     }
-                    // `q.get(e)` on a `&Query` a helper is given: only a
-                    // system's own query parameter is compiled so far.
+                    // `q.get(e)` on a query that isn't a variable (a
+                    // system's parameter or a helper's `&Query`): `(*q)`,
+                    // a field.
                     if matches!(method.name.as_str(), "get" | "get_mut")
                         && let Ok(mut recv) = self.ty(receiver)
                     {
@@ -932,8 +933,9 @@ impl Builder<'_> {
                         }
                         if matches!(recv, Ty::Query(_)) {
                             return Err(format!(
-                                "calls `{}` on a query passed by reference, which isn't \
-                                 supported yet: call it in the system that takes the query",
+                                "calls `{}` on a query that isn't a variable, which isn't \
+                                 supported yet: call it on the system's query parameter, or \
+                                 on the `&Query` a function is given",
                                 method.name
                             ));
                         }
