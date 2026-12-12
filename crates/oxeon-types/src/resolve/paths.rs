@@ -50,6 +50,19 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
+        // Last, at the root, the game's items: a mod's own items, imports
+        // and globs shadow them. An import from a crate the file doesn't
+        // have (`use bevy_ui::Node;`, which rustc builds against Bevy's
+        // crates) is the game's type of that name, as before.
+        if matches!(result, Res::NotFound | Res::External)
+            && module == 0
+            && let Some(game) = self.game
+        {
+            match self.lookup_in_module(game, name, ns, visiting) {
+                Res::NotFound => {}
+                found => result = found,
+            }
+        }
         if result == Res::NotFound && m.external_file {
             result = Res::External;
         }
@@ -259,10 +272,58 @@ impl<'a> Resolver<'a> {
                 Diagnostic::error(format!("unresolved import `{path}`"), span).with_code("E0432"),
             );
         }
+        self.check_import_clashes();
         // Imports point at a whole `use` tree; a "did you mean" needs the
         // missing segment, which the path walk in bodies reports instead.
         for (span, def) in refs {
             self.refer(span, def);
+        }
+    }
+
+    /// An import beside an item of its name, in a namespace both have
+    /// (`use a::X; struct X;`, or `use crate::Health;` beside a mod's own
+    /// `Health`): rustc's E0255. A glob import is shadowed instead.
+    fn check_import_clashes(&mut self) {
+        let mut clashes = Vec::new();
+        for module in (0..self.modules.len()).filter(|&m| m == 0 || m >= self.first_module) {
+            let m = &self.modules[module];
+            for import in m.imports.iter().filter(|i| i.name != "_") {
+                let clash = [Ns::Type, Ns::Value, Ns::Macro].into_iter().find_map(|ns| {
+                    let item = m.names.get(ns, &import.name)?;
+                    let res = self.resolve_segments(
+                        module,
+                        import.global,
+                        &import.segments,
+                        ns,
+                        &mut HashSet::default(),
+                    );
+                    let imported = self.def_of(res)?;
+                    Some((item, imported, ns))
+                });
+                if let Some(clash) = clash {
+                    clashes.push((import.span, clash));
+                }
+            }
+        }
+        for (span, (item, imported, ns)) in clashes {
+            let d = &self.out.defs[item.0 as usize];
+            let what = collect::kind_word(self.out.defs[imported.0 as usize].kind, ns);
+            self.out.diagnostics.push(
+                Diagnostic::error(
+                    format!("the name `{}` is defined multiple times", d.name),
+                    d.name_span,
+                )
+                .with_code("E0255")
+                .with_label(
+                    span,
+                    format!("previous import of the {what} `{}` here", d.name),
+                )
+                .with_note(format!(
+                    "`{}` must be defined only once in the {} namespace of this module",
+                    d.name,
+                    collect::ns_word(ns)
+                )),
+            );
         }
     }
 
@@ -392,13 +453,7 @@ impl<'a> Resolver<'a> {
             }
         }
         let rust_prelude = KNOWN_EXTERNAL.contains(&name) || RUST_PRELUDE.contains(&name);
-        let found = match self.modules[0].names.get(ns, name) {
-            Some(def) => Res::Def(def),
-            // `Some` and `Ok` are imported at the root.
-            None if rust_prelude => self.lookup_in_module(0, name, ns, &mut HashSet::default()),
-            None => Res::NotFound,
-        };
-        let from_prelude = match found {
+        let from_prelude = |found: Res| match found {
             Res::Def(def) if self.closed_until > 0 => {
                 self.out.defs[def.0 as usize].name_span.start >= self.closed_until
             }
@@ -408,7 +463,22 @@ impl<'a> Resolver<'a> {
             Res::Def(_) => rust_prelude,
             _ => false,
         };
-        if from_prelude {
+        let found = match self.modules[0].names.get(ns, name) {
+            Some(def) => Res::Def(def),
+            // `Some` and `Ok` are imported at the root.
+            None if rust_prelude => self.lookup_in_module(0, name, ns, &mut HashSet::default()),
+            None => Res::NotFound,
+        };
+        if from_prelude(found) {
+            return self.as_module(found);
+        }
+        // The game's items, which the root's own may shadow there but not
+        // here.
+        let found = match self.game.and_then(|g| self.modules[g].names.get(ns, name)) {
+            Some(def) => Res::Def(def),
+            None => Res::NotFound,
+        };
+        if from_prelude(found) {
             self.as_module(found)
         } else {
             Res::NotFound

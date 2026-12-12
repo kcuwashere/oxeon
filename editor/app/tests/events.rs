@@ -481,35 +481,81 @@ fn observers_cannot_feed_each_other_edits() {
     );
 }
 
-/// A plugin's own event named as one of the core's (`mine::EditApplied`)
-/// is refused when the plugin loads (`bad_plugin`), granted `read` or not:
-/// types are told apart by name, so its observer would hear the core's
-/// event. (At its root the compiler refuses the name already: it's the
-/// prelude's.) Other plugins run on.
+/// A plugin's own event named as one of the core's is its own, as in
+/// Rust: in a module (`mine::EditApplied`) or at its root, where it
+/// shadows the editor's. It loads, granted `read` or not, and its
+/// observer hears its own triggers (`n` 5 or 7), never the core's (`n` 1).
 #[test]
-fn a_plugins_own_event_named_as_the_cores_is_refused() {
+fn a_plugins_own_event_named_as_the_cores_is_its_own() {
     let game = start_game();
     let root = folder("own");
     let mut editor = Editor::with_config(root.join("config"));
     plugin(&mut editor, &root, "listener", &["read"], LISTENER);
-    let own = "use bevy::prelude::*;\n\nmod mine {\n    #[derive(Event)]\n    pub struct EditApplied {\n        pub n: u32,\n    }\n}\n\nfn ping(mut commands: Commands) {\n    commands.trigger(mine::EditApplied { n: 5 });\n}\n\nfn heard(e: On<mine::EditApplied>) {\n    info!(\"own {}\", e.n);\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, ping);\n    app.add_observer(heard);\n}\n";
-    plugin(&mut editor, &root, "own", &[], own);
-    plugin(&mut editor, &root, "own_read", &["read"], own);
-    let mut run = Run::start(editor);
-    assert_eq!(run.refused.len(), 2, "{:?}", run.refused);
-    for (refused, name) in run.refused.iter().zip(["own", "own_read"]) {
-        assert_eq!(refused.plugin.as_deref(), Some(name));
-        assert_eq!(refused.error.code, "bad_plugin", "{refused:?}");
-        assert!(
-            refused.error.message.contains(
-                "declares `mine::EditApplied`, named as the editor's event `EditApplied`"
-            ),
-            "{refused:?}"
-        );
+    let own = r#"use bevy::prelude::*;
+
+mod mine {
+    #[derive(Event)]
+    pub struct EditApplied {
+        pub n: u32,
     }
+}
+
+fn ping(mut commands: Commands) {
+    commands.trigger(mine::EditApplied { n: 5 });
+}
+
+fn heard(e: On<mine::EditApplied>) {
+    info!("own {}", e.n);
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, ping);
+    app.add_observer(heard);
+}
+"#;
+    let at_root = r#"use bevy::prelude::*;
+
+#[derive(Event)]
+pub struct EditApplied {
+    pub n: u32,
+}
+
+fn ping(mut commands: Commands) {
+    commands.trigger(EditApplied { n: 7 });
+}
+
+fn heard(e: On<EditApplied>) {
+    info!("own {}", e.n);
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, ping);
+    app.add_observer(heard);
+}
+"#;
+    let plugins = [
+        ("own", own, "own 5"),
+        ("own_read", own, "own 5"),
+        ("at_root", at_root, "own 7"),
+        ("at_root_read", at_root, "own 7"),
+    ];
+    for (name, source, _) in plugins {
+        let grants: &[&str] = if name.ends_with("_read") {
+            &["read"]
+        } else {
+            &[]
+        };
+        plugin(&mut editor, &root, name, grants, source);
+    }
+    let mut run = Run::start(editor);
+    assert!(run.refused.is_empty(), "{:?}", run.refused);
     run.line(&format!(":attach {game} {TOKEN}"));
     run.line("set #player events::Score 9");
     run.frames(2);
     assert_eq!(run.heard("listener"), ["attached 1", "applied 1"]);
-    assert!(run.heard("own").is_empty() && run.heard("own_read").is_empty());
+    for (name, _, own) in plugins {
+        let heard = run.heard(name);
+        assert!(!heard.is_empty(), "{name}: {:?}", run.reports);
+        assert!(heard.iter().all(|h| *h == own), "{name}: {heard:?}");
+    }
 }

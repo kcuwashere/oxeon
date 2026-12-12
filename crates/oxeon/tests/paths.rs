@@ -222,6 +222,79 @@ pub fn plugin(app: &mut App) {
     assert_eq!(game_healths(&mut app), [(10.0, 0)]);
 }
 
+/// At a mod's root, its own `Damage` and `Health` shadow the game's, as a
+/// module's items shadow a glob import in Rust: they're the mod's event
+/// and component, and `bevy::prelude::Damage`/`Health` still name the
+/// game's.
+#[test]
+fn a_mods_own_root_types_named_like_the_games_are_its_own() {
+    let mut app = game();
+    load_as(
+        &mut app,
+        "root.ox",
+        r#"
+use bevy::prelude::*;
+
+#[derive(Event)]
+pub struct Damage {
+    pub amount: f32,
+}
+
+#[derive(Component)]
+pub struct Health {
+    pub hp: f32,
+    pub hits: u32,
+}
+
+fn setup(mut commands: Commands) {
+    commands.spawn(Health { hp: 7.0, hits: 1 });
+    commands.trigger(Damage { amount: 2.0 });
+}
+
+fn on_own(d: On<Damage>) {
+    info!("own {}", d.amount);
+}
+
+fn on_game(d: On<bevy::prelude::Damage>) {
+    info!("game {}", d.amount);
+}
+
+fn count(own: Query<&Health>, game: Query<&bevy::prelude::Health>) {
+    let (mut n, mut hp) = (0, 0.0);
+    for h in &own {
+        n += 1;
+        hp += h.hp;
+    }
+    let (mut game_n, mut game_hp) = (0, 0.0);
+    for h in &game {
+        game_n += 1;
+        game_hp += h.hp;
+    }
+    info!("own {} {} game {} {}", n, hp, game_n, game_hp);
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+    app.add_systems(Update, count);
+    app.add_observer(on_own);
+    app.add_observer(on_game);
+}
+"#,
+    );
+    let first = logs(&mut app);
+    assert!(first.contains(&"own 2".to_owned()), "{first:?}");
+    assert!(!first.iter().any(|l| l.starts_with("game")), "{first:?}");
+    assert_eq!(app.world().resource::<GameHeard>().0, 0);
+    app.world_mut().resource_mut::<Deal>().0 = vec![3.0];
+    app.update();
+    // The game's `deal` and the mod's `count` run in no set order.
+    let mut heard = logs(&mut app);
+    heard.sort();
+    assert_eq!(heard, ["game 3", "own 1 7 game 1 10"]);
+    assert_eq!(app.world().resource::<GameHeard>().0, 1);
+    assert_eq!(game_healths(&mut app), [(10.0, 0)]);
+}
+
 /// A mod's own `mine::Tally` is its resource: writing it leaves the
 /// game's `Tally` as it was, and the game's still reads and writes by
 /// its name.

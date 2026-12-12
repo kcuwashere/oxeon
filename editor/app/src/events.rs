@@ -121,28 +121,13 @@ pub(crate) fn deliver(world: &mut World) {
 }
 
 /// Refuses `plugin` (`not_granted`) if one of its functions observes one
-/// of the core's events it may not hear; and (`bad_plugin`) if it declares
-/// an event of its own named as one of the core's (`mine::EditApplied`):
-/// a mod's types and the host's are told apart by their names alone (in
-/// `On<..>`, `commands.trigger(..)`), so its observer would hear the
-/// core's event and its trigger would be refused.
+/// of the core's events it may not hear. A plugin's own type named as one
+/// of them (`mine::EditApplied`, or `EditApplied` at its root) is its own:
+/// the compiler names it `crate::..`, which no core event's name matches.
 pub(crate) fn check_observers(
     plugin: &Plugin,
     compiled: &oxeon_compiler::Compiled,
 ) -> Result<(), ApiError> {
-    for own in &compiled.types {
-        let name = own.path.rsplit("::").next().unwrap_or(&own.path);
-        if let Some((_, event)) = NAMES.iter().find(|(t, _)| *t == name) {
-            return Err(ApiError::new(
-                "bad_plugin",
-                format!(
-                    "plugin `{}` declares `{}`, named as the editor's event `{name}` (`{event}`): a plugin's types and the editor's are told apart by name, so rename it",
-                    plugin.name(),
-                    own.path
-                ),
-            ));
-        }
-    }
     for system in &compiled.systems {
         for param in &system.params {
             if let oxeon_compiler::SystemParam::On { ty, .. } = param

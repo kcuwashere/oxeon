@@ -1320,6 +1320,13 @@ struct Resolver<'a> {
     /// the game's bindings), as a module of their own, which `bevy` names:
     /// `bevy::prelude::Transform`, `bevy::math::Vec3::ZERO`.
     host: Option<ModId>,
+    /// The game's items a mod sees without importing them: `host`'s, but
+    /// those only `bevy::` has (`#[oxeon_host_only]`). They're collected
+    /// and walked in this module, so the game's code means the game's
+    /// types; the root looks here last, after its own items, imports and
+    /// globs, so a mod's own `Health` shadows the game's, as a module's
+    /// item shadows a glob import in Rust.
+    game: Option<ModId>,
     /// Collecting the root's items after the library's module.
     after_library: bool,
     /// Collecting a game item only `bevy::` has (`#[oxeon_host_only]`):

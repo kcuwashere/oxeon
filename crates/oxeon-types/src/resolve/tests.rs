@@ -264,6 +264,57 @@ fn duplicate_definitions() {
     );
     let d = &f.res.diagnostics[0];
     assert_eq!(d.labels[0].span.start, f.at("S", 0));
+    // rustc's E0428, its label and note.
+    assert_eq!(d.code, Some("E0428"));
+    assert_eq!(
+        d.labels[0].message,
+        "previous definition of the type `S` here"
+    );
+    assert_eq!(
+        d.notes,
+        ["`S` must be defined only once in the type namespace of this module"]
+    );
+    assert_eq!(
+        f.res.diagnostics[1].labels[0].message,
+        "previous definition of the value `f` here"
+    );
+}
+
+#[test]
+fn an_import_beside_an_item_of_its_name_is_e0255() {
+    let f = fixture(
+        "mod a { pub struct X; pub fn g() {} pub struct T { pub n: u8 } }\n\
+         use a::X;\nstruct X;\n\
+         use a::g;\nfn g() {}\n\
+         mod m { use self::Y; pub struct Y; }\n\
+         use a::T;\nfn T() {}\n\
+         use a::g as _;\nfn _x() {}",
+    );
+    assert_eq!(
+        f.errors(),
+        [
+            "the name `X` is defined multiple times",
+            "the name `g` is defined multiple times",
+            "the name `Y` is defined multiple times",
+        ]
+    );
+    let d = &f.res.diagnostics[0];
+    assert_eq!(d.code, Some("E0255"));
+    assert_eq!(d.span.start, f.at("X", 2));
+    assert_eq!(d.labels[0].message, "previous import of the type `X` here");
+    assert_eq!(
+        f.res.diagnostics[1].labels[0].message,
+        "previous import of the value `g` here"
+    );
+}
+
+#[test]
+fn a_local_item_shadows_a_glob_import() {
+    let f =
+        fixture("mod a { pub struct X(pub u8); }\nuse a::*;\nstruct X(u32);\nfn f() -> X { X(1) }");
+    assert!(f.errors().is_empty(), "{:?}", f.errors());
+    f.assert_links("X", 2, 1);
+    f.assert_links("X", 3, 1);
 }
 
 #[test]

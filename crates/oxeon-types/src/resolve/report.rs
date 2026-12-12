@@ -36,6 +36,11 @@ impl<'a> Resolver<'a> {
             }
         }
         candidates.extend(pick(&self.modules[self.current_module].names));
+        if self.current_module == 0
+            && let Some(game) = self.game
+        {
+            candidates.extend(pick(&self.modules[game].names));
+        }
         if let Some(library) = self.library {
             candidates.extend(pick(&self.modules[library].names));
         }
@@ -254,6 +259,12 @@ impl<'a> Resolver<'a> {
                 &mut HashSet::default(),
             );
             self.member_names(res, seen, out, depth + 1);
+        }
+        // The game's items, after the root's own.
+        if m == 0
+            && let Some(game) = self.game
+        {
+            self.module_names(game, seen, out, depth + 1);
         }
     }
 

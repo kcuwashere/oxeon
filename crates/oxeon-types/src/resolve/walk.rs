@@ -7,8 +7,13 @@ impl<'a> Resolver<'a> {
     pub(super) fn walk_items(&mut self, items: &'a [Item], module: ModId) {
         let saved = self.current_module;
         let saved_host = self.walking_host;
-        self.current_module = module;
         for item in items {
+            // The root's items after the library are the game's, walked
+            // in its module: its code means its own types.
+            self.current_module = match self.game {
+                Some(game) if module == 0 && self.walking_host => game,
+                _ => module,
+            };
             self.walk_item(item);
             // The root's items after the library are the game's.
             if module == 0 && is_library(item) {

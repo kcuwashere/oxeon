@@ -19,6 +19,7 @@ impl<'a> Resolver<'a> {
             first_module: 0,
             first_def: 0,
             host: None,
+            game: None,
             after_library: false,
             host_only: false,
             walking_host: false,
@@ -203,7 +204,9 @@ impl<'a> Resolver<'a> {
     }
 
     pub(super) fn declare_in_module(&mut self, module: ModId, ns: Ns, def: DefId) {
-        if !(self.host_only && module == 0) {
+        let game = Some(module) == self.game;
+        if !(self.host_only && game) {
+            let before = self.out.diagnostics.len();
             Self::declare(
                 &mut self.modules[module].names,
                 ns,
@@ -211,17 +214,26 @@ impl<'a> Resolver<'a> {
                 &self.out.defs,
                 &mut self.out.diagnostics,
             );
+            // Two items of one name in one module: rustc's E0428.
+            if self.out.diagnostics.len() > before
+                && let Some(d) = self.out.diagnostics.last_mut()
+            {
+                let name = &self.out.defs[def.0 as usize].name;
+                let previous = self.modules[module].names.get(ns, name);
+                let what =
+                    previous.map_or("type", |p| kind_word(self.out.defs[p.0 as usize].kind, ns));
+                if let Some(label) = d.labels.last_mut() {
+                    label.message = format!("previous definition of the {what} `{name}` here");
+                }
+                d.code = Some("E0428");
+                d.notes.push(format!(
+                    "`{name}` must be defined only once in the {} namespace of this module",
+                    ns_word(ns)
+                ));
+            }
         }
         // The game's items are in `bevy` too.
-        if module == 0 && self.after_library {
-            let host = match self.host {
-                Some(h) => h,
-                None => {
-                    let h = self.new_module(None, None, false);
-                    self.host = Some(h);
-                    h
-                }
-            };
+        if game && let Some(host) = self.host {
             let names = &mut self.modules[host].names;
             let map = match ns {
                 Ns::Type => &mut names.types,
@@ -230,6 +242,22 @@ impl<'a> Resolver<'a> {
             };
             map.entry(self.out.defs[def.0 as usize].name.clone())
                 .or_insert(def);
+        }
+    }
+
+    /// The module the game's items are collected and walked in
+    /// ([`Resolver::game`]), and `bevy` (`host`), made on first use.
+    pub(super) fn game_module(&mut self) -> ModId {
+        if self.host.is_none() {
+            self.host = Some(self.new_module(None, None, false));
+        }
+        match self.game {
+            Some(g) => g,
+            None => {
+                let g = self.new_module(None, None, false);
+                self.game = Some(g);
+                g
+            }
         }
     }
 
@@ -280,8 +308,14 @@ impl<'a> Resolver<'a> {
 
     pub(super) fn collect_items(&mut self, items: &'a [Item], module: ModId) {
         for item in items {
-            self.host_only = module == 0 && self.after_library && has_attr(item, HOST_ONLY_ATTR);
-            self.collect_item(item, module);
+            // The root's items after the library are the game's.
+            let target = if module == 0 && self.after_library {
+                self.game_module()
+            } else {
+                module
+            };
+            self.host_only = target != module && has_attr(item, HOST_ONLY_ATTR);
+            self.collect_item(item, target);
             self.host_only = false;
             if module == 0 && is_library(item) {
                 self.after_library = true;
@@ -306,14 +340,15 @@ impl<'a> Resolver<'a> {
                 if !matches!(s.fields, VariantData::Named(_)) {
                     // Tuple and unit structs are also constructors. A clash
                     // there was already reported in the type namespace.
-                    self.modules[module]
-                        .names
-                        .values
-                        .entry(s.name.name.clone())
-                        .or_insert(def);
+                    if !self.host_only {
+                        self.modules[module]
+                            .names
+                            .values
+                            .entry(s.name.name.clone())
+                            .or_insert(def);
+                    }
                     // A game's, in `bevy` too (`bevy::prelude::ChildOf(e)`).
-                    if module == 0
-                        && self.after_library
+                    if Some(module) == self.game
                         && let Some(host) = self.host
                     {
                         self.modules[host]
@@ -538,7 +573,7 @@ impl<'a> Resolver<'a> {
             m = p;
         }
         match self.host {
-            Some(h) if m == 0 && host => h,
+            Some(h) if (m == 0 && host) || Some(m) == self.game => h,
             _ => m,
         }
     }
@@ -754,4 +789,25 @@ impl<'a> Resolver<'a> {
     }
 
     // ---- Lookup ----------------------------------------------------------------
+}
+
+/// What rustc calls a definition of `kind` in `ns` in its "defined
+/// multiple times" errors: "previous definition of the type `X` here".
+pub(super) fn kind_word(kind: DefKind, ns: Ns) -> &'static str {
+    match (ns, kind) {
+        (Ns::Macro, _) => "macro",
+        (Ns::Value, _) => "value",
+        (_, DefKind::Module) => "module",
+        (_, DefKind::Trait) => "trait",
+        _ => "type",
+    }
+}
+
+/// A namespace, as rustc names it ("the type namespace of this module").
+pub(super) fn ns_word(ns: Ns) -> &'static str {
+    match ns {
+        Ns::Type => "type",
+        Ns::Value => "value",
+        Ns::Macro => "macro",
+    }
 }

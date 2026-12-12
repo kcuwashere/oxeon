@@ -193,7 +193,7 @@ pub fn plugin(app: &mut App) {
 }
 ```
 
-Only the mod that declares a component sees it. A mod's own type is its own whatever its name, as in Rust: a `mine::Health` it declares beside the game's `Health` is another component (another resource, message or event, for those), which the game's systems don't see and which a `Query<&Health>` doesn't match.
+Only the mod that declares a component sees it. A mod's own type is its own whatever its name, as in Rust: a `mine::Health` it declares beside the game's `Health` is another component (another resource, message or event, for those), which the game's systems don't see and which a `Query<&Health>` doesn't match. Declared at the mod's root, its `Health` shadows the game's, as a module's own item shadows what `use bevy::prelude::*;` brings in: there `Health` is the mod's, and `bevy::prelude::Health` the game's. Importing the game's beside it (`use crate::Health;`) is an error, as in Rust (E0255).
 
 ## Commands
 
