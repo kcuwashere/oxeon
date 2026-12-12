@@ -103,7 +103,15 @@ impl Sandbox {
     /// A file that doesn't exist yet is fine (to be made); what's checked is
     /// what exists.
     pub fn resolve(&self, path: &str, write: bool) -> Result<PathBuf, Refused> {
-        self.find(path, write).map(|(_, p)| p)
+        self.find(path, write, true).map(|(_, p)| p)
+    }
+
+    /// As [`Sandbox::resolve`] for reading, but with links on the way
+    /// left for the caller to follow and check (the result names the
+    /// place as the program named it): for a place handed to something
+    /// outside the sandbox, which follows them (a child's `current_dir`).
+    pub fn resolve_followed(&self, path: &str) -> Result<PathBuf, Refused> {
+        self.find(path, false, false).map(|(_, p)| p)
     }
 
     /// As [`Sandbox::resolve`], for a file opened by name more than once
@@ -112,7 +120,7 @@ impl Sandbox {
     /// not be inside another the program may write, so that no folder on
     /// its way is one the program could replace with a link in between.
     pub fn resolve_top(&self, path: &str, write: bool) -> Result<PathBuf, Refused> {
-        let (dir, place) = self.find(path, write)?;
+        let (dir, place) = self.find(path, write, true)?;
         if place.parent() != Some(dir.host.as_path()) {
             return Err(Refused::NotTop);
         }
@@ -126,7 +134,12 @@ impl Sandbox {
         Ok(place)
     }
 
-    fn find(&self, path: &str, write: bool) -> Result<(&SandboxDir, PathBuf), Refused> {
+    fn find(
+        &self,
+        path: &str,
+        write: bool,
+        no_links: bool,
+    ) -> Result<(&SandboxDir, PathBuf), Refused> {
         let path = clean(path);
         let mut best: Option<(&SandboxDir, &str)> = None;
         for dir in &self.dirs {
@@ -168,6 +181,9 @@ impl Sandbox {
                 return Err(Refused::Escapes);
             }
             place.push(part);
+            if !no_links {
+                continue;
+            }
             match std::fs::symlink_metadata(&place) {
                 Ok(meta) if meta.file_type().is_symlink() => return Err(Refused::Link),
                 _ => {}

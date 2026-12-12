@@ -9,6 +9,7 @@
 //! It has no dependencies: `oxeon-standalone`, which runs programs without
 //! the compiler, reads it too.
 
+pub mod child;
 mod sandbox;
 pub use sandbox::{Refused, Sandbox, SandboxDir};
 

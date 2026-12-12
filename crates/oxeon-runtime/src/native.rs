@@ -234,6 +234,8 @@ impl Runtime {
         module: &LoadedModule,
         grants: &crate::OsGrants,
     ) -> Result<ModInstance, RuntimeError> {
+        // Grants that would let it change what it runs, refused together.
+        let process = crate::process::resolve_grants(grants).map_err(RuntimeError::Instantiate)?;
         let mut wasi = wasmtime_wasi::WasiCtxBuilder::new();
         wasi.args(&grants.args)
             .envs(&grants.env)
@@ -265,7 +267,8 @@ impl Runtime {
                     ))
                 })?;
         }
-        let processes = crate::process::ProcessState::new(grants, self.config.max_memory_bytes);
+        let processes =
+            crate::process::ProcessState::new(grants, process, self.config.max_memory_bytes);
         let mut net =
             crate::net::NetState::new(grants.connect.clone(), grants.listen.clone(), processes);
         net.terminal = crate::term::TermState::new(grants);

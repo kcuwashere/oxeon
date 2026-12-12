@@ -40,7 +40,7 @@ Adds numbers in a `u8`. A plain `+` that overflows panics with `attempt to add w
 
 ## runner.ox: running another program
 
-`std::process::Command` starts a child, here `rustc --version`, and `output()` collects its exit status and both streams. The program reports the status, how much the child printed and its first word. A tool that doesn't exist is `NotFound`. Nothing may be run by default: `process = ["rustc", "no-such-tool"]` in `Oxeon.toml` names each program that may be started, found on the host's `PATH`, and asking for anything else (`cargo`, say) fails with `PermissionDenied`. There is no shell, so arguments reach the child as given.
+`std::process::Command` starts a child, here `rustc --version`, and `output()` collects its exit status and both streams. The program reports the status, how much the child printed and its first word. A tool that doesn't exist is `NotFound`. Nothing may be run by default: `process = ["rustc", "no-such-tool"]` in `Oxeon.toml` names each program that may be started, found on the host's `PATH`, and asking for anything else (`cargo`, say) fails with `PermissionDenied`. There is no shell, so arguments reach the child as given, and the child gets a clean environment: a fixed `PATH` and only the variables the program was granted.
 
 ## snake.ox: a game in the terminal
 

@@ -350,7 +350,7 @@ pub struct OsGrants {
 
 /// A program a program may run: the name it runs it by
 /// (`Command::new("git")`), and where it is. Without a path, the name is
-/// looked up on the host's `PATH` when it runs.
+/// looked up on the host's `PATH` before the program runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessGrant {
     pub name: String,

@@ -8471,7 +8471,7 @@ pub mod std {
                 ),
                 1002 => io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "the sandbox doesn't let a program set `LD_*` or `DYLD_*` variables for what it runs",
+                    "the sandbox doesn't let a program set this variable for what it runs (`PATH`, `LD_*` and others that choose what code it runs)",
                 ),
                 1003 => io::Error::new(
                     io::ErrorKind::PermissionDenied,

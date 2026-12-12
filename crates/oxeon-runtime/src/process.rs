@@ -4,10 +4,17 @@
 //!
 //! A program may run only what its grants list (`process = ["git"]`), by
 //! the name it was granted as. A bare name is looked up on the host's
-//! `PATH` when it runs, never on a `PATH` the program sets, so a program
-//! can't put its own `git` first. There's no shell: arguments go to the
-//! program as they are. A program it runs isn't in the sandbox: it can do
-//! whatever its user can, which is why each is listed.
+//! `PATH` once, before the program runs, never on one the program sets, so
+//! a program can't put its own `git` first. A child gets a fixed `PATH` of
+//! the system's folders ([`oxeon_host::child::child_path_dirs`]), the
+//! variables the program was granted, and what the program sets (not
+//! `PATH`, `LD_PRELOAD` and the others
+//! [`oxeon_host::child::variable_refused`] lists). There's no shell:
+//! arguments go to the program as they are. A program it runs isn't in the
+//! sandbox: it can do whatever its user can, which is why each is listed,
+//! and why a grant the program could change (a program in, or reached
+//! through, a folder it may write) is refused before it runs
+//! ([`resolve_grants`]).
 //!
 //! Each function returns a WASI error number (0 for none), or one of
 //! Oxeon's own (`DENIED_*`) that the library explains.
@@ -15,6 +22,7 @@
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use wasmtime::{Caller, Linker};
@@ -27,12 +35,17 @@ use crate::native::{GuestMemory, HostState};
 pub(crate) struct ProcessState {
     /// What it may run.
     grants: Arc<Vec<crate::ProcessGrant>>,
-    /// Its directories, for `current_dir`.
-    dirs: Arc<Vec<crate::DirGrant>>,
+    /// Its directories, for `current_dir`, canonical.
+    dirs: Arc<oxeon_host::Sandbox>,
+    /// The variables it was granted, which its children get too.
+    env: Arc<Vec<(String, String)>>,
     /// Whether it has its input (`stdin`), which a child may then share.
     stdin: bool,
     /// The most it may read from a child at once (`output`): its memory.
     max_bytes: usize,
+    /// What children's output held here (`wait_output`, until `take`) may
+    /// still grow by: all of it together is no more than its memory.
+    room_held: Arc<AtomicUsize>,
     /// By handle, less one: `None` once closed.
     table: Arc<Mutex<Vec<Option<Arc<Entry>>>>>,
     /// Children the program let go of that may still be running: they
@@ -52,16 +65,62 @@ enum Entry {
     Stdin(Mutex<ChildStdin>),
     Stdout(Mutex<ChildStdout>),
     Stderr(Mutex<ChildStderr>),
-    Read(Vec<u8>),
+    Read(Held),
+}
+
+/// Output read from a child and held for the program, counted against
+/// [`ProcessState::room_held`] until it's dropped.
+struct Held {
+    bytes: Vec<u8>,
+    room: Arc<AtomicUsize>,
+}
+
+impl Held {
+    /// Adds `more`, if there's room for it.
+    fn extend(&mut self, more: &[u8]) -> bool {
+        let fits = self
+            .room
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(more.len())
+            })
+            .is_ok();
+        if fits {
+            self.bytes.extend_from_slice(more);
+        }
+        fits
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.room.fetch_add(self.bytes.len(), Ordering::Relaxed);
+    }
 }
 
 impl ProcessState {
-    pub(crate) fn new(grants: &crate::OsGrants, max_bytes: usize) -> ProcessState {
+    /// `process` is `grants`' programs as [`resolve_grants`] found them.
+    pub(crate) fn new(
+        grants: &crate::OsGrants,
+        process: Vec<crate::ProcessGrant>,
+        max_bytes: usize,
+    ) -> ProcessState {
+        // (A directory that can't be made canonical can't be opened
+        // either: the program has no use of it.)
+        let dirs = grants
+            .dirs
+            .iter()
+            .filter_map(|d| oxeon_host::SandboxDir::new(&d.host, &d.guest, d.write).ok())
+            .collect();
         ProcessState {
-            grants: Arc::new(grants.process.clone()),
-            dirs: Arc::new(grants.dirs.clone()),
+            grants: Arc::new(process),
+            dirs: Arc::new(oxeon_host::Sandbox {
+                dirs,
+                ..Default::default()
+            }),
+            env: Arc::new(grants.env.clone()),
             stdin: grants.stdin,
             max_bytes,
+            room_held: Arc::new(AtomicUsize::new(max_bytes)),
             table: Arc::default(),
             detached: Arc::default(),
         }
@@ -162,11 +221,8 @@ fn read_bytes(caller: &mut Caller<'_, HostState>, at: i32, len: i32) -> Option<V
     if len > caller.data().net.processes.max_bytes {
         return None;
     }
-    let memory = GuestMemory::of(caller)?;
-    let mut bytes = vec![0; len];
-    memory
-        .read(&*caller, at as u32 as usize, &mut bytes)
-        .then_some(bytes)
+    // (Checks the range is in its memory before making room for it.)
+    crate::net::read_bytes(caller, at, len as i32)
 }
 
 pub(crate) fn write_bytes(caller: &mut Caller<'_, HostState>, at: i32, bytes: &[u8]) -> bool {
@@ -191,17 +247,16 @@ fn texts(mut bytes: &[u8]) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// Where `name` is on the host's `PATH`, as the system would find it: the
-/// first directory with a file of that name (on Windows, with one of
-/// `PATHEXT`'s extensions if it has none).
+/// Where `name` is on the host's `PATH` (its absolute folders), as the
+/// system would find it: the first folder with a file of that name (on
+/// Windows, with one of `.com`, `.exe`, `.bat`, `.cmd` if it has no
+/// extension). Looked up once, before the program runs ([`resolve_grants`]).
 fn on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let names: Vec<String> = if cfg!(windows) && Path::new(name).extension().is_none() {
-        std::env::var("PATHEXT")
-            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned())
-            .split(';')
-            .filter(|e| !e.is_empty())
-            .map(|e| format!("{name}{}", e.to_ascii_lowercase()))
+        [".com", ".exe", ".bat", ".cmd"]
+            .iter()
+            .map(|e| format!("{name}{e}"))
             .collect()
     } else {
         vec![name.to_owned()]
@@ -212,6 +267,103 @@ fn on_path(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// `path` with links resolved as far as it exists, and the rest as given:
+/// where it is, or would be once made.
+fn real(path: &Path) -> PathBuf {
+    if let Ok(p) = std::fs::canonicalize(path) {
+        return p;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if parent != path => real(parent).join(name),
+        _ => path.to_owned(),
+    }
+}
+
+/// The program's `process` grants with where each is: a name looked up
+/// on the host's `PATH` now, once (`None` if it isn't there), so that
+/// what's found can't change while the program runs. Refuses grants that
+/// would let the program change what it runs: a program (granted by path,
+/// or found on the `PATH`) in a folder it may write, or through one (any
+/// folder on its way, as the program could rename one and put its own in
+/// its place, or the file a link there leads to); and any `process` grant
+/// with a folder of the children's `PATH`
+/// ([`oxeon_host::child::child_path_dirs`]) in, or the same as, one it may
+/// write. Checked before the program runs.
+pub(crate) fn resolve_grants(grants: &crate::OsGrants) -> Result<Vec<crate::ProcessGrant>, String> {
+    if grants.process.is_empty() {
+        return Ok(Vec::new());
+    }
+    let writable: Vec<(PathBuf, &crate::DirGrant)> = grants
+        .dirs
+        .iter()
+        .filter(|d| d.write)
+        .map(|d| {
+            (
+                real(&std::path::absolute(&d.host).unwrap_or(d.host.clone())),
+                d,
+            )
+        })
+        .collect();
+    let refuse = |what: String, dir: &crate::DirGrant| {
+        Err(format!(
+            "{what} lies in `{}`, which `fs` lets the program write: it could change what it runs. Grant one or the other, or keep the tool out of the folders it may write",
+            dir.guest
+        ))
+    };
+    let mut resolved = Vec::new();
+    for grant in &grants.process {
+        let (path, what) = match &grant.path {
+            Some(path) => (path.clone(), format!("`{}` in `process`", grant.name)),
+            None => match on_path(&grant.name) {
+                Some(path) => {
+                    let what = format!(
+                        "`{}` in `process`, found on the `PATH` at `{}`,",
+                        grant.name,
+                        path.display()
+                    );
+                    (path, what)
+                }
+                None => {
+                    resolved.push(grant.clone());
+                    continue;
+                }
+            },
+        };
+        let full = std::path::absolute(&path).unwrap_or(path.clone());
+        // Each place on its way, as the folder before it leads there, and
+        // the file it leads to.
+        let mut places: Vec<PathBuf> = full
+            .ancestors()
+            .filter_map(|a| Some(real(a.parent()?).join(a.file_name()?)))
+            .collect();
+        places.push(real(&full));
+        for (w, dir) in &writable {
+            if places.iter().any(|p| p != w && p.starts_with(w)) {
+                return refuse(what, dir);
+            }
+        }
+        resolved.push(crate::ProcessGrant {
+            name: grant.name.clone(),
+            path: Some(path),
+        });
+    }
+    for folder in oxeon_host::child::child_path_dirs() {
+        let folder = real(&folder);
+        for (w, dir) in &writable {
+            if folder.starts_with(w) {
+                return refuse(
+                    format!(
+                        "`{}`, where `process` finds commands by name,",
+                        folder.display()
+                    ),
+                    dir,
+                );
+            }
+        }
+    }
+    Ok(resolved)
+}
+
 /// Where the program at `name` is, if its grants list it.
 fn program(state: &ProcessState, name: &str) -> Result<PathBuf, i32> {
     let grant = state
@@ -219,46 +371,25 @@ fn program(state: &ProcessState, name: &str) -> Result<PathBuf, i32> {
         .iter()
         .find(|g| g.name == name)
         .ok_or(DENIED_PROGRAM)?;
-    match &grant.path {
-        Some(path) => Ok(path.clone()),
-        None => on_path(name).ok_or(ENOENT),
-    }
+    // (A name not on the `PATH` when the program started.)
+    grant.path.clone().ok_or(ENOENT)
 }
 
-/// The host directory for the program's `dir`: in one of its
-/// directories, without `..`.
+/// The host directory for the program's `dir`: named as its `std::fs`
+/// would name it (in one of its directories; no `..`, absolute path or
+/// empty part), and, with any links on its way followed, still in one.
+/// The child is started in the place the links led to.
 fn host_dir(state: &ProcessState, dir: &str) -> Result<PathBuf, i32> {
-    let dir = dir.trim_start_matches("./");
-    let dir = if dir.len() > 1 {
-        dir.trim_end_matches('/')
-    } else {
-        dir
+    let place = state.dirs.resolve_followed(dir).map_err(|_| DENIED_DIR)?;
+    let Ok(place) = std::fs::canonicalize(&place) else {
+        // (It doesn't exist: the child can't start there.)
+        return Err(ENOENT);
     };
-    if dir.split(['/', '\\']).any(|p| p == "..") {
-        return Err(DENIED_DIR);
+    if state.dirs.dirs.iter().any(|d| place.starts_with(&d.host)) {
+        Ok(place)
+    } else {
+        Err(DENIED_DIR)
     }
-    for grant in state.dirs.iter() {
-        let guest = grant.guest.as_str();
-        if dir == guest || guest == "." {
-            let rest = if dir == guest { "" } else { dir };
-            return Ok(grant.host.join(rest));
-        }
-        if let Some(rest) = dir.strip_prefix(guest)
-            && let Some(rest) = rest.strip_prefix('/')
-        {
-            return Ok(grant.host.join(rest));
-        }
-    }
-    Err(DENIED_DIR)
-}
-
-/// Whether a variable set for a child would have the system load code
-/// into it (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`): with a directory it
-/// may write, a program would then run code of its own outside the
-/// sandbox, through any program it may run.
-fn loads_code(key: &str) -> bool {
-    let key = key.to_ascii_uppercase();
-    key.starts_with("LD_") || key.starts_with("DYLD_")
 }
 
 /// How a child's input or output is set up, as the library passes it: 3
@@ -318,6 +449,10 @@ fn spawn(state: &ProcessState, request: Request) -> Result<[u32; 4], i32> {
         command.arg0(&request.program);
     }
     command.args(&request.args);
+    // Its environment: the variables the program was granted, then the
+    // program's changes, then the fixed `PATH` and on Windows `SystemRoot`.
+    command.env_clear();
+    command.envs(state.env.iter().map(|(k, v)| (k, v)));
     // The changes to the environment, in order: 0 clears it, 1 sets a
     // variable (its name and value), 2 removes one (its name).
     let mut env = request.env.as_slice();
@@ -335,19 +470,31 @@ fn spawn(state: &ProcessState, request: Request) -> Result<[u32; 4], i32> {
                     Some(text)
                 };
                 let key = take().ok_or(EINVAL)?;
+                // (A name with `=` would set another variable than the one
+                // checked.)
+                if oxeon_host::child::key_invalid(&key) {
+                    return Err(EINVAL);
+                }
                 if op == 1 {
                     let value = take().ok_or(EINVAL)?;
-                    if loads_code(&key) {
+                    if oxeon_host::child::variable_refused(&key) {
                         return Err(DENIED_VARIABLE);
                     }
                     command.env(key, value);
                 } else {
+                    if oxeon_host::child::removal_refused(&key) {
+                        return Err(DENIED_VARIABLE);
+                    }
                     command.env_remove(key);
                 }
             }
             _ => return Err(EINVAL),
         }
     }
+    // What it always gets, whatever it cleared: the fixed `PATH` and on
+    // Windows `SystemRoot`.
+    command.envs(oxeon_host::child::child_base_env());
+    command.env("PATH", oxeon_host::child::child_path());
     if let Some(dir) = &request.dir {
         command.current_dir(host_dir(state, dir)?);
     }
@@ -407,23 +554,18 @@ fn with_child<T>(
     f(&mut child).map_err(|e| errno(&e))
 }
 
-/// Reads all of `pipe` into `out`, until it ends or `out` would hold more
-/// than `max` (false).
-fn read_all(pipe: &mut dyn Read, out: &mut Vec<u8>, max: &std::sync::atomic::AtomicUsize) -> bool {
-    use std::sync::atomic::Ordering;
+/// Reads all of `pipe` into `out`, until it ends or the output held for
+/// the program would be more than its memory (false).
+fn read_all(pipe: &mut dyn Read, out: &mut Held) -> bool {
     let mut buf = [0u8; 8192];
     loop {
         match pipe.read(&mut buf) {
             Ok(0) => return true,
             Ok(n) => {
-                // Both pipes draw on the one allowance.
-                let left = max.load(Ordering::Relaxed);
-                if n > left {
-                    max.store(0, Ordering::Relaxed);
+                // All held output draws on the one allowance.
+                if !out.extend(&buf[..n]) {
                     return false;
                 }
-                max.fetch_sub(n, Ordering::Relaxed);
-                out.extend_from_slice(&buf[..n]);
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(_) => return true,
@@ -440,7 +582,6 @@ fn wait_output(
     out: i32,
     err: i32,
 ) -> Result<([u32; 2], usize, usize), i32> {
-    let max = std::sync::atomic::AtomicUsize::new(state.max_bytes);
     let pipe = |h: i32| -> Result<Option<Arc<Entry>>, i32> {
         if h == 0 {
             return Ok(None);
@@ -451,18 +592,19 @@ fn wait_output(
         }
     };
     let (out_pipe, err_pipe) = (pipe(out)?, pipe(err)?);
-    let read = |entry: Option<Arc<Entry>>| -> (Vec<u8>, bool) {
-        let mut bytes = Vec::new();
+    let read = |entry: Option<Arc<Entry>>| -> (Held, bool) {
+        let mut bytes = Held {
+            bytes: Vec::new(),
+            room: state.room_held.clone(),
+        };
         let fits = match entry.as_deref() {
             Some(Entry::Stdout(p)) => read_all(
                 &mut *p.lock().unwrap_or_else(|e| e.into_inner()),
                 &mut bytes,
-                &max,
             ),
             Some(Entry::Stderr(p)) => read_all(
                 &mut *p.lock().unwrap_or_else(|e| e.into_inner()),
                 &mut bytes,
-                &max,
             ),
             _ => true,
         };
@@ -471,7 +613,14 @@ fn wait_output(
     let ((out_bytes, out_fits), (err_bytes, err_fits)) = std::thread::scope(|s| {
         let other = s.spawn(|| read(err_pipe));
         let mine = read(out_pipe);
-        (mine, other.join().unwrap_or_default())
+        let other = other.join().unwrap_or_else(|_| {
+            let none = Held {
+                bytes: Vec::new(),
+                room: state.room_held.clone(),
+            };
+            (none, false)
+        });
+        (mine, other)
     });
     let entry = state.get(child).ok_or(EBADF)?;
     let Entry::Child(c) = &*entry else {
@@ -486,7 +635,7 @@ fn wait_output(
         return Err(ENOMEM);
     }
     let status = c.wait().map_err(|e| errno(&e))?;
-    let (out_len, err_len) = (out_bytes.len(), err_bytes.len());
+    let (out_len, err_len) = (out_bytes.bytes.len(), err_bytes.bytes.len());
     if out != 0 {
         state.put(out, Entry::Read(out_bytes));
     }
@@ -704,8 +853,9 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
     // `wait_output(child, out, err, result)`: reads the pipes `out` and
     // `err` (0 for none) to their ends, at once, then waits for the child.
     // Writes how it ended and how much each held at `result` (four
-    // `u32`s); `take` then gives each. More than the program's memory
-    // stops the child (ENOMEM).
+    // `u32`s); `take` then gives each. More than the program's memory, with
+    // what earlier calls read and the program hasn't taken, stops the
+    // child (ENOMEM).
     linker.func_wrap(
         m,
         "wait_output",
@@ -741,7 +891,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let Entry::Read(bytes) = &*entry else {
                 return EBADF;
             };
-            if write_bytes(&mut caller, buf, bytes) {
+            if write_bytes(&mut caller, buf, &bytes.bytes) {
                 0
             } else {
                 EFAULT
@@ -749,4 +899,192 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
         },
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DirGrant, OsGrants, ProcessGrant};
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("oxeon-process-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data/sub")).unwrap();
+        std::fs::create_dir_all(dir.join("tools")).unwrap();
+        std::fs::write(dir.join("tools/build.sh"), "").unwrap();
+        dir
+    }
+
+    fn grants(dirs: &[(&Path, &str, bool)], process: &[(&str, Option<PathBuf>)]) -> OsGrants {
+        OsGrants {
+            dirs: dirs
+                .iter()
+                .map(|(h, g, w)| DirGrant {
+                    host: h.to_path_buf(),
+                    guest: g.to_string(),
+                    write: *w,
+                })
+                .collect(),
+            process: process
+                .iter()
+                .map(|(n, p)| ProcessGrant {
+                    name: n.to_string(),
+                    path: p.clone(),
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// `current_dir` stays in the program's directories: no absolute path,
+    /// no empty part, no link out.
+    #[test]
+    fn current_dir_is_confined() {
+        let dir = temp("dir");
+        let real_dir = std::fs::canonicalize(&dir).unwrap();
+        for guest in [".", "data"] {
+            let host = if guest == "." {
+                dir.clone()
+            } else {
+                dir.join("data")
+            };
+            let state =
+                ProcessState::new(&grants(&[(&host, guest, true)], &[]), Vec::new(), 1 << 20);
+            for bad in ["/etc", "./../tools", "data/../tools", "/"] {
+                assert_eq!(host_dir(&state, bad), Err(DENIED_DIR), "{guest}: {bad}");
+            }
+            // `data//etc` is `data/etc`, as Rust reads it: under `data`, not
+            // `/etc`.
+            let inside = if guest == "." {
+                Err(ENOENT)
+            } else {
+                Err(DENIED_DIR)
+            };
+            assert_eq!(host_dir(&state, "data//etc"), inside, "{guest}");
+            let sub = if guest == "." {
+                "data/sub"
+            } else {
+                "data/sub/"
+            };
+            assert_eq!(
+                host_dir(&state, sub),
+                Ok(real_dir.join("data/sub")),
+                "{guest}"
+            );
+            assert_eq!(host_dir(&state, &format!("{sub}/none")), Err(ENOENT));
+        }
+        #[cfg(unix)]
+        {
+            let state = ProcessState::new(
+                &grants(&[(&dir.join("data"), "data", true)], &[]),
+                Vec::new(),
+                1 << 20,
+            );
+            std::os::unix::fs::symlink(dir.join("tools"), dir.join("data/out")).unwrap();
+            std::os::unix::fs::symlink(dir.join("data/sub"), dir.join("data/in")).unwrap();
+            assert_eq!(host_dir(&state, "data/out"), Err(DENIED_DIR));
+            assert_eq!(host_dir(&state, "data/in"), Ok(real_dir.join("data/sub")));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A program granted by path in (or through) a folder the program may
+    /// write is refused with it; elsewhere, or with the folder read-only,
+    /// it isn't.
+    #[test]
+    fn a_path_grant_in_a_writable_folder_is_refused() {
+        let dir = temp("grant");
+        let tool = Some(dir.join("tools/build.sh"));
+        let not_yet = Some(dir.join("data/new/tool"));
+        let fine = [
+            grants(&[(&dir, ".", false)], &[("./tools/build.sh", tool.clone())]),
+            grants(
+                &[(&dir.join("data"), "data", true)],
+                &[("./tools/build.sh", tool.clone())],
+            ),
+            grants(&[(&dir, ".", true)], &[]),
+        ];
+        for g in &fine {
+            assert!(resolve_grants(g).is_ok(), "{g:?}");
+        }
+        let refused = [
+            grants(&[(&dir, ".", true)], &[("./tools/build.sh", tool.clone())]),
+            grants(
+                &[(&dir.join("tools"), "tools", true)],
+                &[("./tools/build.sh", tool.clone())],
+            ),
+            grants(
+                &[(&dir.join("data"), "data", true)],
+                &[("./data/new/tool", not_yet)],
+            ),
+        ];
+        for g in &refused {
+            let err = resolve_grants(g).unwrap_err();
+            assert!(
+                err.contains("in `process` lies in `")
+                    && err.contains("which `fs` lets the program write"),
+                "{err}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            // Through a link in a writable folder, to a tool outside it: the
+            // program could change the link.
+            std::os::unix::fs::symlink(dir.join("tools"), dir.join("data/link")).unwrap();
+            let g = grants(
+                &[(&dir.join("data"), "data", true)],
+                &[("./data/link/build.sh", Some(dir.join("data/link/build.sh")))],
+            );
+            assert!(resolve_grants(&g).is_err());
+            // A link outside to a tool in a writable folder.
+            std::os::unix::fs::symlink(dir.join("data"), dir.join("tools/to-data")).unwrap();
+            let g = grants(
+                &[(&dir.join("data"), "data", true)],
+                &[("./tools/to-data/x", Some(dir.join("tools/to-data/x")))],
+            );
+            assert!(resolve_grants(&g).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder of the children's `PATH` that the program may write is
+    /// refused with any `process` grant.
+    #[test]
+    fn a_writable_path_folder_is_refused() {
+        let folder = oxeon_host::child::child_path_dirs().pop().unwrap();
+        // (A name not on the host's `PATH`: one that is, in that folder,
+        // would be refused for itself.)
+        let tool = "oxeon-no-such-tool";
+        let g = grants(&[(&folder, "bin", true)], &[(tool, None)]);
+        let err = resolve_grants(&g).unwrap_err();
+        assert!(
+            err.contains("where `process` finds commands by name"),
+            "{err}"
+        );
+        let g = grants(&[(&folder, "bin", false)], &[(tool, None)]);
+        assert!(resolve_grants(&g).is_ok());
+    }
+
+    /// Output held for the program and not taken counts against its
+    /// memory, all of it together; what's dropped is given back.
+    #[test]
+    fn held_output_is_bounded() {
+        let room = Arc::new(AtomicUsize::new(10));
+        let mut a = Held {
+            bytes: Vec::new(),
+            room: room.clone(),
+        };
+        let mut b = Held {
+            bytes: Vec::new(),
+            room: room.clone(),
+        };
+        assert!(a.extend(&[0; 6]));
+        assert!(!b.extend(&[0; 6]));
+        assert!(b.extend(&[0; 4]));
+        assert!(!a.extend(&[0; 1]));
+        drop(a);
+        assert_eq!(room.load(Ordering::Relaxed), 6);
+        drop(b);
+        assert_eq!(room.load(Ordering::Relaxed), 10);
+    }
 }

@@ -59,8 +59,10 @@ fn works(runtime: &Runtime, u: &Use) -> Result<(), String> {
     }
     // A use of threads, sockets, processes or the clock runs as a program,
     // with a grant for them (a mod can't start threads, reach the network,
-    // run programs or read the clock). The program it may run is `rustc`, which is wherever the
-    // tests are.
+    // run programs or read the clock). The program it may run is `rustc`,
+    // which is wherever the tests are: granted by its path in the toolchain
+    // (children are found only in the system's folders, and get none of
+    // rustup's variables).
     let mut instance = if u.body.contains("thread::")
         || u.body.contains("Instant::")
         || u.items.contains("std::net::UdpSocket")
@@ -74,7 +76,7 @@ fn works(runtime: &Runtime, u: &Use) -> Result<(), String> {
             listen: loopback,
             process: vec![oxeon_runtime::ProcessGrant {
                 name: "rustc".to_owned(),
-                path: None,
+                path: Some(rustc_path().to_owned()),
             }],
             ..Default::default()
         };
@@ -92,6 +94,21 @@ fn works(runtime: &Runtime, u: &Use) -> Result<(), String> {
         .call("main", &[])
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// Where the toolchain's `rustc` is, not rustup's proxy for it.
+fn rustc_path() -> &'static std::path::Path {
+    static PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let out = std::process::Command::new("rustc")
+            .args(["--print", "sysroot"])
+            .output()
+            .expect("rustc runs");
+        let sysroot = String::from_utf8(out.stdout).expect("a sysroot");
+        std::path::Path::new(sysroot.trim())
+            .join("bin")
+            .join(format!("rustc{}", std::env::consts::EXE_SUFFIX))
+    })
 }
 
 #[test]
