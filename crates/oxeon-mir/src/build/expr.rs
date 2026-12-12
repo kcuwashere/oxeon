@@ -931,7 +931,7 @@ impl Builder<'_> {
                         while let Ty::Ref(_, inner) = recv {
                             recv = *inner;
                         }
-                        if matches!(recv, Ty::Query(_)) {
+                        if matches!(recv, Ty::Query(..)) {
                             return Err(format!(
                                 "calls `{}` on a query that isn't a variable, which isn't \
                                  supported yet: call it on the system's query parameter, or \

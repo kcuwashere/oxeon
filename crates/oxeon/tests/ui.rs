@@ -794,14 +794,123 @@ fn a_query_lent_other_ways_is_not_compiled_yet() {
     }
 }
 
+/// A lent query's type is the system query's, filters and the items'
+/// order included: where they differ it's rustc's E0308, with rustc's
+/// message (from a Bevy program checked with cargo), at the `&q`.
+#[test]
+fn a_lent_query_has_its_system_query_s_type() {
+    let label = "\n#[derive(Component)] struct Label;";
+    for (body, at, expected, found) in [
+        (
+            format!(
+                "q: Query<&Text, Without<Label>>) {{ helper(&q); }}\n\
+                 fn helper(q: &Query<&Text>) {{ let _ = q.get(E); }}{label}"
+            ),
+            "3:51",
+            "&Query<'_, '_, &Text>",
+            "&Query<'_, '_, &Text, Without<Label>>",
+        ),
+        (
+            "q: Query<(Entity, &Text)>) { helper(&q); }\n\
+             fn helper(q: &Query<(&Text, Entity)>) { let _ = q.get(E); }"
+                .to_owned(),
+            "3:45",
+            "&Query<'_, '_, (&Text, Entity)>",
+            "&Query<'_, '_, (Entity, &Text)>",
+        ),
+        (
+            "q: Query<&Text, Added<Text>>) { helper(&q); }\n\
+             fn helper(q: &Query<&Text, Changed<Text>>) { let _ = q.get(E); }"
+                .to_owned(),
+            "3:48",
+            "&Query<'_, '_, &Text, Changed<Text>>",
+            "&Query<'_, '_, &Text, Added<Text>>",
+        ),
+        (
+            format!(
+                "q: Query<&Text, (With<Node>, Without<Label>)>) {{ helper(&q); }}\n\
+                 fn helper(q: &Query<&Text, (Without<Label>, With<Node>)>) {{ let _ = q.get(E); }}\
+                 {label}"
+            ),
+            "3:65",
+            "&Query<'_, '_, &Text, (Without<Label>, With<Node>)>",
+            "&Query<'_, '_, &Text, (With<Node>, Without<Label>)>",
+        ),
+    ] {
+        let (ok, seen) = refused(&body);
+        let error = format!(
+            "panel.ox:{at}: error[E0308]: mismatched types: expected `{expected}`, found `{found}`"
+        );
+        assert!(!ok && seen.contains(&error), "{body}: {seen}");
+    }
+}
+
+/// A reference into a lent query's rows can't outlive the system: kept
+/// in a resource it's rustc's E0597 at the `&q`. (`Local` isn't a mod
+/// system parameter yet, and is refused with a note.)
+#[test]
+fn a_lent_query_s_rows_stay_in_the_system() {
+    let first = "\nfn first<'a>(q: &'a Query<&Text>) -> Option<&'a Text> { for t in q { return Some(t); } None }";
+    let keep = "\n#[derive(Resource)] struct Keep(Option<&'static Text>);";
+    let (ok, seen) = refused(&format!(
+        "q: Query<&Text>, mut keep: ResMut<Keep>) {{ keep.0 = first(&q); }}{first}{keep}"
+    ));
+    assert!(
+        !ok && seen.contains(
+            // (`seen` is `Debug`'s: the line break is `\n`.)
+            "panel.ox:3:67: error[E0597]: `q` does not live long enough\\n  \
+             panel.ox:3:52: assignment requires that `q` is borrowed for `'static`"
+        ),
+        "{seen}"
+    );
+    let (ok, seen) = refused(&format!(
+        "q: Query<&Text>, mut keep: ResMut<Keep>) {{ *keep = Keep(first(&q)); }}{first}{keep}"
+    ));
+    assert!(
+        !ok && seen.contains("error[E0597]: `q` does not live long enough"),
+        "{seen}"
+    );
+    let (ok, seen) = refused(&format!(
+        "q: Query<&Text>, mut keep: Local<Option<&'static Text>>) {{ *keep = first(&q); }}{first}"
+    ));
+    assert!(
+        !ok && seen.contains("Loaded")
+            && seen.contains(
+                "`look` isn't compiled to WebAssembly yet: it uses a type that isn't known yet"
+            ),
+        "{seen}"
+    );
+}
+
+/// `Option<&T>` items aren't compiled in a mod's queries yet: a system
+/// and a helper querying one are told so, and the rest of the mod loads.
+#[test]
+fn optional_items_are_not_lent_yet() {
+    let (ok, seen) = refused(
+        "q: Query<(&Text, Option<&Label>)>) { info!(\"{}\", helper(&q)); }\n\
+         fn helper(q: &Query<(&Text, Option<&Label>)>) -> usize { \
+         let mut n = 0; for (_, l) in q { if l.is_some() { n += 1; } } n }\n\
+         #[derive(Component)] struct Label;",
+    );
+    assert!(
+        !ok && seen.contains("Loaded")
+            && seen.contains("`look` isn't compiled to WebAssembly yet: it queries `Option`")
+            && seen.contains(
+                "`helper` isn't compiled to WebAssembly yet: it queries `Option<&Label>`"
+            ),
+        "{seen}"
+    );
+}
+
 /// `tests/mods/helpers.ox`, compiled by rustc: the native side of
 /// [`helpers_match_bevys`].
 #[path = "mods/helpers.ox"]
 mod helpers_mod;
 
 /// Systems lending their queries to helpers (`&Query`, `&mut Query`),
-/// which call `get`/`get_mut`, iterate them, pass them on and return
-/// references into them: the texts a mod writes are those the same code
+/// which call `get`/`get_mut`, iterate them, pass them on (`&mut` twice in
+/// a row), return references into them, and are shared by two systems;
+/// queries with `Added`/`Changed` filters lent too: the texts a mod writes are those the same code
 /// compiled by rustc writes.
 #[test]
 fn helpers_match_bevys() {
@@ -811,7 +920,11 @@ fn helpers_match_bevys() {
                 app.add_plugins(helpers_mod::plugin);
             }
         });
-        if !native {
+        // The frame `load` ends with runs the mod's systems once: the game
+        // gets one too (`tally` keeps a line per frame).
+        if native {
+            app.update();
+        } else {
             let reports = load(&mut app, include_str!("mods/helpers.ox"));
             assert!(loaded(&reports), "{reports:?}");
         }
@@ -820,7 +933,12 @@ fn helpers_match_bevys() {
         tree(app.world_mut())
     };
     let native = run(true);
-    assert_eq!(native, "sum 14 a=6 bb!=8 c=0 longest bb![a bb! c]\n");
+    assert_eq!(
+        native,
+        "sum 14 a=6 bb!=8 c=0 longest bb![a bb! c]\n\
+         tally |sum 14 added 2 changed 2;.. |sum 14 added 0 changed 0;.. \
+         |sum 14 added 0 changed 0;..\n"
+    );
     assert_eq!(run(false), native);
 }
 

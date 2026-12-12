@@ -41,7 +41,7 @@ fn heal_parents(children: Query<&ChildOf>, mut units: Query<&mut Health>) {
 }
 ```
 
-A system can lend its query to a function, as in Bevy: `helper(&q)` for a `q: &Query<..>` parameter, `helper(&mut q)` for `&mut Query<..>`. The function iterates it (`for x in q.iter()`, `for x in q`), calls `get` and `get_mut` on it, passes it on, and can return references into its rows; `get_mut` needs the `&mut Query`, as in rustc (E0596). A query lent to a function carries its entities, as one `get` is called on does, so its rows are a little larger. Lending it any other way (captured by a closure, through a function pointer or a `dyn Fn`) isn't compiled yet: `oxeon check` says so.
+A system can lend its query to a function, as in Bevy: `helper(&q)` for a `q: &Query<..>` parameter, `helper(&mut q)` for `&mut Query<..>`. The function iterates it (`for x in q.iter()`, `for x in q`), calls `get` and `get_mut` on it, passes it on, and can return references into its rows; `get_mut` needs the `&mut Query`, as in rustc (E0596). The parameter's type is the system query's, filters included: a `Query<&Text, Without<Label>>` is lent as `&Query<&Text, Without<Label>>`, and lending it as `&Query<&Text>` is rustc's E0308. A reference into its rows stays in the system: keeping one in a resource is rustc's E0597. A query lent to a function carries its entities, as one `get` is called on does, so its rows are a little larger. Lending it any other way (captured by a closure, through a function pointer or a `dyn Fn`) isn't compiled yet: `oxeon check` says so.
 
 ```oxeon
 // The same, with the healing in a function the system lends its query.

@@ -793,7 +793,7 @@ pub(crate) fn closure_candidate_with<'a>(
     for t in &info.params {
         let t = types.normalize(&t.subst(&subst));
         let repr = match &t {
-            Ty::Query(_) if queries => ParamRepr::None,
+            Ty::Query(..) if queries => ParamRepr::None,
             _ => param_repr(lcx, &t)?,
         };
         params.push((none, repr));

@@ -91,7 +91,7 @@ impl Checker<'_> {
             }),
             // `Box<dyn Trait>` holds no borrow (see `may_hold_reference`).
             Ty::Dyn(..) => true,
-            Ty::Param(_) | Ty::Assoc(..) | Ty::Unknown | Ty::Infer(_) | Ty::Query(_) => false,
+            Ty::Param(_) | Ty::Assoc(..) | Ty::Unknown | Ty::Infer(_) | Ty::Query(..) => false,
             _ => true,
         }
     }
@@ -159,7 +159,7 @@ impl Checker<'_> {
             | Ty::Assoc(..)
             | Ty::Unknown
             | Ty::Infer(_)
-            | Ty::Query(_) => false,
+            | Ty::Query(..) => false,
             _ => true,
         }
     }

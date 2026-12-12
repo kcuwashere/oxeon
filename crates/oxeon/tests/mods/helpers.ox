@@ -11,6 +11,9 @@ struct Label;
 #[derive(Component)]
 struct Score(u32);
 
+#[derive(Component)]
+struct Tally;
+
 fn setup(mut commands: Commands) {
     commands
         .spawn((Text::new("total"), Label))
@@ -19,6 +22,7 @@ fn setup(mut commands: Commands) {
             p.spawn((Text::new("bb"), Score(4)));
             p.spawn(Text::new("c"));
         });
+    commands.spawn((Text::new("tally"), Tally));
 }
 
 /// `get` on a query the helper is lent.
@@ -93,7 +97,46 @@ fn label(
     }
 }
 
+/// Writes to a query lent mutably.
+fn append(tallies: &mut Query<&mut Text, With<Tally>>, s: &str) {
+    for mut t in tallies.iter_mut() {
+        t.0.push_str(s);
+    }
+}
+
+/// Lends a `&mut` query it's lent on, twice in a row.
+fn append_twice(tallies: &mut Query<&mut Text, With<Tally>>, s: &str) {
+    append(tallies, s);
+    append(tallies, s);
+}
+
+/// Queries with `Added` and `Changed` filters, lent.
+fn fresh(added: &Query<&Score, Added<Score>>, changed: &Query<&Score, Changed<Score>>) -> String {
+    let mut a = 0;
+    for _ in added.iter() {
+        a += 1;
+    }
+    let mut c = 0;
+    for _ in changed {
+        c += 1;
+    }
+    format!(" added {} changed {}", a, c)
+}
+
+/// A second system lending its queries to `sum`, as `label` does.
+fn tally(
+    mut tallies: Query<&mut Text, With<Tally>>,
+    scores: Query<&Score>,
+    added: Query<&Score, Added<Score>>,
+    changed: Query<&Score, Changed<Score>>,
+) {
+    let line = format!(" |sum {}{}", sum(&scores), fresh(&added, &changed));
+    append(&mut tallies, &line);
+    append(&mut tallies, ";");
+    append_twice(&mut tallies, ".");
+}
+
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, setup)
-        .add_systems(Update, (bump, label).chain());
+        .add_systems(Update, (bump, label, tally).chain());
 }

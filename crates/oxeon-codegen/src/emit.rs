@@ -129,12 +129,7 @@ fn lend_queries(e: &mut Emitter, body: &Body, lcx: &LayoutCx) -> Result<()> {
             let Some(lent) = crate::candidates::lent_query(lcx, &body.locals[d].ty) else {
                 continue;
             };
-            let lent = lent?;
-            let items = |q: &QueryLocal| q.items.iter().map(|(_, d)| *d).collect::<Vec<_>>();
-            if lent.row_size != query.row_size
-                || lent.offsets != query.offsets
-                || items(&lent) != items(query)
-            {
+            if !crate::candidates::same_rows(query, &lent?) {
                 return Err(
                     "lends a query other than by `&q` or `&mut q` in a call, which isn't \
                      supported yet"

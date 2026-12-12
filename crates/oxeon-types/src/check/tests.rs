@@ -302,7 +302,7 @@ fn bevy_system_parameters() {
          fn single(q: Query<&Health>) { for one in &q { let v = one.0; } }",
     );
     assert_eq!(f.ty("time"), "&Time");
-    assert_eq!(f.ty("q"), "Query<(&mut Health, &Regen)>");
+    assert_eq!(f.ty("q"), "Query<'_, '_, (&mut Health, &Regen)>");
     assert_eq!(f.ty("hp"), "&mut Health");
     assert_eq!(f.ty("regen"), "&Regen");
     assert_eq!(f.ty("h"), "(&Health, &Regen)", "`iter()` only reads");

@@ -1459,7 +1459,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str | Ty::Unit | Ty::Never => {
                 None
             }
-            Ty::FnDef(..) | Ty::FnPtr(..) | Ty::Infer(_) | Ty::Unknown | Ty::Query(_) => None,
+            Ty::FnDef(..) | Ty::FnPtr(..) | Ty::Infer(_) | Ty::Unknown | Ty::Query(..) => None,
             // `&T` is `Send` only if `T` is `Sync`; `&mut T` is like `T`.
             Ty::Ref(mutable, inner) => self.auto_walk(inner, sync || !*mutable, seen),
             Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
@@ -1679,7 +1679,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     && (self.t.res.copy_whatever_args(*d) || args.iter().all(|t| self.is_copy(t)))
             }
             Ty::Param(p) => self.t.copy_params.contains(p),
-            Ty::Str | Ty::Slice(_) | Ty::Query(_) | Ty::Dyn(..) | Ty::Box(_) => false,
+            Ty::Str | Ty::Slice(_) | Ty::Query(..) | Ty::Dyn(..) | Ty::Box(_) => false,
             Ty::Closure(..) => false,
             // Known once the type is: `vec![x; n]` of an `I::Item`.
             Ty::Assoc(..) => match self.t.normalize(ty) {

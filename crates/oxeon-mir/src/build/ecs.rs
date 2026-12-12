@@ -440,9 +440,9 @@ impl Builder<'_> {
     /// The items of the query local `q` holds, or lends (`&Query`).
     pub(super) fn query_items(&self, q: Local) -> Option<Vec<(bool, Ty)>> {
         match &self.locals[q.index()].ty {
-            Ty::Query(items) => Some(items.clone()),
+            Ty::Query(items, _) => Some(items.clone()),
             Ty::Ref(_, inner) => match &**inner {
-                Ty::Query(items) => Some(items.clone()),
+                Ty::Query(items, _) => Some(items.clone()),
                 _ => None,
             },
             _ => None,

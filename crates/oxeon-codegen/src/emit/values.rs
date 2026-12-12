@@ -251,8 +251,27 @@ impl Emitter<'_, '_> {
     /// Pushes a call argument: its value, or for a struct, enum or tuple the
     /// address of a fresh copy.
     pub(super) fn argument(&mut self, op: &Operand) -> Result<()> {
-        // A lent query: its rows and count ([`ParamRepr::Query`]).
+        // A lent query: its rows and count ([`ParamRepr::Query`]), laid
+        // out as the parameter's type says, or the callee would read the
+        // wrong columns or past a row.
         if let Some((rows, count)) = self.lent_query(op) {
+            let Operand::Copy(p) = op else {
+                unreachable!("a lent query is a place")
+            };
+            let Repr::Query { query, .. } = &self.reprs[p.local.index()] else {
+                unreachable!("a lent query has a query's repr")
+            };
+            let expected = crate::candidates::lent_query(self.lcx, &self.body.operand_ty(op));
+            match expected {
+                Some(Ok(lent)) if crate::candidates::same_rows(query, &lent) => {}
+                Some(Err(e)) => return Err(e),
+                _ => {
+                    return Err(format!(
+                        "lends a query whose rows aren't laid out as `{}`'s (an internal error)",
+                        self.body.operand_ty(op).display(self.lcx.res)
+                    ));
+                }
+            }
             self.emit(I::LocalGet(rows));
             self.emit(I::LocalGet(count));
             return Ok(());

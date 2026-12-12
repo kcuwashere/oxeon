@@ -76,6 +76,37 @@ pub enum FloatTy {
     F64,
 }
 
+/// A query filter the language knows: `With<T>`, `Without<T>`,
+/// `Changed<T>`, `Added<T>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QueryFilter {
+    With,
+    Without,
+    Changed,
+    Added,
+}
+
+impl QueryFilter {
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "With" => Self::With,
+            "Without" => Self::Without,
+            "Changed" => Self::Changed,
+            "Added" => Self::Added,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::With => "With",
+            Self::Without => "Without",
+            Self::Changed => "Changed",
+            Self::Added => "Added",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ty {
     Int(IntTy),
@@ -106,9 +137,11 @@ pub enum Ty {
     /// `fn(i32) -> i32`: a pointer to any function with that signature
     /// (an index into the module's function table).
     FnPtr(Vec<Ty>, Box<Ty>),
-    /// Bevy's `Query<(&mut A, &B)>`: the components each item borrows,
-    /// with whether each is mutable.
-    Query(Vec<(bool, Ty)>),
+    /// Bevy's `Query<(&mut A, &B), F>`: the components each item borrows,
+    /// with whether each is mutable, and its filters `F` in order (none
+    /// for `()`). Filters are part of the type, as in rustc: a
+    /// `Query<&A, With<B>>` isn't a `Query<&A>`.
+    Query(Vec<(bool, Ty)>, Vec<(QueryFilter, Ty)>),
     /// A generic parameter, or `Self` inside a trait.
     Param(DefId),
     /// The type of one closure expression, by the start of its span, with
@@ -237,7 +270,9 @@ impl Ty {
             Ty::Tuple(ts) | Ty::Adt(_, ts) | Ty::Dyn(_, ts, _) | Ty::Closure(_, ts) => {
                 ts.iter().all(Ty::is_known)
             }
-            Ty::Query(items) => items.iter().all(|(_, t)| t.is_known()),
+            Ty::Query(items, filters) => {
+                items.iter().all(|(_, t)| t.is_known()) && filters.iter().all(|(_, t)| t.is_known())
+            }
             Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
                 t.is_known()
             }
@@ -258,7 +293,10 @@ impl Ty {
             | Ty::Dyn(_, ts, _)
             | Ty::Closure(_, ts)
             | Ty::FnDef(_, ts) => ts.iter().any(Ty::mentions_assoc),
-            Ty::Query(items) => items.iter().any(|(_, t)| t.mentions_assoc()),
+            Ty::Query(items, filters) => {
+                items.iter().any(|(_, t)| t.mentions_assoc())
+                    || filters.iter().any(|(_, t)| t.mentions_assoc())
+            }
             Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
                 t.mentions_assoc()
             }
@@ -322,15 +360,40 @@ impl Ty {
             Ty::Array(t, n) => format!("[{}; {n}]", t.display(res)),
             Ty::Slice(t) => format!("[{}]", t.display(res)),
             Ty::Range(t) => format!("Range<{}>", t.display(res)),
-            Ty::Query(items) => {
+            // As rustc shows it: `Query<'_, '_, &A, With<B>>`.
+            Ty::Query(items, filters) => {
                 let items: Vec<String> = items
                     .iter()
-                    .map(|(m, t)| format!("&{}{}", if *m { "mut " } else { "" }, t.display(res)))
+                    .map(|(m, t)| {
+                        // `Entity` and `Option<&T>` are items by value.
+                        if is_entity(t, res)
+                            || matches!(t, Ty::Adt(d, _) if res.lang(LangItem::Option) == Some(*d))
+                        {
+                            t.display(res)
+                        } else {
+                            format!("&{}{}", if *m { "mut " } else { "" }, t.display(res))
+                        }
+                    })
                     .collect();
-                if items.len() == 1 {
-                    format!("Query<{}>", items[0])
+                let filters: Vec<String> = filters
+                    .iter()
+                    .map(|(f, t)| format!("{}<{}>", f.name(), t.display(res)))
+                    .collect();
+                let one_or_tuple = |xs: &[String]| {
+                    if xs.len() == 1 {
+                        xs[0].clone()
+                    } else {
+                        format!("({})", xs.join(", "))
+                    }
+                };
+                if filters.is_empty() {
+                    format!("Query<'_, '_, {}>", one_or_tuple(&items))
                 } else {
-                    format!("Query<({})>", items.join(", "))
+                    format!(
+                        "Query<'_, '_, {}, {}>",
+                        one_or_tuple(&items),
+                        one_or_tuple(&filters)
+                    )
                 }
             }
             Ty::Closure(..) => "{closure}".to_owned(),
@@ -369,7 +432,10 @@ impl Ty {
             Ty::Array(t, n) => Ty::Array(Box::new(t.subst(map)), *n),
             Ty::Slice(t) => Ty::Slice(Box::new(t.subst(map))),
             Ty::Range(t) => Ty::Range(Box::new(t.subst(map))),
-            Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, t.subst(map))).collect()),
+            Ty::Query(items, filters) => Ty::Query(
+                items.iter().map(|(m, t)| (*m, t.subst(map))).collect(),
+                filters.iter().map(|(f, t)| (*f, t.subst(map))).collect(),
+            ),
             Ty::Assoc(t, d) => Ty::Assoc(Box::new(t.subst(map)), *d),
             Ty::Closure(id, args) => Ty::Closure(*id, args.iter().map(|t| t.subst(map)).collect()),
             Ty::FnDef(d, args) => Ty::FnDef(*d, args.iter().map(|t| t.subst(map)).collect()),
@@ -510,7 +576,10 @@ pub fn normalize_with(values: &[AssocValue], ty: &Ty) -> Ty {
         Ty::Array(t, len) => Ty::Array(Box::new(n(t)), *len),
         Ty::Slice(t) => Ty::Slice(Box::new(n(t))),
         Ty::Range(t) => Ty::Range(Box::new(n(t))),
-        Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, n(t))).collect()),
+        Ty::Query(items, filters) => Ty::Query(
+            items.iter().map(|(m, t)| (*m, n(t))).collect(),
+            filters.iter().map(|(f, t)| (*f, n(t))).collect(),
+        ),
         Ty::FnDef(d, args) => Ty::FnDef(*d, args.iter().map(n).collect()),
         Ty::FnPtr(ps, r) => Ty::FnPtr(ps.iter().map(n).collect(), Box::new(n(r))),
         Ty::Dyn(d, args, auto) => Ty::Dyn(*d, args.iter().map(n).collect(), *auto),

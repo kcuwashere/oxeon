@@ -502,7 +502,7 @@ fn system_param(
     lcx: &LayoutCx,
 ) -> Result<(Option<SystemParam>, ParamRepr)> {
     let kind = bevy_param_kind(ast_ty);
-    if let Ty::Query(items) = ty {
+    if let Ty::Query(items, _) = ty {
         let mut q = QueryLocal {
             items: Vec::new(),
             offsets: Vec::new(),
@@ -712,7 +712,7 @@ pub(crate) fn lent_query(lcx: &LayoutCx, ty: &Ty) -> Option<Result<QueryLocal>> 
     let Ty::Ref(_, inner) = ty else {
         return None;
     };
-    let Ty::Query(items) = &**inner else {
+    let Ty::Query(items, _) = &**inner else {
         return None;
     };
     let res = lcx.res;
@@ -729,12 +729,20 @@ pub(crate) fn lent_query(lcx: &LayoutCx, ty: &Ty) -> Option<Result<QueryLocal>> 
     };
     let mut row_align = 1;
     for (mutable, item) in &items {
-        let Ty::Adt(d, _) = item else {
+        // A component or `Entity`, as in a system's query (not yet
+        // `Option<&T>`, which no system's query compiles with either).
+        let Ty::Adt(d, args) = item else {
             return Some(Err(format!(
                 "queries `{}`, which code generation can't handle yet",
                 item.display(res)
             )));
         };
+        if !args.is_empty() {
+            return Some(Err(format!(
+                "queries `{}`, which code generation can't handle yet",
+                item.display(res)
+            )));
+        }
         let layout = match lcx.layout(item) {
             Ok(l) => l,
             Err(e) => return Some(Err(e)),
@@ -747,6 +755,16 @@ pub(crate) fn lent_query(lcx: &LayoutCx, ty: &Ty) -> Option<Result<QueryLocal>> 
     }
     q.row_size = align_to(q.row_size, row_align);
     Some(Ok(q))
+}
+
+/// Whether a query whose rows are laid out as `source` can be read as
+/// `lent`: the same items, at the same offsets, in rows of the same size.
+/// Anything else would read the wrong columns, or past a row.
+pub(crate) fn same_rows(source: &QueryLocal, lent: &QueryLocal) -> bool {
+    let items = |q: &QueryLocal| q.items.iter().map(|(_, d)| *d).collect::<Vec<_>>();
+    source.row_size == lent.row_size
+        && source.offsets == lent.offsets
+        && items(source) == items(lent)
 }
 
 /// Whether `ty` is one of Bevy's lifecycle events (`Add<B>`, ..), the
