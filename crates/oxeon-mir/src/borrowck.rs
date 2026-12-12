@@ -994,11 +994,42 @@ impl Checker<'_> {
         // references (a reference field needs a lifetime, E0106): one made
         // or changed from a borrow of a local (a system's query's row, `t`
         // in `keep.0 = Some(t)`) would outlive it (rustc's E0597).
-        // (rustc promotes a borrowed constant, `&5`, to `'static`.)
+        // (rustc promotes a borrowed constant to `'static`: `&5`, `&[1, 2]`,
+        // `&(1, 2)`, `&Unit`: a temporary made of constants only.)
         let mut constant: Vec<bool> = self.body.locals.iter().map(|l| l.name.is_none()).collect();
-        for Statement::Assign(dest, rvalue) in self.body.blocks.iter().flat_map(|b| &b.statements) {
-            if !dest.projection.is_empty() || !matches!(rvalue, Rvalue::Use(Operand::Const(_))) {
+        for block in &self.body.blocks {
+            if let Some(dest) = block.terminator.dest() {
                 constant[dest.local.index()] = false;
+            }
+        }
+        loop {
+            let mut changed = false;
+            for Statement::Assign(dest, rvalue) in
+                self.body.blocks.iter().flat_map(|b| &b.statements)
+            {
+                let d = dest.local.index();
+                if !constant[d] {
+                    continue;
+                }
+                let of_constants = |op: &Operand| match op {
+                    Operand::Const(_) => true,
+                    Operand::Copy(p) => constant[p.local.index()],
+                };
+                let ok = dest.projection.is_empty()
+                    && match rvalue {
+                        Rvalue::Use(op) => of_constants(op),
+                        Rvalue::Aggregate(_, fields) => {
+                            fields.iter().all(|(_, op)| of_constants(op))
+                        }
+                        _ => false,
+                    };
+                if !ok {
+                    constant[d] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
         for (b, block) in self.body.blocks.iter().enumerate() {
@@ -1006,26 +1037,39 @@ impl Checker<'_> {
                 continue;
             }
             for (i, Statement::Assign(dest, rvalue)) in block.statements.iter().enumerate() {
-                let usage = if self.static_field_in(dest) {
-                    "assignment"
-                } else if let Rvalue::Aggregate(kind, _) = rvalue
-                    && self.holds_static_refs(kind)
-                {
-                    "this usage"
+                // What's stored in `'static` references: the whole value
+                // assigned to such a field, or a struct's or variant's
+                // operands for the fields declared with a reference in them
+                // (not a generic one beside them, `t` in `G { s: "a", t: &x }`).
+                let from: Vec<&Operand> = if self.static_field_in(dest) {
+                    match rvalue {
+                        Rvalue::Use(op) | Rvalue::Cast(op, _) => vec![op],
+                        Rvalue::Aggregate(_, fields) => fields.iter().map(|(_, op)| op).collect(),
+                        _ => Vec::new(),
+                    }
+                } else if let Rvalue::Aggregate(kind, fields) = rvalue {
+                    let names = self.static_ref_fields(kind);
+                    fields
+                        .iter()
+                        .filter(|(n, _)| names.contains(&n))
+                        .map(|(_, op)| op)
+                        .collect()
                 } else {
                     continue;
                 };
-                let from: Vec<Local> = match rvalue {
-                    Rvalue::Use(op) | Rvalue::Cast(op, _) => vec![op],
-                    Rvalue::Aggregate(_, fields) => fields.iter().map(|(_, op)| op).collect(),
-                    _ => Vec::new(),
-                }
-                .into_iter()
-                .filter_map(|op| match op {
-                    Operand::Copy(p) => Some(p.local),
-                    Operand::Const(_) => None,
-                })
-                .collect();
+                let usage =
+                    if matches!(rvalue, Rvalue::Aggregate(..)) && !self.static_field_in(dest) {
+                        "this usage"
+                    } else {
+                        "assignment"
+                    };
+                let from: Vec<Local> = from
+                    .into_iter()
+                    .filter_map(|op| match op {
+                        Operand::Copy(p) => Some(p.local),
+                        Operand::Const(_) => None,
+                    })
+                    .collect();
                 for (l, loan) in loans.iter().enumerate() {
                     if loan.place.projection.contains(&Projection::Deref)
                         || constant[loan.place.local.index()]
@@ -1854,21 +1898,25 @@ impl Checker<'_> {
         false
     }
 
-    /// Whether the struct or variant `kind` builds is of a type without a
-    /// lifetime parameter and has a field declared with a reference in it.
-    fn holds_static_refs(&self, kind: &crate::AggregateKind) -> bool {
+    /// The fields declared with a reference in them of the struct or
+    /// variant `kind` builds, when its type has no lifetime parameter (so
+    /// they hold only `'static` references).
+    fn static_ref_fields(&self, kind: &crate::AggregateKind) -> Vec<&String> {
         let (def, variant) = match kind {
             crate::AggregateKind::Struct(d) => (*d, None),
             crate::AggregateKind::Variant(v, _) => match self.adts.variants.get(v) {
                 Some((e, _)) => (*e, Some(*v)),
-                None => return false,
+                None => return Vec::new(),
             },
-            _ => return false,
+            _ => return Vec::new(),
         };
-        !self.types.adt_lifetimes.contains(&def)
-            && self
-                .declared_fields(def, variant)
-                .any(|(_, t)| mentions_reference(t))
+        if self.types.adt_lifetimes.contains(&def) {
+            return Vec::new();
+        }
+        self.declared_fields(def, variant)
+            .filter(|(_, t)| mentions_reference(t))
+            .map(|(n, _)| n)
+            .collect()
     }
 
     /// The fields of struct `def` as declared, or of its variant `variant`

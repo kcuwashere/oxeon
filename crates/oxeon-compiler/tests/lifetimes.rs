@@ -97,6 +97,35 @@ fn a_type_without_lifetimes_holds_only_static_borrows() {
     assert_eq!(run(&src), "5 3 lit\n");
 }
 
+/// What rustc promotes to `'static` (borrowed constants: arrays, tuples,
+/// unit structs, `const` items, `Some(&5)`), and a generic field beside a
+/// `'static` one, can be kept in a type without a lifetime parameter.
+#[test]
+fn promoted_constants_and_generic_fields_beside_static_ones() {
+    let src = "struct P { n: &'static [i32] }\n\
+               struct T { t: &'static (i32, i32) }\n\
+               struct U;\n\
+               struct H { u: &'static U }\n\
+               const C: [i32; 2] = [3, 4];\n\
+               struct O { o: Option<&'static i32> }\n\
+               struct G<X> { s: &'static str, t: X }\n\
+               enum E<X> { Both(&'static str, X) }\n\
+               fn main() {\n\
+                   let a = P { n: &[1, 2] };\n\
+                   let b = T { t: &(1, 2) };\n\
+                   let c = H { u: &U };\n\
+                   let d = P { n: &C };\n\
+                   let e = O { o: Some(&5) };\n\
+                   let x = 7;\n\
+                   let g = G { s: \"a\", t: &x };\n\
+                   let E::Both(s, t) = E::Both(\"b\", &x);\n\
+                   let _ = c.u;\n\
+                   println!(\"{:?} {:?} {:?} {:?} {} {} {} {}\", a.n, b.t, d.n, e.o, g.s, g.t, s, t);\n\
+               }\n";
+    // rustc's output.
+    assert_eq!(run(src), "[1, 2] (1, 2) [3, 4] Some(5) a 7 b 7\n");
+}
+
 /// A `let`'s temporaries are dropped at its end, so a borrow of one
 /// can't outlive the statement (E0716); `&make()` and the like are kept
 /// as long as the variable, as Rust keeps them.
