@@ -1,0 +1,2 @@
+- The `editor` library parses JSON in less than half the fuel: 1,000 `world.entities` rows (75 KB) cost a plugin 23 million fuel, down from 59 million.
+- An `editor` plugin parsing JSON with half a surrogate pair (`"\ud83d\u0041"`) gets an error instead of a panic.

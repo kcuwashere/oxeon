@@ -199,7 +199,7 @@ fn a_call_outside_a_system_is_unavailable() {
 }
 
 /// The library's JSON: parsed and printed back, escapes and big numbers
-/// kept, multi-byte UTF-8 beside escapes and quotes copied whole; malformed or too deeply nested text is an error.
+/// kept, multi-byte UTF-8 beside escapes and quotes copied whole; malformed or too deeply nested text, or half a surrogate pair, is an error.
 #[test]
 fn the_library_reads_and_writes_json() {
     let root = folder("json");
@@ -209,18 +209,20 @@ fn the_library_reads_and_writes_json() {
     info!("{}", v.get("a").unwrap().at(0).unwrap().as_u64().unwrap());
     info!("{}", editor::json::parse("[1,").is_err());
     info!("{}", editor::json::parse(&"[".repeat(200)).is_err());
+    info!("{}", editor::json::parse("\"\\ud83d\\u0041\"").is_err());
     let s = editor::json::parse("\"é\\n😀\\\"日\\u00e9本\\\\ü\"").unwrap();
     info!("{}", s.as_str().unwrap() == "é\n😀\"日é本\\ü");
     info!("{}", s.to_text());"#;
     plugin(&mut editor, &root, "parser", "", "", &system(body));
 
     let (logs, reports) = run(editor, 3);
-    let texts: Vec<&str> = logs.iter().take(6).map(|(_, t)| t.as_str()).collect();
+    let texts: Vec<&str> = logs.iter().take(7).map(|(_, t)| t.as_str()).collect();
     assert_eq!(
         texts,
         [
             "{\"a\":[18446744073709551615,-1.5e3,\"é\\n\\\"😀\",true,null],\"b\":{}}",
             "18446744073709551615",
+            "true",
             "true",
             "true",
             "true",
