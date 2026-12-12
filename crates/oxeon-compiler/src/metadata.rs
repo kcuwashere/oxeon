@@ -18,7 +18,7 @@ use oxeon_diagnostics::Span;
 pub const SECTION: &str = "oxeon";
 
 /// The section's format; a module of another one isn't loaded.
-const VERSION: u32 = 6;
+const VERSION: u32 = 8;
 
 /// `compiled`'s module with its metadata, for `bindings` (the host
 /// prelude it was compiled with), in a custom section at its end.
@@ -78,6 +78,10 @@ pub fn embed(compiled: &Compiled, bindings: &str) -> Vec<u8> {
                     w.u8(5);
                     w.str(ty);
                     w.u8(*lifecycle as u8);
+                }
+                SystemParam::Captures { size } => {
+                    w.u8(6);
+                    w.u32(*size);
                 }
             }
         }
@@ -205,6 +209,7 @@ pub fn load(wasm: &[u8], bindings: &str) -> Result<Compiled, String> {
                         ty: r.str()?,
                         lifecycle: r.u8()? != 0,
                     },
+                    6 => SystemParam::Captures { size: r.u32()? },
                     _ => return None,
                 });
             }
@@ -302,6 +307,20 @@ fn validate(c: &Compiled) -> Result<(), String> {
             .cloned(),
     )
     .map_err(|e| format!("the module's Oxeon metadata is inconsistent: {e}"))?;
+    // The module's own types go by their path from `crate::`, which no
+    // game's or library's type does: one named otherwise (`Health`) would
+    // be taken for the game's.
+    for t in &c.types {
+        if t.layout.name.strip_prefix(crate::OWN_PREFIX) != Some(t.path.as_str()) {
+            return wrong(format!(
+                "its own type `{}` is laid out as `{}`, not `{}{}`",
+                t.path,
+                t.layout.name,
+                crate::OWN_PREFIX,
+                t.path
+            ));
+        }
+    }
     let size_of = |ty: &str| -> Option<u64> {
         match crate::layout::Scalar::from_name(ty) {
             Some(s) => Some(s.size() as u64),

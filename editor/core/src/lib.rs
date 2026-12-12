@@ -11,6 +11,7 @@
 mod api;
 mod bevy;
 mod brp;
+pub mod events;
 mod grants;
 mod install;
 mod line;
@@ -25,6 +26,7 @@ use std::time::Duration;
 
 pub use api::*;
 use brp::{BrpFailure, Client};
+pub use events::Event;
 pub use grants::{EditorGrant, Plugin};
 pub use install::{Asks, GrantAsked, Installed, MIN_API_LEVEL, PLUGINS_LOCK, PluginPackage};
 /// `session.timing`'s answer.
@@ -117,6 +119,12 @@ pub struct Editor {
     /// The configuration folder: `Plugins.lock` and the plugins' git
     /// cache. None: plugins can't be installed.
     config: Option<PathBuf>,
+    /// The events queued for the app to trigger ([`Editor::take_events`]).
+    events: events::Queue,
+    /// Whether the app is delivering events to plugins' observers
+    /// ([`Editor::set_delivering`]): their calls that would make events are
+    /// refused (`in_event`).
+    delivering: bool,
     /// The panels, and what changed in them for the app to make.
     ui: ui::Ui,
 }
@@ -160,6 +168,8 @@ impl Editor {
             running: Vec::new(),
             code: None,
             config: None,
+            events: events::Queue::default(),
+            delivering: false,
             ui: ui::Ui::default(),
         };
         core_commands(&mut editor);
@@ -181,6 +191,7 @@ impl Editor {
     /// `address`, with its token.
     pub fn attach(&mut self, address: &str, token: &str) -> Result<Session, ApiError> {
         self.need(EditorGrant::Sessions, "`session.attach`")?;
+        self.not_in_event("`session.attach`")?;
         let addr = loopback(address)?;
         let client = Client::new(addr, token.to_owned());
         let hello = client
@@ -230,14 +241,19 @@ impl Editor {
             session: session.clone(),
             client,
         });
+        self.events.push(Event::SessionAttached {
+            session: session.id,
+        });
         Ok(session)
     }
 
     /// `session.detach`: the game keeps running, unchanged.
     pub fn detach(&mut self, session: SessionId) -> Result<(), ApiError> {
         self.need(EditorGrant::Sessions, "`session.detach`")?;
+        self.not_in_event("`session.detach`")?;
         let index = self.index(session)?;
         self.sessions.remove(index);
+        self.events.push(Event::SessionDetached { session });
         Ok(())
     }
 
@@ -291,6 +307,9 @@ impl Editor {
             EditorGrant::Edit
         };
         self.need(grant, &format!("the game's `{method}`"))?;
+        if grant == EditorGrant::Edit {
+            self.not_in_event(&format!("the game's `{method}`"))?;
+        }
         let timeout = self.brp_timeout();
         let attached = &mut self.sessions[index];
         if attached.session.state == SessionState::Lost {
@@ -307,7 +326,12 @@ impl Editor {
                     format!("the game didn't answer a plugin's call within {t:?}"),
                 ),
                 BrpFailure::Unreachable(_) | BrpFailure::TimedOut(_) => {
+                    // (A lost session refuses every request first: this
+                    // happens once per session.)
                     attached.session.state = SessionState::Lost;
+                    self.events.push(Event::SessionLost {
+                        session: attached.session.id,
+                    });
                     lost(&attached.session)
                 }
                 BrpFailure::Refused => ApiError::new("refused", "the game refused the token"),
@@ -584,6 +608,7 @@ impl Editor {
             warning: None,
             kept: false,
         });
+        self.events.push(Event::EditApplied { n: k as u32 + 1 });
         self.check(k, index);
         Ok(self.log[k].clone())
     }
@@ -690,6 +715,7 @@ impl Editor {
         self.write(index, &place, &paths, entry.old)?;
         self.log[k].state = EditState::Reverted;
         self.log[k].warning = None;
+        self.events.push(Event::EditReverted { n });
         Ok(self.log[k].clone())
     }
 
@@ -1073,6 +1099,7 @@ impl Editor {
         e.old = old;
         e.state = EditState::Applied;
         e.warning = None;
+        self.events.push(Event::EditApplied { n });
         self.check(k, index);
         Ok(())
     }
@@ -1636,6 +1663,40 @@ impl Editor {
             }
             Call::UiPanels => to_json(self.panels()),
         })
+    }
+}
+
+impl Editor {
+    // Events
+
+    /// Takes the oldest `max` events queued (at most), for the app to
+    /// trigger in order; the rest wait for the next take.
+    pub fn take_events(&mut self, max: usize) -> Vec<Event> {
+        self.events.take(max)
+    }
+
+    /// Marks the app delivering events to plugins' observers, or done:
+    /// meanwhile a plugin's call that would make an event (a write to a
+    /// game, `session.attach`, `session.detach`), by the observer or by a
+    /// command it runs, is refused (`in_event`), so observers feeding each
+    /// other can't edit forever.
+    pub fn set_delivering(&mut self, delivering: bool) {
+        self.delivering = delivering;
+    }
+
+    /// Refuses `what` (in backticks) to a plugin while events are delivered
+    /// ([`Editor::set_delivering`]).
+    fn not_in_event(&self, what: &str) -> Result<(), ApiError> {
+        match self.callers.first() {
+            Some(plugin) if self.delivering => Err(ApiError::new(
+                "in_event",
+                format!(
+                    "plugin `{}` can't make {what} from an observer of the editor's events: it would make another event, and observers answering each other would never stop; make it from a system",
+                    plugin.name()
+                ),
+            )),
+            _ => Ok(()),
+        }
     }
 }
 

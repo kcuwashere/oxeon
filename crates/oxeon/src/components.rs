@@ -77,8 +77,7 @@ impl ComponentRef {
             format!("`{name}` isn't one of the game's components or a struct the mod declares")
         })?;
         own_type(name, layout)?;
-        let qualified = format!("{mod_path}::{name}");
-        let id = mod_component(world, &qualified, layout)?;
+        let id = mod_component(world, &qualified(mod_path, name), layout)?;
         Ok(ComponentRef::Mod {
             id,
             size: layout.size(),
@@ -350,7 +349,16 @@ pub(crate) struct ModResource {
 }
 
 fn resource_name(mod_path: &str, name: &str) -> String {
-    format!("{mod_path}::{name}")
+    qualified(mod_path, name)
+}
+
+/// The Bevy name of the mod `mod_path`'s own type `name` (as the compiler
+/// names it, `crate::enemy::Speed`): `{mod path}::enemy::Speed`.
+pub(crate) fn qualified(mod_path: &str, name: &str) -> String {
+    let path = name
+        .strip_prefix(oxeon_compiler::OWN_PREFIX)
+        .unwrap_or(name);
+    format!("{mod_path}::{path}")
 }
 
 /// The mod's resource `name`, if it was added.

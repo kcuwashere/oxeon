@@ -7,9 +7,10 @@
 //! does, its `plugin(app)` adding its systems to the editor's world, and
 //! its systems and observers make the editor's calls (the `editor`
 //! library, over `oxeon_editor`) as the plugin, with its approved grants
-//! ([`Core`]'s [`EditorHost`]). The UI is Bevy UI in the editor's world
-//! (`ui.rs`, [`Frame`]): the core's frame, and a node per panel, which its
-//! plugin fills.
+//! ([`Core`]'s [`EditorHost`]). Their observers hear the core's events
+//! ([`events`]). The UI is Bevy UI in the editor's world (`ui.rs`,
+//! [`Frame`]): the core's frame, and a node per panel, which its plugin
+//! fills.
 
 use std::collections::HashMap;
 
@@ -30,6 +31,7 @@ use oxeon::{
 use oxeon_editor::{ApiError, Editor, Plugin, PluginCode, PluginPackage};
 use oxeon_runtime::{Capabilities, RuntimeConfig};
 
+pub mod events;
 mod ui;
 pub use ui::Frame;
 
@@ -175,6 +177,7 @@ pub fn app(mut editor: Editor) -> App {
     .init_resource::<LoadedPlugins>()
     .add_message::<PluginRefused>()
     .add_systems(Startup, load_plugins);
+    events::add(&mut app);
     // Plugins' queries skip each other's panels, opened once they run.
     oxeon::OwnedByMod::isolate_queries(app.world_mut());
     let plugins = oxeon::editor::serve::<Core>(&mut app);
@@ -375,6 +378,8 @@ pub fn build(package: &PluginPackage, prelude: &str) -> Result<Vec<u8>, BuildFai
             }));
         }
     };
+    // Hearing a core event needs the grant its read needs.
+    events::check_observers(&package.plugin, &compiled).map_err(BuildFailed::Refused)?;
     let path = package.dir.join(oxeon_package::MANIFEST);
     if std::fs::read_to_string(&path).ok().as_deref() != Some(package.manifest.as_str()) {
         return Err(BuildFailed::Refused(ApiError::new(
