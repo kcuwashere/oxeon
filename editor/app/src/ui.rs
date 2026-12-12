@@ -159,7 +159,14 @@ pub(crate) fn apply(world: &mut World) {
                 // (The entity was allocated for this world by the core's
                 // call: it's free until now.)
                 let spawned = match owner {
-                    Some(owner) => world.spawn_at(entity, (own, OwnedByMod(owner))).is_ok(),
+                    // Owned first (marked at the spawn's flush), so other
+                    // plugins' observers of the node never see it unmarked.
+                    Some(owner) => world
+                        .spawn_at(entity, OwnedByMod(owner))
+                        .map(|mut e| {
+                            e.insert(own);
+                        })
+                        .is_ok(),
                     // The user's: drawn by the editor's own code.
                     None => world.spawn_at(entity, (own, HiddenFromMods)).is_ok(),
                 };

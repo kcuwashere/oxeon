@@ -673,6 +673,20 @@ pub(crate) fn apply_commands(
                 let Some(e) = resolve(entity, &spawned, world) else {
                     continue;
                 };
+                // Put under another entity: marked as it'll be there just
+                // before the insert (once its values are built, so a failed
+                // command leaves no mark), so no observer sees it otherwise.
+                let parent = std::iter::once((component, &bytes))
+                    .chain(rest.iter().map(|(c, b)| (*c, b)))
+                    .find(|(c, _)| crate::reach::is_child_of(m, *c))
+                    .and_then(|(_, b)| b.get(..8))
+                    .map(|b| u64::from_le_bytes(b.try_into().expect("8 bytes")))
+                    .and_then(|bits| resolve(bits, &spawned, world));
+                let premark = |world: &mut World| {
+                    if let Some(parent) = parent {
+                        crate::reach::premark(world, e, parent);
+                    }
+                };
                 if rest.is_empty() {
                     let name = m
                         .command_components
@@ -690,13 +704,17 @@ pub(crate) fn apply_commands(
                                 .ok_or_else(|| format!("`{name}` isn't registered"))?;
                             let value =
                                 component_value(registration.type_info(), value.as_view(), mem)?;
+                            premark(world);
                             reflect.insert(
                                 &mut world.entity_mut(e),
                                 value.as_partial_reflect(),
                                 registry,
                             );
                         }
-                        ComponentRef::Mod { id, .. } => insert_bytes(world, e, id, &bytes),
+                        ComponentRef::Mod { id, .. } => {
+                            premark(world);
+                            insert_bytes(world, e, id, &bytes);
+                        }
                     }
                     continue;
                 }
@@ -706,6 +724,7 @@ pub(crate) fn apply_commands(
                         world, registry, m, component, &mut bytes, &spawned, mem,
                     )?);
                 }
+                premark(world);
                 crate::components::insert_bundle(world, e, parts);
             }
             HostCall::Write { ty, mut bytes } => {

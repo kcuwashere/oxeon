@@ -177,8 +177,8 @@ fn a_plugins_panel_appears_in_its_dock() {
 }
 
 /// Another plugin can't put nodes under a plugin's panel, nor despawn it
-/// or its nodes; no plugin can put nodes under the core's own, nor
-/// despawn them. Each call is refused before its commands apply.
+/// (refused before its commands apply); its queries see neither the
+/// panel's nodes nor the core's, so it can't read or write them.
 #[test]
 fn a_plugin_cant_reach_the_cores_nodes_or_another_plugins() {
     let root = folder("reach");
@@ -206,34 +206,27 @@ fn despawn_alpha(mut commands: Commands) {
     }
 }
 
-fn despawn_alphas_text(q: Query<(Entity, &ChildOf), With<Text>>, mut commands: Commands) {
-    if let Some(alpha) = alphas() {
-        for (e, parent) in &q {
-            if parent.parent() == alpha {
-                commands.entity(e).despawn();
-            }
-        }
+// Alpha's nodes and the core's aren't in beta's queries: nothing to read
+// or write, and `get` of alpha's panel fails.
+fn peek(mut texts: Query<&mut Text>, nodes: Query<(Entity, &Node)>) {
+    let mut t = 0;
+    for mut text in &mut texts {
+        t += 1;
+        **text = "beta wrote".to_string();
     }
-}
-
-fn under_core(q: Query<(Entity, &ChildOf)>, mut commands: Commands) {
-    if let Some(alpha) = alphas() {
-        if let Ok((_, outer)) = q.get(alpha) {
-            commands.spawn((Text::new("beta's"), ChildOf(outer.parent())));
-        }
+    let mut n = 0;
+    for _ in &nodes {
+        n += 1;
     }
-}
-
-fn despawn_core(q: Query<(Entity, &ChildOf)>, mut commands: Commands) {
-    if let Some(alpha) = alphas() {
-        if let Ok((_, outer)) = q.get(alpha) {
-            commands.entity(outer.parent()).despawn();
-        }
-    }
+    let got = match alphas() {
+        Some(alpha) => nodes.get(alpha).is_ok(),
+        None => false,
+    };
+    info!("beta sees {} {} {}", t, n, got);
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (under_alpha, despawn_alpha, despawn_alphas_text, under_core, despawn_core));
+    app.add_systems(Update, (under_alpha, despawn_alpha, peek));
 }
 "#;
     plugin(&mut editor, &root, "beta", beta);
@@ -252,14 +245,18 @@ pub fn plugin(app: &mut App) {
     refused.sort();
     assert_eq!(
         refused,
-        [
-            "despawn_alpha",
-            "despawn_alphas_text",
-            "despawn_core",
-            "under_alpha",
-            "under_core"
-        ],
+        ["despawn_alpha", "under_alpha"],
         "{logs:?} {reports:?}"
+    );
+    let betas: Vec<&String> = logs
+        .iter()
+        .filter(|(name, _)| name == "beta")
+        .map(|(_, text)| text)
+        .collect();
+    assert!(!betas.is_empty(), "{logs:?}");
+    assert!(
+        betas.iter().all(|t| *t == "beta sees 0 0 false"),
+        "{logs:?}"
     );
     // Nothing changed.
     let entity = panel(&mut app, "alpha.main").unwrap();
