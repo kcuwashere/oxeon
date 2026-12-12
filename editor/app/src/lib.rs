@@ -35,7 +35,7 @@ pub mod events;
 mod reload;
 mod theme;
 mod ui;
-pub use reload::WATCH_EVERY;
+pub use reload::{MAX_BUILDS, MAX_WATCHED_DEPTH, MAX_WATCHED_ENTRIES, WATCH_EVERY};
 pub use theme::{Styled, Theme};
 pub use ui::Frame;
 
@@ -60,6 +60,18 @@ pub struct Core {
     pub editor: Editor,
     /// The plugins loaded, by name: what their calls are made as.
     running: HashMap<String, Plugin>,
+    /// The plugins' new versions built, not swapped in yet, by name: what
+    /// their calls are made as once they are ([`EditorHost::unloaded`]).
+    /// Until then the old version runs with the old grants.
+    reloading: HashMap<String, Plugin>,
+}
+
+impl Core {
+    /// The plugin `name` as its calls are made now (its grants), if it's
+    /// loaded.
+    pub fn running(&self, name: &str) -> Option<&Plugin> {
+        self.running.get(name)
+    }
 }
 
 /// The source of the `editor` library plugins are built with (a crate of
@@ -95,11 +107,17 @@ impl EditorHost for Core {
         ui::apply(world);
     }
 
-    /// A plugin's old version is out of the world (reloading): its panels
-    /// and commands go before the new version runs, which makes again
-    /// those it wants.
+    /// A plugin's old version is out of the world: its panels and
+    /// commands go before the new version runs, which makes again those it
+    /// wants, and the new version's grants are what its calls are made as
+    /// from here on. Unloaded with no new version, it has none.
     fn unloaded(world: &mut World, plugin: &str) {
-        world.resource_mut::<Core>().editor.plugin_unloaded(plugin);
+        let mut core = world.resource_mut::<Core>();
+        core.editor.plugin_unloaded(plugin);
+        match core.reloading.remove(plugin) {
+            Some(new) => core.running.insert(plugin.to_owned(), new),
+            None => core.running.remove(plugin),
+        };
     }
 }
 
@@ -117,6 +135,7 @@ impl PluginCode for Handlers {
         let core = Core {
             editor: std::mem::take(editor),
             running: HashMap::from([(plugin.name().to_owned(), plugin.clone())]),
+            reloading: HashMap::new(),
         };
         let (result, core) = oxeon::editor::run_command(&self.0, plugin.name(), function, core);
         *editor = core.editor;
@@ -198,6 +217,7 @@ pub fn app(mut editor: Editor) -> App {
     app.insert_resource(Core {
         editor,
         running: HashMap::new(),
+        reloading: HashMap::new(),
     });
     theme::build(&mut app);
     ui::build(&mut app);
@@ -266,10 +286,15 @@ fn built_plugin(
             return;
         }
     };
-    world
-        .resource_mut::<Core>()
-        .running
-        .insert(name.clone(), plugin.clone());
+    // A new version's grants wait for it to be swapped in: the old one
+    // runs with its own until then.
+    let reloading = reload::source(world, &name).is_some();
+    let mut core = world.resource_mut::<Core>();
+    if reloading {
+        core.reloading.insert(name.clone(), plugin.clone());
+    } else {
+        core.running.insert(name.clone(), plugin.clone());
+    }
     let mut loaded = world.resource_mut::<LoadedPlugins>();
     match loaded.0.iter_mut().find(|p| p.name() == name) {
         Some(old) => *old = plugin,

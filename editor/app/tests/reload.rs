@@ -294,3 +294,167 @@ fn a_plugin_broken_at_start_loads_once_fixed() {
         ["later"]
     );
 }
+
+/// A plugin that makes a `sessions` call every frame, logging its answer's
+/// code as `version`.
+fn caller_source(version: &str) -> String {
+    r#"use bevy::prelude::*;
+
+fn tick() {
+    match editor::call_text("{\"call\":\"session.detach\",\"session\":1}") {
+        Ok(_) => info!("VERSION ok"),
+        Err(e) => info!("VERSION {}", e.code),
+    }
+}
+
+fn start() {
+    info!("started VERSION");
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, start);
+    app.add_systems(Update, tick);
+}
+"#
+    .replace("VERSION", version)
+}
+
+/// A new version asking for fewer grants gets them only once it's swapped
+/// in: the old version runs with its own grants to its end.
+#[test]
+fn a_new_versions_grants_wait_for_it_to_run() {
+    let root = folder("grants");
+    let mut editor = Editor::with_config(root.join("config"));
+    let dir = root.join("shrinking");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    manifest(&dir, "\"read\", \"sessions\"");
+    std::fs::write(dir.join("src/lib.ox"), caller_source("v1")).unwrap();
+    editor
+        .run_line(&format!(":install \"{}\" read sessions", dir.display()))
+        .unwrap();
+    let mut run = Run::start(editor);
+    let sessions = |run: &Run| {
+        run.app
+            .world()
+            .resource::<Core>()
+            .running("shrinking")
+            .map(|p| p.has(oxeon_editor::EditorGrant::Sessions))
+    };
+    assert_eq!(sessions(&run), Some(true), "{:?}", run.seen);
+
+    manifest(&dir, "\"read\"");
+    std::fs::write(dir.join("src/lib.ox"), caller_source("v2")).unwrap();
+    run.until("reloaded", |run| {
+        if sessions(run) == Some(false) {
+            assert_eq!(
+                run.logged("started v2"),
+                1,
+                "the new grants before the new version: {:?}",
+                run.seen
+            );
+        }
+        run.logged("v2 not_granted") > 0
+    });
+    assert_eq!(run.logged("v1 not_granted"), 0, "{:?}", run.seen);
+    assert_eq!(sessions(&run), Some(false));
+}
+
+/// A plugin installed again from another folder is reloaded from it and
+/// watched there; its old folder no longer is.
+#[test]
+fn a_plugin_installed_again_is_watched_in_its_new_folder() {
+    let root = folder("moved");
+    let mut editor = Editor::with_config(root.join("config"));
+    let old = install(
+        &mut editor,
+        &root.join("first"),
+        "mover",
+        &plugin_source("v1", &[]),
+    );
+    let mut run = Run::start(editor);
+    assert_eq!(run.line(":kept"), Ok(json!("v1")));
+
+    let new = install(
+        &mut run.app.world_mut().resource_mut::<Core>().editor,
+        &root.join("second"),
+        "mover",
+        &plugin_source("v2", &[]),
+    );
+    run.until("reloaded", |run| run.logged("started v2") == 1);
+    assert_eq!(run.line(":kept"), Ok(json!("v2")));
+
+    std::fs::write(old.join("src/lib.ox"), plugin_source("v3", &[])).unwrap();
+    let start = Instant::now();
+    while start.elapsed() < oxeon_editor_app::WATCH_EVERY * 4 {
+        std::thread::sleep(Duration::from_millis(10));
+        run.frame();
+    }
+    assert_eq!(run.logged("started v3"), 0, "{:?}", run.seen);
+
+    std::fs::write(new.join("src/lib.ox"), plugin_source("v4", &[])).unwrap();
+    run.until("reloaded again", |run| run.logged("started v4") == 1);
+}
+
+/// Several plugins changed at once are all reloaded, at most
+/// `MAX_BUILDS` building at a time.
+#[test]
+fn plugins_changed_together_all_reload() {
+    let root = folder("together");
+    let mut editor = Editor::with_config(root.join("config"));
+    let names = ["first", "second", "third", "fourth"];
+    let dirs: Vec<PathBuf> = names
+        .iter()
+        .map(|name| {
+            install(
+                &mut editor,
+                &root,
+                name,
+                &plugin_source(&format!("{name} v1"), &[]),
+            )
+        })
+        .collect();
+    let mut run = Run::start(editor);
+    for (name, dir) in names.iter().zip(&dirs) {
+        std::fs::write(
+            dir.join("src/lib.ox"),
+            plugin_source(&format!("{name} v2"), &[]),
+        )
+        .unwrap();
+    }
+    run.until("all reloaded", |run| {
+        names
+            .iter()
+            .all(|name| run.logged(&format!("started {name} v2")) == 1)
+    });
+    assert!(run.seen.refused.is_empty(), "{:?}", run.seen);
+}
+
+/// The old version's observers go with it: an event after the reload is
+/// heard by the new version only, once.
+#[test]
+fn the_old_versions_observers_hear_nothing() {
+    let listener = |version: &str| {
+        format!(
+            "use bevy::prelude::*;\n\nfn heard(_e: On<editor::ThemeChanged>) {{\n    info!(\"heard {version}\");\n}}\n\nfn start() {{\n    info!(\"started {version}\");\n}}\n\npub fn plugin(app: &mut App) {{\n    app.add_systems(Startup, start);\n    app.add_observer(heard);\n}}\n"
+        )
+    };
+    let root = folder("observers");
+    let mut editor = Editor::with_config(root.join("config"));
+    let dir = install(&mut editor, &root, "listening", &listener("v1"));
+    let mut run = Run::start(editor);
+    assert_eq!(run.logged("started v1"), 1, "{:?}", run.seen);
+
+    std::fs::write(dir.join("src/lib.ox"), listener("v2")).unwrap();
+    run.until("reloaded", |run| run.logged("started v2") == 1);
+    let editor = &mut run.app.world_mut().resource_mut::<Core>().editor;
+    let theme = editor.call_json(json!({ "call": "theme.get" })).unwrap();
+    editor
+        .call_json(
+            json!({ "call": "theme.define", "name": "mine.again", "tokens": theme["tokens"] }),
+        )
+        .unwrap();
+    run.line(":theme mine.again").unwrap();
+    run.frames(3);
+    assert_eq!(run.logged("heard v2"), 1, "{:?}", run.seen);
+    assert_eq!(run.logged("heard v1"), 0, "{:?}", run.seen);
+}
