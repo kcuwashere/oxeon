@@ -350,7 +350,7 @@ fn show() {
 
 ## Events
 
-What changes in the editor, for plugins' observers ([EDITOR.md](../EDITOR.md), "Events"). Built: the sessions' and the edit log's events; `core.selection_changed` comes with the selection (`selection.set`, `selection.get`), `core.theme_changed` with the theme.
+What changes in the editor, for plugins' observers ([EDITOR.md](../EDITOR.md), "Events"). Built: the sessions', the edit log's and the theme's events; `core.selection_changed` comes with the selection (`selection.set`, `selection.get`).
 
 | Event | In a plugin | Fields | When |
 |---|---|---|---|
@@ -359,13 +359,14 @@ What changes in the editor, for plugins' observers ([EDITOR.md](../EDITOR.md), "
 | `core.session_lost` | `editor::SessionLost` | `session` | a request finds the game gone (once per session) |
 | `core.edit_applied` | `editor::EditApplied` | `n`, the log entry | `world.set`, `world.set_resource`, a replay's `log.step` |
 | `core.edit_reverted` | `editor::EditReverted` | `n` | `log.revert`, `log.revert_all` (one per entry), a replay's `log.back` |
+| `core.theme_changed` | `editor::ThemeChanged` | none: read `Res<editor::Theme>`, already the new theme | `theme.set` or `core.theme` choosing another theme, `theme.define` replacing the current one |
 | `core.events_dropped` | `editor::EventsDropped` | `n`, how many | events were dropped, more than the core keeps waiting; heard first |
 
 - **Observing.** A plugin's observer takes the event first, as a mod's takes a game's: `app.add_observer(on_edit)` with `fn on_edit(e: On<editor::EditApplied>)` (the bare name, `EditApplied`, works too). An event carries ids only: the plugin reads what changed with a call (`log.list`, `world.get`).
-- **Grants.** Each of these needs `read`, the grant its read needs. A plugin with an observer of one it isn't granted is refused when it loads (`PluginRefused`, `not_granted`, naming the event), so it never hears it.
+- **Grants.** Each of these needs the grant its read needs: `read`, but `core.theme_changed` none (as `theme.get`). A plugin with an observer of one it isn't granted is refused when it loads (`PluginRefused`, `not_granted`, naming the event), so it never hears it.
 - **Delivered after the call, in order.** The core queues events while a call runs (a refused call queues none); the app triggers them in the editor's world at the start of each frame (Bevy's `First`), oldest first, before the plugins' systems run. So an observer's calls see the state after the call that caused the event, and the core is never re-entered from inside a call. Events queued before a plugin has loaded aren't kept for it: a plugin reads the state it starts with.
 - **A plugin's own calls.** An edit a plugin makes (from a system or a command) is heard by every plugin granted `read`, the one that made it too, in a later frame (events carry no author).
-- **Observers don't make events.** While the app delivers events, a plugin's call that would make one is refused with `in_event`: a write to a game (`world.set`, `world.set_resource`, `log.revert`, a replay's step, ..., also from a command the observer runs) and `session.attach` and `session.detach`. Reads go on. So observers can't answer each other's edits forever (one alone, editing on each `core.edit_applied`, or two feeding each other), and the edit log can't grow that way; a plugin that edits in answer to an event does it from a system, in a later frame.
+- **Observers don't make events.** While the app delivers events, a plugin's call that would make one is refused with `in_event`: a write to a game (`world.set`, `world.set_resource`, `log.revert`, a replay's step, ..., also from a command the observer runs) `session.attach` and `session.detach`, and changing the current theme (`theme.set` of another, `theme.define` of the current one). Reads go on. So observers can't answer each other's edits forever (one alone, editing on each `core.edit_applied`, or two feeding each other), and the edit log can't grow that way; a plugin that edits in answer to an event does it from a system, in a later frame.
 - **Failing alone.** An observer that traps or runs out of fuel fails as a mod's system does (`ModReport::Failed`); other plugins' observers of the same event hear it and the later ones.
 - **Only the editor triggers them.** A plugin's `commands.trigger(EditApplied { .. })` fails its call (`` `EditApplied` is triggered only by the host ``), so no plugin can make another hear what didn't happen. Plugins' own events (`commands.trigger` of their types) are theirs, as mods' are, named otherwise: a plugin declaring a type named as one of these (`mine::EditApplied`) is refused when it loads (`bad_plugin`), as a mod's types and the host's are told apart by name alone.
 - **Bounds.** The app triggers at most 64 events a frame (`MAX_EVENTS_PER_FRAME`); the rest wait, in order, for the next frames. The core keeps at most 1024 waiting (`MAX_QUEUED_EVENTS`): past it, the newest of the edit log's events is dropped first, so the sessions' events are kept (one of those is dropped only when no edit's is left), and the next frame delivers `core.events_dropped` with the count first (the app logs a warning too): a plugin that hears it reads the state again (`log.list`, `session.list`). A plugin's observer runs once per event within the plugin's fuel and its 64 calls for the frame.
@@ -432,7 +433,7 @@ Panel = { name: string, title: string, dock: Dock, entity: u64, shown: bool }
 
 ## Theme
 
-Status: specified, not built; with the UI.
+Status: built, headless (`editor/app`): `editor::Theme`, `core.default`, `theme.define` with its contrast check, `theme.set`, `theme.get`, `theme.list`, `:theme`, the core's nodes styled from the theme, and `core.theme_changed`.
 
 The theme is a set of named tokens ([EDITOR.md](../EDITOR.md), "Theming"). Plugins read the current theme's values and use nothing else for colours and sizes.
 
@@ -458,8 +459,12 @@ Color  = "#rrggbb"
 | `theme.get` | `{}` | `Theme`, the current one | |
 | `theme.list` | `{}` | `[string]`, the names, sorted | |
 
-- `bad_argument` is a colour that isn't `#rrggbb`, or a size that isn't positive. A plugin defining a theme again (reloading) replaces it; if it's the current one, `core.theme_changed` follows.
+- `bad_argument` is a colour that isn't `#rrggbb` (either case; kept lowercase), or a size that isn't positive. A token missing, extra or of the wrong type is `bad_call`. A plugin defining a theme again (reloading) replaces it; if it's the current one, `core.theme_changed` follows. A plugin defines at most 16 themes (`too_many_themes`), each name at most 64 bytes. `low_contrast`'s ratio is rounded down (4.48 shows as `4.48:1`, never `4.50:1`).
+- **Who may.** A plugin names its themes in its namespace (a name alone is put in it) and can't take another's or the core's (`bad_name`); the user may name any, but not take a plugin's or `core.default` (`taken`). Any plugin may set the current theme (`theme.set`), as a theme plugin does. Themes stay when their plugin is unloaded: they're data, checked when defined, and a reload replaces them in place, so the editor never flickers back to `core.default` meanwhile.
 - **Grants.** None, as for panels.
+- **The core's nodes** follow the theme: the frame's root and each panel's outer node take `surface`, the title rows and the command line `surface_raised` with `text` at `font_size` and `line_height` (`oxeon_editor_app::Styled`).
+- **The resource** `editor::Theme` has the tokens as fields, flat (`theme.surface`, `theme.space[2]`), and `name`; `space` is a `Vec<f32>` of four, as fixed-size arrays don't cross to mods yet.
+- **In the `editor` library**: `editor::Theme`; `editor::theme::define(name, tokens)` (`tokens` a `Json` object), `editor::theme::set(name)`, `editor::theme::get()`, `editor::theme::list()`.
 
 ## Not in level 0's first blocks
 

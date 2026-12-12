@@ -28,6 +28,9 @@ pub enum Event {
     /// take, the queue being full; taken first, before the events still
     /// queued (which are older than those dropped).
     EventsDropped { n: u32 },
+    /// `core.theme_changed`: the current theme changed, chosen
+    /// (`theme.set`, `:theme`) or redefined; read `editor::Theme` again.
+    ThemeChanged,
 }
 
 impl Event {
@@ -40,6 +43,7 @@ impl Event {
             Event::EditApplied { .. } => "core.edit_applied",
             Event::EditReverted { .. } => "core.edit_reverted",
             Event::EventsDropped { .. } => "core.events_dropped",
+            Event::ThemeChanged => "core.theme_changed",
         }
     }
 
@@ -50,14 +54,15 @@ impl Event {
 }
 
 /// The core's events by name, with the grant hearing each needs: the grant
-/// its read needs.
-pub const EVENTS: [(&str, EditorGrant); 6] = [
-    ("core.session_attached", EditorGrant::Read),
-    ("core.session_detached", EditorGrant::Read),
-    ("core.session_lost", EditorGrant::Read),
-    ("core.edit_applied", EditorGrant::Read),
-    ("core.edit_reverted", EditorGrant::Read),
-    ("core.events_dropped", EditorGrant::Read),
+/// its read needs (`None`: none, as `theme.get` needs none).
+pub const EVENTS: [(&str, Option<EditorGrant>); 7] = [
+    ("core.session_attached", Some(EditorGrant::Read)),
+    ("core.session_detached", Some(EditorGrant::Read)),
+    ("core.session_lost", Some(EditorGrant::Read)),
+    ("core.edit_applied", Some(EditorGrant::Read)),
+    ("core.edit_reverted", Some(EditorGrant::Read)),
+    ("core.events_dropped", Some(EditorGrant::Read)),
+    ("core.theme_changed", None),
 ];
 
 /// The most events the core keeps for the app to take: past it, the edit
@@ -77,14 +82,13 @@ pub fn may_observe(plugin: &Plugin, name: &str) -> Result<(), ApiError> {
             format!("`{name}` isn't one of the core's events"),
         ));
     };
-    if plugin.has(grant) {
-        Ok(())
-    } else {
-        Err(crate::grants::not_granted(
+    match grant {
+        Some(grant) if !plugin.has(grant) => Err(crate::grants::not_granted(
             plugin,
             grant,
             &format!("observing `{name}`"),
-        ))
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -195,7 +199,12 @@ mod tests {
         let blind = Plugin::new("blind", []);
         let reader = Plugin::new("reader", [EditorGrant::Read]);
         let editor = Plugin::new("editor", [EditorGrant::Edit]);
-        for (name, _) in EVENTS {
+        for (name, grant) in EVENTS {
+            if grant.is_none() {
+                // `core.theme_changed`: as `theme.get`, no grant.
+                assert!(may_observe(&blind, name).is_ok());
+                continue;
+            }
             assert_eq!(may_observe(&blind, name).unwrap_err().code, "not_granted");
             assert!(may_observe(&reader, name).is_ok());
             assert!(may_observe(&editor, name).is_ok());

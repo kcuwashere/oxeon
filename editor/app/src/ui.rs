@@ -14,6 +14,7 @@ use oxeon::{HiddenFromMods, ModReport, OwnedByMod};
 use oxeon_editor::{Dock, UiChange};
 
 use crate::Core;
+use crate::theme::{self, Styled};
 
 /// The core's nodes, and each panel's.
 #[derive(Resource, Debug)]
@@ -89,6 +90,8 @@ pub(crate) fn build(app: &mut App) {
     ] {
         world.entity_mut(child).insert(ChildOf(parent));
     }
+    theme::style(world, root, Styled::Surface);
+    theme::style(world, command_line, Styled::Raised);
     let allocator = world.entity_allocator().build_remote_allocator();
     app.insert_resource(Frame {
         root,
@@ -142,12 +145,16 @@ pub(crate) fn apply(world: &mut World) {
                         ChildOf(dock),
                     ))
                     .id();
-                world.spawn((
-                    Node::default(),
-                    Text::new(panel.title),
-                    HiddenFromMods,
-                    ChildOf(outer),
-                ));
+                let title = world
+                    .spawn((
+                        Node::default(),
+                        Text::new(panel.title),
+                        HiddenFromMods,
+                        ChildOf(outer),
+                    ))
+                    .id();
+                theme::style(world, outer, Styled::Surface);
+                theme::style(world, title, Styled::Raised);
                 let own = (
                     Node {
                         flex_direction: FlexDirection::Column,

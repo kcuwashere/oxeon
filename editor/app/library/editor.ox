@@ -13,10 +13,16 @@ fn __editor_response(addr: usize, len: usize) -> u32;
 
 pub use json::Json;
 
+/// The current theme, a resource of the editor's world: a plugin's system
+/// takes `Res<editor::Theme>` and styles its nodes with its tokens
+/// (`BackgroundColor(theme.surface)`), never colours or sizes of its own.
+pub use Theme;
+
 /// The core's events, for a plugin's observers (`fn on_edit(e:
 /// On<editor::EditApplied>)`): ids only, read with a call. Observing one
-/// needs `read`. (They're the editor's, given as a game gives its events.)
-pub use {EditApplied, EditReverted, EventsDropped, SessionAttached, SessionDetached, SessionLost};
+/// needs `read`, but `ThemeChanged` (read `Res<editor::Theme>`) none.
+/// (They're the editor's, given as a game gives its events.)
+pub use {EditApplied, EditReverted, EventsDropped, SessionAttached, SessionDetached, SessionLost, ThemeChanged};
 
 /// A call's error: `code` is stable, for matching (`not_granted`,
 /// `no_session`, ...); `message` is for people.
@@ -284,6 +290,56 @@ pub mod ui {
             i += 1;
         }
         Ok(panels)
+    }
+}
+
+/// Themes. A plugin reads the current one as `Res<editor::Theme>`; these
+/// define and choose them.
+pub mod theme {
+    use super::{Error, Json};
+
+    /// `theme.define`: the theme `name` (in the plugin's namespace: `dark`
+    /// is `<package>.dark`) with `tokens`, an object of every token
+    /// (`surface`: `"#rrggbb"`, ..., `space`: four sizes, ...). Refused
+    /// with `low_contrast` if a checked pair is under 4.5:1. One the plugin
+    /// defined already is replaced.
+    pub fn define(name: &str, tokens: Json) -> Result<(), Error> {
+        super::call(&super::message(
+            "theme.define",
+            vec![
+                ("name".to_string(), Json::Str(name.to_string())),
+                ("tokens".to_string(), tokens),
+            ],
+        ))?;
+        Ok(())
+    }
+
+    /// `theme.set`: `name` becomes the current theme.
+    pub fn set(name: &str) -> Result<(), Error> {
+        super::call(&super::message(
+            "theme.set",
+            vec![("name".to_string(), Json::Str(name.to_string()))],
+        ))?;
+        Ok(())
+    }
+
+    /// `theme.get`: the current theme, `{ name, tokens }`.
+    pub fn get() -> Result<Json, Error> {
+        super::call(&super::message("theme.get", Vec::new()))
+    }
+
+    /// `theme.list`: the themes' names, sorted.
+    pub fn list() -> Result<Vec<String>, Error> {
+        let value = super::call(&super::message("theme.list", Vec::new()))?;
+        let mut names = Vec::new();
+        let mut i = 0;
+        while i < value.len() {
+            if let Some(name) = value.at(i).and_then(|v| v.as_str()) {
+                names.push(name.to_string());
+            }
+            i += 1;
+        }
+        Ok(names)
     }
 }
 

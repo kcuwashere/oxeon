@@ -16,6 +16,7 @@ mod grants;
 mod install;
 mod line;
 mod scene;
+mod theme;
 mod ui;
 
 use std::collections::BTreeMap;
@@ -37,6 +38,10 @@ use oxeon_editor_protocol::{
 };
 use scene::Scene;
 use serde_json::{Value, json};
+pub use theme::{
+    CONTRAST_PAIRS, DEFAULT_THEME, MAX_THEME_NAME, MAX_THEMES, MIN_CONTRAST, Theme, Tokens,
+    contrast, luminance, parse_color,
+};
 pub use ui::{
     Dock, Entities as UiEntities, MAX_PANEL_NAME, MAX_PANELS, MAX_TITLE, Panel, UiChange,
 };
@@ -127,6 +132,8 @@ pub struct Editor {
     delivering: bool,
     /// The panels, and what changed in them for the app to make.
     ui: ui::Ui,
+    /// The themes, and the current one.
+    themes: theme::Themes,
 }
 
 /// A replay of the edit log: `edits[..at]` are applied, the rest reverted.
@@ -171,6 +178,7 @@ impl Editor {
             events: events::Queue::default(),
             delivering: false,
             ui: ui::Ui::default(),
+            themes: theme::Themes::default(),
         };
         core_commands(&mut editor);
         editor
@@ -1662,6 +1670,13 @@ impl Editor {
                 json!({})
             }
             Call::UiPanels => to_json(self.panels()),
+            Call::ThemeDefine { name, tokens } => {
+                self.define_theme(&name, tokens)?;
+                json!({})
+            }
+            Call::ThemeSet { name } => to_json(self.set_theme(&name)?),
+            Call::ThemeGet => to_json(self.theme()),
+            Call::ThemeList => to_json(self.themes()),
         })
     }
 }
@@ -2189,8 +2204,8 @@ fn core_needs(name: &str) -> &'static [EditorGrant] {
         "scene" => &[Scene],
         // Only the user's, whatever a plugin's grants.
         "help" | "inspect" | "install" | "plugins" | "hide" | "show" => &[],
-        // As `ui.panels`.
-        "panels" => &[],
+        // As `ui.panels`, and `theme.set`.
+        "panels" | "theme" => &[],
         _ => unreachable!("the core's command `{name}` has no grants listed"),
     }
 }
@@ -2201,7 +2216,7 @@ fn core_commands(editor: &mut Editor) {
         summary: summary.to_owned(),
         args,
     };
-    let core: [(CommandSpec, Handler); 25] = [
+    let core: [(CommandSpec, Handler); 26] = [
         (
             command(
                 "attach",
@@ -2479,6 +2494,14 @@ fn core_commands(editor: &mut Editor) {
                 vec![],
             ),
             Box::new(|editor, _| Ok(to_json(editor.installed()?))),
+        ),
+        (
+            command(
+                "theme",
+                "Make a theme the current one: every panel restyles.",
+                vec![ArgSpec::new("theme", ArgKind::String)],
+            ),
+            Box::new(|editor, args| editor.theme_command(args[0].as_str().unwrap_or_default())),
         ),
         (
             command("panels", "The panels, by name, and their docks.", vec![]),

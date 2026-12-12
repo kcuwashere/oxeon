@@ -57,14 +57,21 @@ pub struct EventsDropped {
     pub n: u32,
 }
 
+/// `core.theme_changed`: the current theme changed (chosen or redefined);
+/// `Res<editor::Theme>` already holds the new one. Fieldless: the theme is
+/// the resource.
+#[derive(Event, Reflect, Clone, Debug, Default, PartialEq)]
+pub struct ThemeChanged {}
+
 /// Each event's name in plugins' code, and in the API.
-const NAMES: [(&str, &str); 6] = [
+const NAMES: [(&str, &str); 7] = [
     ("SessionAttached", "core.session_attached"),
     ("SessionDetached", "core.session_detached"),
     ("SessionLost", "core.session_lost"),
     ("EditApplied", "core.edit_applied"),
     ("EditReverted", "core.edit_reverted"),
     ("EventsDropped", "core.events_dropped"),
+    ("ThemeChanged", "core.theme_changed"),
 ];
 
 /// Gives plugins the events, and delivers them each frame.
@@ -75,6 +82,7 @@ pub(crate) fn add(app: &mut App) {
         .expose_host_event_to_mods::<EditApplied>()
         .expose_host_event_to_mods::<EditReverted>()
         .expose_host_event_to_mods::<EventsDropped>()
+        .expose_host_event_to_mods::<ThemeChanged>()
         .add_systems(First, deliver);
 }
 
@@ -83,7 +91,7 @@ pub(crate) fn add(app: &mut App) {
 /// observer's calls (which borrow the core) never meet the queue half
 /// read. Meanwhile the core refuses observers' calls that would make
 /// events (`in_event`), so no observer's call makes another event.
-fn deliver(world: &mut World) {
+pub(crate) fn deliver(world: &mut World) {
     let events = world
         .resource_mut::<Core>()
         .editor
@@ -106,6 +114,7 @@ fn deliver(world: &mut World) {
             CoreEvent::SessionLost { session } => world.trigger(SessionLost { session }),
             CoreEvent::EditApplied { n } => world.trigger(EditApplied { n }),
             CoreEvent::EditReverted { n } => world.trigger(EditReverted { n }),
+            CoreEvent::ThemeChanged => world.trigger(ThemeChanged {}),
         }
     }
     world.resource_mut::<Core>().editor.set_delivering(false);

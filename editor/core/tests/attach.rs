@@ -366,6 +366,7 @@ fn short_names_and_namespaces() {
             "core.set_resource",
             "core.show",
             "core.step",
+            "core.theme",
             "core.timing",
             "demo.get",
             "demo.thing",

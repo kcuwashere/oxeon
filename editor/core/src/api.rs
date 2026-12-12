@@ -342,6 +342,15 @@ pub enum Call {
     UiClose { name: String },
     #[serde(rename = "ui.panels")]
     UiPanels,
+    /// A theme of the caller's, checked for contrast.
+    #[serde(rename = "theme.define")]
+    ThemeDefine { name: String, tokens: crate::Tokens },
+    #[serde(rename = "theme.set")]
+    ThemeSet { name: String },
+    #[serde(rename = "theme.get")]
+    ThemeGet,
+    #[serde(rename = "theme.list")]
+    ThemeList,
 }
 
 impl Call {
@@ -366,6 +375,10 @@ impl Call {
             | Call::CommandReply { .. } => &[],
             // Panels reach neither a game nor the machine.
             Call::UiPanel { .. } | Call::UiClose { .. } | Call::UiPanels => &[],
+            // Nor do themes.
+            Call::ThemeDefine { .. } | Call::ThemeSet { .. } | Call::ThemeGet | Call::ThemeList => {
+                &[]
+            }
             Call::SessionAttach { .. } | Call::SessionDetach { .. } => &[Sessions],
             Call::SessionScene { .. } => &[Scene],
             // Sessions name the games' addresses and scene files.
