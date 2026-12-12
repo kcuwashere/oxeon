@@ -1,1 +1,0 @@
-- The editor: plugins call the editor from their systems and observers with the `editor` library (`editor::log::list()`, `editor::world::get(..)`, `editor::call` with a JSON value), each call made as the plugin with its approved grants; a game's mod, a program or the browser refuses a module importing the editor's calls (`oxeon_editor`).

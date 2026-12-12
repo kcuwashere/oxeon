@@ -1,4 +1,0 @@
-- The `sqlite` host extension (`extensions/sqlite`, on `rusqlite` with SQLite bundled): `ext::sqlite` is a part of `rusqlite`'s API, so one source builds with `oxeon` and with Cargo (`#[cfg(oxeon)] use ext::sqlite as rusqlite;`). Databases are opened only directly in a granted directory or in memory; `ATTACH` and `VACUUM INTO` of a file, `load_extension`, temporary files and links are refused, values and rows are bounded by the program's memory limit, and a statement's steps are bounded when fuel is limited.
-- Program 10, `examples/programs/notes`: a notes store on SQLite, compared with its build on `rusqlite`.
-- An integer literal for a bound whose trait only one integer type implements takes that type (`row.get(0)` with `I: RowIndex` is a `usize`).
-- `oxeon fmt` keeps `?Sized`'s `?` (it wrote `T: Show +? Sized`), and no longer breaks a line like `let s = conn.prepare("..")?;` that fits.

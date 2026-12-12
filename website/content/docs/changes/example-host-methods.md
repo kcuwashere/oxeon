@@ -1,1 +1,0 @@
-- The examples page has a new mod, `terrain.ox`, that calls the game's own methods on a resource (`terrain.height(x, y)`, lent with `expose_method_to_mods`), with the headless game it runs in.

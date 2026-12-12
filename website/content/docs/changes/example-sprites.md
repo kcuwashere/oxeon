@@ -1,1 +1,0 @@
-- New example mod `sprites.ox`: a game that calls `expose_bevy_to_mods()` gives its mods `Sprite`, `Camera2d`, `Text2d` and `ButtonInput<KeyCode>`, and the mod spawns sprites and moves them with the keyboard (`cargo run -p oxeon --example sprites`).

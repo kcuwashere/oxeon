@@ -51,8 +51,8 @@ The executable is `oxeon-standalone`, a runner with the sandbox and TLS but with
 ```sh
 $ oxeon inspect target/todo
 program:  todo
-built by: oxeon 0.0.14, for x86_64-linux
-runner:   oxeon-standalone 0.0.14
+built by: oxeon 0.0.15, for x86_64-linux
+runner:   oxeon-standalone 0.0.15
 size:     6.2 MiB (153.2 KiB module, 481.4 KiB compiled code)
 sandbox:
   fuel:   unlimited
@@ -283,7 +283,7 @@ An approval is pinned to the extension's source: a git extension's commit (the o
 The runner records the extensions it has and the executable the ones its program was compiled with, by name and version; a runner without one, or with another version, refuses the program. `oxeon inspect` shows both:
 
 ```text
-runner:   oxeon-standalone 0.0.14, for x86_64-linux, with the host extensions test 0.1.0
+runner:   oxeon-standalone 0.0.15, for x86_64-linux, with the host extensions test 0.1.0
 uses:     the host extensions test 0.1.0 (native code, outside the sandbox)
 ```
 

@@ -10,6 +10,12 @@ mod's panic into the game on purpose, as a panic in the game's own code would
 be; with `ModFailurePolicy::Always(FailureAction::DisableMod)`, a mod that can
 still stop the game is a security issue.)
 
+A mod can't reach Bevy's own entities (those holding resources, observers,
+registered systems, windows, monitors, pointers and gamepads): a query,
+`insert`, `despawn`, `observe` or a held `Entity` that does is a security
+issue. So is an observer chain a mod sets off that overflows the stack instead
+of stopping 64 deep with a mod failure.
+
 A mod compiled ahead of time (a `.wasm` asset) is as untrusted as its
 source would be: metadata in it that makes the game crash, hang or allocate
 without bound is a security issue too.
@@ -22,7 +28,8 @@ listed, up to the number of threads granted, the terminal (raw mode and its
 size, with `terminal`; the host leaves raw mode when the program ends,
 however it ends), and the programs listed in
 `process` (which run outside the sandbox, as their user: what they do is
-theirs). TLS (`native_tls`) runs over a connection the program opened: a
+theirs, and they get a clean environment with a fixed `PATH`, a `current_dir`
+within the program's directories, and no tool the program could write). TLS (`native_tls`) runs over a connection the program opened: a
 certificate accepted that the program didn't ask to accept (from no trusted
 root, expired, or for another name) is a security issue. A program that
 reaches anything else (another file or directory, an environment variable it
@@ -33,6 +40,15 @@ dependency that gets a file from outside its folder into a program when it's
 compiled or built (`include_str!`, `[package] include`), or a `[sandbox]` that
 grants more than folders in its package. A mod can't reach the operating
 system at all.
+
+Host extensions (`[extensions]`) are native code outside the sandbox, and
+building one runs its build script on your machine. `oxeon` builds one only
+after `oxeon extensions approve`, which pins the approval (kept in
+`$OXEON_HOME`, never in the project) to the git commit or to a hash of the
+folder's files: building an extension that isn't approved, or one that changed
+since, is a security issue. The editor's companion (the game side of attaching)
+serves only requests with its token, and the editor refuses a token that isn't
+1 to 256 printable ASCII characters before connecting.
 
 ## Reporting a vulnerability
 

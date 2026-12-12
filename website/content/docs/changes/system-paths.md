@@ -1,2 +1,0 @@
-- Mods: a system named by any path is scheduled as its bare name would be, by what the path names: `self::s::tick`, `crate::tick`, `super::tick` from a helper in a module, a `use`d name (renamed, or `use`d inside `plugin`), in tuples and in `before`/`after`; tested in a running game.
-- `self::` and `super::` in a block holding a `use` (`fn main() { use s::one; self::s::two(); }`) start from the module around the block, as in Rust; before, they gave "cannot find".

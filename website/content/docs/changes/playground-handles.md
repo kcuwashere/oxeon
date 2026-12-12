@@ -1,1 +1,0 @@
-- The playground has a `wardrobe.ox` template for handles: it loads `Tint` assets with `Res<AssetServer>` and swaps them between entities through the game's `Skin` component. The game's assets are in memory, so it needs no asset folder.

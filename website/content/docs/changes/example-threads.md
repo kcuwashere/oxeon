@@ -1,1 +1,0 @@
-- The examples page has a new program, `census.ox`, that counts words in several files with a thread for each, `mpsc` channels and an `Arc<Mutex<HashMap>>`.

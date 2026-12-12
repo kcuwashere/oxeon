@@ -13,7 +13,7 @@ Oxeon has two sides: the game, a Bevy app written in Rust that adds the `oxeon` 
 
 ```sh
 cargo add bevy@0.20
-cargo add oxeon@0.0.14
+cargo add oxeon@0.0.15
 ```
 
 Add the plugin, and choose what mods may see. A component, resource or message is only visible to mods if the game exposes it, and it needs `#[derive(Reflect)]` so Oxeon can generate its bindings. These are the types the examples in these docs use: two components, a resource and a message.
@@ -63,7 +63,7 @@ fn add_mod(mut loads: MessageWriter<LoadModSource>) {
 
 ## Hot reload
 
-Enable the `hot-reload` feature (`cargo add oxeon@0.0.14 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
+Enable the `hot-reload` feature (`cargo add oxeon@0.0.15 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
 
 The `compiler` feature, on by default, is what compiles mods as they load (Oxeon's compiler and Wasmtime's). `oxeon-game`, the runner games written in Oxeon are built on, turns it off: its game's module comes compiled ahead of time (`LoadGameModule::with_code`), and it loads no mods.
 
