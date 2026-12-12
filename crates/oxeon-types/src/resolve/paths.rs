@@ -282,7 +282,9 @@ impl<'a> Resolver<'a> {
 
     /// An import beside an item of its name, in a namespace both have
     /// (`use a::X; struct X;`, or `use crate::Health;` beside a mod's own
-    /// `Health`): rustc's E0255. A glob import is shadowed instead.
+    /// `Health`): rustc's E0255. A glob import is shadowed instead, and so
+    /// is any import by a `macro_rules!` macro, which is in textual scope,
+    /// unless it's `#[macro_export]`ed into the crate root.
     fn check_import_clashes(&mut self) {
         let mut clashes = Vec::new();
         for module in (0..self.modules.len()).filter(|&m| m == 0 || m >= self.first_module) {
@@ -290,6 +292,9 @@ impl<'a> Resolver<'a> {
             for import in m.imports.iter().filter(|i| i.name != "_") {
                 let clash = [Ns::Type, Ns::Value, Ns::Macro].into_iter().find_map(|ns| {
                     let item = m.names.get(ns, &import.name)?;
+                    if ns == Ns::Macro && !(module == 0 && self.exported_macros.contains(&item)) {
+                        return None;
+                    }
                     let res = self.resolve_segments(
                         module,
                         import.global,

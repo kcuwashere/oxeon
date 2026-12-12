@@ -552,6 +552,7 @@ pub fn plugin(app: &mut App) {
     run.line(&format!(":attach {game} {TOKEN}"));
     run.line("set #player events::Score 9");
     run.frames(2);
+    // The core's observer never hears the plugins' own triggers (5, 7).
     assert_eq!(run.heard("listener"), ["attached 1", "applied 1"]);
     for (name, _, own) in plugins {
         let heard = run.heard(name);

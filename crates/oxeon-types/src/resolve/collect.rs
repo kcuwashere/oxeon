@@ -13,6 +13,7 @@ impl<'a> Resolver<'a> {
             members: HashMap::default(),
             impls: Vec::new(),
             alias_targets: HashMap::default(),
+            exported_macros: HashSet::default(),
             pending_externs: Vec::new(),
             closed_until: 0,
             library: None,
@@ -488,6 +489,14 @@ impl<'a> Resolver<'a> {
                     .unwrap_or(item.span.start);
                 let decl = self.trimmed(Span::new(after_attrs, name.span.end));
                 let def = self.new_def(DefKind::Macro, name, decl, doc, parent);
+                if item.attrs.iter().any(|a| {
+                    a.path
+                        .segments
+                        .last()
+                        .is_some_and(|s| s.ident.name == "macro_export")
+                }) {
+                    self.exported_macros.insert(def);
+                }
                 // A macro defined again shadows the one before, as in Rust.
                 match self.modules[module].names.macros.get_mut(&name.name) {
                     Some(before) => *before = def,

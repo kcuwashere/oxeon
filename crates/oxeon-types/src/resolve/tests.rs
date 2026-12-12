@@ -309,6 +309,19 @@ fn an_import_beside_an_item_of_its_name_is_e0255() {
 }
 
 #[test]
+fn a_macro_rules_beside_an_import_of_its_name_is_textual() {
+    // rustc: `use std::vec; macro_rules! vec {..}` builds (the macro is in
+    // textual scope); with `#[macro_export]` it's in the root: E0255.
+    let f = fixture(
+        "mod a { macro_rules! m { () => {} } pub(crate) use m; \
+         macro_rules! n { () => {} } pub(crate) use n; }\n\
+         use a::m;\nmacro_rules! m { () => {} }\n\
+         use a::n;\n#[macro_export]\nmacro_rules! n { () => {} }",
+    );
+    assert_eq!(f.errors(), ["the name `n` is defined multiple times"]);
+}
+
+#[test]
 fn a_local_item_shadows_a_glob_import() {
     let f =
         fixture("mod a { pub struct X(pub u8); }\nuse a::*;\nstruct X(u32);\nfn f() -> X { X(1) }");

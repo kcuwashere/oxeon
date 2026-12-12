@@ -168,3 +168,52 @@ fn an_import_from_a_crate_the_mod_lacks_names_the_games_type() {
     );
     assert_eq!(resources(&c)[0].1, ["Health"]);
 }
+
+#[test]
+fn a_bare_name_in_a_submodule_without_imports_is_neither_the_roots_nor_the_games() {
+    // rustc: E0412 in `m`. The game's names, like the root's, need an
+    // import there; here the function is left out with a note.
+    let c = compile(
+        "#[derive(Resource)]
+         struct Health { n: u32 }
+         mod m {
+             use bevy::prelude::Res;
+             pub fn game(h: Res<Health>) { let _ = h.current; }
+         }
+         fn own(mut h: ResMut<Health>) { h.n += 1; }
+         pub fn plugin(app: &mut App) {
+             app.add_systems(Update, m::game);
+             app.add_systems(Update, own);
+         }",
+    )
+    .unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(
+        resources(&c),
+        [("own".to_owned(), vec!["crate::Health".to_owned()])]
+    );
+    assert!(
+        c.warnings[0]
+            .message
+            .starts_with("`game` isn't compiled to WebAssembly yet"),
+        "{:?}",
+        c.warnings
+    );
+}
+
+#[test]
+fn crate_and_self_paths_reach_the_games_type_without_an_own_one() {
+    let c = compiled(
+        "fn a(h: Res<crate::Health>) { let _ = h.current; }
+         fn b(h: Res<self::Health>) { let _ = h.ratio(); }
+         mod m {
+             pub fn c(h: Res<crate::Health>) { let _ = h.current; }
+         }
+         pub fn plugin(app: &mut App) {
+             app.add_systems(Update, a);
+             app.add_systems(Update, b);
+             app.add_systems(Update, m::c);
+         }",
+    );
+    let names: Vec<Vec<String>> = resources(&c).into_iter().map(|(_, r)| r).collect();
+    assert_eq!(names, [vec!["Health"], vec!["Health"], vec!["Health"]]);
+}

@@ -1343,6 +1343,9 @@ struct Resolver<'a> {
     /// for an alias (`impl Ext for Result<T>`, with `Result` an alias) is
     /// the aliased type's.
     alias_targets: HashMap<DefId, (&'a oxeon_syntax::ast::Ty, ModId)>,
+    /// `#[macro_export]` macros: in the crate root's macro namespace, so
+    /// an import of their name there is E0255. Others are textual.
+    exported_macros: HashSet<DefId>,
     frames: Vec<Frame>,
     /// The module whose items are visible in the body being walked.
     current_module: ModId,
