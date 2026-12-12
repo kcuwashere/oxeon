@@ -477,7 +477,10 @@ impl Builder<'_> {
                 Ok(Operand::unit())
             }
             ExprKind::AssignOp { op, lhs, rhs } => {
+                // Read first (`a[1] += a[0]`): Rust evaluates a built-in
+                // operator's right side before the place it changes.
                 let v = self.scalar_operand(rhs)?;
+                let v = self.read_now(v);
                 let place = self.place_for_write(lhs)?;
                 let place_ty = self.ty(lhs)?;
                 let combined =

@@ -245,6 +245,52 @@ fn an_element_of_a_vec_borrows_the_vec() {
     assert_eq!(run(src), "[1, 3, 1] x\n");
 }
 
+/// `a[1] += a[0]`: a built-in compound assignment reads its right side
+/// first, and built-in indexing (arrays, slices) reads the index before it
+/// borrows the element, so neither conflicts with the place changed (as in
+/// Rust). A `Vec`'s index is read after `index_mut` borrows it: an error
+/// (E0502), as in Rust. Expected output from rustc.
+#[test]
+fn compound_assignment_reads_before_it_borrows() {
+    let src = r#"struct P { x: i32 }
+fn main() {
+    let mut a = [1, 2, 3];
+    a[1] += a[0];
+    a[a[0]] += 1;
+    let i = 2;
+    a[i] *= a[i - 1];
+    a[a.len() - 1] += 1;
+    println!("{:?}", a);
+    let mut v = vec![1, 2, 3];
+    v[1] += v[0];
+    println!("{:?}", v);
+    let s: &mut [i32] = &mut [5, 6, 7];
+    s[2] -= s[0];
+    s[s[0] as usize - 5] += 1;
+    println!("{:?}", s);
+    let mut ps = [P { x: 1 }, P { x: 10 }];
+    let (i, j) = (0, 1);
+    ps[i].x += ps[j].x;
+    let mut vs = vec![P { x: 1 }, P { x: 10 }];
+    vs[i].x += vs[j].x;
+    println!("{} {}", ps[0].x, vs[0].x);
+    let mut m = [[1, 2], [3, 4]];
+    m[1][0] += m[0][1];
+    let mut w = [1u128, 2];
+    w[1] += w[0];
+    println!("{:?} {:?}", m, w);
+}
+"#;
+    assert_eq!(
+        run(src),
+        "[1, 4, 13]\n[1, 3, 3]\n[6, 6, 2]\n11 11\n[[1, 2], [5, 4]] [1, 3]\n"
+    );
+    assert_eq!(
+        errors("fn main() { let mut v = vec![1usize, 2, 3]; v[v[0]] += 1; }\n"),
+        ["cannot use `v` because it was mutably borrowed"]
+    );
+}
+
 /// `&v[a..b]` of a `Vec` or a `String` borrows it, as in Rust: changing
 /// it while the slice is used is an error (E0502), and so is returning a
 /// slice of a local one (E0515). Slices through references, of slices,
