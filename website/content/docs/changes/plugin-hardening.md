@@ -1,0 +1,4 @@
+- Mods can't reach Bevy's own entities: those holding resources, observers (the game's and other mods'), registered systems, windows, monitors, pointers and gamepads. Their queries skip them, `insert`, `despawn` and `observe` on one do nothing, as on an entity that's gone (even one named with `Entity::from_bits`), and putting an entity under one, or holding one in a component or event (a `Vec<Entity>` too), fails the call.
+- A mod's lifecycle observer whose commands set off what it observes (`On<Add<T>>` spawning a `T`) stops 64 deep with a mod failure, as trigger loops do, instead of overflowing the stack.
+- A call that fails starts no asset loads: `AssetServer::load` paths are all checked first, and the handles of a call whose commands then fail are dropped.
+- A game method exposed with `expose_method_to_mods` that panics fails the mod's call, reported, instead of taking the game down.

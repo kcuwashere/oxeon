@@ -86,7 +86,9 @@ pub(crate) struct ModEvent {
 
 /// How deep mods' triggers may nest: an observer triggering an event
 /// whose observer triggers one, and so on. One that triggers what it
-/// observes would never end (Rust's overflows the stack).
+/// observes would never end (Rust's overflows the stack). Lifecycle
+/// observers nest too: each call's commands apply one level deeper
+/// (`systems::apply`), so `On<Add<T>>` spawning a `T` stops here as well.
 pub(crate) const MAX_TRIGGER_DEPTH: u32 = 64;
 
 /// How many events mods may trigger in a frame, all together: an
@@ -98,7 +100,9 @@ pub(crate) const MAX_TRIGGERS_PER_FRAME: u32 = 10_000;
 /// and how many there were this frame.
 #[derive(Resource, Default)]
 pub(crate) struct ModTriggers {
-    /// 0 outside events mods triggered; 1 inside the observers of one; ..
+    /// 0 outside mods' commands; 1 inside the observers of what one
+    /// call's commands set off (an event it triggered, a component it
+    /// inserted); ..
     pub depth: u32,
     count: AtomicU32,
 }

@@ -353,6 +353,12 @@ pub trait OxeonAppExt {
     /// It runs on a copy of `R` made when the system's call starts (kept
     /// while `R` doesn't change), so `R` must be `Clone`, and reflected
     /// (`#[derive(Reflect)]`) for its name.
+    ///
+    /// Its arguments are the mod's to choose: a panic in it (an index the
+    /// mod passed, past the end) fails the mod's call, reported as the
+    /// [`ModFailurePolicy`] says, and the copy of `R` it ran on is dropped.
+    /// With `panic = "abort"` a panic still ends the game, so a method
+    /// should check what it's given.
     fn expose_method_to_mods<R, M>(
         &mut self,
         name: &str,

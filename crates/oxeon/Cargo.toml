@@ -47,6 +47,8 @@ bevy_sprite.workspace = true
 bevy_text.workspace = true
 bevy_ui.workspace = true
 bevy_ui_widgets.workspace = true
+# Windows, which mods can't reach (`tests/events.rs`).
+bevy_window.workspace = true
 
 # `rand`'s randomness in the browser, where clippy checks the examples too.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

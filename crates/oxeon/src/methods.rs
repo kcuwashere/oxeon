@@ -325,7 +325,24 @@ pub(crate) fn calls(
                     .map_err(|e| format!("`{}`: {e}", m.full_name()))?
             }
         };
-        let out = (m.call)(&**receiver, values).map_err(|e| format!("`{}`: {e}", m.full_name()))?;
+        // A panic in the game's method (on an argument the mod chose)
+        // fails the mod's call, as an error of the method would, instead
+        // of unwinding through the runtime. It ran on a copy of the
+        // resource (`snapshots`), which the system drops when its call
+        // fails (`SystemState.snapshots`), so nothing it left
+        // half-changed is seen again.
+        let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            (m.call)(&**receiver, values)
+        })) {
+            Ok(out) => out.map_err(|e| format!("`{}`: {e}", m.full_name()))?,
+            Err(panic) => {
+                return Err(format!(
+                    "`{}` panicked: {}",
+                    m.full_name(),
+                    panic_message(&*panic)
+                ));
+            }
+        };
         let Some(s) = ret_name(m.ret).and_then(Scalar::from_name) else {
             return Ok(0);
         };
@@ -334,4 +351,13 @@ pub(crate) fn calls(
             .ok_or_else(|| format!("`{}` returned another type", m.full_name()))?;
         Ok(u64::from_le_bytes(bits))
     })
+}
+
+/// A panic's message, as the default hook prints it.
+fn panic_message(panic: &(dyn Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("Box<dyn Any>")
 }

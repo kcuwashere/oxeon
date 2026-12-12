@@ -232,6 +232,54 @@ fn loads_outside_the_games_assets_are_refused() {
     }
 }
 
+/// A call that fails loads nothing: its loads are checked before any
+/// starts (a later path refused leaves the earlier unloaded), and those
+/// of a call whose commands then fail aren't kept.
+#[test]
+fn a_failed_call_keeps_no_loads() {
+    for (body, why) in [
+        (
+            "let a: Handle<Picture> = assets.load(\"early.pic\");\n\
+             let b: Handle<Picture> = assets.load(\"../late.pic\");",
+            "is outside the game's assets",
+        ),
+        (
+            "let p: Handle<Picture> = assets.load(\"early.pic\");\n\
+             commands.spawn((Badge { picture: p.clone(), spare: None, all: Vec::new(), turns: 0 }, Badge { picture: p, spare: None, all: Vec::new(), turns: 0 }));",
+            "twice",
+        ),
+    ] {
+        let mut app = game();
+        let mut seen = load(
+            &mut app,
+            &format!(
+                "fn go(mut commands: Commands, assets: Res<AssetServer>) {{\n{body}\n}}\n\
+                 pub fn plugin(app: &mut App) {{ app.add_systems(Update, go); }}"
+            ),
+        );
+        for _ in 0..3 {
+            app.update();
+            seen.extend(
+                app.world_mut()
+                    .resource_mut::<bevy_ecs::message::Messages<ModReport>>()
+                    .drain(),
+            );
+        }
+        assert!(
+            seen.iter()
+                .any(|r| matches!(r, ModReport::Failed(f) if f.error.contains(why))),
+            "{body}: {seen:?}"
+        );
+        assert!(
+            app.world()
+                .resource::<AssetServer>()
+                .get_handle_untyped("early.pic")
+                .is_none(),
+            "{body}"
+        );
+    }
+}
+
 /// The bindings declare the asset type and the handles as they are.
 #[test]
 fn bindings_declare_handles() {

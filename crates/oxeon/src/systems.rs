@@ -226,6 +226,9 @@ fn plan(
     let mut queries: Vec<QuerySpec> = Vec::new();
     let mut receivers: Vec<Receiver> = Vec::new();
     let layout = |ty: &str| m.layout(ty).map(LayoutRef::to_owned);
+    // Bevy's own entities (resources', observers', windows'), which no
+    // mod query lists.
+    let engine = crate::reach::register_engine_components(world, registry);
     // The resources whose methods the mod calls (one of each).
     let mut with_methods: HashMap<&str, &Arc<ModMethod>> = HashMap::new();
     for r in m.methods.iter() {
@@ -473,6 +476,8 @@ fn plan(
                     // The host's own entities aren't the mod's to see.
                     spec.without
                         .extend(world.components().component_id::<crate::HiddenFromMods>());
+                    // Nor Bevy's (resources', observers', windows').
+                    spec.without.extend(engine.iter().copied());
                     // Nor other mods' (their panels): one archetype filter.
                     spec.owned = crate::reach::query_filter(world, &m.path);
                     for id in changed.iter().chain(&added) {
@@ -938,6 +943,10 @@ impl Call<'_, '_, '_, '_, '_> {
         // (Never more than it drew.)
         m.return_fuel(frame, instance.remaining_fuel().min(fuel));
         if let Err(e) = result {
+            // A method that panicked may have left its copy of the resource
+            // half-changed (through interior mutability): the next call
+            // copies the resource again.
+            state.snapshots.clear();
             let calls = instance.take_host_calls();
             if matches!(e, oxeon_runtime::RuntimeError::OutOfFuel) && fuel < budget {
                 return Err(frame_out(calls));
@@ -965,9 +974,12 @@ impl Call<'_, '_, '_, '_, '_> {
         // What values point to is read through `mem`: checked, and no more
         // in all than the mod's memory holds.
         let mut mem = Live::new(instance, limit, &m.handles, registry);
+        let mut loads = Vec::new();
         let checked = (|| -> Result<(Vec<Write>, Option<Vec<u8>>), String> {
-            // Assets first: the values may hold their handles.
-            load_assets(m, assets, &calls)?;
+            // Assets first: the values may hold their handles. (Checked
+            // before any starts; those the call adds are dropped below if
+            // a later check fails.)
+            loads = load_assets(m, assets, &calls)?;
             let mut writes = Vec::new();
             // The call's data as it left it, read once.
             let after = if write_backs.is_empty() {
@@ -1071,6 +1083,27 @@ impl Call<'_, '_, '_, '_, '_> {
                 bridge::release_observers(m, &calls);
                 return Err(e);
             }
+            // Nor anything else that could set off observers, that deep.
+            if let Some((_, depth)) = triggers
+                && depth >= crate::events::MAX_TRIGGER_DEPTH
+                && calls.iter().any(|c| {
+                    matches!(
+                        c,
+                        HostCall::Spawn(_)
+                            | HostCall::Insert { .. }
+                            | HostCall::Despawn(_)
+                            | HostCall::Observe { .. }
+                            | HostCall::InitResource { .. }
+                            | HostCall::InsertResource { .. }
+                    )
+                })
+            {
+                bridge::release_observers(m, &calls);
+                return Err(format!(
+                    "changes entities from observers nested {} deep: an observer whose commands set off what it observes never ends",
+                    crate::events::MAX_TRIGGER_DEPTH
+                ));
+            }
             Ok((writes, captures))
         })();
         let snapshot = std::mem::take(&mut mem.snapshot);
@@ -1081,7 +1114,15 @@ impl Call<'_, '_, '_, '_, '_> {
                 }
                 writes
             }
-            Err(e) => return Err((e.into(), calls)),
+            Err(e) => {
+                // (Another system of the mod, running at the same time, may
+                // have loaded the same path after this call added it, and
+                // found it already there: its values holding the id then
+                // fail as holding a handle the mod wasn't given, and its
+                // next call loads the path again. Rare, and no worse.)
+                m.handles.forget(&loads);
+                return Err((e.into(), calls));
+            }
         };
         // Nothing can fail from here: the system has these components to
         // itself while it runs, and no entity comes or goes meanwhile.
@@ -1511,13 +1552,17 @@ pub(crate) fn lifecycle_observer<P: EventPattern<Event: EntityEvent>>(
 }
 
 /// Starts loading what the call asked for with `AssetServer::load`, and
-/// records the handles under the ids the mod holds. Done as the call
-/// returns, so the values it wrote can hold them.
+/// records the handles under the ids the mod holds; the ids new to its
+/// table. Done as the call returns, so the values it wrote can hold them;
+/// each load checked (path, type, room in the table) before any starts.
 fn load_assets(
     m: &LoadedMod,
     assets: Option<&AssetServer>,
     calls: &[HostCall],
-) -> Result<(), String> {
+) -> Result<Vec<u64>, String> {
+    // Every load is checked before any starts, so a call refused here
+    // loads nothing.
+    let mut loads = Vec::new();
     for call in calls {
         let HostCall::LoadAsset { ty, id, path } = call else {
             continue;
@@ -1543,13 +1588,27 @@ fn load_assets(
                 "`{path}` names an asset source: mods load from the game's assets"
             ));
         }
-        let server = assets.ok_or("the game has no `AssetServer` (`AssetPlugin`)")?;
-        let handle = server
-            .load_builder()
-            .load_erased(asset, parsed.into_owned());
-        m.handles.loaded(*id, path, &handle)?;
+        loads.push((asset, *id, path, parsed.into_owned()));
     }
-    Ok(())
+    if loads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let server = assets.ok_or("the game has no `AssetServer` (`AssetPlugin`)")?;
+    m.handles.room_for(loads.iter().map(|(_, id, ..)| *id))?;
+    // Those new to the mod's table: dropped again if the call fails.
+    let mut new = Vec::new();
+    for (asset, id, path, parsed) in loads {
+        let handle = server.load_builder().load_erased(asset, parsed);
+        match m.handles.loaded(id, path, &handle) {
+            Ok(true) => new.push(id),
+            Ok(false) => {}
+            Err(e) => {
+                m.handles.forget(&new);
+                return Err(e);
+            }
+        }
+    }
+    Ok(new)
 }
 
 /// Applies a call's commands, messages and log lines, at a sync point.
@@ -1567,7 +1626,17 @@ fn apply(
         (hook.apply)(world);
     }
     let registry = world.resource::<AppTypeRegistry>().clone();
+    // What its commands set off (observers of what they insert, remove or
+    // trigger: a mod's, or the game's whose commands set off a mod's)
+    // runs one level deeper, so a loop through lifecycle observers is
+    // bounded as one through triggers is (see `Call::run`).
+    let outer = world
+        .get_resource_mut::<ModTriggers>()
+        .map(|mut t| std::mem::replace(&mut t.depth, depth + 1));
     let result = bridge::apply_commands(world, &registry.read(), m, calls, snapshot, depth);
+    if let (Some(outer), Some(mut t)) = (outer, world.get_resource_mut::<ModTriggers>()) {
+        t.depth = outer;
+    }
     // Checked when the call returned, so this only fails if something the
     // checks don't cover went wrong: reported like any failure.
     if let Err(e) = result {
