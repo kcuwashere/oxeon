@@ -519,5 +519,6 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The theme: `editor::Theme` as a resource, `core.default`, `theme.define` with its contrast check (`low_contrast`), `theme.set`, `:theme` ([editor/API.md](editor/API.md), "Theme")
 - [x] `core.theme_changed`, through the events' queue, for plugins' observers to restyle
 - [x] The first panel, the edit log, as an example plugin (`editor/examples/edit_log`): made with `ui.panel`, styled from the theme, refreshed on `core.edit_applied` and `core.edit_reverted`; tested headless against dodge
-- [ ] Examples and theming: the panels it comes with as plugins to copy and change
+- [x] The theme example, a theme plugin to copy (`editor/examples/light_theme`): a light theme defined with `theme.define` and chosen at start, every checked pair at 7:1; tested headless against dodge beside the edit log
+- [ ] Examples, the rest: the other panels it comes with (the hierarchy, the inspector) as plugins to copy and change
 - [ ] The oxeon.dev/editor/ section

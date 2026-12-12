@@ -1,0 +1,10 @@
+[package]
+name = "light_theme"
+version = "0.1.0"
+kind = "mod"
+
+[editor]
+api = 0
+
+# Defining and choosing a theme needs no grant: themes reach neither a game
+# nor the machine. So `[sandbox]` asks for nothing.

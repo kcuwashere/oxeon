@@ -465,6 +465,7 @@ Color  = "#rrggbb"
 - **The core's nodes** follow the theme: the frame's root and each panel's outer node take `surface`, the title rows and the command line `surface_raised` with `text` at `font_size` and `line_height` (`oxeon_editor_app::Styled`).
 - **The resource** `editor::Theme` has the tokens as fields, flat (`theme.surface`, `theme.space[2]`), and `name`; `space` is a `Vec<f32>` of four, as fixed-size arrays don't cross to mods yet.
 - **In the `editor` library**: `editor::Theme`; `editor::theme::define(name, tokens)` (`tokens` a `Json` object), `editor::theme::set(name)`, `editor::theme::get()`, `editor::theme::list()`.
+- **The theme example** is a light theme, an example plugin (`editor/examples/light_theme`, [EDITOR.md](../EDITOR.md), "Running in the editor"): `theme.define` and `theme.set` from a `Startup` system, its tokens at 7:1 for every checked pair.
 
 ## Not in level 0's first blocks
 
