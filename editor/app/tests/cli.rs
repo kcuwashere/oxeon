@@ -88,3 +88,73 @@ fn reports_refused_plugins() {
     let help: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(help["name"], "core.get");
 }
+
+/// `--build-deadline` sets how long start waits for each plugin's build: a
+/// real compile can't be done in a millisecond, so the plugin is left out,
+/// reported, and the command line works on.
+#[test]
+fn a_build_past_the_deadline_is_reported() {
+    let root = folder("deadline");
+    let plugin = root.join("ticker");
+    std::fs::create_dir_all(plugin.join("src")).unwrap();
+    std::fs::write(
+        plugin.join("Oxeon.toml"),
+        "[package]\nname = \"ticker\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\neditor = [\"read\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("src/lib.ox"),
+        "use bevy::prelude::*;\n\npub fn plugin(app: &mut App) {}\n",
+    )
+    .unwrap();
+    let config = root.join("config");
+    let mut editor = oxeon_editor::Editor::with_config(&config);
+    editor
+        .run_line(&format!(":install \"{}\" read", plugin.display()))
+        .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oxeon-editor"))
+        .arg("--config")
+        .arg(&config)
+        .args(["--build-deadline", "0.001"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b":help core.get\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("error[build_timed_out]: plugin `ticker` isn't loaded: plugin `ticker` wasn't built within 0.001 s"),
+        "{stderr}"
+    );
+    let help: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(help["name"], "core.get");
+}
+
+/// A deadline that isn't a positive number of seconds is a usage error.
+#[test]
+fn a_bad_build_deadline_is_refused() {
+    for bad in ["0", "-1", "soon", "inf"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_oxeon-editor"))
+            .args(["--build-deadline", bad])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{bad}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.starts_with(&format!(
+                "error: `--build-deadline` takes a positive number of seconds, not `{bad}`\nusage: oxeon-editor"
+            )),
+            "{stderr}"
+        );
+    }
+}

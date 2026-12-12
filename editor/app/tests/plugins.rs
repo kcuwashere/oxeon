@@ -9,7 +9,7 @@ use bevy_app::App;
 use bevy_ecs::message::{Message, Messages};
 use oxeon::{ModFailureKind, ModLog, ModReport, OxeonBindings};
 use oxeon_editor::{Editor, EditorGrant};
-use oxeon_editor_app::{BuildFailed, LoadedPlugins, PluginRefused};
+use oxeon_editor_app::{BuildFailed, LoadedPlugins, PluginBuild, PluginRefused};
 
 /// An empty folder of the test's own.
 fn folder(name: &str) -> PathBuf {
@@ -51,7 +51,13 @@ fn install(editor: &mut Editor, dir: &Path, grants: &str) {
 /// The app around `editor`, after `frames` frames, with the messages of
 /// type `M` sent meanwhile.
 fn run(editor: Editor, frames: usize) -> (App, Seen) {
+    run_with(editor, PluginBuild::default(), frames)
+}
+
+/// [`run`], building plugins as `build` says.
+fn run_with(editor: Editor, build: PluginBuild, frames: usize) -> (App, Seen) {
     let mut app = oxeon_editor_app::app(editor);
+    app.insert_resource(build);
     app.finish();
     app.cleanup();
     let mut seen = Seen::default();
@@ -278,7 +284,7 @@ fn a_manifest_changed_after_the_check_is_not_built() {
         app.finish();
         app.world().resource::<OxeonBindings>().prelude.clone()
     };
-    match oxeon_editor_app::build(&package, &prelude) {
+    match oxeon_editor_app::build(&package, &prelude, &PluginBuild::default()) {
         Err(BuildFailed::Refused(error)) => {
             assert_eq!(error.code, "plugin_changed", "{error:?}");
         }
@@ -406,4 +412,45 @@ fn a_plugin_past_its_limits_is_stopped_and_the_editor_runs_on() {
     );
     assert_eq!(seen.logged("hungry"), 0, "{seen:?}");
     assert!(seen.logged("fine") >= 5, "{seen:?}");
+}
+
+/// A plugin whose build outlasts the deadline (its compile slowed by the
+/// test hook to "never ends") is refused with `build_timed_out`: the
+/// editor starts without waiting for it, and the plugins after it load.
+#[test]
+fn a_plugin_not_built_by_the_deadline_is_left_out() {
+    let root = folder("deadline");
+    let mut editor = Editor::with_config(root.join("config"));
+    for name in ["stuck", "quick"] {
+        let dir = write_plugin(&root, name, 0, "\"read\"", &logs(name));
+        install(&mut editor, &dir, "read");
+    }
+    // Long enough for `quick` on a slow machine (it takes ~0.1 s here).
+    let deadline = std::time::Duration::from_secs(10);
+    let build = PluginBuild {
+        deadline,
+        slow_down: vec![("stuck".to_owned(), std::time::Duration::from_secs(3600))],
+    };
+
+    let start = std::time::Instant::now();
+    let (app, seen) = run_with(editor, build, 4);
+    // Start waited the deadline for `stuck`, not its hour.
+    assert!(start.elapsed() < deadline * 3, "{:?}", start.elapsed());
+    let [refused] = &seen.refused[..] else {
+        panic!("{seen:?}")
+    };
+    assert_eq!(refused.plugin.as_deref(), Some("stuck"));
+    assert_eq!(refused.error.code, "build_timed_out");
+    assert_eq!(
+        refused.error.message,
+        "plugin `stuck` wasn't built within 10 s, so the editor started without it (a longer deadline: `oxeon-editor --build-deadline <seconds>`)"
+    );
+    assert!(!seen.loaded("stuck"), "{seen:?}");
+    assert!(seen.loaded("quick"), "{seen:?}");
+    assert!(seen.logged("quick") >= 2, "{seen:?}");
+    let loaded = &app.world().resource::<LoadedPlugins>().0;
+    assert_eq!(
+        loaded.iter().map(|p| p.name()).collect::<Vec<_>>(),
+        ["quick"]
+    );
 }
