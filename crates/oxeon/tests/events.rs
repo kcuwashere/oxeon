@@ -3007,3 +3007,256 @@ pub fn plugin(app: &mut App) {
     assert_eq!(observers(&mut app), base);
     assert_eq!(healths(&mut app), 0, "nothing of the call applied");
 }
+
+/// Bevy's own entities are out of a mod's reach, even named by their
+/// bits (`Entity::from_bits`): a resource's (Bevy keeps resources on
+/// entities), an observer's (the game's, or another mod's), a window's.
+/// A command on one does nothing, as on a despawned entity, and a mod's
+/// queries don't list them; the game's own entities stay the mod's to
+/// change and despawn.
+#[test]
+fn bevys_own_entities_are_out_of_a_mods_reach() {
+    let mut app = game_with(|app| {
+        app.register_type::<bevy_window::Window>()
+            .expose_bevy_to_mods()
+            .add_observer(|_: On<Damage>, mut tally: ResMut<Tally>| tally.n += 1);
+    });
+    let world = app.world_mut();
+    let resource = world.resource_entity::<Tally>().expect("a resource entity");
+    let observer = world
+        .query_filtered::<Entity, With<bevy_ecs::observer::Observer>>()
+        .iter(world)
+        .next()
+        .expect("the game's observer");
+    let window = world.spawn(bevy_window::Window::default()).id();
+    let gone = world.spawn(Health::default()).id();
+    let kept = world.spawn(Health::default()).id();
+    let (r, o, w, g) = (
+        resource.to_bits(),
+        observer.to_bits(),
+        window.to_bits(),
+        gone.to_bits(),
+    );
+    let loaded = load(
+        &mut app,
+        &format!(
+            "fn poke(mut commands: Commands, q: Query<Entity>) {{\n\
+                 let mut n = 0;\n\
+                 for _ in &q {{ n += 1; }}\n\
+                 info!(\"{{n}}\");\n\
+                 commands.entity(Entity::from_bits({r})).insert(Health {{ hp: 1.0, hits: 0 }});\n\
+                 commands.entity(Entity::from_bits({r})).despawn();\n\
+                 commands.entity(Entity::from_bits({o})).despawn();\n\
+                 commands.entity(Entity::from_bits({w})).despawn();\n\
+                 commands.entity(Entity::from_bits({g})).despawn();\n\
+             }}\n\
+             pub fn plugin(app: &mut App) {{ app.add_systems(Update, poke); }}"
+        ),
+    );
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    frame(&mut app, &[1.0]);
+    frame(&mut app, &[1.0]);
+    assert!(failures(&mut app).is_empty());
+    let world = app.world_mut();
+    assert_eq!(world.resource::<Tally>().n, 2, "the game's observer runs");
+    assert!(world.get::<Health>(resource).is_none());
+    assert!(world.get_entity(window).is_ok());
+    assert!(
+        world.get_entity(gone).is_err(),
+        "the game's entity is the mod's"
+    );
+    assert!(world.get_entity(kept).is_ok());
+    // The mod's query lists the game's entities only.
+    let games = world
+        .query_filtered::<Entity, (
+            Without<bevy_ecs::resource::IsResource>,
+            Without<bevy_ecs::observer::Observer>,
+            Without<bevy_window::Window>,
+        )>()
+        .iter(world)
+        .count();
+    let all = world.query::<Entity>().iter(world).count();
+    assert!(games < all);
+    let lines = logs(&mut app);
+    assert_eq!(lines.last(), Some(&games.to_string()), "{lines:?}");
+    // Putting an entity under one of Bevy's is refused: the call fails.
+    let loaded = load_as(
+        &mut app,
+        "adopt.ox",
+        &format!(
+            "fn adopt(mut commands: Commands) {{ commands.spawn((Health {{ hp: 1.0, hits: 0 }}, ChildOf(Entity::from_bits({w})))); }}\n\
+             pub fn plugin(app: &mut App) {{ app.add_systems(Update, adopt); }}"
+        ),
+    );
+    frame(&mut app, &[]);
+    let failed: Vec<_> = loaded
+        .into_iter()
+        .chain(reports(&mut app))
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f.error),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        failed.iter().any(|e| e.contains("it's Bevy's own")),
+        "{failed:?}"
+    );
+    assert!(
+        app.world()
+            .get::<bevy_ecs::hierarchy::Children>(window)
+            .is_none()
+    );
+}
+
+/// A mod's lifecycle observer whose commands set off what it observes
+/// (`On<Add<Health>>` spawning a `Health`) nests as deep as a trigger
+/// loop, then fails, reported, instead of overflowing the stack.
+#[test]
+fn a_lifecycle_observer_that_sets_itself_off_is_stopped() {
+    let mut app = game();
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    let loaded = load(
+        &mut app,
+        r#"
+fn on_add(_add: On<Add<Health>>, mut commands: Commands) {
+    commands.spawn(Health { hp: 1.0, hits: 0 });
+}
+
+fn start(mut commands: Commands) {
+    commands.spawn(Health { hp: 1.0, hits: 0 });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(on_add);
+    app.add_systems(Startup, start);
+}
+"#,
+    );
+    let mut failed: Vec<_> = loaded
+        .into_iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    app.update();
+    failed.extend(failures(&mut app));
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].error.contains("nested 64 deep"), "{failed:?}");
+    // `start`'s, and those of the observers nested 1 to 63 deep.
+    let world = app.world_mut();
+    assert_eq!(world.query::<&Health>().iter(world).count(), 64);
+}
+
+/// The members of a squad, despawned with it (Bevy's `linked_spawn`).
+#[derive(Component, Reflect)]
+#[relationship(relationship_target = Squad)]
+struct MemberOf(Entity);
+
+#[derive(Component, Reflect, Default)]
+#[reflect(Component)]
+#[relationship_target(relationship = MemberOf, linked_spawn)]
+struct Squad(Vec<Entity>);
+
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Aim {
+    at: Entity,
+    next: Option<Entity>,
+}
+
+/// Entities in a `Vec` and an `Option` are checked as single fields are:
+/// a relationship target naming a resource's entity (Bevy despawns its
+/// members with it) fails the call, one naming the game's entities
+/// doesn't; and `observe` on Bevy's own entity does nothing.
+#[test]
+fn entities_in_vecs_and_options_are_out_of_reach_too() {
+    let mut app = game_with(|app| {
+        app.register_type::<MemberOf>()
+            .expose_to_mods::<Squad>()
+            .expose_to_mods::<Aim>();
+    });
+    let world = app.world_mut();
+    let resource = world.resource_entity::<Tally>().expect("a resource entity");
+    let member = world.spawn(Health::default()).id();
+    let (r, g) = (resource.to_bits(), member.to_bits());
+    let observers = |app: &mut App| {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<bevy_ecs::observer::Observer>>()
+            .iter(world)
+            .count()
+    };
+    let base = observers(&mut app);
+    let run = |app: &mut App, name: &str, body: String| -> Vec<String> {
+        let loaded = load_as(
+            app,
+            name,
+            &format!(
+                "fn on_gone(_gone: On<Remove<Health>>) {{}}\n\
+                 fn go(mut commands: Commands) {{ {body} }}\n\
+                 pub fn plugin(app: &mut App) {{ app.add_systems(Update, go); }}"
+            ),
+        );
+        app.update();
+        loaded
+            .into_iter()
+            .chain(reports(app))
+            .filter_map(|r| match r {
+                ModReport::Failed(f) => Some(f.error),
+                ModReport::CompileFailed { .. } => Some(format!("{r:?}")),
+                _ => None,
+            })
+            .collect()
+    };
+    for (name, body) in [
+        (
+            "vec.ox",
+            format!("commands.spawn(Squad(vec![Entity::from_bits({r})]));"),
+        ),
+        (
+            "option.ox",
+            format!(
+                "commands.spawn(Aim {{ at: Entity::PLACEHOLDER, next: Some(Entity::from_bits({r})) }});"
+            ),
+        ),
+        (
+            "field.ox",
+            format!("commands.spawn(Aim {{ at: Entity::from_bits({r}), next: None }});"),
+        ),
+    ] {
+        let failed = run(&mut app, name, body);
+        assert!(
+            !failed.is_empty() && failed.iter().all(|e| e.contains("it's Bevy's own")),
+            "{name}: {failed:?}"
+        );
+    }
+    // Observing Bevy's own entity does nothing, as observing a gone one.
+    let failed = run(
+        &mut app,
+        "observe.ox",
+        format!("commands.entity(Entity::from_bits({r})).observe(on_gone);"),
+    );
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(observers(&mut app), base);
+    // The game's entities stay the mod's: a squad of them goes with it.
+    let failed = run(
+        &mut app,
+        "squad.ox",
+        format!(
+            "let squad = commands.spawn(Squad(vec![Entity::from_bits({g})])).id();\n\
+             commands.entity(squad).despawn();"
+        ),
+    );
+    assert!(failed.is_empty(), "{failed:?}");
+    let world = app.world_mut();
+    assert!(
+        world.get_entity(member).is_err(),
+        "despawned with its squad"
+    );
+    assert!(world.get_entity(resource).is_ok());
+    assert!(world.get::<Squad>(resource).is_none());
+}

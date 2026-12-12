@@ -111,7 +111,7 @@ fn count(mut texts: Query<&mut Text, With<Counter>>) {
 }
 ```
 
-The components Bevy requires come with them (a `Text` gets its `Node`, `TextFont`, ...), and Bevy lays the nodes out. `ChildOf` is immutable in Bevy, so a query can't take `&mut ChildOf` (the mod doesn't load, as rustc wouldn't compile it): insert a new one to move a node. A `ChildOf` naming the entity itself or one that's gone is removed, as Bevy does (with Bevy's warning); one that would make an entity its own ancestor (A under B, B under A) is refused: the system's call fails with a mod error and changes nothing, and the game keeps running. A mod can put any entity it can name under another, the game's too, as it can despawn any.
+The components Bevy requires come with them (a `Text` gets its `Node`, `TextFont`, ...), and Bevy lays the nodes out. `ChildOf` is immutable in Bevy, so a query can't take `&mut ChildOf` (the mod doesn't load, as rustc wouldn't compile it): insert a new one to move a node. A `ChildOf` naming the entity itself or one that's gone is removed, as Bevy does (with Bevy's warning); one that would make an entity its own ancestor (A under B, B under A) is refused: the system's call fails with a mod error and changes nothing, and the game keeps running. A mod can put any entity it can name under another, the game's too, as it can despawn any (but Bevy's own, see [Commands](#commands)).
 
 ### Children
 
@@ -223,6 +223,8 @@ pub fn plugin(app: &mut App) {
 ```
 
 An entity spawned and stored in the same system run (`target: leader` above) gets its real id when the commands are applied.
+
+Bevy's own entities are out of a mod's reach: the entities Bevy keeps resources on, observers (the game's and other mods'), registered systems, windows, monitors, pointers (`PointerId`) and gamepads. A mod's queries don't list them, and `insert`, `despawn` and `observe` on one (named by `Entity::from_bits`, say) do nothing, as on an entity that's gone. Putting an entity under one (`ChildOf`) or holding one in a component or an event (in a field, an `Option` or a `Vec`) fails the call, which changes nothing. The game's own entities stay the mod's to change and despawn.
 
 ## Not yet
 

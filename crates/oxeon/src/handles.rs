@@ -102,15 +102,43 @@ impl HandleTable {
         Ok(handle.clone())
     }
 
-    /// Records `handle`, which the mod loaded from `path` and holds as `id`.
-    pub fn loaded(&self, id: u64, path: &str, handle: &UntypedHandle) -> Result<(), String> {
+    /// Whether the table has room for `ids` (those it doesn't hold yet),
+    /// before they're loaded.
+    pub fn room_for(&self, ids: impl IntoIterator<Item = u64>) -> Result<(), String> {
+        let t = self.inner();
+        let new: std::collections::HashSet<u64> = ids
+            .into_iter()
+            .filter(|id| !t.by_id.contains_key(id))
+            .collect();
+        if t.by_id.len() + new.len() > MAX_HANDLES {
+            return Err(format!("the mod holds more than {MAX_HANDLES} handles"));
+        }
+        Ok(())
+    }
+
+    /// Records `handle`, which the mod loaded from `path` and holds as `id`;
+    /// whether it's new to the table.
+    pub fn loaded(&self, id: u64, path: &str, handle: &UntypedHandle) -> Result<bool, String> {
         let mut t = self.inner();
         match t.by_id.get(&id) {
-            Some(known) if known.id() == handle.id() => Ok(()),
+            Some(known) if known.id() == handle.id() => Ok(false),
             Some(_) => Err(format!(
                 "`{path}` was loaded as another type of asset, or shares its id with another path"
             )),
-            None => t.add(id, handle),
+            None => t.add(id, handle).map(|()| true),
+        }
+    }
+
+    /// Drops the handles of `ids`, loaded by a call that then failed: the
+    /// assets aren't kept for it (Bevy frees them once no handle is left).
+    pub fn forget(&self, ids: &[u64]) {
+        let mut t = self.inner();
+        for id in ids {
+            if let Some(handle) = t.by_id.remove(id)
+                && t.by_asset.get(&handle.id()) == Some(id)
+            {
+                t.by_asset.remove(&handle.id());
+            }
         }
     }
 }

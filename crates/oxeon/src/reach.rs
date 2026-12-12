@@ -24,11 +24,13 @@ use bevy_ecs::lifecycle::{HookContext, Insert, Remove};
 use bevy_ecs::prelude::*;
 use bevy_ecs::ptr::OwningPtr;
 use bevy_ecs::world::DeferredWorld;
+use bevy_reflect::TypeRegistry;
 use oxeon_compiler::layout::{FieldView, View};
 use oxeon_runtime::{HostCall, PROVISIONAL};
 
 use crate::bridge::LoadedMod;
 use crate::components::ComponentRef;
+use crate::heap::Memory;
 
 /// An entity no mod sees or changes: mods' queries skip it, and a mod's
 /// call whose commands insert on it, despawn it, observe it or put an
@@ -49,17 +51,86 @@ pub struct HiddenFromMods;
 #[component(on_insert = owner_inserted, on_remove = owner_removed)]
 pub struct OwnedByMod(pub String);
 
+/// The type paths of Bevy's own components, beyond `bevy_ecs`'s, whose
+/// entities no mod reaches (the plugin doesn't depend on their crates:
+/// found in the type registry, when the game has them).
+const ENGINE_TYPES: &[&str] = &[
+    "bevy_window::window::Window",
+    "bevy_window::monitor::Monitor",
+    // The mouse's and touches' pointers: despawning one ends picking (UI
+    // clicks).
+    "bevy_picking::pointer::PointerId",
+    "bevy_input::gamepad::Gamepad",
+];
+
+/// The components that mark Bevy's own entities: a resource's (Bevy keeps
+/// resources on entities), an observer's (the game's, or a mod's), a
+/// registered system's, a window, a monitor, a pointer or a gamepad. A mod's queries skip
+/// them, and its commands on one do nothing, as on a despawned entity
+/// ([`is_engine`]), even when it names one by its bits
+/// (`Entity::from_bits`): despawning a resource's entity, or a window,
+/// would end the game, and another's observer isn't the mod's.
+///
+/// `registry` is the one the caller already holds (reading
+/// `AppTypeRegistry` again could wait on a writer behind its own lock).
+pub(crate) fn engine_components(world: &World, registry: &TypeRegistry) -> Vec<ComponentId> {
+    let components = world.components();
+    let mut ids = vec![bevy_ecs::resource::IS_RESOURCE];
+    ids.extend(components.component_id::<bevy_ecs::observer::Observer>());
+    ids.extend(components.component_id::<bevy_ecs::system::SystemIdMarker>());
+    ids.extend(
+        ENGINE_TYPES
+            .iter()
+            .filter_map(|path| registry.get_with_type_path(path))
+            .filter_map(|r| components.get_id(r.type_id())),
+    );
+    ids
+}
+
+/// [`engine_components`], each registered first: a mod's queries are
+/// planned once, when it loads, so one registered later (the first
+/// observer, or a monitor once a window opens) would otherwise be missing
+/// from their filters. (Those the registry doesn't have aren't in this
+/// game at all.)
+pub(crate) fn register_engine_components(
+    world: &mut World,
+    registry: &TypeRegistry,
+) -> Vec<ComponentId> {
+    world.register_component::<bevy_ecs::observer::Observer>();
+    world.register_component::<bevy_ecs::system::SystemIdMarker>();
+    for path in ENGINE_TYPES {
+        if let Some(reflect) = registry
+            .get_with_type_path(path)
+            .and_then(|r| r.data::<ReflectComponent>())
+        {
+            reflect.register_component(world);
+        }
+    }
+    engine_components(world, registry)
+}
+
+/// Whether `entity` is one of Bevy's own (see [`engine_components`],
+/// which gives `engine`).
+pub(crate) fn is_engine(world: &World, entity: Entity, engine: &[ComponentId]) -> bool {
+    world
+        .get_entity(entity)
+        .is_ok_and(|e| engine.iter().any(|id| e.contains_id(*id)))
+}
+
 /// Whose an entity is, by its nearest marked ancestor (itself included).
 enum Reach<'w> {
     /// Nobody's: every mod's, as the game's world is.
     Free,
+    /// Bevy's own ([`engine_components`]): commands on it do nothing, as
+    /// on a despawned entity; naming it is refused.
+    Engine,
     /// The host's ([`HiddenFromMods`]).
     Host,
     /// A mod's: the [`OwnedByMod`] entity itself (`root`) or under it.
     Mod { owner: &'w str, root: bool },
 }
 
-fn reach(world: &World, bits: u64) -> Reach<'_> {
+fn reach<'w>(world: &'w World, engine: &[ComponentId], bits: u64) -> Reach<'w> {
     // An entity the call spawns is the mod's own.
     if bits & PROVISIONAL != 0 {
         return Reach::Free;
@@ -67,6 +138,9 @@ fn reach(world: &World, bits: u64) -> Reach<'_> {
     let Some(mut at) = Entity::try_from_bits(bits) else {
         return Reach::Free;
     };
+    if is_engine(world, at, engine) {
+        return Reach::Engine;
+    }
     // (Bounded, so a cycle the host made can't hang the check.)
     for depth in 0..4096 {
         let Ok(entity) = world.get_entity(at) else {
@@ -130,35 +204,62 @@ enum Touch {
     Name,
 }
 
-/// The `Entity` fields in `value` (its structs' and enum variants', not
-/// what's on the mod's heap).
-fn entities_in(value: View<'_, '_>, out: &mut Vec<u64>) {
+/// The `Entity` values in `value`: its structs' and enum variants' fields
+/// (an `Option<Entity>` too), and the elements of its `Vec`s, read
+/// through `mem` (a relationship target's `Vec<Entity>`, which Bevy
+/// despawns with its entity).
+fn entities_in(value: View<'_, '_>, out: &mut Vec<u64>, mem: &mut dyn Memory) {
     let fields: Vec<_> = match value.variant_fields() {
         Some((_, fields)) => fields.collect(),
         None => value.fields().collect(),
     };
     for (f, view) in fields {
-        let (FieldView::Struct(inner) | FieldView::Enum(inner)) = view else {
-            continue;
-        };
-        if f.type_name() == "Entity" {
+        field_entities(view, f.type_name() == "Entity", out, mem);
+    }
+}
+
+/// The `Entity` values in a field's `view` (one of type `Entity` itself
+/// when `entity`).
+fn field_entities(view: FieldView<'_, '_>, entity: bool, out: &mut Vec<u64>, mem: &mut dyn Memory) {
+    match view {
+        FieldView::Struct(inner) | FieldView::Enum(inner) if entity => {
             if let Some(bits) = inner.bytes().get(..8) {
                 out.push(u64::from_le_bytes(bits.try_into().expect("8 bytes")));
             }
-        } else {
-            entities_in(inner, out);
         }
+        FieldView::Struct(inner) | FieldView::Enum(inner) => entities_in(inner, out, mem),
+        FieldView::Vec(parts, elem) => {
+            let stride = elem.size();
+            let len = parts.len as usize;
+            // Read as when the call returned (`Snapshot`). One that wasn't
+            // read then can't be built when it applies either (the same
+            // read fails), so what it names never reaches Bevy; and a mod's
+            // own types go in as bytes no Bevy code reads.
+            let Some(n) = len.checked_mul(stride).filter(|n| *n > 0) else {
+                return;
+            };
+            let Ok(bytes) = mem.read(parts.ptr, n) else {
+                return;
+            };
+            let entity = elem.type_name() == "Entity";
+            for i in 0..len {
+                if let Some(view) = elem.view(&bytes[i * stride..]) {
+                    field_entities(view, entity, out, mem);
+                }
+            }
+        }
+        FieldView::Scalar(..) | FieldView::String(_) | FieldView::Handle(..) => {}
     }
 }
 
 /// The entities named in the value of `m`'s type with index `ty`.
-fn named(m: &LoadedMod, ty: u32, bytes: &[u8]) -> Vec<u64> {
+fn named(m: &LoadedMod, ty: u32, bytes: &[u8], mem: &mut dyn Memory) -> Vec<u64> {
     let mut out = Vec::new();
     if let Some(name) = m.command_components.get(ty as usize)
         && let Ok(layout) = m.layout(name)
         && let Some(view) = layout.view(bytes)
     {
-        entities_in(view, &mut out);
+        entities_in(view, &mut out, mem);
     }
     out
 }
@@ -170,6 +271,8 @@ pub(crate) fn refuse_out_of_reach(
     world: &World,
     m: &LoadedMod,
     calls: &[HostCall],
+    engine: &[ComponentId],
+    mem: &mut dyn Memory,
 ) -> Result<(), String> {
     let child_of = |component: u32| is_child_of(m, component);
     // The parent each entity is given by the call (the last one).
@@ -197,22 +300,31 @@ pub(crate) fn refuse_out_of_reach(
                     }
                 } else {
                     touches.extend(
-                        named(m, *component, bytes)
+                        named(m, *component, bytes, mem)
                             .into_iter()
                             .map(|e| (e, Touch::Name)),
                     );
                 }
             }
             HostCall::Write { ty, bytes } | HostCall::Trigger { ty, bytes } => {
-                touches.extend(named(m, *ty, bytes).into_iter().map(|e| (e, Touch::Name)));
+                touches.extend(
+                    named(m, *ty, bytes, mem)
+                        .into_iter()
+                        .map(|e| (e, Touch::Name)),
+                );
             }
             HostCall::Despawn(entity) => touches.push((*entity, Touch::Despawn)),
             HostCall::Observe { entity, .. } => touches.push((*entity, Touch::Observe)),
             _ => {}
         }
         for (bits, touch) in touches {
-            let allowed = match reach(world, bits) {
+            let allowed = match reach(world, engine, bits) {
                 Reach::Free => true,
+                // Skipped when applied, as a despawned entity is (so a
+                // mod can't tell Bevy's entities from gone ones by what
+                // its commands on them do); one in a value, or a parent,
+                // would reach the game's code or Bevy's.
+                Reach::Engine => !matches!(touch, Touch::Parent | Touch::Name),
                 Reach::Host => false,
                 Reach::Mod { owner, root } => {
                     owner == m.path
@@ -231,7 +343,10 @@ pub(crate) fn refuse_out_of_reach(
                     Touch::Parent => "put an entity under",
                     Touch::Name => "name",
                 };
-                let whose = match reach(world, bits) {
+                let whose = match reach(world, engine, bits) {
+                    Reach::Engine => {
+                        "it's Bevy's own (a resource's, an observer's, a window)".to_owned()
+                    }
                     Reach::Mod { owner, .. } if owner != m.path => {
                         format!("it's `{owner}`'s")
                     }
@@ -248,7 +363,7 @@ pub(crate) fn refuse_out_of_reach(
             }
         }
     }
-    refuse_hiding(world, m, &moves)
+    refuse_hiding(world, m, &moves, engine)
 }
 
 fn show(bits: u64) -> String {
@@ -258,7 +373,12 @@ fn show(bits: u64) -> String {
 /// Refuses moves that would bring an entity `m` didn't spawn under its own
 /// nodes (where other mods' queries no longer see it), with what's under
 /// it, as the hierarchy will be once the call's `moves` apply.
-fn refuse_hiding(world: &World, m: &LoadedMod, moves: &HashMap<u64, u64>) -> Result<(), String> {
+fn refuse_hiding(
+    world: &World,
+    m: &LoadedMod,
+    moves: &HashMap<u64, u64>,
+    engine: &[ComponentId],
+) -> Result<(), String> {
     if moves.is_empty() {
         return Ok(());
     }
@@ -269,8 +389,7 @@ fn refuse_hiding(world: &World, m: &LoadedMod, moves: &HashMap<u64, u64>) -> Res
         let e = Entity::try_from_bits(bits).filter(|_| bits & PROVISIONAL == 0)?;
         world.get::<ChildOf>(e).map(|c| c.parent().to_bits())
     };
-    let own_now =
-        |bits: u64| matches!(reach(world, bits), Reach::Mod { owner, .. } if owner == m.path);
+    let own_now = |bits: u64| matches!(reach(world, engine, bits), Reach::Mod { owner, .. } if owner == m.path);
     // Whether `bits` ends up at or under one of `m`'s own nodes.
     let ends_own = |mut at: u64| {
         for _ in 0..4096 {

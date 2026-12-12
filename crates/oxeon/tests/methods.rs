@@ -106,6 +106,8 @@ fn game() -> App {
             .unwrap_or(255)
     })
     .expose_method_to_mods("len", &[], |b: &Board| b.cells.len() as u32)
+    // Indexes as Rust does: panics past the cells.
+    .expose_method_to_mods("at", &["i"], |b: &Board, i: u32| b.cells[i as usize])
     .expose_method_to_mods(
         "count",
         &["name", "spot", "dir", "near"],
@@ -378,6 +380,38 @@ fn calls_are_checked() {
             .any(|e| e.contains("doesn't take `Res<Board>`")),
         "{failed:?}"
     );
+}
+
+/// A game's method that panics on what the mod passed (an index past the
+/// end) fails the mod's call, reported, instead of taking the game down;
+/// the game goes on.
+#[test]
+fn a_panicking_method_fails_the_call() {
+    let mut app = game();
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    let loaded = load(
+        &mut app,
+        "fn f(b: Res<Board>, mut q: Query<&mut Player>) { let n = b.at(1000); for mut p in &mut q { p.seen = n as u32; } }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, f); }",
+    );
+    app.world_mut().spawn(Player::default());
+    app.update();
+    app.update();
+    let failed: Vec<String> = loaded
+        .into_iter()
+        .chain(reports(&mut app))
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f.error),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0].contains("`Board::at` panicked") && failed[0].contains("index out of bounds"),
+        "{failed:?}"
+    );
+    let mut q = app.world_mut().query::<&Player>();
+    assert_eq!(q.single(app.world()).unwrap().seen, 0);
 }
 
 /// The bindings declare each resource with methods, the types their

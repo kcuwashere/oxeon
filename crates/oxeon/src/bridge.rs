@@ -624,7 +624,9 @@ pub(crate) fn apply_commands(
         rooms: observed_entities(&calls).into(),
     };
     refuse_child_of_cycles(world, m, &calls)?;
-    crate::reach::refuse_out_of_reach(world, m, &calls)?;
+    // Bevy's own entities are as good as gone to a mod (`reach.rs`).
+    let engine = crate::reach::engine_components(world, registry);
+    crate::reach::refuse_out_of_reach(world, m, &calls, &engine, mem)?;
     let mut spawned: HashMap<u64, Entity> = HashMap::new();
     let resolve = |bits: u64, spawned: &HashMap<u64, Entity>, world: &World| -> Option<Entity> {
         let entity = if bits & PROVISIONAL != 0 {
@@ -632,7 +634,8 @@ pub(crate) fn apply_commands(
         } else {
             Entity::try_from_bits(bits)?
         };
-        world.get_entity(entity).is_ok().then_some(entity)
+        (world.get_entity(entity).is_ok() && !crate::reach::is_engine(world, entity, &engine))
+            .then_some(entity)
     };
     let mut calls = calls.into_iter().peekable();
     while let Some(call) = calls.next() {
