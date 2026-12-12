@@ -17,9 +17,21 @@ pub const RESOURCE_ERRORS: [i64; 2] = [-23501, -23502];
 pub const NAME: &str = "bevy_ecs::name::Name";
 pub const CHILD_OF: &str = "bevy_ecs::hierarchy::ChildOf";
 
-/// Bevy's own entities that are no part of a game's world: its resources,
-/// which Bevy 0.20 keeps as entities, left out of `world.entities`.
-pub const INTERNAL: &[&str] = &["bevy_ecs::resource::IsResource"];
+/// Bevy's own entities that are no part of a game's world, left out of
+/// `world.entities` by the types they have: its resources, which Bevy 0.20
+/// keeps as entities (`IsResource`), and its observers and registered
+/// systems, which the companion marks (`Internal`: Bevy's own markers for
+/// them aren't `Reflect`, so BRP can't filter by them).
+pub const INTERNAL: &[&str] = &[
+    "bevy_ecs::resource::IsResource",
+    oxeon_editor_protocol::INTERNAL_TYPE_PATH,
+];
+
+/// The `without` filters `world.entities` tries in turn while the game's
+/// BRP refuses one (a game that takes a type it doesn't register as an
+/// error): [`INTERNAL`], then the companion's marker alone (which every
+/// companion that has it registers), then none.
+pub const FILTERS: &[&[&str]] = &[INTERNAL, &[oxeon_editor_protocol::INTERNAL_TYPE_PATH], &[]];
 
 /// An entity's index and generation, from its bits: the order Bevy
 /// displays entities in.

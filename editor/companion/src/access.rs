@@ -4,7 +4,8 @@
 use std::collections::BTreeSet;
 
 use bevy_remote::BrpError;
-use oxeon_editor_protocol::{HIDDEN_CODE, READ_ONLY_CODE, READING_METHODS};
+use bevy_remote::error_codes::INVALID_PARAMS;
+use oxeon_editor_protocol::{HIDDEN_CODE, INTERNAL_TYPE_PATH, READ_ONLY_CODE, READING_METHODS};
 use serde_json::Value;
 
 /// How deep into an answer hidden type paths are taken out as keys: the
@@ -28,6 +29,19 @@ impl Access {
             return Err(BrpError {
                 code: READ_ONLY_CODE,
                 message: format!("the game is read-only: `{method}` is refused"),
+                data: None,
+            });
+        }
+        // The companion's own marker: BRP has no `ReflectComponent` for it,
+        // and inserting it (`world.insert_components`, `world.spawn_entity`)
+        // would panic the game; removing it would list an observer until
+        // the next frame. Reading methods may name it (filters).
+        if !READING_METHODS.contains(&method) && params.is_some_and(names_internal) {
+            return Err(BrpError {
+                code: INVALID_PARAMS,
+                message: format!(
+                    "`{INTERNAL_TYPE_PATH}` is the editor's companion's: `{method}` can't change it"
+                ),
                 data: None,
             });
         }
@@ -91,5 +105,18 @@ impl Access {
             ),
             value => value,
         }
+    }
+}
+
+/// Whether `value` names the companion's `Internal` marker, as a string or
+/// an object's key, at any depth.
+fn names_internal(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s == INTERNAL_TYPE_PATH,
+        Value::Array(items) => items.iter().any(names_internal),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, v)| key == INTERNAL_TYPE_PATH || names_internal(v)),
+        _ => false,
     }
 }

@@ -1,0 +1,300 @@
+//! The hierarchy, as a panel: the attached game's entities as a tree, each
+//! under its parent, with its name and how to name it on the command line
+//! (`#id` for a stable id, else `12v0`) (docs/editor/API.md, "Listing
+//! entities").
+//!
+//! An example plugin, written against the API every plugin gets, to copy
+//! and change. It shows how a panel follows a game:
+//!
+//! - `ui.panel` makes the panel, from a system, in the left dock;
+//! - one `world.entities` gives every entity with its name, stable id and
+//!   parent, in one frame of the game's, so the tree is never half old;
+//!   `session.list` finds the game the command line works on (the newest
+//!   still attached);
+//! - the sessions' and the edit log's events, and `core.theme_changed`,
+//!   mark the rows stale, as in the edit log; the game spawns and despawns
+//!   without telling the editor (watches come later), so the tree is also
+//!   read again every second;
+//! - rows are made only for what shows: the first 50 lines, and a line
+//!   counting the rest;
+//! - colours and sizes are the theme's tokens (`Res<editor::Theme>`).
+//!
+//! It needs `read` (`world.entities`, `session.list`, and hearing the
+//! sessions' and the log's events).
+
+use bevy::prelude::*;
+use std::collections::HashMap;
+
+/// The panel's name, in the plugin's namespace: `hierarchy.tree`.
+const PANEL: &str = "tree";
+/// The entities shown; the rest are counted in a line of their own.
+const SHOWN: usize = 50;
+/// How often the tree is read again, in seconds, without an event.
+const EVERY: f32 = 1.0;
+/// Deeper than this, lines are indented no further.
+const MAX_INDENT: usize = 8;
+
+#[derive(Resource, Default)]
+struct Tree {
+    /// The panel's node, once made.
+    panel: Option<Entity>,
+    /// The panel couldn't be made: said once, not tried again.
+    failed: bool,
+    /// A session, an edit or the theme changed since the rows were made.
+    stale: bool,
+    /// When the tree was last read, in seconds since the editor started.
+    read_at: f32,
+}
+
+/// The node holding the rows, made again on each refresh.
+#[derive(Component)]
+struct Rows;
+
+/// How a line is shown.
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    /// An entity with a name or a stable id.
+    Text,
+    /// The summary, the count of the rest, and entities with neither.
+    Muted,
+    /// Why the tree couldn't be read.
+    Warning,
+}
+
+struct Line {
+    text: String,
+    tone: Tone,
+}
+
+fn line(text: String, tone: Tone) -> Line {
+    Line { text, tone }
+}
+
+fn attached(_: On<SessionAttached>, mut tree: ResMut<Tree>) {
+    tree.stale = true;
+}
+
+fn detached(_: On<SessionDetached>, mut tree: ResMut<Tree>) {
+    tree.stale = true;
+}
+
+fn lost(_: On<SessionLost>, mut tree: ResMut<Tree>) {
+    tree.stale = true;
+}
+
+/// An edit can change a name, or a parent.
+fn applied(_: On<EditApplied>, mut tree: ResMut<Tree>) {
+    tree.stale = true;
+}
+
+fn reverted(_: On<EditReverted>, mut tree: ResMut<Tree>) {
+    tree.stale = true;
+}
+
+fn dropped(_: On<EventsDropped>, mut tree: ResMut<Tree>) {
+    tree.stale = true;
+}
+
+fn restyle(_: On<ThemeChanged>, mut tree: ResMut<Tree>) {
+    tree.stale = true;
+}
+
+/// Makes the panel the first time, and its rows again when they're stale
+/// or a second old.
+fn refresh(
+    mut tree: ResMut<Tree>,
+    theme: Res<editor::Theme>,
+    time: Res<Time>,
+    rows: Query<Entity, With<Rows>>,
+    mut commands: Commands,
+) {
+    if tree.failed {
+        return;
+    }
+    if tree.panel.is_none() {
+        match editor::ui::panel(PANEL, "Hierarchy", "left") {
+            Ok(panel) => {
+                tree.panel = Some(panel.entity);
+                tree.stale = true;
+            }
+            Err(e) => {
+                warn!("hierarchy: no panel: {}: {}", e.code, e.message);
+                tree.failed = true;
+                return;
+            }
+        }
+    }
+    let now = time.elapsed_secs();
+    if !tree.stale && now - tree.read_at < EVERY {
+        return;
+    }
+    tree.stale = false;
+    tree.read_at = now;
+    // An error is shown in the panel, and the tree read again in a second
+    // (a game slow to answer, say), rather than logged every second.
+    let lines = match read() {
+        Ok(lines) => lines,
+        Err(e) => vec![line(format!("{}: {}", e.code, e.message), Tone::Warning)],
+    };
+    for old in &rows {
+        commands.entity(old).despawn();
+    }
+    let panel = match tree.panel {
+        Some(panel) => panel,
+        None => return,
+    };
+    let small = theme.font_size_small;
+    let font = TextFont::from_font_size(small);
+    let container = commands
+        .spawn((
+            Rows,
+            Node {
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(Val::Px(theme.space[1])),
+                // Lines at the theme's line height.
+                row_gap: Val::Px(small * (theme.line_height - 1.0)),
+                ..default()
+            },
+            BackgroundColor(theme.surface),
+            ChildOf(panel),
+        ))
+        .id();
+    for l in lines {
+        let color = match l.tone {
+            Tone::Text => theme.text,
+            Tone::Muted => theme.text_muted,
+            Tone::Warning => theme.warning,
+        };
+        commands.spawn((Text::new(l.text), font.clone(), TextColor(color), ChildOf(container)));
+    }
+}
+
+/// The panel's lines: a summary, then the tree.
+fn read() -> Result<Vec<Line>, editor::Error> {
+    let session = match current()? {
+        Some(session) => session,
+        None => return Ok(vec![line("No game attached".to_string(), Tone::Muted)]),
+    };
+    let entities = editor::world::entities(session)?;
+    let empty = editor::Json::Array(Vec::new());
+    let rows = entities.get("rows").unwrap_or(&empty);
+    let truncated = entities.get("truncated").and_then(|t| t.as_u64()).unwrap_or(0);
+    Ok(tree_lines(rows, truncated))
+}
+
+/// The game the command line works on: the newest session still attached.
+fn current() -> Result<Option<u32>, editor::Error> {
+    let sessions = editor::session::list()?;
+    let mut i = sessions.len();
+    while i > 0 {
+        i -= 1;
+        if let Some(session) = sessions.at(i) {
+            if session.get("state").and_then(|s| s.as_str()) == Some("attached") {
+                return Ok(session.get("id").and_then(|id| id.as_u64()).map(|id| id as u32));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The tree's lines, depth first, each entity under its parent, children
+/// in the list's order (by index). An entity whose parent isn't listed is
+/// a root. `truncated` counts the entities the editor left out of `rows`
+/// (past its cap of 10,000).
+fn tree_lines(rows: &editor::Json, truncated: u64) -> Vec<Line> {
+    let count = rows.len();
+    let mut listed: HashMap<u64, usize> = HashMap::new();
+    for i in 0..count {
+        if let Some(entity) = rows.at(i).and_then(|row| entity(row)) {
+            listed.insert(entity, i);
+        }
+    }
+    let mut children: HashMap<u64, Vec<usize>> = HashMap::new();
+    let mut roots: Vec<usize> = Vec::new();
+    for i in 0..count {
+        let parent = rows.at(i).and_then(|row| row.get("parent")).and_then(|p| p.as_u64());
+        match parent {
+            Some(parent) if listed.contains_key(&parent) => {
+                children.entry(parent).or_insert_with(Vec::new).push(i);
+            }
+            _ => roots.push(i),
+        }
+    }
+
+    let total = count as u64 + truncated;
+    let mut lines = vec![line(summary(total), Tone::Muted)];
+    // A stack of (row, depth), the next to show on top.
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for &i in roots.iter().rev() {
+        stack.push((i, 0));
+    }
+    let mut shown = 0;
+    while shown < SHOWN {
+        let (i, depth) = match stack.pop() {
+            Some(next) => next,
+            None => break,
+        };
+        let row = match rows.at(i) {
+            Some(row) => row,
+            None => continue,
+        };
+        lines.push(describe(row, depth));
+        shown += 1;
+        if let Some(kids) = entity(row).and_then(|e| children.get(&e)) {
+            for &kid in kids.iter().rev() {
+                stack.push((kid, depth + 1));
+            }
+        }
+    }
+    // (Rows that no root leads to, in a cycle of parents a game can't
+    // make, are counted here too.)
+    if total > shown as u64 {
+        lines.push(line(format!("{} more not shown", total - shown as u64), Tone::Muted));
+    }
+    lines
+}
+
+fn entity(row: &editor::Json) -> Option<u64> {
+    row.get("entity").and_then(|e| e.as_u64())
+}
+
+fn summary(count: u64) -> String {
+    match count {
+        1 => "1 entity".to_string(),
+        n => format!("{} entities", n),
+    }
+}
+
+/// An entity's line, indented by its depth: its name, then how the
+/// command line names it, `#id` or `12v0` (`Score #score`,
+/// `Centre mark 5v0`). One with neither name nor stable id is muted.
+fn describe(row: &editor::Json, depth: usize) -> Line {
+    let mut text = "  ".repeat(depth.min(MAX_INDENT));
+    let name = row.get("name").and_then(|n| n.as_str());
+    let id = row.get("id").and_then(|i| i.as_str());
+    if let Some(name) = name {
+        text.push_str(name);
+        text.push(' ');
+    }
+    match id {
+        Some(id) => {
+            text.push('#');
+            text.push_str(id);
+        }
+        None => text.push_str(row.get("display").and_then(|d| d.as_str()).unwrap_or("?")),
+    }
+    let tone = if name.is_none() && id.is_none() { Tone::Muted } else { Tone::Text };
+    line(text, tone)
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Tree>();
+    app.add_observer(attached);
+    app.add_observer(detached);
+    app.add_observer(lost);
+    app.add_observer(applied);
+    app.add_observer(reverted);
+    app.add_observer(dropped);
+    app.add_observer(restyle);
+    app.add_systems(Update, refresh);
+}

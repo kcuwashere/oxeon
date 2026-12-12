@@ -175,8 +175,28 @@ impl Run {
         &mut self,
         done: impl Fn(&[(String, Color)]) -> bool,
     ) -> Vec<(String, Color)> {
+        self.lines_once("edit_log.log", done)
+    }
+
+    /// The text lines in the edit log panel, top first.
+    pub fn log_lines(&mut self) -> Vec<(String, Color)> {
+        self.lines("edit_log.log")
+    }
+
+    /// The edit log panel's node of rows.
+    pub fn log_rows(&mut self) -> Entity {
+        self.rows("edit_log.log")
+    }
+
+    /// The lines of the panel `name`, each with its colour, once `done`
+    /// holds for them.
+    pub fn lines_once(
+        &mut self,
+        name: &str,
+        done: impl Fn(&[(String, Color)]) -> bool,
+    ) -> Vec<(String, Color)> {
         for _ in 0..50 {
-            let lines = self.log_lines();
+            let lines = self.lines(name);
             if done(&lines) {
                 return lines;
             }
@@ -184,17 +204,17 @@ impl Run {
         }
         panic!(
             "not shown: {:?} {:?} {:?} {:?}",
-            self.log_lines(),
+            self.lines(name),
             self.refused,
             self.reports,
             self.logs
         );
     }
 
-    /// The text lines in the edit log panel, top first: the panel's one
-    /// node of rows (made again on each refresh), then its children.
-    pub fn log_lines(&mut self) -> Vec<(String, Color)> {
-        let Some(panel) = self.log_panel() else {
+    /// The text lines in the panel `name`, top first: the panel's one node
+    /// of rows (made again on each refresh), then its children.
+    pub fn lines(&mut self, name: &str) -> Vec<(String, Color)> {
+        let Some(panel) = self.panel(name) else {
             return Vec::new();
         };
         let world = self.app.world();
@@ -216,25 +236,25 @@ impl Run {
             .collect()
     }
 
-    /// The edit log panel's node.
-    pub fn log_panel(&mut self) -> Option<Entity> {
+    /// The node of the panel `name` (`edit_log.log`).
+    pub fn panel(&mut self, name: &str) -> Option<Entity> {
         let panels = self.line(":panels");
         panels
             .as_array()
             .unwrap()
             .iter()
-            .find(|p| p["name"] == "edit_log.log")
+            .find(|p| p["name"] == name)
             .map(|p| Entity::from_bits(p["entity"].as_u64().unwrap()))
     }
 
-    /// The edit log panel's node of rows.
-    pub fn log_rows(&mut self) -> Entity {
-        let panel = self.log_panel().unwrap();
+    /// The node of rows of the panel `name`.
+    pub fn rows(&mut self, name: &str) -> Entity {
+        let panel = self.panel(name).unwrap();
         self.app.world().get::<Children>(panel).unwrap()[0]
     }
 }
 
-/// The first of the edit log's lines is `text`.
+/// The first of a panel's lines is `text`.
 pub fn first(lines: &[(String, Color)], text: &str) -> bool {
     lines.first().is_some_and(|(t, _)| t == text)
 }
