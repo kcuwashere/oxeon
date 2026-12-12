@@ -1,0 +1,1 @@
+- Mods and plugins spend less fuel: values are written straight where they go instead of through temporaries, small copies and results stay out of locals, and a panic's path is charged only when it runs (the `editor` library's 1,000-row JSON parse costs 35 million fuel instead of 59, and 12 million instead of 23 with its faster parser).

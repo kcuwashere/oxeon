@@ -1143,3 +1143,232 @@ pub fn main() {
         "[10, 2, 3, 0, 0, 0]\ndrop cond\nin then\ndrop loop\nbody 0\ndrop loop\nbody 1\ndrop loop\n"
     );
 }
+
+/// Values written straight where they go (MIR's moves through temporaries
+/// collapsed, before drop elaboration) drop as in Rust: temporaries moved
+/// into bindings, fields and tuples; a reassigned binding's old value
+/// after the new one is made; drop flags of values moved on one path;
+/// what's left of a partly moved struct; and what was built before a
+/// panic mid-construction, also into a binding that held a value. A value
+/// read through a reference while it's replaced keeps its old fields, and
+/// `String::from` builds its copy in place. (rustc prints the same.)
+#[test]
+fn values_moved_through_temporaries_drop_as_in_rust() {
+    let src = r#"use std::panic;
+
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+struct S {
+    x: D,
+    y: D,
+}
+
+fn make(n: &'static str) -> D {
+    println!("make {}", n);
+    D(n)
+}
+fn boom(n: &'static str) -> D {
+    println!("boom {}", n);
+    panic!("boom")
+}
+fn pair(a: &'static str, b: &'static str) -> S {
+    S { x: make(a), y: make(b) }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct P {
+    x: i32,
+    y: i32,
+}
+fn swap(p: &P) -> P {
+    P { x: p.y, y: p.x }
+}
+
+fn temps() {
+    let a = make("a");
+    let s = S { x: make("x"), y: D("y") };
+    let t = (D("t0"), make("t1"));
+    let b = {
+        let inner = make("inner");
+        inner
+    };
+    println!("end of temps {} {} {} {}", a.0, s.x.0, t.1.0, b.0);
+}
+
+fn reassign() {
+    let mut x = make("1");
+    println!("holds {}", x.0);
+    x = make("2");
+    let mut s = pair("s1", "s2");
+    println!("holds {}", s.x.0);
+    s = pair("s3", "s4");
+    s.x = make("s5");
+    println!("end of reassign {} {}", x.0, s.y.0);
+}
+
+fn flags(c: bool) {
+    let a = make("flag");
+    if c {
+        drop(a);
+        println!("moved");
+    }
+    let v = vec![make("v0"), make("v1")];
+    let w = if c { v } else { Vec::new() };
+    println!("end of flags {} {}", c, w.len());
+}
+
+fn partial() {
+    let s = pair("px", "py");
+    let x = s.x;
+    println!("took {}", x.0);
+    drop(x);
+    println!("end of partial");
+}
+
+fn mid_construction() {
+    let r = panic::catch_unwind(|| {
+        let _s = S { x: make("mx"), y: boom("my") };
+    });
+    println!("caught {}", r.is_err());
+    let r = panic::catch_unwind(|| {
+        let a = make("ma");
+        let _t = (make("mt"), boom("mu"), make("never"));
+        drop(a);
+    });
+    println!("caught {}", r.is_err());
+    let r = panic::catch_unwind(|| {
+        let mut x = make("old");
+        println!("holds {}", x.0);
+        x = boom("new");
+        println!("{}", x.0);
+    });
+    println!("caught {}", r.is_err());
+    let r = panic::catch_unwind(|| {
+        let v = vec![pair("e0", "e1"), S { x: make("e2"), y: boom("e3") }];
+        println!("{}", v.len());
+    });
+    println!("caught {}", r.is_err());
+}
+
+fn aliasing() {
+    let mut p = P { x: 1, y: 2 };
+    p = swap(&p);
+    println!("{:?}", p);
+    let r = &p;
+    p = P { x: r.y, y: r.x };
+    println!("{:?}", p);
+    let q = {
+        let t = P { x: p.y, y: p.x };
+        t
+    };
+    println!("{:?} {:?}", p, q);
+}
+
+fn strings() {
+    let e = String::from("");
+    let s = String::from("héllo");
+    println!("{} {} {} {}", e.len(), e.capacity(), s.len(), s.capacity());
+    let mut t = String::from("ab");
+    t.push('c');
+    println!("{} {}", t, s);
+}
+
+fn main() {
+    panic::set_hook(Box::new(|_| {}));
+    temps();
+    reassign();
+    flags(true);
+    flags(false);
+    partial();
+    mid_construction();
+    aliasing();
+    strings();
+}
+"#;
+    assert_eq!(
+        printed(src),
+        r#"make a
+make x
+make t1
+make inner
+end of temps a x t1 inner
+drop inner
+drop t0
+drop t1
+drop x
+drop y
+drop a
+make 1
+holds 1
+make 2
+drop 1
+make s1
+make s2
+holds s1
+make s3
+make s4
+drop s1
+drop s2
+make s5
+drop s3
+end of reassign 2 s4
+drop s5
+drop s4
+drop 2
+make flag
+drop flag
+moved
+make v0
+make v1
+end of flags true 2
+drop v0
+drop v1
+make flag
+make v0
+make v1
+end of flags false 0
+drop v0
+drop v1
+drop flag
+make px
+make py
+took px
+drop px
+end of partial
+drop py
+make mx
+boom my
+drop mx
+caught true
+make ma
+make mt
+boom mu
+drop mt
+drop ma
+caught true
+make old
+holds old
+boom new
+drop old
+caught true
+make e0
+make e1
+make e2
+boom e3
+drop e2
+drop e0
+drop e1
+caught true
+P { x: 2, y: 1 }
+P { x: 1, y: 2 }
+P { x: 1, y: 2 } P { x: 2, y: 1 }
+0 0 6 6
+abc héllo
+"#
+    );
+}

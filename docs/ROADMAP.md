@@ -309,6 +309,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `__free` and `__realloc`: `Vec`, `String` and `Box` give their memory back when dropped, and a growing `Vec` grows in place; under the per-call arena, the last block given out is reused ([MEMORY.md](MEMORY.md) step 3)
 - [x] A free-list allocator for long-running programs (`fuel = "unlimited"`), chosen per module, which the host allocates through too; mods keep the per-call arena ([MEMORY.md](MEMORY.md) step 4)
 - [x] Fuel charged by what a loop's turn runs: a long arm of an `if` (a loop's way out among them) charges when it runs, not on each turn
+- [x] Less fuel for the same code: values written straight where they go (MIR's moves through temporaries collapsed before drop elaboration, so their drop flags go too), unused temporaries without frame room, small copies with their offsets folded in, results left on the stack rather than set and read back, `String::from` built in place, and a panic's path charged only when it runs (the `editor` library's 1,000-row JSON parse: 59.0 million fuel to 35.1 million)
 - [x] `format!` and `print!` of text over 8 KiB and lists of any length, as Rust makes them: what the host can't take in one message is made in the module; `{:?}` of text and `char` ignores the width, as in Rust
 - [x] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`, `W::<u8>::make()`)
 - [x] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out), and with it `VecDeque`'s and `BTreeMap`'s; `v[i] = x` and `*r = x` drop the old value
@@ -329,6 +330,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Frame slots shared by values that aren't alive at once, as rustc's stack slots are (values of 64 bytes or more that need no drop; what a reference, an iterator or a closure can still reach stays): two 560 KB arrays used in turn fit the 1 MiB stack
 - [x] Values built where they go, so a large value takes its size of the stack once: a struct literal's field in the struct, a function's result in the caller's memory, `Box::new(value)` in the box when the value can't panic (`Box::new([0u8; 2_000_000])`); indexing a boxed array or `Vec` (`b[i]`)
 - [x] Frame slots shared by values that need dropping: each alive wherever its drop flag may be set, so the cleanup still finds it
+- [ ] Less fuel still, toward a 1,000-row `world.entities` parse within one plugin call (10 million; 11.9 million with #483's parser): an `if`'s two short arms charged as the longer one, small functions inlined in MIR (`len`, `String::new`), `&&` and `||` without a local per operand
 - [ ] Threads in the browser (Web Workers, cross-origin isolation)
 - [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads (after the editor)
 

@@ -20,6 +20,8 @@ pub mod adt;
 pub mod borrowck;
 pub mod build;
 pub mod drops;
+mod moves;
+pub use moves::used_locals;
 pub mod passes;
 mod pretty;
 

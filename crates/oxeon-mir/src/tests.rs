@@ -404,3 +404,88 @@ fn every_example_borrow_checks() {
         }
     }
 }
+
+/// The first function's MIR after [`crate::moves::collapse`].
+fn collapsed(src: &str) -> String {
+    let parsed = oxeon_syntax::parse(src);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let res = oxeon_types::resolve(&parsed.file, src);
+    let types = oxeon_types::check(&parsed.file, &res);
+    let cx = Context::new(&parsed.file, &res, &types);
+    let f = parsed
+        .file
+        .items
+        .iter()
+        .find_map(|item| match &item.kind {
+            ast::ItemKind::Fn(f) => Some(f),
+            _ => None,
+        })
+        .unwrap();
+    let mut body = build_fn(&cx, f).unwrap_or_else(|e| panic!("{e}"));
+    crate::moves::collapse(&cx, &mut body).unwrap();
+    body.pretty(&f.sig.name.name, &res)
+}
+
+/// A value is written straight where it goes: a call's result and an
+/// aggregate into the binding they initialize (on both arms of an `if`),
+/// a sum into the return place; the temporaries are left unused.
+#[test]
+fn moves_through_temporaries_collapse() {
+    assert_eq!(
+        collapsed(
+            "fn f(c: bool) -> i32 { let p = if c { g() } else { P { x: 0, y: 0 } }; p.x }\n\
+             fn g() -> P { P { x: 1, y: 2 } }\n\
+             struct P { x: i32, y: i32 }"
+        ),
+        "\
+fn f(_1: bool) -> i32 {
+    let _0: i32;
+    let _1: bool; // c
+    let _2: bool;
+    let _3: P; // p
+    let _4: P;
+    let _5: P;
+    let _6: i32;
+    bb0: {
+        _2 = copy _1;
+        switchInt(copy _2) -> [0: bb2, otherwise: bb1];
+    }
+    bb1: {
+        _3 = g() -> bb4;
+    }
+    bb2: {
+        _3 = P { x: const 0_i32, y: const 0_i32 };
+        goto -> bb3;
+    }
+    bb3: {
+        _0 = copy _3.x;
+        return;
+    }
+    bb4: {
+        goto -> bb3;
+    }
+}
+"
+    );
+}
+
+/// An assignment the user writes keeps its temporary: drop elaboration
+/// drops the old value between the call and the write, after the new value
+/// is made, as in Rust. A binding read later isn't a temporary either.
+#[test]
+fn a_reassignment_keeps_its_temporary() {
+    let mir = collapsed(
+        "fn f() -> i32 { let p = g(); let mut q = g(); q = g(); p.x + q.y }\n\
+         fn g() -> P { P { x: 1, y: 2 } }\n\
+         struct P { x: i32, y: i32 }",
+    );
+    for line in [
+        "_1 = g() -> bb1;",
+        "_2 = g() -> bb2;",
+        "_3 = g() -> bb3;",
+        "_2 = copy _3;",
+        "_0 = Add(copy _1.x, copy _2.y);",
+    ] {
+        assert!(mir.contains(line), "{line}\n{mir}");
+    }
+}
