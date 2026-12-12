@@ -1,3 +1,0 @@
-- The editor refuses a token that isn't 1 to 256 printable ASCII characters without spaces (`bad_argument`) before it connects, and an error from attaching to a server that isn't the companion no longer quotes that server's answer.
-- The editor's scene file must be named `*.scn.ron` or `*.scn`; only a regular file of at most 64 MiB is read, and writing it keeps the file's permissions.
-- The companion logs only that it made a random token (it still prints the token on stderr), refuses a token the editor can't send, and frees a refused connection's slot after 250 ms.

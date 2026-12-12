@@ -1,1 +1,0 @@
-- The examples page has a new mod, `badges.ox`, that loads assets with `Res<AssetServer>` and keeps a `Handle<Picture>` in a game component, with the headless game it runs in.

@@ -1,1 +1,0 @@
-- `oxeon run` exits with status 101 when the program panics, as an executable from `oxeon build` and a Rust program do (it was 1). Other failures (running out of fuel or memory, a denied capability) still exit with 1 under `oxeon run`; `std::process::exit(n)` gives `n`.

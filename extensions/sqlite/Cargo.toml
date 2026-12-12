@@ -12,7 +12,7 @@ publish = false
 extension = "sqlite"
 
 [dependencies]
-oxeon-host = { path = "../../crates/oxeon-host", version = "0.0.14" }
+oxeon-host = { path = "../../crates/oxeon-host", version = "0.0.15" }
 rusqlite = { version = "=0.43.0", features = ["bundled", "hooks", "limits"] }
 
 [workspace]

@@ -1,3 +1,0 @@
-- A derived `Clone` of an enum, called in a loop, no longer fails to compile with "use of moved value".
-- `BTreeMap::iter_mut` and `values_mut`, and `for (k, v) in &mut map` on a `BTreeMap`.
-- A closure can change what a `&mut` reference that isn't declared `mut` points at, as in Rust (`std::iter::from_fn(|| self.chars.next_if(..))` in a `&mut self` method, `|| r.count += 1`): it takes the reference by a unique borrow. Assigning to the variable itself still needs `mut`.

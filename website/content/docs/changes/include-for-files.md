@@ -1,1 +1,0 @@
-- `oxeon run` on a file in a package (`oxeon run src/main.ox`) gives the program the package's `[package] include` files, as `oxeon run` in the package does. A workspace member's `include` is from its own folder, as documented, also when its `[sandbox]` is the workspace's (it was from the workspace's folder).

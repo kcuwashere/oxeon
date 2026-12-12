@@ -1,3 +1,0 @@
-- `String` and `Vec` fields cross between the game and mods: a game's exposed component, resource or message can hold `String`s, `Vec`s (of numbers, structs, `String`s or `Vec`s) and `Option<String>`, declared for mods (and for editors, from the game's source) as they are. A mod grows, changes and drops them as its own; spawns components and sends messages holding them; and reads them in the game's messages.
-- Coming back from a mod, what a `String` or `Vec` holds is read from the mod's memory and checked: within the mod's memory, no more in all than the memory holds, and UTF-8 for a `String`. A component holding them is written back only if it changed.
-- A mod's own components, resources and messages can't hold a `String` or a `Vec` yet: using one fails, saying so.

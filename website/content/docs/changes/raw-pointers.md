@@ -1,1 +1,0 @@
-- Raw pointers as far as their address: `*const T` and `*mut T`, `as_ptr()` and `as_mut_ptr()` on text, slices and `Vec`s, `std::ptr::null()` and `null_mut()`, `is_null`, `addr`, `cast`, comparing them, `p as usize`, and `{:?}` (the address in hexadecimal). Reading or writing through one isn't supported yet.

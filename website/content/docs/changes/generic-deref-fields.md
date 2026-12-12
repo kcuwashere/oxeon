@@ -1,2 +1,0 @@
-- Fields through a generic `Deref` bound: `t.name` for `t: &T` with `T: Deref<Target = Node>` (or `DerefMut<Target = Node>`), whether `T` is a type of the program's, a reference, a `Box` or an `Rc`. References implement `Deref`, as in Rust.
-- A bound can fix a supertrait's associated type, as in Rust (`T: DerefMut<Target = Node>` fixes `Deref`'s `Target`).

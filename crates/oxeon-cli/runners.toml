@@ -6,9 +6,14 @@
 #
 # Written by scripts/runner-digests.sh from a run of the Runners workflow
 # (.github/workflows/release-runners.yml), in a release's pull request.
-# None yet: 0.0.14 was released without runners for other platforms.
-version = "0.0.14"
+# (The workflow doesn't build `oxeon-game` yet: its table stays empty.)
+version = "0.0.15"
 
 [sha256]
+"x86_64-unknown-linux-gnu" = "fd0ae57db1eb10d49e68ac33b93607348e190d9aa2b25603285325c2a83131ae"
+"aarch64-unknown-linux-gnu" = "b6bc5bb63129aa7a1ded0a50d7f1c2e9d7cc44dec7cd74e5748ab8b8b14b6e84"
+"x86_64-apple-darwin" = "6f4f713ea6d7b765e3fc6900b91116feee07e879eedcfe6c4e91028766f80de6"
+"aarch64-apple-darwin" = "c8cbc4a6c7a8ec8defc4237025876d5483e3c68c37d9b6eb44646f095c197e3f"
+"x86_64-pc-windows-msvc" = "c02affbb703bc3115846a0b605d3b8b64f92f1e975d5284573fc5fa80a383c6e"
 
 [game-sha256]

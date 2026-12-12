@@ -1,1 +1,0 @@
-- `oxeon test` runs the tests of a package with host extensions: it builds a test executable on the package's runner (`target/test/<name>`), as `cargo test` builds a test binary, and runs it with the filter and the test options. `oxeon inspect` says when an executable is one.

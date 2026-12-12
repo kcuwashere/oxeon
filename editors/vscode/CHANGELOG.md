@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.14 (preview)
+
+What 0.0.15's compiler knows, as you type.
+
+- Games and mods: a game's exposed types, enums, messages, events and Bevy's built-ins (`expose_bevy_to_mods()`) come from its bindings, so completion, hover and errors know them; a package with `[game]` is checked as a game, and a mod package with its dependencies.
+- Mods that observe events (`On<E>`, `app.add_observer`), and mods refuse `[extensions]` and system grants.
+- For programs: `std::process::Command`, integer overflow panics as in Rust's debug builds, and host extensions (`[extensions]`, `ext::<name>`).
+
 ## 0.0.13 (preview)
 
 What 0.0.14's compiler knows, as you type.

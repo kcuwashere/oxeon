@@ -1,5 +1,0 @@
-- A trait's methods for slices, arrays and numbers: `impl Stats for [i64]` is called on a `Vec<i64>` or a slice, `impl Describe for [char; 2]` on an array, and `impl Twice for i64` on `let x = 21` (whose type it then decides, as in Rust). Before, only `Vec`'s own methods were found on slices and arrays.
-- `BTreeMap::range` and `BTreeSet::range` with any range of keys (`2..6`, `..=k`, `k..`, `..`), forwards and backwards; `"abc".bytes().len()`.
-- `IntoIterator` for `&Option<T>` and `&Result<T, E>`: `for x in &opt`, and `options.iter().flatten()`.
-- `a.cmp(&b)`, `a.max(b)`, `a.min(b)` and `a.clamp(..)` on an integer whose type isn't known yet leave it to what comes later (`let v: Vec<u8> = hand` after `hand.sort_by(|a, b| b.cmp(a))`), as `a < b` does; before, they made it an `i32`.
-- The borrow checker: an array's `into_iter()` (and `Vec::from(array)`) hands out its elements, which hold what they held, not a borrow of the array; so do a slice pattern's bindings (`if let [a, b] = parts[..]`). Both were taken to borrow the array or the `Vec`: a false "cannot assign to `parts` because it is borrowed" in the next turn of a loop.
