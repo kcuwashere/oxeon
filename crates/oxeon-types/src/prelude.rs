@@ -84,6 +84,11 @@ pub mod bevy_builtins {
     pub const CHILD_OF: &str = include_str!("../library/bevy/child_of.ox");
     /// `TextFont`'s constructors.
     pub const TEXT_FONT: &str = include_str!("../library/bevy/text_font.ox");
+    /// `FontSource`'s constructors, default and conversions, and
+    /// `GenericFontFamily`'s default.
+    pub const FONT_SOURCE: &str = include_str!("../library/bevy/font_source.ox");
+    /// Bevy UI's `ImageNode`.
+    pub const IMAGE_NODE: &str = include_str!("../library/bevy/image_node.ox");
     /// `FontSize`'s and `FontWeight`'s defaults, conversions and constants.
     pub const FONT_SIZE: &str = include_str!("../library/bevy/font_size.ox");
     /// Every built-in's declaration as a game that calls
@@ -105,5 +110,6 @@ pub mod bevy_builtins {
         "ChildOf",
         "Children",
         "TextFont",
+        "ImageNode",
     ];
 }

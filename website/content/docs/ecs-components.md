@@ -71,13 +71,15 @@ A `Camera2d` a mod spawns gets the components Bevy requires with it (`Camera`, .
 
 Editors know them without running the game: the language server gives a mod Bevy's built-ins when the game's Rust source calls `expose_bevy_to_mods` or exposes one of these components.
 
-Not yet: `Visibility` (an enum, which can't be a component of its own yet), `TextFont`'s font (a handle or a family name: mods get Bevy's default font, of the size and weight they give), conversions between color spaces (`to_srgba`) and Bevy's CSS palettes.
+Not yet: `Visibility` (an enum, which can't be a component of its own yet), conversions between color spaces (`to_srgba`) and Bevy's CSS palettes.
 
 ## Bevy UI
 
 With Bevy's UI plugin in the game, `expose_bevy_to_mods` gives mods Bevy UI too, so a mod builds a panel as a Bevy system does:
 
-- the components `Node`, `Text`, `TextFont` (its `font_size`, a `FontSize`, and `weight`), `BackgroundColor` and `BorderColor`, `TextColor`, `ChildOf`, which puts an entity under another, and `Children`, an entity's children in order;
+- the components `Node`, `Text`, `TextFont` (its `font`, a `FontSource`; `font_size`, a `FontSize`; and `weight`), `ImageNode`, `BackgroundColor` and `BorderColor`, `TextColor`, `ChildOf`, which puts an entity under another, and `Children`, an entity's children in order;
+- images in nodes: `ImageNode::new(assets.load("icon.png"))`, `ImageNode::solid_color`, `with_color`, `with_flip_x`, `with_rect`, `with_mode` (`NodeImageMode::Stretch`, `Sliced`, `Tiled { .. }`), as in Bevy; `ImageNode::default()` holds Bevy UI's transparent image, as Bevy's does, so it compares equal to the game's default node's;
+- fonts: `TextFont::from(assets.load::<Font>("fonts/bold.ttf"))`, `with_font`, `with_family("Fira Sans")`, `TextFont::from("Arial, sans-serif")`, `TextFont::from(GenericFontFamily::Monospace)`, or `font: FontSource::Family("Fira Sans".into())`; a family name is a `String` in the mod (Bevy's `SmolStr`). Loading a font or an image needs the `assets` capability, as any load does;
 - the types `Node`'s fields use (`Val`, `UiRect`, `BorderRadius`, `FlexDirection`, `JustifyContent`, `AlignItems`, `Display`, `PositionType`, `Overflow`, ...), with Bevy's constructors (`UiRect::all`, `UiRect::axes`, `BorderColor::all`, `Text::new`, `Val::ZERO`) and its functions `px`, `percent`, `vw`, `vh`, `em` and `rem`;
 - Bevy's defaults: each type's `Default` is written from Bevy's own value when the game starts, so `Node { width: px(240), ..default() }` is the node Rust builds (`flex_shrink` 1, `Val::Auto` sizes).
 
@@ -168,7 +170,7 @@ fn on_press(press: On<Activate>, mut buttons: Query<&mut Node, With<Button>>) {
 
 Bevy runs the observers of every press before the button's own, and so do mods. The plugin's `ui` feature (on by default) is what gives them; without it, the plugin doesn't depend on Bevy UI's widgets.
 
-Not yet: `Node`'s grid fields (`grid_template_columns`, `grid_row`, ...), `TextFont`'s font, images in nodes, scrolling, and the other widgets (checkboxes, sliders, ...). Bevy 0.20's own `bevy_ui::Button` and `Interaction` are deprecated, and mods don't get them. A mod changing a node through `&mut Node` keeps the game's grid fields, but a mod inserting a whole `Node` (spawning one, or `insert` on an entity that has one) sets them to Bevy's defaults.
+Not yet: `Node`'s grid fields (`grid_template_columns`, `grid_row`, ...), `FontSource::List` (a list of fonts holds fonts, and what crosses between the game and a mod can't contain itself yet: mods don't see the variant, and a call reading a game's `TextFont` holding one fails, naming it), scrolling, and the other widgets (checkboxes, sliders, ...). Bevy 0.20's own `bevy_ui::Button` and `Interaction` are deprecated, and mods don't get them. A mod changing a node through `&mut Node` keeps the game's grid fields, but a mod inserting a whole `Node` (spawning one, or `insert` on an entity that has one) sets them to Bevy's defaults.
 
 ## A mod's own components
 

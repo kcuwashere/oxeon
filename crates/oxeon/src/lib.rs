@@ -1176,8 +1176,11 @@ fn install_mods(world: &mut World) {
                 methods,
                 os,
             } => {
-                // The handles it holds stay good across a reload.
-                let mut handles = Arc::default();
+                // The handles it holds stay good across a reload. A new
+                // mod's table starts with the handles every mod is given.
+                let mut handles = Arc::new(handles::HandleTable::with_given(
+                    &world.resource::<OxeonBindings>().given,
+                ));
                 if let Some(old) = world.resource_mut::<LoadedMods>().0.remove(&id) {
                     uninstall(world, &old);
                     if restart {

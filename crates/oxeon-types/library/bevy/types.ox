@@ -68,6 +68,16 @@ impl std::error::Error for QueryEntityError {}
 #[lang = "handle"]
 pub struct Handle<A> { id: u64 }
 
+impl<A> Handle<A> {
+    /// One of the handles the host gives every mod (Bevy's constant
+    /// handles a built-in's default holds: Bevy UI's transparent image),
+    /// by the id it has in each mod's table. For the game's declarations
+    /// only: a mod naming any other id fails when the handle reaches the
+    /// game.
+    #[doc(hidden)]
+    pub fn __given(id: u64) -> Handle<A> { Handle { id } }
+}
+
 impl<A> Clone for Handle<A> {
     fn clone(&self) -> Handle<A> { Handle { id: self.id } }
 }

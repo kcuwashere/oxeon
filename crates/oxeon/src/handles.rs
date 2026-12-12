@@ -25,6 +25,16 @@ pub const MAX_HANDLES: usize = 1 << 16;
 /// id from a path).
 const UNNAMED: u64 = 1 << 63;
 
+/// The first id of the handles every mod is given (Bevy's constant
+/// handles in built-ins' defaults, [`crate::OxeonBindings`]' `given`), by
+/// their index there: the top two bits set, above the unnamed ones.
+const GIVEN: u64 = 3 << 62;
+
+/// The id of the `index`th handle every mod is given.
+pub(crate) fn given_id(index: usize) -> u64 {
+    GIVEN | index as u64
+}
+
 /// One mod's handles, by id.
 #[derive(Default)]
 pub(crate) struct HandleTable(Mutex<Inner>);
@@ -55,6 +65,17 @@ fn is_default(handle: &UntypedHandle) -> bool {
 impl HandleTable {
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A table holding `given`, the handles every mod is given, by
+    /// [`given_id`].
+    pub fn with_given(given: &[UntypedHandle]) -> HandleTable {
+        let mut inner = Inner::default();
+        for (i, handle) in given.iter().enumerate() {
+            inner.by_id.insert(given_id(i), handle.clone());
+            inner.by_asset.entry(handle.id()).or_insert(given_id(i));
+        }
+        HandleTable(Mutex::new(inner))
     }
 
     /// The id a game's handle crosses into a mod as: the one it has, or a
@@ -199,6 +220,25 @@ mod tests {
             .loaded(id, "a.png", &uuid_handle::<Sound>(2))
             .unwrap_err();
         assert!(err.contains("another type of asset"), "{err}");
+    }
+
+    /// The handles every mod is given come back as themselves, and the
+    /// game's equal handles cross in with their ids; they're apart from
+    /// the unnamed and the loaded ones.
+    #[test]
+    fn given_handles_have_fixed_ids() {
+        let clear = uuid_handle::<Picture>(9);
+        let table = HandleTable::with_given(std::slice::from_ref(&clear));
+        let id = given_id(0);
+        assert_eq!(table.handle(id, TypeId::of::<Picture>()).unwrap(), clear);
+        assert_eq!(table.id_of(&clear).unwrap(), id);
+        let other = table.id_of(&uuid_handle::<Picture>(10)).unwrap();
+        assert!(other != id && other >> 62 == 2, "{other:x}");
+        assert!(oxeon_host::asset_id("a.png") >> 63 == 0);
+        let err = table
+            .handle(given_id(1), TypeId::of::<Picture>())
+            .unwrap_err();
+        assert!(err.contains("wasn't given"), "{err}");
     }
 
     /// A mod holds at most `MAX_HANDLES`.

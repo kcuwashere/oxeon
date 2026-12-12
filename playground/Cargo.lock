@@ -4700,6 +4700,7 @@ dependencies = [
  "oxeon-host",
  "oxeon-runtime",
  "serde",
+ "smol_str",
  "thiserror 2.0.21",
 ]
 
