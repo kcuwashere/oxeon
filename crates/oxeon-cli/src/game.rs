@@ -378,12 +378,18 @@ fn find_runner() -> Result<PathBuf, String> {
 fn build_runner(root: &Path, source: &Path) -> Result<(), String> {
     let version = env!("CARGO_PKG_VERSION");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let source = std::path::absolute(source).map_err(|e| format!("`OXEON_RUNNER_SOURCE`: {e}"))?;
+    let root = std::path::absolute(root).map_err(|e| format!("`{}`: {e}", root.display()))?;
     let mut command = std::process::Command::new(&cargo);
     command
         .args(["install", "--locked", "--root"])
-        .arg(root)
+        .arg(&root)
         .arg("--path")
-        .arg(source.join("crates").join("oxeon-game"));
+        .arg(source.join("crates").join("oxeon-game"))
+        // In the checkout, never in the game's package: Cargo and rustup
+        // read `.cargo/config.toml` and `rust-toolchain.toml` from the
+        // folder they run in, and the package writes its own.
+        .current_dir(&source);
     eprintln!(
         "{:>12} oxeon-game {version}, which runs games (once for this version of oxeon, into `{}`: Bevy takes a few minutes)",
         "Building",

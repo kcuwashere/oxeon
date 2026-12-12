@@ -116,6 +116,128 @@ pub fn update(names: &[String]) -> ExitCode {
     }
 }
 
+/// `oxeon extensions approve`: approves the host extensions `names` (all,
+/// if it's empty) of the selected packages, showing each one's crate and
+/// source, so that `oxeon` builds and runs them.
+pub fn approve_extensions(names: &[String], package: Option<&str>) -> ExitCode {
+    let fail = |message: String| {
+        eprintln!("error: {message}");
+        ExitCode::FAILURE
+    };
+    let project = match find() {
+        Ok(project) => project,
+        Err(code) => return code,
+    };
+    let selected = match selected(&project, package) {
+        Ok(selected) => selected,
+        Err(code) => return code,
+    };
+    let packages: Vec<&oxeon_package::PackageInfo> =
+        selected.iter().map(|&i| &project.packages[i]).collect();
+    for name in names {
+        if !packages
+            .iter()
+            .any(|p| p.extensions.iter().any(|e| &e.name == name))
+        {
+            let mut has: Vec<&str> = packages
+                .iter()
+                .flat_map(|p| p.extensions.iter().map(|e| e.name.as_str()))
+                .collect();
+            has.dedup();
+            return fail(format!(
+                "no host extension `{name}` in `[extensions]` (it has: {})",
+                if has.is_empty() {
+                    "none".to_owned()
+                } else {
+                    has.join(", ")
+                }
+            ));
+        }
+    }
+    let path = match oxeon_package::Approvals::path() {
+        Ok(path) => path,
+        Err(message) => return fail(message),
+    };
+    let mut approvals = match oxeon_package::Approvals::read(&path) {
+        Ok(approvals) => approvals,
+        Err(e) => return fail(e.to_string()),
+    };
+    let (mut approved, mut already) = (0, 0);
+    for p in packages {
+        for e in &p.extensions {
+            if !names.is_empty() && !names.contains(&e.name) {
+                continue;
+            }
+            if approvals.approve(&p.dir, e) {
+                eprintln!(
+                    "{:>12} {} for `{}`: {} {} ({})",
+                    "Approving",
+                    e.name,
+                    p.name,
+                    e.crate_name,
+                    oxeon_package::extension::plain(&e.version),
+                    oxeon_package::extension::plain(&e.source_id())
+                );
+                approved += 1;
+            } else {
+                already += 1;
+            }
+        }
+    }
+    if approved > 0 {
+        if let Err(e) = approvals.write(&path) {
+            return fail(e.to_string());
+        }
+    } else if already > 0 {
+        eprintln!("note: approved already");
+    } else {
+        eprintln!("note: no host extensions to approve (`[extensions]` names none)");
+    }
+    ExitCode::SUCCESS
+}
+
+/// Refuses to build package `p`'s host extensions unless the user approved
+/// each for it, at its source (`oxeon extensions approve`): building one
+/// runs its code on this machine.
+fn check_approved(p: &oxeon_package::PackageInfo) -> Result<(), String> {
+    let path = oxeon_package::Approvals::path()?;
+    let approvals = oxeon_package::Approvals::read(&path).map_err(|e| e.to_string())?;
+    let missing: Vec<&oxeon_package::ExtensionInfo> = p
+        .extensions
+        .iter()
+        .filter(|e| !approvals.allows(&p.dir, e))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let shown: Vec<String> = missing
+        .iter()
+        .map(|e| {
+            format!(
+                "`{}` ({} {}, {})",
+                e.name,
+                e.crate_name,
+                oxeon_package::extension::plain(&e.version),
+                e.origin()
+            )
+        })
+        .collect();
+    let names: Vec<&str> = missing.iter().map(|e| e.name.as_str()).collect();
+    let (what, them, isnt) = if missing.len() == 1 {
+        ("extension", "it", "isn't")
+    } else {
+        ("extensions", "them", "aren't")
+    };
+    Err(format!(
+        "the host {what} {} of `{}` {isnt} approved: building {them} runs {} code on this machine (build scripts, procedural macros), outside the sandbox\n\nhelp: read {} code, then run `oxeon extensions approve {}`",
+        shown.join(", "),
+        p.name,
+        if missing.len() == 1 { "its" } else { "their" },
+        if missing.len() == 1 { "its" } else { "their" },
+        names.join(" ")
+    ))
+}
+
 /// The packages a command works on: the one named with `-p`, the one the
 /// current folder is in, or all of the project's own.
 fn selected(project: &Project, package: Option<&str>) -> Result<Vec<usize>, ExitCode> {
@@ -618,6 +740,7 @@ fn extension_runner(
                     p.name, t.triple, t.platform
                 ));
             }
+            check_approved(p)?;
             let path = crate::ext_runner::build(&project.target_dir(), &p.extensions)?;
             crate::standalone::find_runner(Some(&path), None)?
         }

@@ -889,7 +889,11 @@ impl std::fmt::Display for Inspection {
         )?;
         writeln!(f, "runner:   {runner}")?;
         if !p.extensions.is_empty() {
-            writeln!(f, "uses:     the host extensions {}", with(&p.extensions))?;
+            writeln!(
+                f,
+                "uses:     the host extensions {} (native code, outside the sandbox)",
+                with(&p.extensions)
+            )?;
         }
         if let Some(frames) = &p.frames {
             writeln!(f, "runs:     {frames}")?;

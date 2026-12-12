@@ -28,6 +28,41 @@ impl ExtensionInfo {
     pub fn source(&self) -> PathBuf {
         self.dir.join("oxeon").join(format!("{}.ox", self.name))
     }
+
+    /// Where its code comes from, as an approval pins it, in Cargo's
+    /// spelling of a source: `git+<url>#<commit>`, or `path+<folder>` (the
+    /// crate's folder, links followed).
+    pub fn source_id(&self) -> String {
+        match &self.git {
+            Some(git) => format!("git+{}#{}", git.url, git.commit),
+            None => format!("path+{}", self.dir.display()),
+        }
+    }
+
+    /// Where its code comes from, as Cargo shows a crate's source when it
+    /// compiles it: `<url>#<commit, short>`, or its folder.
+    /// Control characters in it are escaped: a package names its own
+    /// folders and URLs, and they mustn't send a terminal escape sequences.
+    pub fn origin(&self) -> String {
+        plain(&match &self.git {
+            Some(git) => format!("{}#{}", git.url, &git.commit[..git.commit.len().min(8)]),
+            None => self.dir.display().to_string(),
+        })
+    }
+}
+
+/// `text` as it's shown on a terminal: its control characters (a
+/// terminal's escape sequences) escaped, since a package writes it.
+pub fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// Whether `name` can be an extension's name: lowercase letters, digits

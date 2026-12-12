@@ -215,6 +215,19 @@ enum Command {
         /// The dependencies to update [default: all of them].
         names: Vec<String>,
     },
+    /// Approve the package's host extensions, which oxeon builds and runs only once approved
+    ///
+    /// A host extension (`[extensions]` in `Oxeon.toml`) is a Rust crate:
+    /// building it runs its code on this machine (build scripts,
+    /// procedural macros), and its code runs outside the sandbox.
+    /// `oxeon run`, `build` and `test` refuse to build one until it's
+    /// approved for the package, at its source: a git extension at the
+    /// commit `Oxeon.lock` names, a `path` one in its folder. Approvals are
+    /// yours, in `~/.oxeon` (or `$OXEON_HOME`), never in the project.
+    Extensions {
+        #[command(subcommand)]
+        command: ExtensionsCommand,
+    },
     /// Say what an executable `oxeon build` made carries, without running it
     ///
     /// Prints the program's name, the version of oxeon that built it and
@@ -291,6 +304,23 @@ enum Command {
     },
 }
 
+/// `oxeon extensions`' subcommands.
+#[derive(Subcommand)]
+enum ExtensionsCommand {
+    /// Approve host extensions: each one's crate and source is shown first
+    ///
+    /// Read an extension's code before approving it. Approving pins it to
+    /// its source: after `oxeon update` moves it to another commit, or its
+    /// `path` names another folder, it needs approving again.
+    Approve {
+        /// The extensions to approve [default: all the package's].
+        names: Vec<String>,
+        /// The package whose extensions to approve, in a workspace.
+        #[arg(short, long, value_name = "NAME")]
+        package: Option<String>,
+    },
+}
+
 /// The stack the compiler runs on. Its passes recurse over the program and
 /// the library, and some platforms' main threads are small (Windows gives
 /// 1 MiB).
@@ -362,6 +392,9 @@ fn oxeon() -> ExitCode {
             sandbox,
         } => return test_command(args, package.as_deref(), tests, sandbox),
         Command::Update { names } => return project::update(names),
+        Command::Extensions {
+            command: ExtensionsCommand::Approve { names, package },
+        } => return project::approve_extensions(names, package.as_deref()),
         Command::Explain { code } => {
             return match oxeon_diagnostics::explanation(code) {
                 Some(text) => {

@@ -23,7 +23,14 @@ impl Fresh {
 impl Drop for Fresh {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(home(&self.0));
     }
+}
+
+/// The `$OXEON_HOME` (where approvals are kept) of the tests' package in
+/// `dir`: beside it, outside the package, as the user's is.
+fn home(dir: &Path) -> PathBuf {
+    dir.with_extension("home")
 }
 
 /// This checkout.
@@ -64,12 +71,14 @@ fn main() {
 }
 "#;
 
-/// `oxeon` with `args` in `dir`, building runners against this checkout:
+/// `oxeon` with `args` in `dir`, building runners against this checkout,
+/// with an `$OXEON_HOME` of the test's own (where approvals are kept):
 /// its status, output and errors.
 fn oxeon(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
         .current_dir(dir)
         .args(args)
+        .env("OXEON_HOME", home(dir))
         .env("OXEON_RUNNER_SOURCE", checkout())
         .env("OXEON_RUNNER_PROFILE", "dev")
         .env(
@@ -93,6 +102,17 @@ fn oxeon(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
 fn a_package_runs_on_a_runner_with_its_extensions() {
     let p = Fresh::new("runs");
     package(&p.0, r#""log", "args", "ext:test""#, MAIN);
+    // The package's own Cargo settings don't reach the runner's build
+    // (they could name a linker or a `rustc` wrapper to run): Cargo runs
+    // outside its folder.
+    std::fs::create_dir_all(p.0.join(".cargo")).unwrap();
+    std::fs::write(
+        p.0.join(".cargo/config.toml"),
+        "[build]\ntarget = \"not-a-target-of-the-package\"\n",
+    )
+    .unwrap();
+    let (status, _, err) = oxeon(&p.0, &["extensions", "approve"]);
+    assert_eq!(status, Some(0), "{err}");
     let (status, out, err) = oxeon(&p.0, &["run", "--", "Ada"]);
     assert_eq!(
         (status, out.as_str()),
@@ -119,7 +139,7 @@ fn a_package_runs_on_a_runner_with_its_extensions() {
     assert_eq!(status, Some(0), "{err}");
     for line in [
         "with the host extensions test 0.1.0\n",
-        "uses:     the host extensions test 0.1.0\n",
+        "uses:     the host extensions test 0.1.0 (native code, outside the sandbox)\n",
         "allow:  log, args, ext:test\n",
     ] {
         assert!(out.contains(line), "{line:?} in {out}");
@@ -190,6 +210,111 @@ fn a_package_runs_on_a_runner_with_its_extensions() {
         "{err}"
     );
     assert!(!err.contains("Building the runner"), "{err}");
+}
+
+/// A minimal extension crate `name` in `dir`, which needn't build.
+fn extension_crate(dir: &Path, name: &str) {
+    std::fs::create_dir_all(dir.join("oxeon")).unwrap();
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"oxeon-ext-{name}\"\nversion = \"0.2.0\"\nedition = \"2024\"\n\n[package.metadata.oxeon]\nextension = \"{name}\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("oxeon").join(format!("{name}.ox")),
+        "pub fn one() -> i32 {\n    1\n}\n",
+    )
+    .unwrap();
+}
+
+/// Building an extension runs its code (build scripts, procedural macros),
+/// so `oxeon run`, `build` and `test` refuse until the user approves it,
+/// with `oxeon extensions approve`, for this package and at this source:
+/// kept in `$OXEON_HOME`, never in the project, whose own files can't
+/// approve anything. A `path` extension in the package's own folder needs
+/// approving too, and again once the path names another folder.
+#[test]
+fn extensions_are_built_only_once_approved() {
+    let p = Fresh::new("approve");
+    package(&p.0, r#""log", "args", "ext:test""#, MAIN);
+    for command in [&["run"][..], &["build"], &["test"]] {
+        let (status, _, err) = oxeon(&p.0, command);
+        assert_eq!(status, Some(1), "{command:?}: {err}");
+        assert!(
+            err.contains("error: the host extension `test` (oxeon-ext-test 0.1.0, ")
+                && err.contains(") of `greeter` isn't approved: building it runs its code on this machine (build scripts, procedural macros), outside the sandbox\n\nhelp: read its code, then run `oxeon extensions approve test`\n"),
+            "{command:?}: {err}"
+        );
+        assert!(!err.contains("Building the runner"), "{err}");
+    }
+    let (status, _, err) = oxeon(&p.0, &["extensions", "approve", "nope"]);
+    assert_eq!(status, Some(1), "{err}");
+    assert!(
+        err.contains("error: no host extension `nope` in `[extensions]` (it has: test)"),
+        "{err}"
+    );
+    let (status, _, err) = oxeon(&p.0, &["extensions", "approve", "test"]);
+    assert_eq!(status, Some(0), "{err}");
+    assert!(
+        err.contains("Approving test for `greeter`: oxeon-ext-test 0.1.0 (path+"),
+        "{err}"
+    );
+    let file = home(&p.0).join("approved-extensions.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("name = \"test\"\ncrate = \"oxeon-ext-test\"\nsource = \"path+"),
+        "{text}"
+    );
+    let (status, _, err) = oxeon(&p.0, &["extensions", "approve"]);
+    assert_eq!(
+        (status, err.as_str()),
+        (Some(0), "note: approved already\n")
+    );
+    // A `path` extension inside the package: refused, approved, then
+    // refused again once the path names another folder.
+    std::fs::write(
+        p.0.join("Oxeon.toml"),
+        "[package]\nname = \"greeter\"\n\n[extensions]\nlocal = { path = \"ext\" }\n\n[sandbox]\nallow = [\"log\", \"ext:local\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        p.0.join("src/main.ox"),
+        "fn main() {\n    println!(\"{}\", ext::local::one());\n}\n",
+    )
+    .unwrap();
+    extension_crate(&p.0.join("ext"), "local");
+    let (status, _, err) = oxeon(&p.0, &["run"]);
+    assert_eq!(status, Some(1), "{err}");
+    assert!(
+        err.contains("the host extension `local` (oxeon-ext-local 0.2.0, ")
+            && err.contains("run `oxeon extensions approve local`"),
+        "{err}"
+    );
+    let (status, _, err) = oxeon(&p.0, &["extensions", "approve"]);
+    assert_eq!(status, Some(0), "{err}");
+    assert!(err.contains("Approving local for `greeter`"), "{err}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("name = \"local\"") && text.contains("name = \"test\""),
+        "{text}"
+    );
+    std::fs::rename(p.0.join("ext"), p.0.join("ext2")).unwrap();
+    let toml = std::fs::read_to_string(p.0.join("Oxeon.toml")).unwrap();
+    std::fs::write(p.0.join("Oxeon.toml"), toml.replace("\"ext\"", "\"ext2\"")).unwrap();
+    let (status, _, err) = oxeon(&p.0, &["run"]);
+    assert_eq!(status, Some(1), "{err}");
+    assert!(
+        err.contains("the host extension `local` (oxeon-ext-local 0.2.0, ") && err.contains("ext2"),
+        "{err}"
+    );
+    // Approving it again replaces the old folder's approval.
+    let (status, _, err) = oxeon(&p.0, &["extensions", "approve", "local"]);
+    assert_eq!(status, Some(0), "{err}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text.matches("name = \"local\"").count(), 1, "{text}");
+    assert!(text.contains("ext2"), "{text}");
 }
 
 /// What's wrong is said before anything is built: a grant of an extension
@@ -382,26 +507,54 @@ fn an_extension_from_git() {
         "fn main() {\n    println!(\"{}\", ext::seven::number());\n}\n",
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
-        .current_dir(&app)
-        .arg("run")
-        .env("OXEON_HOME", d.0.join("home"))
-        .env("OXEON_RUNNER_SOURCE", checkout())
-        .env("OXEON_RUNNER_PROFILE", "dev")
-        .env(
-            "OXEON_RUNNER_TARGET_DIR",
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join("ext-runners"),
+    let oxeon = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+            .current_dir(&app)
+            .args(args)
+            .env("OXEON_HOME", d.0.join("home"))
+            .env("OXEON_RUNNER_SOURCE", checkout())
+            .env("OXEON_RUNNER_PROFILE", "dev")
+            .env(
+                "OXEON_RUNNER_TARGET_DIR",
+                Path::new(env!("CARGO_TARGET_TMPDIR")).join("ext-runners"),
+            )
+            .output()
+            .expect("oxeon runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
         )
-        .output()
-        .expect("oxeon runs");
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "7\n", "{err}");
+    };
+    // Refused until approved, which names the commit.
+    let (status, _, err) = oxeon(&["run"]);
+    assert_eq!(status, Some(1), "{err}");
     assert!(
         err.contains(&format!("Locking seven to {}", &commit[..12])),
         "{err}"
     );
     assert!(
-        err.contains("the runner for the host extensions seven 0.3.0"),
+        err.contains(&format!(
+            "the host extension `seven` (oxeon-ext-seven 0.3.0, {url}#{}) of `app` isn't approved",
+            &commit[..8]
+        )),
+        "{err}"
+    );
+    let (status, _, err) = oxeon(&["extensions", "approve"]);
+    assert_eq!(status, Some(0), "{err}");
+    assert!(
+        err.contains(&format!(
+            "Approving seven for `app`: oxeon-ext-seven 0.3.0 (git+{url}#{commit})"
+        )),
+        "{err}"
+    );
+    let (status, out, err) = oxeon(&["run"]);
+    assert_eq!((status, out.as_str()), (Some(0), "7\n"), "{err}");
+    assert!(
+        err.contains(&format!(
+            "the runner for the host extensions seven 0.3.0 ({url}#{})",
+            &commit[..8]
+        )),
         "{err}"
     );
     let lock = std::fs::read_to_string(app.join("Oxeon.lock")).unwrap();
@@ -410,5 +563,25 @@ fn an_extension_from_git() {
             "name = \"seven\"\nsource = \"git+{url}\"\ncommit = \"{commit}\""
         )),
         "{lock}"
+    );
+    // Built again, from its lock file (`--locked`).
+    let (status, out, err) = oxeon(&["run"]);
+    assert_eq!((status, out.as_str()), (Some(0), "7\n"), "{err}");
+
+    // Another commit needs approving again.
+    std::fs::write(krate.join("README.md"), "seven\n").unwrap();
+    git(&remote, &["add", "-A"]);
+    git(&remote, &["commit", "-q", "-m", "readme"]);
+    let next = git(&remote, &["rev-parse", "HEAD"]);
+    let (status, _, err) = oxeon(&["update", "seven"]);
+    assert_eq!(status, Some(0), "{err}");
+    let (status, _, err) = oxeon(&["run"]);
+    assert_eq!(status, Some(1), "{err}");
+    assert!(
+        err.contains(&format!(
+            "the host extension `seven` (oxeon-ext-seven 0.3.0, {url}#{}) of `app` isn't approved",
+            &next[..8]
+        )),
+        "{err}"
     );
 }

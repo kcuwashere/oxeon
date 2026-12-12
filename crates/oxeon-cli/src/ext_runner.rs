@@ -48,13 +48,22 @@ pub fn build(target_dir: &Path, extensions: &[ExtensionInfo]) -> Result<PathBuf,
     // Built against a checkout, it has the versions the checkout is tested
     // with, as they are now (copied when they change, so that Cargo
     // doesn't look them up again on every run).
+    let mut copied = false;
     if let Some(source) = &source
         && let Ok(lock) = std::fs::read(source.join("Cargo.lock"))
         && std::fs::read(dir.join("source.lock")).ok() != Some(lock.clone())
     {
         let _ = std::fs::write(dir.join("Cargo.lock"), &lock);
         let _ = std::fs::write(dir.join("source.lock"), &lock);
+        copied = true;
     }
+    // The crates it was built with stay those of its lock file once it has
+    // one: `--locked`, unless an extension is a `path` one, whose crate
+    // (and its dependencies) can change under the same runner (and not
+    // when the lock was just copied from the checkout, which lacks the
+    // runner's own crate).
+    let locked =
+        !copied && dir.join("Cargo.lock").is_file() && extensions.iter().all(|e| e.git.is_some());
     for (file, text) in files {
         let path = dir.join(file);
         // Written only when it changes: Cargo rebuilds what's newer.
@@ -64,9 +73,17 @@ pub fn build(target_dir: &Path, extensions: &[ExtensionInfo]) -> Result<PathBuf,
         }
     }
     let build_dir = match std::env::var_os("OXEON_RUNNER_TARGET_DIR") {
-        Some(d) => PathBuf::from(d),
+        Some(d) => std::path::absolute(d).map_err(|e| format!("`OXEON_RUNNER_TARGET_DIR`: {e}"))?,
         None => target_dir.join("runners").join("cargo"),
     };
+    // Cargo runs in `$OXEON_HOME`, never in the package: Cargo reads
+    // `.cargo/config.toml` (a linker, a `rustc` wrapper) and rustup
+    // `rust-toolchain.toml` (a toolchain's path) from the folder it runs
+    // in and those above, and the package writes its own folder. Its code
+    // that's built is the extensions', which the user approved.
+    let cwd = oxeon_package::git::oxeon_home()?;
+    std::fs::create_dir_all(&cwd)
+        .map_err(|e| format!("could not write `{}`: {e}", cwd.display()))?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     // `runner` unless `OXEON_RUNNER_PROFILE` says (`dev` builds sooner).
     let profile = std::env::var("OXEON_RUNNER_PROFILE")
@@ -75,7 +92,14 @@ pub fn build(target_dir: &Path, extensions: &[ExtensionInfo]) -> Result<PathBuf,
         .unwrap_or_else(|| "runner".to_owned());
     let shown: Vec<String> = extensions
         .iter()
-        .map(|e| format!("{} {}", e.name, e.version))
+        .map(|e| {
+            format!(
+                "{} {} ({})",
+                e.name,
+                oxeon_package::extension::plain(&e.version),
+                e.origin()
+            )
+        })
         .collect();
     eprintln!(
         "{:>12} the runner for the host extensions {}",
@@ -87,6 +111,8 @@ pub fn build(target_dir: &Path, extensions: &[ExtensionInfo]) -> Result<PathBuf,
         .arg(dir.join("Cargo.toml"))
         .arg("--target-dir")
         .arg(&build_dir)
+        .args(locked.then_some("--locked"))
+        .current_dir(&cwd)
         .status()
         .map_err(|e| {
             format!(
