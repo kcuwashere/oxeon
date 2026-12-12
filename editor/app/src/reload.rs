@@ -363,16 +363,19 @@ mod tests {
     fn a_round_stops_at_the_cap_and_the_depth() {
         let dir = std::env::temp_dir().join(format!("oxeon-reload-stamp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        // Past the cap with files it doesn't keep, in folders of their own.
-        for i in 0..MAX_WATCHED_ENTRIES / 64 + 8 {
+        // Past the cap with files it doesn't keep, in folders of their own,
+        // each with one it keeps: not every folder is reached.
+        let folders = MAX_WATCHED_ENTRIES / 64 + 8;
+        for i in 0..folders {
             let sub = dir.join(format!("junk{i}"));
             std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join("kept.ox"), "").unwrap();
             for j in 0..64 {
                 std::fs::write(sub.join(format!("{j}.txt")), "").unwrap();
             }
         }
         let files = stamp(&dir);
-        assert!(files.is_empty(), "{}", files.len());
+        assert!(files.len() < folders, "{} of {folders}", files.len());
 
         let _ = std::fs::remove_dir_all(&dir);
         let mut deep = dir.clone();
