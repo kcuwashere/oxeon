@@ -4439,6 +4439,7 @@ version = "0.0.0"
 dependencies = [
  "bevy_app",
  "bevy_asset",
+ "bevy_color",
  "bevy_ecs",
  "bevy_log",
  "bevy_reflect",

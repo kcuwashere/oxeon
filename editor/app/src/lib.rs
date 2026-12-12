@@ -32,7 +32,9 @@ use oxeon_editor::{ApiError, Editor, Plugin, PluginCode, PluginPackage};
 use oxeon_runtime::{Capabilities, RuntimeConfig};
 
 pub mod events;
+mod theme;
 mod ui;
+pub use theme::{Styled, Theme};
 pub use ui::Frame;
 
 /// The fuel one call of a plugin's (a system, an observer, its `plugin`)
@@ -174,6 +176,8 @@ pub fn app(mut editor: Editor) -> App {
     .register_type::<bevy_ui::BackgroundColor>()
     .register_type::<bevy_ui::BorderColor>()
     .expose_bevy_to_mods()
+    // The current theme, `Res<editor::Theme>`.
+    .expose_to_mods::<Theme>()
     .init_resource::<LoadedPlugins>()
     .add_message::<PluginRefused>()
     .add_systems(Startup, load_plugins);
@@ -186,6 +190,7 @@ pub fn app(mut editor: Editor) -> App {
         editor,
         running: HashMap::new(),
     });
+    theme::build(&mut app);
     ui::build(&mut app);
     app
 }
