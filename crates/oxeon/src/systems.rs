@@ -1352,6 +1352,11 @@ impl Runner {
         // Bevy panics on queries of one system that conflict (B0001).
         // Code generation refuses such a system first; should one get
         // here anyway, it gets no access and each call fails, saying why.
+        // (The fixed parameters `mod_system!` adds, `Res<Time>` and the
+        // like, need no comparing: mods can't name the host's own types,
+        // `ResMut<Time>` is a copy and `ResMut<AssetServer>` nothing, and
+        // every mod query has `Without<IsResource>` (`reach`'s engine
+        // components); `ui.rs` `the_hosts_own_params_cant_conflict`.)
         let mut editor = editor;
         if let Some((a, b)) = conflicting(&specs) {
             params = vec![Param::Missing(format!(

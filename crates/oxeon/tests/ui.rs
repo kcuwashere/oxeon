@@ -1052,6 +1052,19 @@ fn conflicting_params_are_refused_as_bevy_refuses_them() {
             pair("B0001", "`Text`"),
         ),
         (
+            "a: Query<&mut Text>, b: Query<&Mark, Added<Text>>) {}",
+            bevy_refuses(|_a: Query<&mut Text>, _b: Query<&Mark, Added<Text>>| {}),
+            "error[B0001]",
+            pair("B0001", "`Text`"),
+        ),
+        // Disjoint on one side only: still the same entities.
+        (
+            "a: Query<&mut Text, Without<Mark>>, b: Query<&mut Text>) {}",
+            bevy_refuses(|_a: Query<&mut Text, Without<Mark>>, _b: Query<&mut Text>| {}),
+            "error[B0001]",
+            pair("B0001", "`Text`"),
+        ),
+        (
             "a: ResMut<Score>, b: Res<Score>) {}",
             bevy_refuses(|_a: ResMut<Score>, _b: Res<Score>| {}),
             "error[B0002]",
@@ -1085,6 +1098,47 @@ fn conflicting_params_are_refused_as_bevy_refuses_them() {
             "{body}\n{seen}"
         );
     }
+}
+
+/// The resources the host's own system parameters read (`Time`,
+/// `AssetServer`; its others aren't known to mods) can't be taken from it
+/// by a mod: `ResMut<Time>` is a copy and `ResMut<AssetServer>` nothing,
+/// and a mod's queries skip resources' entities (`Without<IsResource>`),
+/// so `Query<&mut Time>` beside them never conflicts and Bevy never
+/// panics.
+#[test]
+fn the_hosts_own_params_cant_conflict() {
+    for body in [
+        "a: ResMut<ModMessages>) {}",
+        "a: ResMut<AppTypeRegistry>) {}",
+        "a: ResMut<ModFailurePolicy>) {}",
+    ] {
+        let (ok, seen) = refused(body);
+        assert!(
+            !ok && seen.contains("it uses a type that isn't known yet"),
+            "{body}\n{seen}"
+        );
+    }
+    let mut app = game_with(|app| {
+        app.init_resource::<bevy_time::Time>();
+    });
+    let reports = load(
+        &mut app,
+        "use bevy::prelude::*;\n\
+         fn look(t: ResMut<Time>, a: ResMut<AssetServer>, q: Query<&mut Time>, r: Query<(Entity, &mut AssetServer)>) {\n\
+         let mut n = 0; for _ in &q { n += 1; } for _ in &r { n += 1; } info!(\"{} {}\", t.delta_secs(), n); }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, look); }\n",
+    );
+    assert!(loaded(&reports), "{reports:?}");
+    app.update();
+    app.update();
+    let failed: Vec<_> = app
+        .world_mut()
+        .resource_mut::<bevy_ecs::message::Messages<ModReport>>()
+        .drain()
+        .filter(|r| matches!(r, ModReport::Failed(_)))
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
 }
 
 /// `tests/mods/disjoint.ox`, compiled by rustc: the native side of
