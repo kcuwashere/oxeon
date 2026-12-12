@@ -26,6 +26,9 @@ const MAX_HEAD: u64 = 16 * 1024;
 /// How long to wait after a failed `accept` (out of file descriptors, say)
 /// before the next, so a failure doesn't spin.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+/// How long a refused request's client may still send before its
+/// connection closes: a local client sends its body at once.
+const REFUSED_DRAIN: Duration = Duration::from_millis(250);
 /// How often to look for the game's answer while it hasn't come.
 const ANSWER_POLL: Duration = Duration::from_millis(1);
 
@@ -147,7 +150,13 @@ impl Server {
         respond(write_half, status, &body);
         // Read what the client still sends (a refused request's body)
         // before closing, so the close doesn't reset the connection before
-        // the client reads the answer; by the same deadline as the request.
+        // the client reads the answer; by the same deadline as the request,
+        // or a short one after a refusal, so clients that are refused can't
+        // keep the editor out by holding every slot.
+        if status != 200 {
+            let drain = &mut reader.get_mut().deadline;
+            *drain = (*drain).min(Instant::now() + REFUSED_DRAIN);
+        }
         let _ = io::copy(&mut reader.take(MAX_REQUEST as u64), &mut io::sink());
     }
 

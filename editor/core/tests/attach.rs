@@ -1286,3 +1286,104 @@ fn a_call_making_events_is_refused_before_it_reads_the_game() {
         "no_entity"
     );
 }
+
+/// A server on a loopback port that answers every connection with
+/// `answer` and keeps what each request sent.
+fn not_a_companion(answer: &'static [u8]) -> (String, std::sync::mpsc::Receiver<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut request = Vec::new();
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = stream.read(&mut buf) {
+                request.extend_from_slice(&buf[..n]);
+                if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let _ = sender.send(request);
+            let _ = stream.write_all(answer);
+        }
+    });
+    (addr, received)
+}
+
+#[test]
+fn a_token_that_isnt_printable_ascii_is_refused_before_connecting() {
+    // A plugin with only `sessions` must not write its own bytes to a
+    // local service: a line break in the token would end the header.
+    let (addr, received) = not_a_companion(b"HTTP/1.1 401 Unauthorized\r\n\r\n");
+    let attacker = plugin("token-checker", "\"sessions\"");
+    let long = "x".repeat(257);
+    for token in [
+        "x\r\n\r\nGET /admin HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        "with space",
+        "",
+        "tab\there",
+        "é-not-ascii",
+        long.as_str(),
+    ] {
+        let mut editor = Editor::new();
+        let call = json!({ "call": "session.attach", "address": addr, "token": token });
+        let error = editor.call_json_as(&attacker, call).expect_err(token);
+        assert_eq!(error.code, "bad_argument", "{token:?}: {}", error.message);
+        assert!(!error.message.contains(token) || token.is_empty());
+        let error = editor
+            .run_line(&format!(":attach {addr} \"{token}\""))
+            .expect_err(token);
+        assert_eq!(error.code, "bad_argument", "{token:?}");
+    }
+    assert!(
+        received.recv_timeout(Duration::from_millis(300)).is_err(),
+        "nothing connects"
+    );
+    // The longest token taken, of every printable character but the space.
+    let printable: String = ('!'..='~').cycle().take(256).collect();
+    let error = Editor::new().attach(&addr, &printable).unwrap_err();
+    assert_eq!(error.code, "refused");
+    let request = received.recv().unwrap();
+    let request = String::from_utf8(request).unwrap();
+    assert!(
+        request.contains(&format!("\r\nAuthorization: Bearer {printable}\r\n")),
+        "{request}"
+    );
+}
+
+#[test]
+fn what_a_server_that_isnt_a_companion_answers_is_kept_from_the_caller() {
+    for answer in [
+        &b"HTTP/1.1 200 OK\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,\"message\":\"SECRET\"}}"[..],
+        b"HTTP/1.1 200 OK\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocol\":\"SECRET\"}}",
+        b"HTTP/1.1 200 OK\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocol\":0,\"bevy\":\"SECRET\"}}",
+        b"HTTP/1.1 200 OK\r\n\r\nSECRET is not JSON",
+        b"HTTP/1.1 500 SECRET\r\n\r\nSECRET",
+        b"SECRET, not HTTP\r\n\r\n",
+    ] {
+        let (addr, _) = not_a_companion(answer);
+        let error = Editor::new().attach(&addr, TOKEN).unwrap_err();
+        assert!(
+            error.code == "incompatible" || error.code == "unreachable",
+            "{error:?}"
+        );
+        assert!(!error.message.contains("SECRET"), "{}", error.message);
+    }
+}
+
+#[test]
+fn only_a_scene_file_can_be_named() {
+    let (mut editor, _game) = attached();
+    for path in ["/etc/passwd", "/dev/zero", "level.ron", ".scn"] {
+        assert_eq!(
+            code(editor.run_line(&format!(":scene \"{path}\""))),
+            "bad_argument",
+            "{path}"
+        );
+    }
+    editor.run_line(":scene level.scn.ron").unwrap();
+    editor.run_line(":scene level.scn").unwrap();
+}

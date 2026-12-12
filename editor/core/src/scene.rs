@@ -22,6 +22,18 @@ use std::path::Path;
 
 use oxeon_editor_protocol::STABLE_ID_TYPE_PATH;
 
+/// The largest scene file the editor reads.
+pub const MAX_SCENE: u64 = 64 << 20;
+
+/// Whether `path` names a scene file, by the extensions Bevy's scene
+/// loader takes (`.scn.ron`, `.scn`), after a name of its own.
+pub fn is_scene_name(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    [".scn.ron", ".scn"]
+        .iter()
+        .any(|ext| name.strip_suffix(ext).is_some_and(|stem| !stem.is_empty()))
+}
+
 /// A scene file: its resources and entities, values as RON text.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Scene {
@@ -33,9 +45,34 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// Reads a regular file of at most [`MAX_SCENE`] bytes: checked before
+    /// it's opened, as opening a FIFO waits for a writer, and reading a
+    /// device may never end.
     pub fn read(path: &Path) -> Result<Scene, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Scene::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+        use std::io::Read;
+        let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let regular = |metadata: &std::fs::Metadata| {
+            if !metadata.is_file() {
+                return Err(at(&"not a regular file"));
+            }
+            if metadata.len() > MAX_SCENE {
+                return Err(at(&format_args!("larger than {MAX_SCENE} bytes")));
+            }
+            Ok(())
+        };
+        regular(&std::fs::metadata(path).map_err(|e| at(&e))?)?;
+        let file = std::fs::File::open(path).map_err(|e| at(&e))?;
+        // Again on what was opened: the path may name another file now.
+        regular(&file.metadata().map_err(|e| at(&e))?)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_SCENE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| at(&e))?;
+        if bytes.len() as u64 > MAX_SCENE {
+            return Err(at(&format_args!("larger than {MAX_SCENE} bytes")));
+        }
+        let text = String::from_utf8(bytes).map_err(|_| at(&"not UTF-8"))?;
+        Scene::parse(&text).map_err(|e| at(&e))
     }
 
     /// Writes the file whole: to a new file beside it (a name of its own,
@@ -54,14 +91,33 @@ impl Scene {
             WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let temporary = path.with_file_name(temporary);
+        // The file's own permissions, which a private scene keeps (the new
+        // file's are the umask's); a file not there yet gets the umask's.
+        let permissions = std::fs::metadata(path).ok().map(|m| m.permissions());
+        let mut options = std::fs::OpenOptions::new();
         // `create_new` never opens through a link or over another write's
         // file.
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        options.write(true).create_new(true);
+        // On Unix the new file has the old one's mode from its start (the
+        // umask may only take bits away), so a private scene is never
+        // readable by others, not even until the rename; without setuid,
+        // setgid or sticky bits.
+        #[cfg(unix)]
+        let permissions = permissions.map(|p| {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mode = p.mode() & 0o777;
+            options.mode(mode);
+            std::fs::Permissions::from_mode(mode)
+        });
+        options
             .open(&temporary)
             .and_then(|mut file| {
                 use std::io::Write;
+                // Exactly the old mode (the umask may have taken bits), set
+                // before writing; elsewhere, the read-only flag.
+                if let Some(permissions) = permissions {
+                    file.set_permissions(permissions)?;
+                }
                 file.write_all(self.to_ron().as_bytes())?;
                 file.sync_all()
             })
@@ -629,6 +685,90 @@ mod tests {
         assert_eq!(Scene::read(&path).unwrap(), scene);
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert_eq!(left.len(), 1, "{left:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("oxeon-scene-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn only_a_regular_file_is_read() {
+        let dir = scratch("kinds");
+        let error = Scene::read(&dir).unwrap_err();
+        assert!(error.contains("not a regular file"), "{error}");
+        // A device would never end, and a FIFO would block the editor's
+        // frame: both are refused before they're opened.
+        #[cfg(unix)]
+        {
+            let error = Scene::read(Path::new("/dev/zero")).unwrap_err();
+            assert!(error.contains("not a regular file"), "{error}");
+            let fifo = dir.join("fifo.scn.ron");
+            let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+            if made.is_ok_and(|s| s.success()) {
+                let error = Scene::read(&fifo).unwrap_err();
+                assert!(error.contains("not a regular file"), "{error}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_past_the_cap_is_refused() {
+        let dir = scratch("cap");
+        let path = dir.join("big.scn.ron");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_SCENE + 1).unwrap();
+        let error = Scene::read(&path).unwrap_err();
+        assert!(error.contains("larger than"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scene_file_names() {
+        for good in ["level.scn.ron", "a/b/level.scn", "C:\\games\\x.scn.ron"] {
+            assert!(is_scene_name(good), "{good}");
+        }
+        for bad in [
+            "level.ron",
+            "/etc/passwd",
+            "/dev/zero",
+            "scn.ron",
+            ".scn",
+            "level.scn.ron/",
+            "",
+        ] {
+            assert!(!is_scene_name(bad), "{bad}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_keeps_the_files_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("mode");
+        let path = dir.join("private.scn.ron");
+        let scene = Scene::parse(BEVY).unwrap();
+        scene.write(&path).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        for (old, new) in [
+            (0o600, 0o600),
+            (0o640, 0o640),
+            (0o4755, 0o755),
+            (0o2644, 0o644),
+        ] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(old)).unwrap();
+            scene.write(&path).unwrap();
+            assert_eq!(mode(&path), new, "{old:o}");
+        }
+        // A read-only file is written again, and stays read-only.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        scene.write(&path).unwrap();
+        assert_eq!(mode(&path), 0o400);
+        assert_eq!(Scene::read(&path).unwrap(), scene);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
