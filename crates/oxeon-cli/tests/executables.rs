@@ -708,6 +708,9 @@ fn builds_for_another_platform() {
         let out = output(
             Command::new(env!("CARGO_BIN_EXE_oxeon"))
                 .current_dir(&pkg)
+                // Nothing cached, and a download that can't succeed.
+                .env("OXEON_HOME", d.0.join("home"))
+                .env("OXEON_RUNNER_URL", "http://127.0.0.1:9")
                 .arg("build")
                 .args(args),
         );
@@ -738,13 +741,28 @@ fn builds_for_another_platform() {
         .unwrap();
     let (ok, err) = build(&["--target", triple]);
     assert!(!ok);
-    assert!(
-        err.contains(&format!(
-            "there's no runner for {platform} here, and oxeon {} wasn't released with one to download: give one with `--runner <path>`",
-            env!("CARGO_PKG_VERSION")
-        )),
-        "{err}"
-    );
+    // A version released with runners (its digests in runners.toml, from
+    // the release's pull request on) downloads one; an earlier one says so.
+    let digests = include_str!("../runners.toml");
+    let released = digests.contains(&format!("version = \"{}\"", env!("CARGO_PKG_VERSION")))
+        && digests.contains(&format!("\"{triple}\""));
+    if released {
+        assert!(
+            err.contains(&format!(
+                "could not download http://127.0.0.1:9/v{}/",
+                env!("CARGO_PKG_VERSION")
+            )),
+            "{err}"
+        );
+    } else {
+        assert!(
+            err.contains(&format!(
+                "there's no runner for {platform} here, and oxeon {} wasn't released with one to download: give one with `--runner <path>`",
+                env!("CARGO_PKG_VERSION")
+            )),
+            "{err}"
+        );
+    }
     let (ok, err) = build(&["--target", "riscv64gc-unknown-linux-gnu"]);
     assert!(!ok);
     assert!(
