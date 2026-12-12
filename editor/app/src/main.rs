@@ -19,20 +19,43 @@ use oxeon_editor_app::{Core, PluginRefused};
 #[derive(Resource)]
 struct Lines(Mutex<Receiver<String>>);
 
+const USAGE: &str = "usage: oxeon-editor [--config <folder>] [--build-deadline <seconds>]";
+
 fn main() {
     // Plugins are installed in `--config <folder>`, by default
     // `$OXEON_HOME/editor` (`~/.oxeon/editor`).
+    let mut config: Option<std::path::PathBuf> = None;
+    let mut build = oxeon_editor_app::PluginBuild::default();
     let mut args = std::env::args().skip(1);
-    let config: Option<std::path::PathBuf> = match (args.next().as_deref(), args.next()) {
-        (Some("--config"), Some(dir)) if args.next().is_none() => Some(dir.into()),
-        (None, _) => oxeon_package::git::oxeon_home()
-            .ok()
-            .map(|home| home.join("editor")),
-        _ => {
-            eprintln!("usage: oxeon-editor [--config <folder>]");
-            std::process::exit(2);
+    while let Some(arg) = args.next() {
+        match (arg.as_str(), args.next()) {
+            ("--config", Some(dir)) if config.is_none() => config = Some(dir.into()),
+            ("--build-deadline", Some(seconds)) => match seconds
+                .parse::<f64>()
+                .ok()
+                .filter(|s| *s > 0.0)
+                .and_then(|s| Duration::try_from_secs_f64(s).ok())
+            {
+                Some(deadline) => build.deadline = deadline,
+                None => {
+                    eprintln!(
+                        "error: `--build-deadline` takes a positive number of seconds, not `{seconds}`"
+                    );
+                    eprintln!("{USAGE}");
+                    std::process::exit(2);
+                }
+            },
+            _ => {
+                eprintln!("{USAGE}");
+                std::process::exit(2);
+            }
         }
-    };
+    }
+    let config = config.or_else(|| {
+        oxeon_package::git::oxeon_home()
+            .ok()
+            .map(|home| home.join("editor"))
+    });
     let editor = match config {
         Some(config) => oxeon_editor::Editor::with_config(config),
         None => oxeon_editor::Editor::new(),
@@ -49,6 +72,7 @@ fn main() {
     oxeon_editor_app::app(editor)
         .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16)))
         .insert_resource(Lines(Mutex::new(lines)))
+        .insert_resource(build)
         .add_systems(Update, (report, command_line).chain())
         .run();
 }

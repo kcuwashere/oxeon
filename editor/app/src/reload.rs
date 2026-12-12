@@ -251,6 +251,7 @@ fn follow_lock(world: &mut World) {
 /// [`MAX_BUILDS`] are under way. A plugin building already stays queued.
 fn start_builds(world: &mut World) {
     let prelude = world.resource::<OxeonBindings>().prelude.clone();
+    let how = world.resource::<crate::PluginBuild>().clone();
     let mut waiting = VecDeque::new();
     loop {
         let mut watched = world.resource_mut::<Watched>();
@@ -286,10 +287,11 @@ fn start_builds(world: &mut World) {
         };
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         let prelude = prelude.clone();
+        let how = how.clone();
         let started = std::thread::Builder::new()
             .name("oxeon-plugin-reload".to_owned())
             .spawn(move || {
-                let built = build(&package, &prelude);
+                let built = build(&package, &prelude, &how);
                 let _ = send.send((package, built));
             });
         match started {
