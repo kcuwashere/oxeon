@@ -31,6 +31,9 @@ pub enum BrpFailure {
     TimedOut(Duration),
     /// The companion refused the token.
     Refused,
+    /// The token isn't one ([`oxeon_editor_protocol::is_token`]): nothing
+    /// was sent.
+    BadToken,
     /// An HTTP answer other than the token's refusal.
     Http(String),
     /// The method's own error.
@@ -75,6 +78,11 @@ impl Client {
     }
 
     fn post(&self, body: &str, timeout: Duration) -> Result<(u16, Vec<u8>), BrpFailure> {
+        // `attach` refuses such a token first: this keeps any other caller
+        // from writing its own bytes into the request.
+        if !oxeon_editor_protocol::is_token(&self.token) {
+            return Err(BrpFailure::BadToken);
+        }
         let unreachable = |e: std::io::Error| match e.kind() {
             std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
                 BrpFailure::TimedOut(timeout)

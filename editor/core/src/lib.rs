@@ -33,8 +33,8 @@ pub use install::{Asks, GrantAsked, Installed, MIN_API_LEVEL, PLUGINS_LOCK, Plug
 /// `session.timing`'s answer.
 pub use oxeon_editor_protocol::Timing;
 use oxeon_editor_protocol::{
-    FROM_RON_METHOD, HELLO_METHOD, HIDDEN_CODE, Hello, PROTOCOL, READ_ONLY_CODE, READING_METHODS,
-    STABLE_ID_TYPE_PATH, TIMING_METHOD, TO_RON_METHOD,
+    FROM_RON_METHOD, HELLO_METHOD, HIDDEN_CODE, Hello, MAX_TOKEN_LEN, PROTOCOL, READ_ONLY_CODE,
+    READING_METHODS, STABLE_ID_TYPE_PATH, TIMING_METHOD, TO_RON_METHOD,
 };
 use scene::Scene;
 use serde_json::{Value, json};
@@ -204,12 +204,34 @@ impl Editor {
     pub fn attach(&mut self, address: &str, token: &str) -> Result<Session, ApiError> {
         self.need(EditorGrant::Sessions, "`session.attach`")?;
         self.not_in_event("`session.attach`")?;
+        // Before connecting: the token goes into the request's header as it
+        // is, and a line break in it would let a caller (a plugin with only
+        // `sessions`) write its own request to any local port.
+        if !oxeon_editor_protocol::is_token(token) {
+            return Err(ApiError::new(
+                "bad_argument",
+                format!(
+                    "a token is 1 to {MAX_TOKEN_LEN} printable ASCII characters, without spaces"
+                ),
+            ));
+        }
         let addr = loopback(address)?;
         let client = Client::new(addr, token.to_owned());
+        // What a server that isn't the companion answers stays out of the
+        // error: the caller may be a plugin, which mustn't read other local
+        // services through it. The codes and the OS's error remain, for the
+        // user to find the right port.
+        let not_companion = || {
+            ApiError::new(
+                "incompatible",
+                format!("{addr} isn't a game with the Oxeon editor's companion"),
+            )
+        };
         let hello = client
             .call(HELLO_METHOD, Value::Null, self.brp_timeout())
             .map_err(|f| match f {
                 BrpFailure::Refused => ApiError::new("refused", "the game refused the token"),
+                BrpFailure::BadToken => ApiError::new("bad_argument", "not a token"),
                 BrpFailure::Unreachable(e) => ApiError::new("unreachable", format!("{addr}: {e}")),
                 BrpFailure::TimedOut(t) => {
                     ApiError::new("unreachable", format!("{addr}: no answer within {t:?}"))
@@ -222,20 +244,23 @@ impl Editor {
                         "{addr} refused the request (HTTP 403): the address may not be the companion's; check the game's port"
                     ),
                 ),
-                BrpFailure::Http(e) | BrpFailure::Rpc { message: e, .. } => ApiError::new(
-                    "incompatible",
-                    format!("{addr} isn't a game with the Oxeon editor's companion: {e}"),
-                ),
+                BrpFailure::Http(_) | BrpFailure::Rpc { .. } => not_companion(),
             })?;
-        let hello: Hello = serde_json::from_value(hello)
-            .map_err(|e| ApiError::new("incompatible", format!("oxeon.hello: {e}")))?;
+        let hello: Hello = serde_json::from_value(hello).map_err(|_| not_companion())?;
         if hello.protocol != PROTOCOL || !bevy::SUPPORTED.contains(&hello.bevy.as_str()) {
+            // A version as the companion gives one (`0.20`), or none.
+            let bevy = if hello.bevy.len() <= 8
+                && hello.bevy.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            {
+                hello.bevy.as_str()
+            } else {
+                "an unknown version"
+            };
             return Err(ApiError::new(
                 "incompatible",
                 format!(
-                    "the game's companion speaks protocol {} with Bevy {}; this editor, protocol {PROTOCOL} with Bevy {}",
+                    "the game's companion speaks protocol {} with Bevy {bevy}; this editor, protocol {PROTOCOL} with Bevy {}",
                     hello.protocol,
-                    hello.bevy,
                     bevy::SUPPORTED.join(", ")
                 ),
             ));
@@ -272,6 +297,14 @@ impl Editor {
     /// `session.scene`: names the game's scene file, where kept edits go.
     pub fn set_scene(&mut self, session: SessionId, path: &str) -> Result<Session, ApiError> {
         self.need(EditorGrant::Scene, "`session.scene`")?;
+        // Only a scene file is read and rewritten: not any file the
+        // editor's user can write.
+        if !scene::is_scene_name(path) {
+            return Err(ApiError::new(
+                "bad_argument",
+                format!("`{path}` isn't a scene file: its name ends in `.scn.ron` or `.scn`"),
+            ));
+        }
         let index = self.index(session)?;
         let session = &mut self.sessions[index].session;
         session.scene = Some(path.to_owned());
@@ -346,7 +379,9 @@ impl Editor {
                     });
                     lost(&attached.session)
                 }
-                BrpFailure::Refused => ApiError::new("refused", "the game refused the token"),
+                BrpFailure::Refused | BrpFailure::BadToken => {
+                    ApiError::new("refused", "the game refused the token")
+                }
                 BrpFailure::Rpc { code, message } if code == bevy::ENTITY_NOT_FOUND => {
                     ApiError::new("no_entity", message)
                 }

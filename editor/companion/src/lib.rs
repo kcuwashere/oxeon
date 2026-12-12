@@ -43,8 +43,8 @@ use bevy_remote::{
     RemoteSystems,
 };
 use oxeon_editor_protocol::{
-    DEFAULT_PORT, FROM_RON_METHOD, HELLO_METHOD, Hello, PORT_ENV, PROTOCOL, TIMING_METHOD,
-    TO_RON_METHOD, TOKEN_ENV, Timing,
+    DEFAULT_PORT, FROM_RON_METHOD, HELLO_METHOD, Hello, MAX_TOKEN_LEN, PORT_ENV, PROTOCOL,
+    TIMING_METHOD, TO_RON_METHOD, TOKEN_ENV, Timing, is_token,
 };
 use serde::de::DeserializeSeed;
 use serde_json::Value;
@@ -87,9 +87,9 @@ impl OxeonEditorCompanion {
         self
     }
 
-    /// The token the editor must send, at least [`MIN_TOKEN_LEN`]
-    /// characters. Without one, it is `OXEON_EDITOR_TOKEN`, or a random one,
-    /// printed once; a shorter one is refused for a random one.
+    /// The token the editor must send: [`MIN_TOKEN_LEN`] to
+    /// [`MAX_TOKEN_LEN`] printable ASCII characters without spaces. Without one, it is `OXEON_EDITOR_TOKEN`, or a random one,
+    /// printed once on stderr; another one is refused for a random one.
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
         self
@@ -166,19 +166,26 @@ impl Plugin for OxeonEditorCompanion {
         }
         let given = self.token.clone().or_else(token_from_env);
         let token = match given {
-            Some(token) if token.chars().count() >= MIN_TOKEN_LEN => token,
+            Some(token) if token.len() >= MIN_TOKEN_LEN && is_token(&token) => token,
             given => {
-                if given.is_some_and(|t| !t.is_empty()) {
-                    report_error(&format!(
-                        "the Oxeon editor's token is shorter than {MIN_TOKEN_LEN} characters; using a random one"
-                    ));
+                if let Some(given) = given.filter(|t| !t.is_empty()) {
+                    report_error(&if is_token(&given) {
+                        format!(
+                            "the Oxeon editor's token is shorter than {MIN_TOKEN_LEN} characters; using a random one"
+                        )
+                    } else {
+                        // The editor sends it in a header as it is.
+                        format!(
+                            "the Oxeon editor's token isn't {MIN_TOKEN_LEN} to {MAX_TOKEN_LEN} printable ASCII characters without spaces; using a random one"
+                        )
+                    });
                 }
                 match random_token() {
                     Some(token) => {
-                        // Printed as well as logged: a game without
-                        // `LogPlugin` shows no log.
+                        // Printed only, never logged: a log may be kept
+                        // in a file or sent elsewhere.
                         eprintln!("Oxeon editor token: {token}");
-                        bevy_log::info!("Oxeon editor token: {token}");
+                        bevy_log::info!("Oxeon editor token: a random one, printed on stderr");
                         token
                     }
                     None => {

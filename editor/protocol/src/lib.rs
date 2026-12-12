@@ -16,6 +16,16 @@ pub const DEFAULT_PORT: u16 = 15702;
 /// The environment variable a game's editor token comes from.
 pub const TOKEN_ENV: &str = "OXEON_EDITOR_TOKEN";
 
+/// The longest token the editor sends and the companion takes.
+pub const MAX_TOKEN_LEN: usize = 256;
+
+/// Whether `token` can be a token: 1 to [`MAX_TOKEN_LEN`] printable ASCII
+/// characters other than the space. It goes into an HTTP header as it is,
+/// so nothing else may be in it (a line break would end the header).
+pub fn is_token(token: &str) -> bool {
+    (1..=MAX_TOKEN_LEN).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic())
+}
+
 /// The environment variable the companion's port comes from, when the game
 /// doesn't set one ([`DEFAULT_PORT`] without either; 0 for any free one).
 pub const PORT_ENV: &str = "OXEON_EDITOR_PORT";
