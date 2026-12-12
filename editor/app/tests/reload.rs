@@ -1,0 +1,296 @@
+//! Reloading plugins as their files change (docs/EDITOR.md, "Running in
+//! the editor"): a folder plugin changed on disk is checked again, built,
+//! and swapped in; its old panels and commands go first. A version refused
+//! or not compiling leaves the old one running.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use bevy_app::App;
+use bevy_ecs::message::{Message, Messages};
+use oxeon::{ModLog, ModReport};
+use oxeon_editor::{ApiError, Editor};
+use oxeon_editor_app::{Core, LoadedPlugins, PluginRefused};
+use serde_json::{Value, json};
+
+fn folder(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("reload-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn manifest(dir: &Path, grants: &str) {
+    let name = dir.file_name().unwrap().to_str().unwrap();
+    std::fs::write(
+        dir.join("Oxeon.toml"),
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\neditor = [{grants}]\n"
+        ),
+    )
+    .unwrap();
+}
+
+/// Version `version` of a plugin: at `Startup` it registers `kept` (which
+/// replies with the version) and each of `commands` (each replying with
+/// its name), and opens the panel `main`.
+fn plugin_source(version: &str, commands: &[&str]) -> String {
+    let mut register = String::new();
+    let mut handlers = String::new();
+    for name in commands {
+        register.push_str(&format!(
+            "    info!(\"{name} {{}}\", command::register(\"{name}\", \"A command.\", Vec::new(), \"{name}\").is_ok());\n"
+        ));
+        handlers.push_str(&format!(
+            "pub fn {name}() {{\n    command::reply(Json::Str(\"{name}\".to_string())).unwrap();\n}}\n\n"
+        ));
+    }
+    format!(
+        "use bevy::prelude::*;\nuse editor::Json;\nuse editor::command;\n\nfn start() {{\n    info!(\"kept {{}}\", command::register(\"kept\", \"Its version.\", Vec::new(), \"kept\").is_ok());\n{register}    info!(\"panel {{}}\", editor::ui::panel(\"main\", \"Main\", \"left\").is_ok());\n    info!(\"started {version}\");\n}}\n\npub fn kept() {{\n    command::reply(Json::Str(\"{version}\".to_string())).unwrap();\n}}\n\n{handlers}pub fn plugin(app: &mut App) {{\n    app.add_systems(Startup, start);\n}}\n"
+    )
+}
+
+/// The plugin `name` in `root`, installed with `read`.
+fn install(editor: &mut Editor, root: &Path, name: &str, lib: &str) -> PathBuf {
+    let dir = root.join(name);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    manifest(&dir, "\"read\"");
+    std::fs::write(dir.join("src/lib.ox"), lib).unwrap();
+    editor
+        .run_line(&format!(":install \"{}\" read", dir.display()))
+        .unwrap();
+    dir
+}
+
+#[derive(Default, Debug)]
+struct Seen {
+    refused: Vec<PluginRefused>,
+    reports: Vec<ModReport>,
+    logs: Vec<String>,
+}
+
+struct Run {
+    app: App,
+    seen: Seen,
+}
+
+impl Run {
+    fn start(editor: Editor) -> Run {
+        let mut app = oxeon_editor_app::app(editor);
+        app.finish();
+        app.cleanup();
+        let mut run = Run {
+            app,
+            seen: Seen::default(),
+        };
+        run.frames(3);
+        run
+    }
+
+    fn frame(&mut self) {
+        self.app.update();
+        self.seen
+            .refused
+            .extend(drain::<PluginRefused>(&mut self.app));
+        self.seen.reports.extend(drain::<ModReport>(&mut self.app));
+        self.seen.logs.extend(
+            drain::<ModLog>(&mut self.app)
+                .into_iter()
+                .map(|log| log.text),
+        );
+    }
+
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            self.frame();
+        }
+    }
+
+    /// Frames until `done`, at most 60 s (a reload is seen within
+    /// `WATCH_EVERY`, then built on a thread).
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Run) -> bool) {
+        let start = Instant::now();
+        while !done(self) {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "never {what}: {:?}",
+                self.seen
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            self.frame();
+        }
+    }
+
+    fn line(&mut self, line: &str) -> Result<Value, ApiError> {
+        self.app
+            .world_mut()
+            .resource_mut::<Core>()
+            .editor
+            .run_line(line)
+    }
+
+    fn panels(&self) -> Vec<(String, u64)> {
+        self.app
+            .world()
+            .resource::<Core>()
+            .editor
+            .panels()
+            .into_iter()
+            .map(|p| (p.name, p.entity))
+            .collect()
+    }
+
+    fn logged(&self, text: &str) -> usize {
+        self.seen.logs.iter().filter(|t| *t == text).count()
+    }
+}
+
+fn drain<M: Message + Clone>(app: &mut App) -> Vec<M> {
+    app.world_mut()
+        .resource_mut::<Messages<M>>()
+        .drain()
+        .collect()
+}
+
+/// A change to a plugin's source reloads it: its old panel goes and its
+/// new version opens it again, its commands are the new version's (one it
+/// no longer registers is gone, a new one is there), and its handlers run
+/// in the new version.
+#[test]
+fn a_changed_plugin_is_reloaded_its_commands_and_panels_replaced() {
+    let root = folder("changed");
+    let mut editor = Editor::with_config(root.join("config"));
+    let dir = install(
+        &mut editor,
+        &root,
+        "reloader",
+        &plugin_source("v1", &["old"]),
+    );
+
+    let mut run = Run::start(editor);
+    assert_eq!(run.logged("started v1"), 1, "{:?}", run.seen);
+    assert_eq!(run.line(":kept"), Ok(json!("v1")));
+    assert_eq!(run.line(":old"), Ok(json!("old")));
+    let before = run.panels();
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert_eq!(before[0].0, "reloader.main");
+
+    std::fs::write(
+        dir.join("src/lib.ox"),
+        plugin_source("v2", &["new", "newer"]),
+    )
+    .unwrap();
+    run.until("reloaded", |run| run.logged("started v2") == 1);
+    assert_eq!(run.logged("kept true"), 2, "{:?}", run.seen);
+    assert_eq!(run.logged("panel true"), 2, "{:?}", run.seen);
+    assert!(run.seen.refused.is_empty(), "{:?}", run.seen);
+    assert_eq!(run.line(":kept"), Ok(json!("v2")));
+    assert_eq!(run.line(":new"), Ok(json!("new")));
+    assert_eq!(run.line(":old").unwrap_err().code, "unknown_command");
+    let after = run.panels();
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(after[0].0, "reloader.main");
+    assert_ne!(after[0].1, before[0].1, "a new panel, with a new node");
+    run.frame();
+    let old = bevy_ecs::entity::Entity::from_bits(before[0].1);
+    assert!(
+        run.app.world().get_entity(old).is_err(),
+        "the old panel's node is gone"
+    );
+    let new = bevy_ecs::entity::Entity::from_bits(after[0].1);
+    assert!(run.app.world().get_entity(new).is_ok());
+}
+
+/// A new version asking for a grant the user didn't approve is refused,
+/// as at start (`grants_grew`), and the old version runs on with its
+/// panels and commands; one that doesn't compile is reported, the old
+/// version kept, until it's fixed.
+#[test]
+fn a_refused_or_broken_version_leaves_the_old_one_running() {
+    let root = folder("refused");
+    let mut editor = Editor::with_config(root.join("config"));
+    let dir = install(&mut editor, &root, "steady", &plugin_source("v1", &[]));
+    let mut run = Run::start(editor);
+    assert_eq!(run.line(":kept"), Ok(json!("v1")));
+    let panels = run.panels();
+
+    manifest(&dir, "\"read\", \"edit\"");
+    std::fs::write(dir.join("src/lib.ox"), plugin_source("v2", &[])).unwrap();
+    run.until("refused", |run| !run.seen.refused.is_empty());
+    let refused = &run.seen.refused[0];
+    assert_eq!(refused.plugin.as_deref(), Some("steady"));
+    assert_eq!(refused.error.code, "grants_grew", "{refused:?}");
+    run.frames(3);
+    assert_eq!(run.line(":kept"), Ok(json!("v1")));
+    assert_eq!(run.panels(), panels);
+    assert_eq!(run.logged("started v2"), 0);
+
+    manifest(&dir, "\"read\"");
+    std::fs::write(
+        dir.join("src/lib.ox"),
+        "pub fn plugin(app: &mut App) {\n    oops\n}\n",
+    )
+    .unwrap();
+    run.until("reported", |run| {
+        run.seen
+            .reports
+            .iter()
+            .any(|r| matches!(r, ModReport::CompileFailed { .. }))
+    });
+    let failed = run
+        .seen
+        .reports
+        .iter()
+        .find_map(|r| match r {
+            ModReport::CompileFailed {
+                name,
+                kept_previous,
+                ..
+            } => Some((name.clone(), *kept_previous)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(failed, ("steady".to_owned(), true));
+    run.frames(3);
+    assert_eq!(run.line(":kept"), Ok(json!("v1")));
+    assert_eq!(run.panels(), panels);
+
+    std::fs::write(dir.join("src/lib.ox"), plugin_source("v3", &[])).unwrap();
+    run.until("fixed", |run| run.logged("started v3") == 1);
+    assert_eq!(run.line(":kept"), Ok(json!("v3")));
+}
+
+/// A plugin that didn't compile at start loads once it's fixed.
+#[test]
+fn a_plugin_broken_at_start_loads_once_fixed() {
+    let root = folder("fixed");
+    let mut editor = Editor::with_config(root.join("config"));
+    let dir = install(
+        &mut editor,
+        &root,
+        "later",
+        "pub fn plugin(app: &mut App) {\n    oops\n}\n",
+    );
+    let mut run = Run::start(editor);
+    assert!(
+        run.seen.reports.iter().any(|r| matches!(
+            r,
+            ModReport::CompileFailed {
+                kept_previous: false,
+                ..
+            }
+        )),
+        "{:?}",
+        run.seen
+    );
+    assert!(run.app.world().resource::<LoadedPlugins>().0.is_empty());
+
+    std::fs::write(dir.join("src/lib.ox"), plugin_source("v1", &[])).unwrap();
+    run.until("loaded", |run| run.logged("started v1") == 1);
+    assert_eq!(run.line(":kept"), Ok(json!("v1")));
+    let loaded = &run.app.world().resource::<LoadedPlugins>().0;
+    assert_eq!(
+        loaded.iter().map(|p| p.name()).collect::<Vec<_>>(),
+        ["later"]
+    );
+}

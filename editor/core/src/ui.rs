@@ -228,12 +228,16 @@ impl Editor {
         }
     }
 
-    /// `plugin` is unloaded, or about to be reloaded: what it made in the
-    /// core's UI goes (its panels, with their nodes). A reloaded plugin
-    /// makes its panels again if it wants them. The app calls this where
-    /// it unloads or reloads a plugin.
+    /// `plugin` is unloaded, or about to be reloaded: its panels go (with
+    /// their nodes), and so do the commands it registered. A reloaded
+    /// plugin makes its panels and registers its commands again, those it
+    /// still wants. The app calls this once the old version is out of the
+    /// world, before the new one runs.
     pub fn plugin_unloaded(&mut self, plugin: &str) {
         self.close_panels_of(plugin);
+        let namespace = crate::grants::namespace(plugin);
+        self.commands
+            .retain(|_, command| command.owner.as_deref() != Some(namespace.as_str()));
     }
 
     /// Closes every panel of `plugin`'s: it was refused or failed.
