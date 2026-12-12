@@ -641,8 +641,10 @@ impl Emitter<'_, '_> {
                 let size = self.lcx.layout(t)?.size;
                 self.operand(&args[0])?;
                 self.operand(&args[1])?;
-                self.emit(I::I32Const(size as i32));
-                self.emit(I::I32Mul);
+                if size != 1 {
+                    self.emit(I::I32Const(size as i32));
+                    self.emit(I::I32Mul);
+                }
                 self.emit(I::I32Add);
                 self.store_result(dest, POINTER)
             }
