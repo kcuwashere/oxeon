@@ -486,7 +486,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Host events and callbacks, triggered by mods: `commands.trigger(..)` of the game's events and of a mod's own (`#[derive(Event)]`), heard by every mod that declares it the same way; nesting and per-frame limits
 - [x] Host events and callbacks, one entity: a mod's `commands.entity(e).observe(f)` runs `f` only for the events targeting `e` (the game's `EntityEvent`s, lifecycle events), despawned with it and when the mod unloads or reloads
 - [x] Host events and callbacks, bundles: a tuple a mod spawns or inserts goes in as one bundle (an observer of `Add<(A, B)>` runs once for it, as in Rust)
-- [ ] Host events and callbacks, the rest: a closure as an entity's observer (`commands.entity(e).observe(|ev: On<E>, ..| ..)`), its captures kept by the host for each observer
+- [x] Host events and callbacks, closures: a closure as an entity's observer (`commands.entity(e).observe(move |ev: On<E>, ..| ..)`), each observer keeping its own copy of its captures (plain data), freed with it; a borrowing closure refused (E0373)
+- [ ] Host events and callbacks, the rest: closure observers capturing what owns memory (`String`, `Vec`, `Box`), dropped when the observer goes
 - [x] Edit log: every live edit of a component recorded in the editor (`world.set`, `:set`), from what to what; reverting one or all, and edits the game overwrites marked so, never shown as applied
 - [x] Edit log, kept: an edit of an entity of the game's scene file written into it (`log.keep`, `:keep`; the file named with `session.scene`, `:scene`), in Bevy's own `.scn.ron` format, sorted so diffs stay small; entities the game's code spawns refused as live only
 - [x] Bevy UI components for mods, enough to build panels: `Node` and its layout types, `Text`, `BackgroundColor`, `BorderColor`, `ChildOf` for nesting, Bevy's constructors and defaults
@@ -507,9 +508,11 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Plugins' commands: `command.register` from a plugin, its handler (a public function) run as the plugin by `command.run` and the command line, a name registered again by its plugin replaced; names kept to the plugin's namespace, re-entry refused (`reentered`), per-frame limits the plugin's
 - [x] Events for plugins: the spec in [editor/API.md](editor/API.md) ("Events"), and the core's events `core.session_attached`, `core.session_detached`, `core.session_lost`, `core.edit_applied` and `core.edit_reverted`, queued by the core during a call (bounded) and triggered in the editor's world once per frame, in order, for plugins' observers (`On<editor::EditApplied>`), each needing `read`; only the editor triggers them
 - [ ] Events for plugins, the rest: the selection (`selection.set`, `selection.get`) and `core.selection_changed`
-- [ ] Reloading plugins as their files change, their commands replaced (those no longer registered removed)
+- [ ] Reloading plugins as their files change, their commands replaced (those no longer registered removed) and their panels closed first (`Editor::plugin_unloaded`)
 - [ ] The `editor` library from the compiler, for packages with `[editor]` (so `oxeon check` and the language server know `editor::`; the editor's app adds it now), and typed calls for the rest of level 0 (`log.list` and `world.get` have theirs)
-- [ ] The editor's UI: a window, the docks and the command line as Bevy UI, panels (`ui.panel`, `ui.close`, `ui.panels`; `:panels`, `:hide`, `:show`), the core's own nodes out of plugins' reach; tested headless ([editor/API.md](editor/API.md), "UI")
+- [x] The editor's UI, panels: the docks and the command line as Bevy UI, panels (`ui.panel`, `ui.close`, `ui.panels`; `:panels`, `:hide`, `:show`), the core's own nodes out of plugins' reach and each panel its plugin's (`HiddenFromMods`, `OwnedByMod`); tested headless ([editor/API.md](editor/API.md), "UI")
+- [ ] Panels isolated from other plugins' queries: another plugin can't read or write a panel's nodes (`Text`, `Node`, `BackgroundColor`)
+- [ ] The editor's UI, the rest: a window, the centre's lines and answers, keys on the command line
 - [ ] The theme: `editor::Theme` as a resource, `core.default`, `theme.define` with its contrast check (`low_contrast`), `theme.set`, `:theme`, `core.theme_changed` ([editor/API.md](editor/API.md), "Theme")
 - [ ] The first panel, the edit log, as an example plugin: made with `ui.panel`, styled from the theme, refreshed on `core.edit_applied` and `core.edit_reverted`; tested headless against dodge
 - [ ] Examples and theming: the panels it comes with as plugins to copy and change

@@ -859,6 +859,11 @@ pub enum HostFn {
     /// `commands.entity(e).observe(f)`: runs the function `f` as an
     /// observer of the events targeting the entity (args: entity bits).
     Observe(DefId),
+    /// `commands.entity(e).observe(move |ev: On<E>, ..| ..)`: runs the
+    /// closure with this id as an observer of the events targeting the
+    /// entity, with its own copy of what it captures (args: entity bits,
+    /// the closure value).
+    ObserveClosure(u32),
     /// `writer.write(message)`: sends a message of this type (args: the
     /// message).
     Write(Ty),

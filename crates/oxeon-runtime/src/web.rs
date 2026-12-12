@@ -1218,10 +1218,17 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
     let s = state.clone();
     add(
         "observe",
-        Closure::<dyn FnMut(u64, u32)>::new(move |entity, observer| {
+        Closure::<dyn FnMut(u64, u32, u32, u32)>::new(move |entity, observer, ptr, len| {
             let mut state = s.borrow_mut();
-            if state.record(0) {
-                state.calls.push(HostCall::Observe { entity, observer });
+            if !state.record(len as usize) {
+                return;
+            }
+            if let Some(captures) = state.copy_out(ptr, len) {
+                state.calls.push(HostCall::Observe {
+                    entity,
+                    observer,
+                    captures,
+                });
             }
         })
         .into_js_value(),

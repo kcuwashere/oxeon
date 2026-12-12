@@ -8,9 +8,9 @@
 //! its systems and observers make the editor's calls (the `editor`
 //! library, over `oxeon_editor`) as the plugin, with its approved grants
 //! ([`Core`]'s [`EditorHost`]). Their observers hear the core's events
-//! ([`events`]). No UI yet.
-
-pub mod events;
+//! ([`events`]). The UI is Bevy UI in the editor's world (`ui.rs`,
+//! [`Frame`]): the core's frame, and a node per panel, which its plugin
+//! fills.
 
 use std::collections::HashMap;
 
@@ -25,10 +25,15 @@ use bevy_ecs::prelude::*;
 use bevy_time::TimePlugin;
 use oxeon::editor::{EditorHost, EditorPlugins};
 use oxeon::{
-    FailureAction, ModFailurePolicy, ModReport, OxeonBindings, OxeonMod, OxeonPlugin, OxeonSource,
+    FailureAction, ModFailurePolicy, ModReport, OxeonAppExt, OxeonBindings, OxeonMod, OxeonPlugin,
+    OxeonSource,
 };
 use oxeon_editor::{ApiError, Editor, Plugin, PluginCode, PluginPackage};
 use oxeon_runtime::{Capabilities, RuntimeConfig};
+
+pub mod events;
+mod ui;
+pub use ui::Frame;
 
 /// The fuel one call of a plugin's (a system, an observer, its `plugin`)
 /// may use: roughly, how many instructions it may run.
@@ -78,6 +83,12 @@ impl EditorHost for Core {
             Err(error) => serde_json::json!({ "error": error }),
         };
         serde_json::to_vec(&response).unwrap_or_default()
+    }
+
+    /// The panels the plugin's calls made, in the world before the call's
+    /// commands put its nodes under them.
+    fn apply(world: &mut World) {
+        ui::apply(world);
     }
 }
 
@@ -155,6 +166,14 @@ pub fn app(mut editor: Editor) -> App {
         AssetPlugin::default(),
         oxeon_plugin(),
     ))
+    // Bevy UI for plugins (their panels' nodes), as a game gives mods.
+    .register_type::<bevy_ui::Node>()
+    .register_type::<bevy_ui::widget::Text>()
+    .register_type::<bevy_text::TextColor>()
+    .register_type::<bevy_text::TextFont>()
+    .register_type::<bevy_ui::BackgroundColor>()
+    .register_type::<bevy_ui::BorderColor>()
+    .expose_bevy_to_mods()
     .init_resource::<LoadedPlugins>()
     .add_message::<PluginRefused>()
     .add_systems(Startup, load_plugins);
@@ -165,6 +184,7 @@ pub fn app(mut editor: Editor) -> App {
         editor,
         running: HashMap::new(),
     });
+    ui::build(&mut app);
     app
 }
 

@@ -65,6 +65,7 @@ mod handles;
 mod heap;
 mod messages;
 mod methods;
+mod reach;
 pub mod reflect;
 pub mod save;
 mod systems;
@@ -79,6 +80,7 @@ pub use failures::{
 pub use methods::IntoModMethod;
 /// Diagnostics, as [`ModReport::CompileFailed`] carries them.
 pub use oxeon_diagnostics as diagnostics;
+pub use reach::{HiddenFromMods, OwnedByMod};
 pub use systems::ModSystems;
 
 use std::collections::HashMap;
@@ -209,6 +211,9 @@ impl Plugin for OxeonPlugin {
                 First,
                 (new_frame, apply_mod_sources, compile_mods, install_mods).chain(),
             );
+        // Mods' queries skip what the host hides: known before any mod's
+        // system is built.
+        app.world_mut().register_component::<HiddenFromMods>();
         // (`GameGrants` is only there in a game run on `oxeon-game`: a world
         // with one more resource iterates its queries in another order.)
         #[cfg(all(feature = "os", not(target_arch = "wasm32")))]
@@ -1410,8 +1415,13 @@ fn observe(
     m: &Arc<LoadedMod>,
     info: &oxeon_compiler::SystemInfo,
 ) -> Result<Entity, String> {
-    let observer =
-        events::Observes::of(world, bindings, m, info)?.observer(world, bindings, m, info);
+    let observer = events::Observes::of(world, bindings, m, info)?.observer(
+        world,
+        bindings,
+        m,
+        info,
+        Vec::new(),
+    );
     Ok(world.spawn(observer).id())
 }
 

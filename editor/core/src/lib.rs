@@ -16,6 +16,7 @@ mod grants;
 mod install;
 mod line;
 mod scene;
+mod ui;
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -36,6 +37,9 @@ use oxeon_editor_protocol::{
 };
 use scene::Scene;
 use serde_json::{Value, json};
+pub use ui::{
+    Dock, Entities as UiEntities, MAX_PANEL_NAME, MAX_PANELS, MAX_TITLE, Panel, UiChange,
+};
 
 /// A command's code: the editor, and one JSON value per argument typed.
 pub type Handler = Box<HandlerFn>;
@@ -121,6 +125,8 @@ pub struct Editor {
     /// ([`Editor::set_delivering`]): their calls that would make events are
     /// refused (`in_event`).
     delivering: bool,
+    /// The panels, and what changed in them for the app to make.
+    ui: ui::Ui,
 }
 
 /// A replay of the edit log: `edits[..at]` are applied, the rest reverted.
@@ -164,6 +170,7 @@ impl Editor {
             config: None,
             events: events::Queue::default(),
             delivering: false,
+            ui: ui::Ui::default(),
         };
         core_commands(&mut editor);
         editor
@@ -1649,6 +1656,12 @@ impl Editor {
                 });
                 json!({})
             }
+            Call::UiPanel { name, title, dock } => to_json(self.open_panel(&name, &title, dock)?),
+            Call::UiClose { name } => {
+                self.close_panel(&name)?;
+                json!({})
+            }
+            Call::UiPanels => to_json(self.panels()),
         })
     }
 }
@@ -2175,7 +2188,9 @@ fn core_needs(name: &str) -> &'static [EditorGrant] {
         "move" => &[Edit, Scene],
         "scene" => &[Scene],
         // Only the user's, whatever a plugin's grants.
-        "help" | "inspect" | "install" | "plugins" => &[],
+        "help" | "inspect" | "install" | "plugins" | "hide" | "show" => &[],
+        // As `ui.panels`.
+        "panels" => &[],
         _ => unreachable!("the core's command `{name}` has no grants listed"),
     }
 }
@@ -2186,7 +2201,7 @@ fn core_commands(editor: &mut Editor) {
         summary: summary.to_owned(),
         args,
     };
-    let core: [(CommandSpec, Handler); 22] = [
+    let core: [(CommandSpec, Handler); 25] = [
         (
             command(
                 "attach",
@@ -2464,6 +2479,26 @@ fn core_commands(editor: &mut Editor) {
                 vec![],
             ),
             Box::new(|editor, _| Ok(to_json(editor.installed()?))),
+        ),
+        (
+            command("panels", "The panels, by name, and their docks.", vec![]),
+            Box::new(|editor, _| Ok(to_json(editor.panels()))),
+        ),
+        (
+            command(
+                "hide",
+                "Hide a panel: its nodes stay, and its plugin runs on.",
+                vec![ArgSpec::new("panel", ArgKind::String)],
+            ),
+            Box::new(|editor, args| editor.show_panel(args[0].as_str().unwrap_or_default(), false)),
+        ),
+        (
+            command(
+                "show",
+                "Show a hidden panel again.",
+                vec![ArgSpec::new("panel", ArgKind::String)],
+            ),
+            Box::new(|editor, args| editor.show_panel(args[0].as_str().unwrap_or_default(), true)),
         ),
         (
             command(
