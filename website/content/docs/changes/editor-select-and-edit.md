@@ -1,0 +1,3 @@
+- The editor's hierarchy panel selects: pressing an entity's row sets the selection (`selection.set`), and the selected rows show it, wherever the selection was set.
+- The editor's inspector panel edits numbers: each number (and each of a vector's) has `-` and `+` buttons writing it a step away through the edit log (`world.set`, undone with `:revert`); the plugin now asks for `edit`, and approved `read` alone it shows the refusal. Plugins write a component with `editor::world::set(session, entity, component, field, value)`.
+- The editor's `selection.set` counts the entities given against its cap (10,000) before dropping duplicates.

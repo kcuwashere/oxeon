@@ -1278,11 +1278,9 @@ fn calls_queue_events_in_order() {
     assert_eq!(editor.take_events(usize::MAX), []);
 }
 
-/// A game that answers the hello and then goes away: its session is lost,
-/// and `core.session_lost` is queued once.
-#[test]
-fn a_lost_session_queues_its_event_once() {
-    use oxeon_editor::Event;
+/// An editor attached to a game that answers the hello and then goes
+/// away: the next request to it loses the session.
+fn attached_to_a_game_that_goes() -> Editor {
     use std::io::{Read, Write};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1307,12 +1305,53 @@ fn a_lost_session_queues_its_event_once() {
     let mut editor = Editor::new();
     editor.run_line(&format!(":attach {addr} {TOKEN}")).unwrap();
     game.join().unwrap();
+    editor
+}
+
+/// A lost session's `core.session_lost` is queued once.
+#[test]
+fn a_lost_session_queues_its_event_once() {
+    use oxeon_editor::Event;
+    let mut editor = attached_to_a_game_that_goes();
     assert_eq!(code(editor.run_line("get #player")), "lost");
     assert_eq!(code(editor.run_line("get #player")), "lost");
     assert_eq!(
         editor.take_events(usize::MAX),
         [
             Event::SessionAttached { session: 1 },
+            Event::SessionLost { session: 1 },
+        ]
+    );
+}
+
+/// A lost session keeps its selection (only detaching clears it): reading
+/// the selected entity is `lost`, as any read of the session is.
+#[test]
+fn a_lost_session_keeps_its_selection() {
+    use oxeon_editor::Event;
+    let mut editor = attached_to_a_game_that_goes();
+    let selected = json!({ "session": 1, "entities": [5] });
+    // Selecting sends nothing to the game.
+    assert_eq!(
+        editor
+            .call_json(json!({ "call": "selection.set", "session": 1, "entities": [5] }))
+            .unwrap(),
+        selected
+    );
+    let read = json!({ "call": "world.get", "session": 1, "entity": { "entity": 5 } });
+    assert_eq!(code(editor.call_json(read.clone())), "lost");
+    assert_eq!(
+        editor
+            .call_json(json!({ "call": "selection.get" }))
+            .unwrap(),
+        selected
+    );
+    assert_eq!(code(editor.call_json(read)), "lost");
+    assert_eq!(
+        editor.take_events(usize::MAX),
+        [
+            Event::SessionAttached { session: 1 },
+            Event::SelectionChanged,
             Event::SessionLost { session: 1 },
         ]
     );
@@ -1715,16 +1754,21 @@ fn selecting_entities() {
     ] {
         assert_eq!(code(editor.call_json(call.clone())), expected, "{call}");
     }
-    // Up to the cap, duplicates aside.
+    // The cap counts the request, duplicates too: one past it is refused
+    // though the rest would fit.
     let mut many: Vec<u64> = (0..oxeon_editor::MAX_SELECTION as u64).collect();
     many.push(0);
+    let past_cap = json!({ "call": "selection.set", "session": 1, "entities": many });
+    assert_eq!(code(editor.call_json(past_cap)), "bad_argument");
+    many.pop();
+    many[1] = 0;
     let at_cap = json!({ "call": "selection.set", "session": 1, "entities": many });
     assert_eq!(
         editor.call_json(at_cap).unwrap()["entities"]
             .as_array()
             .unwrap()
             .len(),
-        oxeon_editor::MAX_SELECTION
+        oxeon_editor::MAX_SELECTION - 1
     );
     editor.take_events(usize::MAX);
 

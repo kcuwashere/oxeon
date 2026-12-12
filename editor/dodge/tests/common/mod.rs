@@ -212,8 +212,17 @@ impl Run {
     }
 
     /// The text lines in the panel `name`, top first: the panel's one node
-    /// of rows (made again on each refresh), then its children.
+    /// of rows (made again on each refresh), then its children. A line
+    /// without text of its own (a row with buttons) is its first child's.
     pub fn lines(&mut self, name: &str) -> Vec<(String, Color)> {
+        self.line_entities(name)
+            .into_iter()
+            .map(|(text, color, _)| (text, color))
+            .collect()
+    }
+
+    /// The panel's lines as [`Run::lines`] reads them, each with its node.
+    pub fn line_entities(&mut self, name: &str) -> Vec<(String, Color, Entity)> {
         let Some(panel) = self.panel(name) else {
             return Vec::new();
         };
@@ -228,12 +237,35 @@ impl Run {
         lines
             .iter()
             .map(|e| {
+                let label = match world.get::<Text>(e) {
+                    Some(_) => e,
+                    None => world.get::<Children>(e).expect("a line without text")[0],
+                };
                 (
-                    world.get::<Text>(e).unwrap().0.clone(),
-                    world.get::<TextColor>(e).unwrap().0,
+                    world.get::<Text>(label).unwrap().0.clone(),
+                    world.get::<TextColor>(label).unwrap().0,
+                    e,
                 )
             })
             .collect()
+    }
+
+    /// The node of the panel `name`'s line `text`.
+    pub fn line_entity(&mut self, name: &str, text: &str) -> Entity {
+        let lines = self.line_entities(name);
+        lines
+            .iter()
+            .find(|(t, _, _)| t == text)
+            .unwrap_or_else(|| panic!("no line {text:?}: {lines:?}"))
+            .2
+    }
+
+    /// Presses the button `entity`, as Bevy UI does when it's clicked
+    /// (its `Activate`); the app is headless, so nothing else does.
+    pub fn press(&mut self, entity: Entity) {
+        self.app
+            .world_mut()
+            .trigger(bevy_ui_widgets::Activate { entity });
     }
 
     /// The node of the panel `name` (`edit_log.log`).

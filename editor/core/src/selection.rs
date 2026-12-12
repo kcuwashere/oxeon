@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{ApiError, Editor, EditorGrant, Event, SessionId};
 
 /// The most entities selected at once: as many as `world.entities` lists.
+/// A request is checked against it before duplicates are dropped.
 pub const MAX_SELECTION: usize = crate::MAX_ENTITY_ROWS;
 
 /// `selection.get`'s answer: `entities` as `Entity::to_bits`, first the one
@@ -36,8 +37,8 @@ impl Editor {
     ) -> Result<&Selection, ApiError> {
         self.need(EditorGrant::Read, "`selection.set`")?;
         self.index(session)?;
-        let mut seen = HashSet::new();
-        entities.retain(|e| seen.insert(*e));
+        // The request's length, before duplicates go: a long list costs
+        // its dedupe whatever it holds.
         if entities.len() > MAX_SELECTION {
             return Err(ApiError::new(
                 "bad_argument",
@@ -47,6 +48,8 @@ impl Editor {
                 ),
             ));
         }
+        let mut seen = HashSet::new();
+        entities.retain(|e| seen.insert(*e));
         let selection = match entities.is_empty() {
             true => Selection::default(),
             false => Selection {

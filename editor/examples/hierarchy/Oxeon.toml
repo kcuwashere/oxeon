@@ -7,7 +7,8 @@ kind = "mod"
 api = 0
 
 # Listing the game's entities (`world.entities`), finding the attached game
-# (`session.list`) and hearing the sessions' and the log's events need
-# `read`; a panel and the theme need no grant.
+# (`session.list`), reading and setting the selection (`selection.get`,
+# `selection.set`) and hearing the sessions', the log's and the selection's
+# events need `read`; a panel and the theme need no grant.
 [sandbox]
 editor = ["read"]
