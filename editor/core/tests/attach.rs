@@ -256,7 +256,24 @@ fn lists_every_entity_with_its_name_and_parent() {
     let mut sorted = order.clone();
     sorted.sort();
     assert_eq!(order, sorted);
-    assert!(list.len() >= 9, "{rows}");
+    assert!(list.len() >= 8, "{rows}");
+    // Bevy's observers and registered systems (BRP's methods) are left
+    // out. Its resources are too where the game registers `IsResource`,
+    // which this one, without Bevy's default plugins, doesn't.
+    for row in list {
+        let entity = editor
+            .run_line(&format!("get {}", row["display"].as_str().unwrap()))
+            .unwrap();
+        for path in [
+            "bevy_ecs::observer::distributed_storage::Observer",
+            "bevy_ecs::system::system_registry::SystemIdMarker",
+        ] {
+            assert!(
+                entity["components"].get(path).is_none() && entity["skipped"].get(path).is_none(),
+                "{path}: {entity}"
+            );
+        }
+    }
 
     let level = row(&rows, "name", "Level");
     assert_eq!(level["id"], json!("level"));

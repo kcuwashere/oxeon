@@ -68,7 +68,10 @@ fn start_limited_game(
             .register_type::<Level>()
             .register_type::<Seed>()
             .insert_resource(Level(3))
-            .insert_resource(Seed(42));
+            .insert_resource(Seed(42))
+            // An observer, an entity of Bevy's (as are BRP's methods,
+            // registered systems).
+            .add_observer(|_: On<Add<Score>>| {});
         app.world_mut().spawn((
             Score(7),
             Secret(99),
@@ -606,5 +609,96 @@ fn ron_translations_refuse_hidden_types() {
     ] {
         let answer = translate(addr, method, SECRET, field, value);
         assert_eq!(answer["error"]["code"], json!(-23901), "{method}: {answer}");
+    }
+}
+
+const INTERNAL: &str = oxeon_editor_protocol::INTERNAL_TYPE_PATH;
+const OBSERVER: &str = "bevy_ecs::observer::distributed_storage::Observer";
+const SYSTEM: &str = "bevy_ecs::system::system_registry::SystemIdMarker";
+
+/// The entities `world.query` lists with `filter`.
+fn entities(addr: SocketAddr, filter: Value) -> Vec<u64> {
+    let rows = call(addr, "world.query", json!({ "data": {}, "filter": filter }));
+    let rows = rows["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{rows}"));
+    let mut entities: Vec<u64> = rows
+        .iter()
+        .map(|row| row["entity"].as_u64().unwrap())
+        .collect();
+    entities.sort();
+    entities
+}
+
+/// Whether `world.list_components` lists `name` for `entity`.
+fn has(addr: SocketAddr, entity: u64, name: &str) -> bool {
+    let list = call(addr, "world.list_components", json!({ "entity": entity }));
+    list["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{list}"))
+        .iter()
+        .any(|c| c == name)
+}
+
+/// The companion marks Bevy's observers and registered systems with
+/// `Internal`, and only them, so BRP's `without` filter leaves them out;
+/// the editor can't insert or read the marker, and one taken off is back
+/// the next frame.
+#[test]
+fn observers_and_systems_are_marked_internal() {
+    let addr = start_game();
+    let all = entities(addr, json!({}));
+    let engine: Vec<u64> = all
+        .iter()
+        .copied()
+        .filter(|&e| has(addr, e, OBSERVER) || has(addr, e, SYSTEM))
+        .collect();
+    assert!(engine.iter().any(|&e| has(addr, e, OBSERVER)), "{all:?}");
+    assert!(engine.iter().any(|&e| has(addr, e, SYSTEM)), "{all:?}");
+    assert_eq!(entities(addr, json!({ "with": [INTERNAL] })), engine);
+    let game = entities(addr, json!({ "without": [INTERNAL] }));
+    assert!(game.contains(&player(addr)), "{game:?}");
+    assert!(game.iter().all(|e| !engine.contains(e)), "{game:?}");
+
+    // Not a component to BRP: it can't be put on the game's entities (to
+    // hide one) or read.
+    let insert = call(
+        addr,
+        "world.insert_components",
+        json!({ "entity": player(addr), "components": { INTERNAL: null } }),
+    );
+    assert!(insert.get("error").is_some(), "{insert}");
+    assert_eq!(entities(addr, json!({ "with": [INTERNAL] })), engine);
+    let read = call(
+        addr,
+        "world.get_components",
+        json!({ "entity": engine[0], "components": [INTERNAL], "strict": true }),
+    );
+    assert!(read.get("error").is_some(), "{read}");
+    let data = call(
+        addr,
+        "world.query",
+        json!({ "data": { "components": [INTERNAL] }, "strict": true }),
+    );
+    // As data, it gets no value (BRP has no `ReflectComponent` to read).
+    let data = data["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{data}"));
+    assert!(
+        data.iter()
+            .all(|row| row["components"].get(INTERNAL).is_none()),
+        "{data:?}"
+    );
+
+    // Taken off, it's back by the next frame.
+    let removed = call(
+        addr,
+        "world.remove_components",
+        json!({ "entity": engine[0], "components": [INTERNAL] }),
+    );
+    let start = Instant::now();
+    while !entities(addr, json!({ "with": [INTERNAL] })).contains(&engine[0]) {
+        assert!(start.elapsed() < Duration::from_secs(30), "{removed}");
+        std::thread::sleep(Duration::from_millis(5));
     }
 }

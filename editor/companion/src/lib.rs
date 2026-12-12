@@ -9,7 +9,9 @@
 //! methods, `oxeon.hello`, `oxeon.timing` (the game's time per frame), and
 //! `oxeon.to_ron` and `oxeon.from_ron` (a value between BRP's JSON and the
 //! RON of the game's scene files, for the editor to keep edits in one), and
-//! one component, [`StableId`]. The game can limit what the editor does
+//! two components: [`StableId`], and [`Internal`], which it puts on Bevy's
+//! observers and registered systems for the editor to leave them out of
+//! its lists. The game can limit what the editor does
 //! ([`OxeonEditorCompanion::read_only`], [`OxeonEditorCompanion::hide_component`]).
 //! It is off in release builds unless
 //! [`OxeonEditorCompanion::in_release_builds`] says otherwise.
@@ -33,6 +35,7 @@ use bevy_asset::{
 use bevy_ecs::prelude::*;
 use bevy_ecs::reflect::AppTypeRegistry;
 use bevy_ecs::reflect::ReflectComponent;
+use bevy_ecs::system::SystemIdMarker;
 use bevy_reflect::serde::{
     ReflectSerializerProcessor, TypedReflectDeserializer, TypedReflectSerializer,
 };
@@ -63,6 +66,22 @@ pub const MIN_TOKEN_LEN: usize = 16;
 #[derive(Component, Reflect, Debug, Clone, PartialEq, Eq, Hash)]
 #[reflect(Component)]
 pub struct StableId(pub String);
+
+/// Marks Bevy's own entities that are no part of the game's world: its
+/// observers (`Observer`) and registered systems (`SystemIdMarker`), which
+/// Bevy keeps as entities. The companion puts it on each of them every
+/// frame, before BRP answers requests ([`mark_internal`]), so the editor
+/// can leave them out of `world.entities` with BRP's `without` filter:
+/// Bevy's own markers aren't `Reflect`, and BRP can only filter by a type
+/// the registry has.
+///
+/// It is registered without `ReflectComponent` on purpose: BRP can filter
+/// by it, but not insert or read it (as data, a query gets no value for
+/// it), so the editor can't hide one of the game's own entities with it.
+/// Taken off an observer (`world.remove_components`), it is back the next
+/// frame.
+#[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Internal;
 
 /// The address the companion listens on, once it does (a resource).
 #[derive(Resource, Debug, Clone, Copy)]
@@ -226,12 +245,14 @@ impl Plugin for OxeonEditorCompanion {
         app.insert_resource(PendingServer(Mutex::new(Some((
             listener, token, limits, access,
         )))))
+        .register_type::<Internal>()
         .init_resource::<FrameTimer>()
         .add_systems(Startup, start_server)
         .add_systems(
             RemoteLast,
             (
                 frame_start.before(RemoteSystems::ProcessRequests),
+                mark_internal.before(RemoteSystems::ProcessRequests),
                 frame_end.after(RemoteSystems::Cleanup),
             ),
         );
@@ -337,6 +358,24 @@ fn start_server(
     let sender = (*sender).clone();
     if let Err(error) = server::spawn(listener, token, limits, access, sender) {
         bevy_log::error!("the Oxeon editor's companion is off: {error}");
+    }
+}
+
+/// Bevy's observers and registered systems without [`Internal`].
+type Unmarked = (
+    Or<(With<Observer>, With<SystemIdMarker>)>,
+    Without<Internal>,
+);
+
+/// Puts [`Internal`] on the observers and registered systems that don't
+/// have it yet: those spawned since the last frame (or that a request took
+/// it off). In `RemoteLast`, the frame's last schedule, right before BRP
+/// answers, so every request sees them marked. Once they all are, the
+/// query matches no archetype: it costs next to nothing a frame.
+fn mark_internal(mut commands: Commands, unmarked: Query<Entity, Unmarked>) {
+    for entity in &unmarked {
+        // `try_insert`: an observer despawned meanwhile is no error.
+        commands.entity(entity).try_insert(Internal);
     }
 }
 

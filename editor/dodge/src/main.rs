@@ -22,9 +22,11 @@ fn main() -> AppExit {
     )
 }
 
-/// Stable ids for dodge's camera and score text, by their Bevy components
-/// (dodge's own markers are private to it). Until the editor's scene file
-/// gives entities their ids, a game gives them itself.
+/// Stable ids and names for dodge's camera and score text, by their Bevy
+/// components (dodge's own markers are private to it), and a mark at the
+/// camera's centre, its child, so the editor's hierarchy has a parent and
+/// child to show. Until the editor's scene file gives entities their ids,
+/// a game gives them itself.
 fn stable_ids(app: &mut App) {
     app.add_systems(PostStartup, name_entities);
 }
@@ -35,9 +37,18 @@ fn name_entities(
     texts: Query<Entity, With<Text2d>>,
 ) {
     for camera in &cameras {
-        commands.entity(camera).insert(StableId("camera".into()));
+        commands
+            .entity(camera)
+            .insert((StableId("camera".into()), Name::new("Camera")));
+        commands.spawn((
+            Name::new("Centre mark"),
+            Transform::default(),
+            ChildOf(camera),
+        ));
     }
     for text in &texts {
-        commands.entity(text).insert(StableId("score".into()));
+        commands
+            .entity(text)
+            .insert((StableId("score".into()), Name::new("Score")));
     }
 }
