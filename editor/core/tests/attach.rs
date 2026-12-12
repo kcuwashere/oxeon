@@ -256,7 +256,24 @@ fn lists_every_entity_with_its_name_and_parent() {
     let mut sorted = order.clone();
     sorted.sort();
     assert_eq!(order, sorted);
-    assert!(list.len() >= 9, "{rows}");
+    assert!(list.len() >= 8, "{rows}");
+    // Bevy's observers and registered systems (BRP's methods) are left
+    // out. Its resources are too where the game registers `IsResource`,
+    // which this one, without Bevy's default plugins, doesn't.
+    for row in list {
+        let entity = editor
+            .run_line(&format!("get {}", row["display"].as_str().unwrap()))
+            .unwrap();
+        for path in [
+            "bevy_ecs::observer::distributed_storage::Observer",
+            "bevy_ecs::system::system_registry::SystemIdMarker",
+        ] {
+            assert!(
+                entity["components"].get(path).is_none() && entity["skipped"].get(path).is_none(),
+                "{path}: {entity}"
+            );
+        }
+    }
 
     let level = row(&rows, "name", "Level");
     assert_eq!(level["id"], json!("level"));
@@ -1550,36 +1567,48 @@ fn bits(index: u32) -> u64 {
 
 /// A BRP that takes a type it doesn't register as an error (Bevy's
 /// `strict` queries do, and a game without Bevy's default plugins may not
-/// register `IsResource`): `world.entities` asks again without the filter.
+/// register `IsResource`): `world.entities` asks again without
+/// `IsResource`, keeping the companion's `Internal`, and only a game that
+/// refuses that too (an older companion's) is asked without a filter.
 #[test]
 fn entities_without_bevys_filter_when_the_game_refuses_it() {
-    let (addr, seen) = fake_game(|_, params| {
-        if params.get("filter").is_some() {
-            return Err((
-                -23402,
-                "Component `bevy_ecs::resource::IsResource` isn't registered or used in the world"
-                    .into(),
-            ));
+    let internal = oxeon_editor_protocol::INTERNAL_TYPE_PATH;
+    for refused in ["bevy_ecs::resource::IsResource", internal] {
+        let (addr, seen) = fake_game(move |_, params| {
+            let without = params["filter"]["without"].as_array().cloned();
+            let names = |path: &str| without.iter().flatten().any(|p| p == path);
+            if names("bevy_ecs::resource::IsResource") || names(refused) {
+                return Err((
+                    -23402,
+                    format!("Component `{refused}` isn't registered or used in the world"),
+                ));
+            }
+            Ok(json!([
+                { "entity": bits(1), "components": { "bevy_ecs::name::Name": "Door", "bevy_ecs::hierarchy::ChildOf": bits(0) } },
+                { "entity": bits(0), "components": { "bevy_ecs::name::Name": "Level" } },
+            ]))
+        });
+        let mut editor = Editor::new();
+        editor.run_line(&format!(":attach {addr} {TOKEN}")).unwrap();
+        let entities = editor.run_line("entities").unwrap();
+        assert_eq!(
+            entities,
+            json!({ "rows": [
+                { "entity": bits(0), "display": "0v0", "name": "Level" },
+                { "entity": bits(1), "display": "1v0", "name": "Door", "parent": bits(0) },
+            ], "truncated": 0 })
+        );
+        let seen = seen.lock().unwrap();
+        let filters: Vec<&Value> = seen.iter().map(|q| &q["filter"]).collect();
+        let mut want = vec![
+            json!({ "without": ["bevy_ecs::resource::IsResource", internal] }),
+            json!({ "without": [internal] }),
+        ];
+        if refused == internal {
+            want.push(Value::Null);
         }
-        Ok(json!([
-            { "entity": bits(1), "components": { "bevy_ecs::name::Name": "Door", "bevy_ecs::hierarchy::ChildOf": bits(0) } },
-            { "entity": bits(0), "components": { "bevy_ecs::name::Name": "Level" } },
-        ]))
-    });
-    let mut editor = Editor::new();
-    editor.run_line(&format!(":attach {addr} {TOKEN}")).unwrap();
-    let entities = editor.run_line("entities").unwrap();
-    assert_eq!(
-        entities,
-        json!({ "rows": [
-            { "entity": bits(0), "display": "0v0", "name": "Level" },
-            { "entity": bits(1), "display": "1v0", "name": "Door", "parent": bits(0) },
-        ], "truncated": 0 })
-    );
-    let seen = seen.lock().unwrap();
-    assert_eq!(seen.len(), 2, "{seen:?}");
-    assert!(seen[0].get("filter").is_some(), "{seen:?}");
-    assert!(seen[1].get("filter").is_none(), "{seen:?}");
+        assert_eq!(filters, want.iter().collect::<Vec<_>>(), "{refused}");
+    }
 }
 
 /// `world.entities` gives at most `MAX_ENTITY_ROWS` rows, the lowest

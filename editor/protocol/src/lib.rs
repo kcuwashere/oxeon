@@ -78,6 +78,10 @@ pub const READ_ONLY_CODE: i16 = -23902;
 /// it, so the companion's crate keeps its name for every Bevy version).
 pub const STABLE_ID_TYPE_PATH: &str = "oxeon_editor_companion::StableId";
 
+/// The type path of the companion's `Internal` marker, on Bevy's observers
+/// and registered systems: `world.entities` leaves out what has it.
+pub const INTERNAL_TYPE_PATH: &str = "oxeon_editor_companion::Internal";
+
 /// The largest request body the companion reads.
 pub const MAX_REQUEST: usize = 1 << 20;
 

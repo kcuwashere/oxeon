@@ -119,10 +119,12 @@ fn code_of(result: Result<Value, oxeon_editor::ApiError>) -> String {
     result.expect_err("an error").code
 }
 
-/// `world.entities` lists dodge's entities, by index, with their stable
-/// ids, and leaves out Bevy's resources, which Bevy 0.20 keeps as entities.
+/// `world.entities` lists dodge's own entities, by index, with their
+/// stable ids, and leaves out Bevy's: its resources (Bevy 0.20 keeps them
+/// as entities) and its observers and registered systems (about 140 in
+/// dodge), which the companion marks.
 #[test]
-fn lists_dodges_entities_without_bevys_resources() {
+fn lists_dodges_entities_without_bevys_own() {
     let port = free_port();
     let _game = start_dodge(port);
     let mut editor = Editor::new();
@@ -137,15 +139,23 @@ fn lists_dodges_entities_without_bevys_resources() {
             "{id}: {rows:?}"
         );
     }
+    let bevys = [
+        "bevy_ecs::resource::IsResource",
+        "bevy_ecs::observer::distributed_storage::Observer",
+        "bevy_ecs::system::system_registry::SystemIdMarker",
+        "oxeon_editor_companion::Internal",
+    ];
     for row in rows {
         let entity = editor
             .run_line(&format!("get {}", row["display"].as_str().unwrap()))
             .unwrap();
-        assert!(
-            entity["components"]
-                .get("bevy_ecs::resource::IsResource")
-                .is_none(),
-            "{entity}"
-        );
+        // Read or not (Bevy's markers aren't `Reflect`), every component
+        // the entity has is under one of the two.
+        for path in bevys {
+            assert!(
+                entity["components"].get(path).is_none() && entity["skipped"].get(path).is_none(),
+                "{path}: {entity}"
+            );
+        }
     }
 }
