@@ -429,6 +429,7 @@ Panel = { name: string, title: string, dock: Dock, entity: u64, shown: bool }
 - **Grants.** None: panels reach neither a game nor the machine.
 - **In the `editor` library**: `editor::ui::panel(name, title, dock)` gives an `editor::ui::Panel` whose `entity` is an `Entity`; `editor::ui::close(name)`, `editor::ui::panels()`.
 - **Tests** run the editor headless: a panel's nodes, their parents and their colours are read from the world, without a window.
+- **The first panel** built on these is the edit log, an example plugin (`editor/examples/edit_log`, [EDITOR.md](../EDITOR.md), "Running in the editor"): `ui.panel`, rows remade with one `log.list` when the log's events or `core.theme_changed` come, styled from `editor::Theme`.
 
 ## Theme
 

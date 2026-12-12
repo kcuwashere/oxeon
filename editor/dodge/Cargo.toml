@@ -20,6 +20,10 @@ oxeon-game = { path = "../../crates/oxeon-game", default-features = false }
 
 [dev-dependencies]
 oxeon-editor = { path = "../core" }
+# The editor's app, running the example plugins against dodge
+# (`tests/edit_log.rs`).
+oxeon-editor-app = { path = "../app" }
+oxeon.workspace = true
 serde_json.workspace = true
 
 [lints.rust]
