@@ -112,9 +112,11 @@ pub mod session {
 pub mod world {
     use super::{Error, Json};
 
-    /// `world.entities`: every entity of the game attached as `session`,
-    /// by index, each with its `entity` and, when it has them, its stable
-    /// `id`, `name` and `parent`. Needs `read`.
+    /// `world.entities`: the entities of the game attached as `session`,
+    /// `{ rows, truncated }`: `rows` by index, each with its `entity`,
+    /// `display` and, when it has them, its stable `id`, `name` and
+    /// `parent`, at most 10,000 of them; `truncated` counts the rest.
+    /// Needs `read`.
     pub fn entities(session: u32) -> Result<Json, Error> {
         super::call(&super::message(
             "world.entities",

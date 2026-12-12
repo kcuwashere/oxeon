@@ -83,6 +83,10 @@ pub trait PluginCode: Send + Sync {
 /// The most commands a plugin may register.
 pub const MAX_COMMANDS_PER_PLUGIN: usize = 256;
 
+/// The most rows `world.entities` gives; past it, `truncated` counts the
+/// rest (about 1 MiB of JSON, a quarter of what a plugin's call may take).
+pub const MAX_ENTITY_ROWS: usize = 10_000;
+
 /// The most bytes a plugin's command's spec may take, as JSON.
 pub const MAX_COMMAND_SPEC: usize = 4096;
 
@@ -490,19 +494,18 @@ impl Editor {
     }
 
     /// `world.entities`: every entity of the game, with its stable id,
-    /// `Name` and parent, by index. A type the game hides is left out of
-    /// every row.
-    pub fn entities(&mut self, session: SessionId) -> Result<Vec<EntityRow>, ApiError> {
+    /// `Name` and parent, by index, the first [`MAX_ENTITY_ROWS`] of them.
+    /// A type the game hides is left out of every row.
+    pub fn entities(&mut self, session: SessionId) -> Result<Entities, ApiError> {
         let index = self.index(session)?;
         let paths = [STABLE_ID_TYPE_PATH, bevy::NAME, bevy::CHILD_OF];
-        // `option`: an entity without one of them is listed too.
-        let query = |paths: &[&str]| json!({ "data": { "option": paths }, "filter": { "without": bevy::INTERNAL } });
-        let rows = match self.brp(index, "world.query", query(&paths)) {
+        let mut filter = true;
+        let rows = match self.query_entities(index, &paths, &mut filter) {
             Ok(rows) => rows,
             // The companion refuses a query naming a hidden type, and
             // doesn't say which: each alone, leaving out the hidden ones.
             Err(error) if error.code == "hidden" => {
-                let mut rows = self.brp(index, "world.query", query(&[]))?;
+                let mut rows = self.query_entities(index, &[], &mut filter)?;
                 let mut at: BTreeMap<u64, usize> = BTreeMap::new();
                 for (i, row) in rows.as_array().into_iter().flatten().enumerate() {
                     if let Some(bits) = row["entity"].as_u64() {
@@ -510,7 +513,7 @@ impl Editor {
                     }
                 }
                 for path in paths {
-                    let some = match self.brp(index, "world.query", query(&[path])) {
+                    let some = match self.query_entities(index, &[path], &mut filter) {
                         Ok(some) => some,
                         Err(error) if error.code == "hidden" => continue,
                         Err(error) => return Err(error),
@@ -547,7 +550,39 @@ impl Editor {
             })
             .collect();
         list.sort_by_key(|row| bevy::order(row.entity));
-        Ok(list)
+        let truncated = list.len().saturating_sub(MAX_ENTITY_ROWS) as u64;
+        list.truncate(MAX_ENTITY_ROWS);
+        Ok(Entities {
+            rows: list,
+            truncated,
+        })
+    }
+
+    /// `world.query` for every entity, with `paths` if it has them
+    /// (`option`) and, while `filter` holds, without Bevy's own entities
+    /// ([`bevy::INTERNAL`]). A game whose BRP refuses the filter (one that
+    /// takes a type it doesn't register as an error) is asked again
+    /// without it, and `filter` stays off for the call's later queries.
+    fn query_entities(
+        &mut self,
+        index: usize,
+        paths: &[&str],
+        filter: &mut bool,
+    ) -> Result<Value, ApiError> {
+        let query = |filter: bool| {
+            let mut query = json!({ "data": { "option": paths } });
+            if filter {
+                query["filter"] = json!({ "without": bevy::INTERNAL });
+            }
+            query
+        };
+        if *filter {
+            match self.brp(index, "world.query", query(true)) {
+                Err(error) if error.code == "game_error" => *filter = false,
+                answer => return answer,
+            }
+        }
+        self.brp(index, "world.query", query(false))
     }
 
     /// The type paths of an entity's components.
@@ -2125,7 +2160,6 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// A `StableId`'s string, however the game's reflection writes it.
 /// A `Name` as BRP gives it: a string (its `Serialize`), or the struct
 /// reflection writes without it.
 fn name(value: &Value) -> Option<String> {
@@ -2145,6 +2179,7 @@ fn parent(value: &Value) -> Option<u64> {
     }
 }
 
+/// A `StableId`'s string, however the game's reflection writes it.
 fn stable_id(value: &Value) -> Option<&str> {
     match value {
         Value::String(id) => Some(id),

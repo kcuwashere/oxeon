@@ -128,7 +128,8 @@ fn lists_dodges_entities_without_bevys_resources() {
     let mut editor = Editor::new();
     attach(&mut editor, port);
     let rows = editor.run_line("entities").unwrap();
-    let rows = rows.as_array().unwrap();
+    assert_eq!(rows["truncated"], json!(0), "{rows}");
+    let rows = rows["rows"].as_array().unwrap();
     for id in ["camera", "score"] {
         assert_eq!(
             rows.iter().filter(|row| row["id"] == id).count(),

@@ -242,6 +242,8 @@ fn lists_every_entity_with_its_name_and_parent() {
         .call_json(json!({ "call": "world.entities", "session": 1 }))
         .unwrap();
     assert_eq!(rows, message);
+    assert_eq!(rows["truncated"], json!(0), "{rows}");
+    let rows = rows["rows"].clone();
     let list = rows.as_array().unwrap();
     // Every entity, by index, as Bevy displays them.
     let order: Vec<(u32, u32)> = list
@@ -278,7 +280,7 @@ fn hidden_types_are_left_out_of_the_entities() {
     let (mut editor, _game) = attach_to(start_limited_game(|c| {
         c.hide_type_path("bevy_ecs::name::Name")
     }));
-    let rows = editor.run_line("entities").unwrap();
+    let rows = editor.run_line("entities").unwrap()["rows"].clone();
     assert!(
         rows.as_array()
             .unwrap()
@@ -296,7 +298,7 @@ fn hidden_types_are_left_out_of_the_entities() {
     assert_eq!(door["parent"], level["entity"]);
 
     let (mut editor, _game) = attach_to(start_limited_game(|c| c.hide_component::<ChildOf>()));
-    let rows = editor.run_line("entities").unwrap();
+    let rows = editor.run_line("entities").unwrap()["rows"].clone();
     assert!(
         rows.as_array()
             .unwrap()
@@ -1479,4 +1481,131 @@ fn only_a_scene_file_can_be_named() {
     }
     editor.run_line(":scene level.scn.ron").unwrap();
     editor.run_line(":scene level.scn").unwrap();
+}
+
+/// A game that isn't one: a server answering the hello, and every other
+/// request with `answer(method, params)` (`Err((code, message))` for a BRP
+/// error). Each request it gets is kept in the returned list.
+fn fake_game(
+    answer: impl Fn(&str, &Value) -> Result<Value, (i64, String)> + Send + 'static,
+) -> (SocketAddr, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let requests = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut reader = BufReader::new(stream);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            let method = request["method"].as_str().unwrap();
+            let reply = if method == oxeon_editor_protocol::HELLO_METHOD {
+                json!({ "result": { "protocol": oxeon_editor_protocol::PROTOCOL, "bevy": "0.20" } })
+            } else {
+                requests.lock().unwrap().push(request["params"].clone());
+                match answer(method, &request["params"]) {
+                    Ok(result) => json!({ "result": result }),
+                    Err((code, message)) => {
+                        json!({ "error": { "code": code, "message": message } })
+                    }
+                }
+            };
+            let mut reply = reply;
+            reply["jsonrpc"] = json!("2.0");
+            reply["id"] = json!(1);
+            let reply = reply.to_string();
+            let mut stream = reader.into_inner();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+        }
+    });
+    (addr, seen)
+}
+
+/// An entity's bits as Bevy 0.20 keeps them, from its index (generation 0).
+fn bits(index: u32) -> u64 {
+    u64::from(index ^ u32::MAX)
+}
+
+/// A BRP that takes a type it doesn't register as an error (Bevy's
+/// `strict` queries do, and a game without Bevy's default plugins may not
+/// register `IsResource`): `world.entities` asks again without the filter.
+#[test]
+fn entities_without_bevys_filter_when_the_game_refuses_it() {
+    let (addr, seen) = fake_game(|_, params| {
+        if params.get("filter").is_some() {
+            return Err((
+                -23402,
+                "Component `bevy_ecs::resource::IsResource` isn't registered or used in the world"
+                    .into(),
+            ));
+        }
+        Ok(json!([
+            { "entity": bits(1), "components": { "bevy_ecs::name::Name": "Door", "bevy_ecs::hierarchy::ChildOf": bits(0) } },
+            { "entity": bits(0), "components": { "bevy_ecs::name::Name": "Level" } },
+        ]))
+    });
+    let mut editor = Editor::new();
+    editor.run_line(&format!(":attach {addr} {TOKEN}")).unwrap();
+    let entities = editor.run_line("entities").unwrap();
+    assert_eq!(
+        entities,
+        json!({ "rows": [
+            { "entity": bits(0), "display": "0v0", "name": "Level" },
+            { "entity": bits(1), "display": "1v0", "name": "Door", "parent": bits(0) },
+        ], "truncated": 0 })
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen[0].get("filter").is_some(), "{seen:?}");
+    assert!(seen[1].get("filter").is_none(), "{seen:?}");
+}
+
+/// `world.entities` gives at most `MAX_ENTITY_ROWS` rows, the lowest
+/// indices, and counts the rest in `truncated`.
+#[test]
+fn entities_stop_at_the_row_cap() {
+    use oxeon_editor::MAX_ENTITY_ROWS;
+    let extra = 3;
+    let (addr, _) = fake_game(move |_, _| {
+        // Highest index first: the cap keeps the lowest, not the first given.
+        Ok((0..(MAX_ENTITY_ROWS + extra) as u32)
+            .rev()
+            .map(|i| json!({ "entity": bits(i), "components": {} }))
+            .collect())
+    });
+    let mut editor = Editor::new();
+    editor.run_line(&format!(":attach {addr} {TOKEN}")).unwrap();
+    let entities = editor
+        .call_json(json!({ "call": "world.entities", "session": 1 }))
+        .unwrap();
+    assert_eq!(entities["truncated"], json!(extra));
+    let rows = entities["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), MAX_ENTITY_ROWS);
+    assert_eq!(rows[0]["display"], json!("0v0"));
+    assert_eq!(
+        rows[MAX_ENTITY_ROWS - 1]["display"],
+        json!(format!("{}v0", MAX_ENTITY_ROWS - 1))
+    );
 }

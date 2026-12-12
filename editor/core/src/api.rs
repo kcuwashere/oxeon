@@ -101,6 +101,15 @@ pub struct EntityRow {
     pub parent: Option<u64>,
 }
 
+/// `world.entities`' answer: the rows, by index, at most
+/// [`crate::MAX_ENTITY_ROWS`], and how many more the game has.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entities {
+    pub rows: Vec<EntityRow>,
+    /// The entities left out past the cap: 0 when `rows` is the whole list.
+    pub truncated: u64,
+}
+
 /// A resource, as `world.get_resource` reads it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResourceData {
