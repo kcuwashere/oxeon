@@ -346,9 +346,14 @@ pub(crate) fn function<'r>(
     }
     // Large values that are never alive together share their slots
     // (`frame`): one region of the frame holds them all.
+    // (A local nothing mentions, a temporary the MIR passes did without,
+    // takes no room.)
+    let used = oxeon_mir::used_locals(body);
     let mut sizes = Vec::with_capacity(body.locals.len());
     for (i, decl) in body.locals.iter().enumerate() {
-        let own = !(1..=body.arg_count).contains(&i) && !(i == 0 && ret == RetRepr::Memory);
+        let own = !(1..=body.arg_count).contains(&i)
+            && !(i == 0 && ret == RetRepr::Memory)
+            && (used[i] || i == 0);
         sizes.push(match own.then(|| lcx.class(&decl.ty)) {
             Some(Ok(Class::Memory(layout))) => Some((layout.size, layout.align)),
             _ => None,
@@ -367,6 +372,10 @@ pub(crate) fn function<'r>(
     };
     for (i, decl) in body.locals.iter().enumerate() {
         if (1..=body.arg_count).contains(&i) || (i == 0 && ret == RetRepr::Memory) {
+            continue;
+        }
+        if !used[i] && i != 0 {
+            e.reprs[i] = Repr::None;
             continue;
         }
         if let Some(at) = shared.offset(i) {
@@ -468,6 +477,7 @@ pub(crate) fn function<'r>(
             e.code[at] = I::I32Const(frame);
         }
     }
+    forward_locals(&mut e.code, &e.registering);
     // (Positions after the `nop`s go.)
     let kept = kept_positions(&e.code);
     e.code.retain(|i| !matches!(i, I::Nop));
@@ -631,6 +641,7 @@ fn cleanup_function<'r>(
             e.code[at] = I::I32Const(size);
         }
     }
+    forward_locals(&mut e.code, &[]);
     e.code.retain(|i| !matches!(i, I::Nop));
     let refuel = e.refuel();
     Ok(Emitted {
@@ -798,6 +809,47 @@ impl Emitted {
     }
 }
 
+/// Leaves a value on the stack instead of passing it through a local:
+/// `local.set n; local.get n` goes (two `nop`s) when that `local.get` is
+/// the only one of `n` in the function, and becomes `local.tee n`
+/// otherwise. Code emitted from MIR does this at nearly every statement (a
+/// result set, then read right away), and fuel counts each instruction.
+/// The code in `keep` (ranges, the cleanup's registering, which
+/// [`Emitted::without_cleanup`] may take out) stays as it is.
+pub(crate) fn forward_locals(code: &mut [I<'static>], keep: &[(usize, usize)]) {
+    let mut gets: Vec<u32> = Vec::new();
+    for i in code.iter() {
+        if let I::LocalGet(n) = i {
+            let n = *n as usize;
+            if gets.len() <= n {
+                gets.resize(n + 1, 0);
+            }
+            gets[n] += 1;
+        }
+    }
+    let kept = |at: usize| keep.iter().any(|&(a, b)| at >= a && at < b);
+    let mut at = 0;
+    while at + 1 < code.len() {
+        if let (I::LocalSet(n), I::LocalGet(m)) = (&code[at], &code[at + 1])
+            && n == m
+            && !kept(at)
+            && !kept(at + 1)
+        {
+            let n = *n;
+            if gets[n as usize] == 1 {
+                code[at] = I::Nop;
+            } else {
+                code[at] = I::LocalTee(n);
+                gets[n as usize] -= 1;
+            }
+            code[at + 1] = I::Nop;
+            at += 2;
+            continue;
+        }
+        at += 1;
+    }
+}
+
 /// Where each instruction of `code` is once its `nop`s are taken out (and
 /// where the end is).
 fn kept_positions(code: &[I<'static>]) -> Vec<usize> {
@@ -833,11 +885,13 @@ const OWN_CHARGE_MIN: u64 = 16;
 /// Where fuel is charged, and how much: after the instruction at the index
 /// given (`None`: at the function's start), in order. Each stretch of code
 /// charges its instructions when it starts: the function's body, each
-/// loop's body (on each turn), and each arm of an `if` that's long enough
-/// ([`OWN_CHARGE_MIN`]). A stretch doesn't count a nested one that charges
-/// on its own; short arms count with what's around them, both of them, so
-/// the fuel is an upper bound of the instructions run, close to it. Code
-/// after a loop or an `if` is the enclosing stretch's, charged once.
+/// loop's body (on each turn), each arm of an `if` that's long enough
+/// ([`OWN_CHARGE_MIN`]), and each arm ending in `unreachable` (a panic's
+/// path, which a turn that doesn't fail shouldn't pay for). A stretch
+/// doesn't count a nested one that charges on its own; short arms count
+/// with what's around them, both of them, so the fuel is an upper bound of
+/// the instructions run, close to it. Code after a loop or an `if` is the
+/// enclosing stretch's, charged once.
 pub(crate) fn fuel_charges(code: &[I<'static>]) -> Vec<(Option<usize>, u64)> {
     struct Stretch {
         at: Option<usize>,
@@ -846,12 +900,17 @@ pub(crate) fn fuel_charges(code: &[I<'static>]) -> Vec<(Option<usize>, u64)> {
         /// A loop's body or the function's: charged on its own however
         /// short.
         always: bool,
+        /// An arm that ends in `unreachable` (a panic's or a trap's):
+        /// charged on its own, so code that doesn't fail doesn't pay for
+        /// it.
+        cold: bool,
     }
     let mut stretches = vec![Stretch {
         at: None,
         parent: 0,
         cost: 0,
         always: true,
+        cold: false,
     }];
     // For each open construct: the stretch it opened, if it opened one.
     let mut open: Vec<Option<usize>> = Vec::new();
@@ -877,6 +936,7 @@ pub(crate) fn fuel_charges(code: &[I<'static>]) -> Vec<(Option<usize>, u64)> {
                 parent,
                 cost: 0,
                 always,
+                cold: false,
             });
             Some(stretches.len() - 1)
         };
@@ -887,13 +947,18 @@ pub(crate) fn fuel_charges(code: &[I<'static>]) -> Vec<(Option<usize>, u64)> {
                 // The `if`'s arm ends; the `else` arm starts, in the same
                 // stretch the `if` is in.
                 if let Some(Some(arm)) = open.pop() {
+                    stretches[arm].cold = at > 0 && matches!(code[at - 1], I::Unreachable);
                     let parent = stretches[arm].parent;
                     open.push(start(&mut stretches, false, parent));
                 }
             }
             I::Block(_) => open.push(None),
             I::End => {
-                open.pop();
+                if let Some(Some(arm)) = open.pop()
+                    && !stretches[arm].always
+                {
+                    stretches[arm].cold = at > 0 && matches!(code[at - 1], I::Unreachable);
+                }
             }
             _ => {}
         }
@@ -901,7 +966,8 @@ pub(crate) fn fuel_charges(code: &[I<'static>]) -> Vec<(Option<usize>, u64)> {
     // Short arms join their stretch, innermost first.
     let mut own = vec![true; stretches.len()];
     for s in (1..stretches.len()).rev() {
-        if !stretches[s].always && stretches[s].cost < OWN_CHARGE_MIN {
+        let short = stretches[s].cost < OWN_CHARGE_MIN;
+        if !stretches[s].always && short && (!stretches[s].cold || stretches[s].cost == 0) {
             own[s] = false;
             let parent = stretches[s].parent;
             stretches[parent].cost += stretches[s].cost;

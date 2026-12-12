@@ -1080,6 +1080,101 @@ fn fuel_charges_long_arms_on_their_own() {
     );
 }
 
+/// An arm ending in `unreachable` (a panic's path) charges on its own,
+/// when it runs, however short: a loop's turn that doesn't panic doesn't
+/// pay for it. (Joined to the loop, the turn cost 5.)
+#[test]
+fn fuel_charges_panic_arms_when_they_run() {
+    use wasm_encoder::{BlockType, Instruction as I};
+    let code = [
+        I::Loop(BlockType::Empty), // starts the loop
+        I::I32Const(1),            // loop: 1
+        I::If(BlockType::Empty),   // loop: 2; starts the arm
+        I::I32Const(7),            // arm: 1
+        I::Call(0),                // arm: 2
+        I::Unreachable,            // free; the arm is a panic's
+        I::End,                    // ends the `if`
+        I::Br(0),                  // loop: 3
+        I::End,                    // ends the loop
+    ];
+    assert_eq!(
+        emit::fuel_charges(&code),
+        [(None, 0), (Some(0), 3), (Some(2), 2)]
+    );
+}
+
+/// A panic's arm with a loop and an `if` of its own in it (formatting the
+/// message): the arm charges its code and its short nested arms when it
+/// runs, its loop each turn, and the outer loop's turn none of it.
+#[test]
+fn fuel_charges_panic_arms_with_loops_and_ifs() {
+    use wasm_encoder::{BlockType, Instruction as I};
+    let code = [
+        I::Loop(BlockType::Empty), // starts the outer loop
+        I::I32Const(1),            // loop: 1
+        I::If(BlockType::Empty),   // loop: 2; starts the panic's arm
+        I::I32Const(7),            // arm: 1
+        I::Loop(BlockType::Empty), // free; starts the arm's loop
+        I::LocalGet(0),            // inner loop: 1
+        I::BrIf(0),                // inner loop: 2
+        I::End,                    // ends the inner loop
+        I::I32Const(0),            // arm: 2
+        I::If(BlockType::Empty),   // arm: 3
+        I::Nop,                    // free
+        I::Else,
+        I::I32Const(1), // short: the arm's (4)
+        I::Drop,        // free
+        I::End,         // ends the nested `if`
+        I::Call(0),     // arm: 5
+        I::Unreachable, // free; the arm is a panic's
+        I::End,         // ends the arm
+        I::Br(0),       // loop: 3
+        I::End,         // ends the outer loop
+    ];
+    assert_eq!(
+        emit::fuel_charges(&code),
+        [(None, 0), (Some(0), 3), (Some(2), 5), (Some(4), 2)]
+    );
+}
+
+/// `local.set n; local.get n` leaves the value on the stack: both go when
+/// that is the only read of `n`, `local.tee n` when there are others; code
+/// in the ranges kept stays.
+#[test]
+fn values_set_and_read_at_once_stay_on_the_stack() {
+    use wasm_encoder::Instruction as I;
+    let mut code = vec![
+        I::I32Const(1),
+        I::LocalSet(0),
+        I::LocalGet(0), // the only read of 0
+        I::Drop,
+        I::I32Const(2),
+        I::LocalSet(1),
+        I::LocalGet(1),
+        I::LocalGet(1), // 1 is read again
+        I::I32Add,
+        I::LocalSet(2),
+        I::LocalGet(2), // kept
+        I::Drop,
+    ];
+    emit::forward_locals(&mut code, &[(9, 11)]);
+    let want = [
+        I::I32Const(1),
+        I::Nop,
+        I::Nop,
+        I::Drop,
+        I::I32Const(2),
+        I::LocalTee(1),
+        I::Nop,
+        I::LocalGet(1),
+        I::I32Add,
+        I::LocalSet(2),
+        I::LocalGet(2),
+        I::Drop,
+    ];
+    assert_eq!(format!("{code:?}"), format!("{want:?}"));
+}
+
 /// `T::make(..)`: a trait's associated function through a generic bound,
 /// for structs and primitive types.
 #[test]

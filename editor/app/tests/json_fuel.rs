@@ -47,9 +47,10 @@ fn fuel_used(src: &str, budget: u64) -> u64 {
     used
 }
 
-/// 1,000 rows (75 KB) parse within 30 million fuel: 23 million now, 59
+/// 1,000 rows (75 KB) parse within 15 million fuel: 11.9 million now, 23.1
+/// million before moves through temporaries were collapsed in MIR, 59.0
 /// million before the parser was rewritten for fuel. (A plugin's call gets
-/// 10 million: about 400 rows parse in one.)
+/// 10 million: about 800 rows parse in one.)
 #[test]
 fn a_thousand_rows_parse_within_the_budget() {
     let library = oxeon_editor_app::LIBRARY;
@@ -75,6 +76,6 @@ fn main() {{
 }}
 "###
     );
-    let used = fuel_used(&src, 30_000_000);
+    let used = fuel_used(&src, 15_000_000);
     eprintln!("fuel used: {used}");
 }

@@ -42,9 +42,13 @@ impl String {
     pub fn with_capacity(capacity: usize) -> String { String { vec: Vec::with_capacity(capacity) } }
     /// A copy of `s`.
     pub fn from(s: &str) -> String {
-        let mut t = String::with_capacity(__str_len(s));
-        t.push_str(s);
-        t
+        // (Built in place, not through `with_capacity` and `push_str`: a
+        // mod pays fuel for each call, and this is the commonest copy.)
+        let n = __str_len(s);
+        if n == 0 { return String::new(); }
+        let ptr = __alloc(n, 1);
+        __copy(ptr, __str_ptr(s), n);
+        String { vec: Vec { ptr: ptr, len: n, cap: n } }
     }
     /// Makes room for at least `additional` more bytes.
     pub fn reserve(&mut self, additional: usize) { self.vec.reserve(additional); }
