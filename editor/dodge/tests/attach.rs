@@ -118,3 +118,33 @@ fn edits_dodges_score_text() {
 fn code_of(result: Result<Value, oxeon_editor::ApiError>) -> String {
     result.expect_err("an error").code
 }
+
+/// `world.entities` lists dodge's entities, by index, with their stable
+/// ids, and leaves out Bevy's resources, which Bevy 0.20 keeps as entities.
+#[test]
+fn lists_dodges_entities_without_bevys_resources() {
+    let port = free_port();
+    let _game = start_dodge(port);
+    let mut editor = Editor::new();
+    attach(&mut editor, port);
+    let rows = editor.run_line("entities").unwrap();
+    let rows = rows.as_array().unwrap();
+    for id in ["camera", "score"] {
+        assert_eq!(
+            rows.iter().filter(|row| row["id"] == id).count(),
+            1,
+            "{id}: {rows:?}"
+        );
+    }
+    for row in rows {
+        let entity = editor
+            .run_line(&format!("get {}", row["display"].as_str().unwrap()))
+            .unwrap();
+        assert!(
+            entity["components"]
+                .get("bevy_ecs::resource::IsResource")
+                .is_none(),
+            "{entity}"
+        );
+    }
+}

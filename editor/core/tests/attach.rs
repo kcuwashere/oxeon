@@ -123,7 +123,9 @@ fn start_game_every(
                     .with_token(TOKEN),
             ),
         ));
-        app.register_type::<Score>()
+        app.register_type::<Name>()
+            .register_type::<ChildOf>()
+            .register_type::<Score>()
             .register_type::<Badge>()
             .register_type::<Place>()
             .register_type::<Ticker>()
@@ -149,6 +151,11 @@ fn start_game_every(
         let other = world.spawn((Score(1), Secret)).id();
         world.spawn(StableId("twin".into()));
         world.spawn(StableId("twin".into()));
+        // A named parent and child, for `world.entities`.
+        let level = world
+            .spawn((Name::new("Level"), StableId("level".into())))
+            .id();
+        world.spawn((Name::new("Door"), ChildOf(level)));
         app.finish();
         app.cleanup();
         let addr = app.world().resource::<CompanionAddress>().0;
@@ -216,6 +223,89 @@ fn reads_an_entity_as_bevy_displays_it() {
         .run_line(&format!("get {} {SCORE}", game.other))
         .unwrap();
     assert_eq!(full, score);
+}
+
+/// `world.entities`' rows by name or stable id.
+fn row<'a>(rows: &'a Value, key: &str, value: &str) -> &'a Value {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row[key] == value)
+        .unwrap_or_else(|| panic!("no {key} {value}: {rows}"))
+}
+
+#[test]
+fn lists_every_entity_with_its_name_and_parent() {
+    let (mut editor, game) = attached();
+    let rows = editor.run_line("entities").unwrap();
+    let message = editor
+        .call_json(json!({ "call": "world.entities", "session": 1 }))
+        .unwrap();
+    assert_eq!(rows, message);
+    let list = rows.as_array().unwrap();
+    // Every entity, by index, as Bevy displays them.
+    let order: Vec<(u32, u32)> = list
+        .iter()
+        .map(|row| {
+            let entity = Entity::from_bits(row["entity"].as_u64().unwrap());
+            (entity.index_u32(), entity.generation().to_bits())
+        })
+        .collect();
+    let mut sorted = order.clone();
+    sorted.sort();
+    assert_eq!(order, sorted);
+    assert!(list.len() >= 9, "{rows}");
+
+    let level = row(&rows, "name", "Level");
+    assert_eq!(level["id"], json!("level"));
+    assert!(level.get("parent").is_none(), "{level}");
+    let door = row(&rows, "name", "Door");
+    assert_eq!(door["parent"], level["entity"]);
+    assert!(door.get("id").is_none(), "{door}");
+    let player = row(&rows, "id", "player");
+    assert!(player.get("name").is_none(), "{player}");
+    // An entity with none of the three is listed with its entity alone.
+    for row in list {
+        let entity = Entity::from_bits(row["entity"].as_u64().unwrap());
+        assert_eq!(row["display"], json!(entity.to_string()));
+    }
+    let other = row(&rows, "display", &game.other);
+    assert_eq!(other.as_object().unwrap().len(), 2, "{other}");
+}
+
+#[test]
+fn hidden_types_are_left_out_of_the_entities() {
+    let (mut editor, _game) = attach_to(start_limited_game(|c| {
+        c.hide_type_path("bevy_ecs::name::Name")
+    }));
+    let rows = editor.run_line("entities").unwrap();
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("name").is_none()),
+        "{rows}"
+    );
+    let level = row(&rows, "id", "level");
+    let door = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row.get("parent").is_some())
+        .unwrap();
+    assert_eq!(door["parent"], level["entity"]);
+
+    let (mut editor, _game) = attach_to(start_limited_game(|c| c.hide_component::<ChildOf>()));
+    let rows = editor.run_line("entities").unwrap();
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("parent").is_none()),
+        "{rows}"
+    );
+    assert_eq!(row(&rows, "name", "Door")["name"], json!("Door"));
+    assert_eq!(row(&rows, "name", "Level")["id"], json!("level"));
 }
 
 #[test]
@@ -345,6 +435,7 @@ fn short_names_and_namespaces() {
             "core.attach",
             "core.back",
             "core.detach",
+            "core.entities",
             "core.get",
             "core.help",
             "core.hide",
@@ -900,6 +991,8 @@ fn a_plugin_without_grants_is_refused_the_game() {
     for call in [
         json!({ "call": "session.timing", "session": 1 }),
         json!({ "call": "world.get_resource", "session": 1, "resource": "x::R" }),
+        json!({ "call": "world.entities", "session": 1 }),
+        run("entities"),
         json!({ "call": "log.list" }),
         json!({ "call": "log.replay_state" }),
         set_score(8),
