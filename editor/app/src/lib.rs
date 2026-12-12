@@ -32,8 +32,10 @@ use oxeon_editor::{ApiError, Editor, Plugin, PluginCode, PluginPackage};
 use oxeon_runtime::{Capabilities, RuntimeConfig};
 
 pub mod events;
+mod reload;
 mod theme;
 mod ui;
+pub use reload::{MAX_BUILDS, MAX_WATCHED_DEPTH, MAX_WATCHED_ENTRIES, WATCH_EVERY};
 pub use theme::{Styled, Theme};
 pub use ui::Frame;
 
@@ -58,6 +60,18 @@ pub struct Core {
     pub editor: Editor,
     /// The plugins loaded, by name: what their calls are made as.
     running: HashMap<String, Plugin>,
+    /// The plugins' new versions built, not swapped in yet, by name: what
+    /// their calls are made as once they are ([`EditorHost::unloaded`]).
+    /// Until then the old version runs with the old grants.
+    reloading: HashMap<String, Plugin>,
+}
+
+impl Core {
+    /// The plugin `name` as its calls are made now (its grants), if it's
+    /// loaded.
+    pub fn running(&self, name: &str) -> Option<&Plugin> {
+        self.running.get(name)
+    }
 }
 
 /// The source of the `editor` library plugins are built with (a crate of
@@ -92,6 +106,19 @@ impl EditorHost for Core {
     fn apply(world: &mut World) {
         ui::apply(world);
     }
+
+    /// A plugin's old version is out of the world: its panels and
+    /// commands go before the new version runs, which makes again those it
+    /// wants, and the new version's grants are what its calls are made as
+    /// from here on. Unloaded with no new version, it has none.
+    fn unloaded(world: &mut World, plugin: &str) {
+        let mut core = world.resource_mut::<Core>();
+        core.editor.plugin_unloaded(plugin);
+        match core.reloading.remove(plugin) {
+            Some(new) => core.running.insert(plugin.to_owned(), new),
+            None => core.running.remove(plugin),
+        };
+    }
 }
 
 /// Runs plugins' commands' handlers for the core: each in its plugin's
@@ -108,6 +135,7 @@ impl PluginCode for Handlers {
         let core = Core {
             editor: std::mem::take(editor),
             running: HashMap::from([(plugin.name().to_owned(), plugin.clone())]),
+            reloading: HashMap::new(),
         };
         let (result, core) = oxeon::editor::run_command(&self.0, plugin.name(), function, core);
         *editor = core.editor;
@@ -189,15 +217,18 @@ pub fn app(mut editor: Editor) -> App {
     app.insert_resource(Core {
         editor,
         running: HashMap::new(),
+        reloading: HashMap::new(),
     });
     theme::build(&mut app);
     ui::build(&mut app);
+    reload::add(&mut app);
     app
 }
 
 /// Loads every plugin in `Plugins.lock`, each checked again by the core
 /// right before it's built, and built from what was checked ([`build`]).
-/// (Without a configuration folder there are none.)
+/// (Without a configuration folder there are none.) A plugin in a folder
+/// is watched from then on, loaded or not ([`reload`]).
 fn load_plugins(world: &mut World) {
     let installed = match world.resource::<Core>().editor.installed() {
         Ok(installed) => installed,
@@ -210,6 +241,8 @@ fn load_plugins(world: &mut World) {
     let prelude = world.resource::<OxeonBindings>().prelude.clone();
     for entry in installed {
         let name = entry.name;
+        // Before the check: a change from here on reloads it.
+        reload::watch(world, &name, &entry.source);
         let checked = world.resource::<Core>().editor.plugin_package(&name);
         let package = match checked {
             Ok(package) => package,
@@ -218,40 +251,72 @@ fn load_plugins(world: &mut World) {
                 continue;
             }
         };
-        let module = match build(&package, &prelude) {
-            Ok(module) => module,
-            Err(BuildFailed::Refused(error)) => {
-                refuse(world, Some(name), error);
-                continue;
-            }
-            Err(BuildFailed::Compile(failed)) => {
-                for line in &failed.errors {
-                    bevy_log::error!("{line}");
-                }
-                world.write_message(ModReport::CompileFailed {
-                    name,
-                    errors: failed.errors,
-                    diagnostics: failed.diagnostics,
-                    source: failed.source,
-                    kept_previous: false,
-                });
-                continue;
-            }
-        };
-        world
-            .resource_mut::<Core>()
-            .running
-            .insert(name.clone(), package.plugin.clone());
-        let handle = world
-            .resource_mut::<Assets<OxeonSource>>()
-            .add(OxeonSource {
-                source: String::new(),
-                module: Some(module),
-                name: Some(name),
-            });
-        world.spawn(OxeonMod(handle));
-        world.resource_mut::<LoadedPlugins>().0.push(package.plugin);
+        let built = build(&package, &prelude);
+        built_plugin(world, name, package.plugin, built);
     }
+}
+
+/// What a plugin's build gave, as the app takes it: a module, loaded as
+/// the plugin `name` with `plugin`'s grants (its new version, if it runs
+/// already); otherwise the failure reported, an old version left running.
+fn built_plugin(
+    world: &mut World,
+    name: String,
+    plugin: Plugin,
+    built: Result<Vec<u8>, BuildFailed>,
+) {
+    let module = match built {
+        Ok(module) => module,
+        Err(BuildFailed::Refused(error)) => {
+            refuse(world, Some(name), error);
+            return;
+        }
+        Err(BuildFailed::Compile(failed)) => {
+            for line in &failed.errors {
+                bevy_log::error!("{line}");
+            }
+            let kept_previous = reload::source(world, &name).is_some();
+            world.write_message(ModReport::CompileFailed {
+                name,
+                errors: failed.errors,
+                diagnostics: failed.diagnostics,
+                source: failed.source,
+                kept_previous,
+            });
+            return;
+        }
+    };
+    // A new version's grants wait for it to be swapped in: the old one
+    // runs with its own until then.
+    let reloading = reload::source(world, &name).is_some();
+    let mut core = world.resource_mut::<Core>();
+    if reloading {
+        core.reloading.insert(name.clone(), plugin.clone());
+    } else {
+        core.running.insert(name.clone(), plugin.clone());
+    }
+    let mut loaded = world.resource_mut::<LoadedPlugins>();
+    match loaded.0.iter_mut().find(|p| p.name() == name) {
+        Some(old) => *old = plugin,
+        None => loaded.0.push(plugin),
+    }
+    // A new version replaces the module of the source loaded: the mods'
+    // plugin reloads it (`EditorHost::unloaded` first).
+    if let Some(handle) = reload::source(world, &name)
+        && let Some(mut source) = world.resource_mut::<Assets<OxeonSource>>().get_mut(&handle)
+    {
+        source.module = Some(module);
+        return;
+    }
+    let handle = world
+        .resource_mut::<Assets<OxeonSource>>()
+        .add(OxeonSource {
+            source: String::new(),
+            module: Some(module),
+            name: Some(name.clone()),
+        });
+    world.spawn(OxeonMod(handle.clone()));
+    reload::loaded(world, &name, handle);
 }
 
 fn refuse(world: &mut World, plugin: Option<String>, error: ApiError) {
