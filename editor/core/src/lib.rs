@@ -83,6 +83,10 @@ pub trait PluginCode: Send + Sync {
 /// The most commands a plugin may register.
 pub const MAX_COMMANDS_PER_PLUGIN: usize = 256;
 
+/// The most rows `world.entities` gives; past it, `truncated` counts the
+/// rest (about 1 MiB of JSON, a quarter of what a plugin's call may take).
+pub const MAX_ENTITY_ROWS: usize = 10_000;
+
 /// The most bytes a plugin's command's spec may take, as JSON.
 pub const MAX_COMMAND_SPEC: usize = 4096;
 
@@ -487,6 +491,98 @@ impl Editor {
                 ),
             )),
         }
+    }
+
+    /// `world.entities`: every entity of the game, with its stable id,
+    /// `Name` and parent, by index, the first [`MAX_ENTITY_ROWS`] of them.
+    /// A type the game hides is left out of every row.
+    pub fn entities(&mut self, session: SessionId) -> Result<Entities, ApiError> {
+        let index = self.index(session)?;
+        let paths = [STABLE_ID_TYPE_PATH, bevy::NAME, bevy::CHILD_OF];
+        let mut filter = true;
+        let rows = match self.query_entities(index, &paths, &mut filter) {
+            Ok(rows) => rows,
+            // The companion refuses a query naming a hidden type, and
+            // doesn't say which: each alone, leaving out the hidden ones.
+            Err(error) if error.code == "hidden" => {
+                let mut rows = self.query_entities(index, &[], &mut filter)?;
+                let mut at: BTreeMap<u64, usize> = BTreeMap::new();
+                for (i, row) in rows.as_array().into_iter().flatten().enumerate() {
+                    if let Some(bits) = row["entity"].as_u64() {
+                        at.insert(bits, i);
+                    }
+                }
+                for path in paths {
+                    let some = match self.query_entities(index, &[path], &mut filter) {
+                        Ok(some) => some,
+                        Err(error) if error.code == "hidden" => continue,
+                        Err(error) => return Err(error),
+                    };
+                    for row in some.as_array().into_iter().flatten() {
+                        let (Some(bits), Some(value)) =
+                            (row["entity"].as_u64(), row["components"].get(path))
+                        else {
+                            continue;
+                        };
+                        if let Some(&i) = at.get(&bits) {
+                            rows[i]["components"][path] = value.clone();
+                        }
+                    }
+                }
+                rows
+            }
+            Err(error) => return Err(error),
+        };
+        let mut list: Vec<EntityRow> = rows
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                let components = &row["components"];
+                let entity = row["entity"].as_u64()?;
+                Some(EntityRow {
+                    entity,
+                    display: bevy::display(entity),
+                    id: stable_id(&components[STABLE_ID_TYPE_PATH]).map(str::to_owned),
+                    name: name(&components[bevy::NAME]),
+                    parent: parent(&components[bevy::CHILD_OF]),
+                })
+            })
+            .collect();
+        list.sort_by_key(|row| bevy::order(row.entity));
+        let truncated = list.len().saturating_sub(MAX_ENTITY_ROWS) as u64;
+        list.truncate(MAX_ENTITY_ROWS);
+        Ok(Entities {
+            rows: list,
+            truncated,
+        })
+    }
+
+    /// `world.query` for every entity, with `paths` if it has them
+    /// (`option`) and, while `filter` holds, without Bevy's own entities
+    /// ([`bevy::INTERNAL`]). A game whose BRP refuses the filter (one that
+    /// takes a type it doesn't register as an error) is asked again
+    /// without it, and `filter` stays off for the call's later queries.
+    fn query_entities(
+        &mut self,
+        index: usize,
+        paths: &[&str],
+        filter: &mut bool,
+    ) -> Result<Value, ApiError> {
+        let query = |filter: bool| {
+            let mut query = json!({ "data": { "option": paths } });
+            if filter {
+                query["filter"] = json!({ "without": bevy::INTERNAL });
+            }
+            query
+        };
+        if *filter {
+            match self.brp(index, "world.query", query(true)) {
+                Err(error) if error.code == "game_error" => *filter = false,
+                answer => return answer,
+            }
+        }
+        self.brp(index, "world.query", query(false))
     }
 
     /// The type paths of an entity's components.
@@ -1659,6 +1755,7 @@ impl Editor {
                 entity,
                 components,
             } => to_json(self.get(session, &entity, components)?),
+            Call::WorldEntities { session } => to_json(self.entities(session)?),
             Call::WorldGetResource { session, resource } => {
                 to_json(self.get_resource(session, &resource)?)
             }
@@ -2063,6 +2160,25 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// A `Name` as BRP gives it: a string (its `Serialize`), or the struct
+/// reflection writes without it.
+fn name(value: &Value) -> Option<String> {
+    match value {
+        Value::String(name) => Some(name.clone()),
+        Value::Object(fields) => fields.get("name")?.as_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// A `ChildOf`'s entity: the bits, alone or as its one field.
+fn parent(value: &Value) -> Option<u64> {
+    match value {
+        Value::Array(fields) if fields.len() == 1 => fields[0].as_u64(),
+        Value::Object(fields) if fields.len() == 1 => fields.values().next()?.as_u64(),
+        value => value.as_u64(),
+    }
+}
+
 /// A `StableId`'s string, however the game's reflection writes it.
 fn stable_id(value: &Value) -> Option<&str> {
     match value {
@@ -2270,7 +2386,7 @@ fn core_needs(name: &str) -> &'static [EditorGrant] {
     use EditorGrant::{Edit, Read, Scene, Sessions};
     match name.strip_prefix("core.").unwrap_or(name) {
         "attach" | "detach" => &[Sessions],
-        "sessions" | "get" | "resource" | "timing" | "log" => &[Read],
+        "sessions" | "get" | "entities" | "resource" | "timing" | "log" => &[Read],
         "set" | "set_resource" | "revert" | "revert_all" | "replay" | "step" | "back"
         | "replay_end" => &[Edit],
         "keep" => &[Read, Scene],
@@ -2290,7 +2406,7 @@ fn core_commands(editor: &mut Editor) {
         summary: summary.to_owned(),
         args,
     };
-    let core: [(CommandSpec, Handler); 26] = [
+    let core: [(CommandSpec, Handler); 27] = [
         (
             command(
                 "attach",
@@ -2521,6 +2637,20 @@ fn core_commands(editor: &mut Editor) {
                     None => editor.current()?,
                 };
                 Ok(to_json(editor.timing(session)?))
+            }),
+        ),
+        (
+            command(
+                "entities",
+                "Every entity of the game (the current one by default), with its stable id, name and parent.",
+                vec![ArgSpec::new("session", ArgKind::Session).optional()],
+            ),
+            Box::new(|editor, args| {
+                let session = match args.first().and_then(Value::as_u64) {
+                    Some(session) => session as SessionId,
+                    None => editor.current()?,
+                };
+                Ok(to_json(editor.entities(session)?))
             }),
         ),
         (

@@ -12,6 +12,21 @@ pub const ENTITY_NOT_FOUND: i64 = -23401;
 /// the world doesn't have.
 pub const RESOURCE_ERRORS: [i64; 2] = [-23501, -23502];
 
+/// The type paths of Bevy's `Name` and `ChildOf`, as `world.entities`
+/// reads them.
+pub const NAME: &str = "bevy_ecs::name::Name";
+pub const CHILD_OF: &str = "bevy_ecs::hierarchy::ChildOf";
+
+/// Bevy's own entities that are no part of a game's world: its resources,
+/// which Bevy 0.20 keeps as entities, left out of `world.entities`.
+pub const INTERNAL: &[&str] = &["bevy_ecs::resource::IsResource"];
+
+/// An entity's index and generation, from its bits: the order Bevy
+/// displays entities in.
+pub fn order(bits: u64) -> (u32, u32) {
+    ((bits as u32) ^ u32::MAX, (bits >> 32) as u32)
+}
+
 /// An entity's bits (`Entity::to_bits`) from Bevy's display of it,
 /// `<index>v<generation>`. Bevy 0.20 keeps the index as a `NonMaxU32`,
 /// stored as `index ^ u32::MAX`, in the low 32 bits.
@@ -27,7 +42,8 @@ pub fn parse(display: &str) -> Option<u64> {
 
 /// Bevy's display of an entity, from its bits.
 pub fn display(bits: u64) -> String {
-    format!("{}v{}", (bits as u32) ^ u32::MAX, bits >> 32)
+    let (index, generation) = order(bits);
+    format!("{index}v{generation}")
 }
 
 #[cfg(test)]

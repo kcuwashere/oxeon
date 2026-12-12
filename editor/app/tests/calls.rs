@@ -84,11 +84,14 @@ fn outcome(call: &str) -> String {
 fn a_call_is_made_as_the_plugin_with_its_grants() {
     let root = folder("grants");
     let mut editor = Editor::with_config(root.join("config"));
-    let body = format!(
-        "{}\n{}",
-        outcome("editor::log::list()"),
-        outcome("editor::world::get(7, 42)")
-    );
+    let body = [
+        "editor::log::list()",
+        "editor::session::list()",
+        "editor::world::get(7, 42)",
+        "editor::world::entities(7)",
+    ]
+    .map(outcome)
+    .join("\n");
     plugin(
         &mut editor,
         &root,
@@ -100,9 +103,9 @@ fn a_call_is_made_as_the_plugin_with_its_grants() {
     plugin(&mut editor, &root, "blind", "", "", &system(&body));
 
     let (logs, reports) = run(editor, 3);
-    assert!(logged(&logs, "reader", "ok 0") >= 2, "{logs:?} {reports:?}");
-    assert!(logged(&logs, "reader", "no_session") >= 2, "{logs:?}");
-    assert!(logged(&logs, "blind", "not_granted") >= 4, "{logs:?}");
+    assert!(logged(&logs, "reader", "ok 0") >= 4, "{logs:?} {reports:?}");
+    assert!(logged(&logs, "reader", "no_session") >= 4, "{logs:?}");
+    assert!(logged(&logs, "blind", "not_granted") >= 8, "{logs:?}");
     assert_eq!(logged(&logs, "blind", "ok 0"), 0, "{logs:?}");
 }
 
@@ -196,7 +199,7 @@ fn a_call_outside_a_system_is_unavailable() {
 }
 
 /// The library's JSON: parsed and printed back, escapes and big numbers
-/// kept; malformed or too deeply nested text is an error.
+/// kept, multi-byte UTF-8 beside escapes and quotes copied whole; malformed or too deeply nested text is an error.
 #[test]
 fn the_library_reads_and_writes_json() {
     let root = folder("json");
@@ -205,11 +208,14 @@ fn the_library_reads_and_writes_json() {
     info!("{}", v.to_text());
     info!("{}", v.get("a").unwrap().at(0).unwrap().as_u64().unwrap());
     info!("{}", editor::json::parse("[1,").is_err());
-    info!("{}", editor::json::parse(&"[".repeat(200)).is_err());"#;
+    info!("{}", editor::json::parse(&"[".repeat(200)).is_err());
+    let s = editor::json::parse("\"é\\n😀\\\"日\\u00e9本\\\\ü\"").unwrap();
+    info!("{}", s.as_str().unwrap() == "é\n😀\"日é本\\ü");
+    info!("{}", s.to_text());"#;
     plugin(&mut editor, &root, "parser", "", "", &system(body));
 
     let (logs, reports) = run(editor, 3);
-    let texts: Vec<&str> = logs.iter().take(4).map(|(_, t)| t.as_str()).collect();
+    let texts: Vec<&str> = logs.iter().take(6).map(|(_, t)| t.as_str()).collect();
     assert_eq!(
         texts,
         [
@@ -217,6 +223,8 @@ fn the_library_reads_and_writes_json() {
             "18446744073709551615",
             "true",
             "true",
+            "true",
+            "\"é\\n😀\\\"日é本\\\\ü\"",
         ],
         "{reports:?}"
     );

@@ -43,24 +43,34 @@ pub fn call_text(request: &str) -> Result<Json, Error> {
     let n = __editor_call(request.as_ptr() as usize, request.len()) as usize;
     let mut buf = vec![0u8; n];
     __editor_response(buf.as_mut_ptr() as usize, n);
-    let text = match String::from_utf8(buf) {
+    // (`str::from_utf8` checks the bytes in place: far less fuel than
+    // `String::from_utf8`.)
+    let text = match std::str::from_utf8(&buf) {
         Ok(text) => text,
         Err(_) => return Err(bad_response("isn't UTF-8")),
     };
-    let response = match json::parse(&text) {
+    let response = match json::parse(text) {
         Ok(response) => response,
         Err(why) => return Err(bad_response(&why)),
     };
-    if let Some(value) = response.get("ok") {
-        return Ok(value.clone());
+    // The value is taken, not cloned: a copy of a long list costs a
+    // plugin as much fuel as reading it.
+    let fields = match response {
+        Json::Object(fields) => fields,
+        _ => return Err(bad_response("has neither `ok` nor `error`")),
+    };
+    for (key, value) in fields {
+        if key == "ok" {
+            return Ok(value);
+        }
+        if key == "error" {
+            return Err(Error {
+                code: value.get("code").and_then(|c| c.as_str()).unwrap_or("").to_string(),
+                message: value.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string(),
+            });
+        }
     }
-    match response.get("error") {
-        Some(error) => Err(Error {
-            code: error.get("code").and_then(|c| c.as_str()).unwrap_or("").to_string(),
-            message: error.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string(),
-        }),
-        None => Err(bad_response("has neither `ok` nor `error`")),
-    }
+    Err(bad_response("has neither `ok` nor `error`"))
 }
 
 fn bad_response(why: &str) -> Error {
@@ -86,9 +96,33 @@ pub mod log {
     }
 }
 
-/// The attached games' worlds (API.md, "Reading an entity").
+/// The attached games (API.md, "Sessions").
+pub mod session {
+    use super::{Error, Json};
+
+    /// `session.list`: every session, oldest first, the lost ones too
+    /// (`state` is `"attached"` or `"lost"`). Needs `read`.
+    pub fn list() -> Result<Json, Error> {
+        super::call(&super::message("session.list", Vec::new()))
+    }
+}
+
+/// The attached games' worlds (API.md, "Reading an entity", "Listing
+/// entities").
 pub mod world {
     use super::{Error, Json};
+
+    /// `world.entities`: the entities of the game attached as `session`,
+    /// `{ rows, truncated }`: `rows` by index, each with its `entity`,
+    /// `display` and, when it has them, its stable `id`, `name` and
+    /// `parent`, at most 10,000 of them; `truncated` counts the rest.
+    /// Needs `read`.
+    pub fn entities(session: u32) -> Result<Json, Error> {
+        super::call(&super::message(
+            "world.entities",
+            vec![("session".to_string(), Json::Number(session.to_string()))],
+        ))
+    }
 
     /// `world.get`: every component of `entity` (`Entity::to_bits`, as
     /// BRP gives it) in the game attached as `session`. Needs `read`.
@@ -653,21 +687,25 @@ pub mod json {
         }
 
         fn string(&mut self) -> Result<String, String> {
-            // (At the opening quote.)
+            // (At the opening quote.) What lies between escapes is copied
+            // as a whole, not byte by byte: a byte's push costs a plugin
+            // far more fuel than one copy of many.
             self.at += 1;
-            let mut out: Vec<u8> = Vec::new();
+            let mut out = String::new();
+            let mut run = self.at;
             loop {
                 let b = match self.peek() {
                     Some(b) => b,
                     None => return Err(self.error("a string without its closing quote")),
                 };
+                if b != b'"' && b != b'\\' {
+                    self.at += 1;
+                    continue;
+                }
+                out.push_str(self.text(run)?);
                 self.at += 1;
                 if b == b'"' {
-                    break;
-                }
-                if b != b'\\' {
-                    out.push(b);
-                    continue;
+                    return Ok(out);
                 }
                 let e = match self.peek() {
                     Some(e) => e,
@@ -702,12 +740,16 @@ pub mod json {
                     }
                     _ => return Err(self.error("an unknown escape")),
                 };
-                let mut tmp = String::new();
-                tmp.push(c);
-                out.extend_from_slice(tmp.as_bytes());
+                out.push(c);
+                run = self.at;
             }
-            match String::from_utf8(out) {
-                Ok(s) => Ok(s),
+        }
+
+        /// The text from `start` to here: between two ASCII bytes (quotes,
+        /// escapes) of a `&str`, so UTF-8.
+        fn text(&self, start: usize) -> Result<&'a str, String> {
+            match std::str::from_utf8(&self.bytes[start..self.at]) {
+                Ok(text) => Ok(text),
                 Err(_) => Err(self.error("a string that isn't UTF-8")),
             }
         }

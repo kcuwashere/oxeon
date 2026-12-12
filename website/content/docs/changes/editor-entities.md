@@ -1,0 +1,2 @@
+- The editor's API lists a game's entities for a hierarchy: `world.entities` (and `:entities` on the command line) gives up to 10,000 entities (counting the rest in `truncated`) with their stable id, `Name`, parent and the `12v0` form the command line takes, leaving out Bevy's resources and any type the game hides; plugins call it with `editor::world::entities(session)` and find the session with `editor::session::list()`.
+- Editor plugins spend less fuel reading a call's answer: the `editor` library no longer copies it, and copies strings whole.

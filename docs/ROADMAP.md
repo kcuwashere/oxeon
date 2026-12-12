@@ -512,7 +512,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Events for plugins: the spec in [editor/API.md](editor/API.md) ("Events"), and the core's events `core.session_attached`, `core.session_detached`, `core.session_lost`, `core.edit_applied` and `core.edit_reverted`, queued by the core during a call (bounded) and triggered in the editor's world once per frame, in order, for plugins' observers (`On<editor::EditApplied>`), each needing `read`; only the editor triggers them
 - [ ] Events for plugins, the rest: the selection (`selection.set`, `selection.get`) and `core.selection_changed`
 - [ ] Reloading plugins as their files change, their commands replaced (those no longer registered removed) and their panels closed first (`Editor::plugin_unloaded`)
-- [ ] The `editor` library from the compiler, for packages with `[editor]` (so `oxeon check` and the language server know `editor::`; the editor's app adds it now), and typed calls for the rest of level 0 (`log.list` and `world.get` have theirs)
+- [ ] The `editor` library from the compiler, for packages with `[editor]` (so `oxeon check` and the language server know `editor::`; the editor's app adds it now), and typed calls for the rest of level 0 (`log.list`, `world.get`, `world.entities` and `session.list` have theirs)
 - [x] The editor's UI, panels: the docks and the command line as Bevy UI, panels (`ui.panel`, `ui.close`, `ui.panels`; `:panels`, `:hide`, `:show`), the core's own nodes out of plugins' reach and each panel its plugin's (`HiddenFromMods`, `OwnedByMod`); tested headless ([editor/API.md](editor/API.md), "UI")
 - [x] Panels isolated from other plugins' queries: another plugin can't read or write a panel's nodes (`Text`, `Node`, `BackgroundColor`)
 - [ ] The editor's UI, the rest: a window, the centre's lines and answers, keys on the command line
@@ -520,5 +520,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `core.theme_changed`, through the events' queue, for plugins' observers to restyle
 - [x] The first panel, the edit log, as an example plugin (`editor/examples/edit_log`): made with `ui.panel`, styled from the theme, refreshed on `core.edit_applied` and `core.edit_reverted`; tested headless against dodge
 - [x] The theme example, a theme plugin to copy (`editor/examples/light_theme`): a light theme defined with `theme.define` and chosen at start, every checked pair at 7:1; tested headless against dodge beside the edit log
-- [ ] Examples, the rest: the other panels it comes with (the hierarchy, the inspector) as plugins to copy and change
+- [x] Listing a game's entities for a hierarchy: `world.entities` (each entity with its stable id, `Name`, parent and `12v0` form, Bevy's resources left out), `core.entities`, `editor::world::entities` and `editor::session::list` ([editor/API.md](editor/API.md), "Listing entities")
+- [ ] `world.entities` without Bevy's observers and registered systems (unreflected markers BRP can't filter by): the companion leaves them out
+- [ ] The `editor` library's JSON within a plugin's fuel for long lists (a few hundred rows fit in a call now; the parse and the values cost tens of thousands of fuel a row)
+- [ ] Examples, the rest: the other panels it comes with (the hierarchy, then the inspector) as plugins to copy and change; the hierarchy is written (branch `editor-hierarchy-wip`), waiting on the two items above
 - [ ] The oxeon.dev/editor/ section
