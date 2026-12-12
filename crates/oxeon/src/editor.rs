@@ -44,6 +44,14 @@ pub trait EditorHost: Resource<Mutability = Mutable> + Default {
     fn apply(world: &mut World) {
         let _ = world;
     }
+
+    /// The plugin `plugin`'s old version was taken out of the world: it's
+    /// unloaded, or a new version is about to be installed (whose
+    /// `plugin(app)` and `Startup` systems run right after this). Nothing
+    /// of the old version runs from here on.
+    fn unloaded(world: &mut World, plugin: &str) {
+        let _ = (world, plugin);
+    }
 }
 
 /// Answers plugins' editor calls with the resource `R`. The runtime must
@@ -57,6 +65,7 @@ pub fn serve<R: EditorHost>(app: &mut App) -> EditorPlugins {
         id,
         run: run_with::<R>,
         apply: R::apply,
+        unloaded: R::unloaded,
     })
     .insert_resource(plugins.clone());
     plugins
@@ -69,6 +78,15 @@ pub(crate) struct EditorHook {
     pub id: ComponentId,
     pub run: Run,
     pub apply: fn(&mut World),
+    pub unloaded: fn(&mut World, &str),
+}
+
+/// Tells the editor's host (if this is the editor) that the plugin
+/// `plugin`'s old version is out of the world ([`EditorHost::unloaded`]).
+pub(crate) fn unloaded(world: &mut World, plugin: &str) {
+    if let Some(hook) = world.get_resource::<EditorHook>().copied() {
+        (hook.unloaded)(world, plugin);
+    }
 }
 
 /// Runs a plugin's call (`f`) with the resource (in the entity) lent to

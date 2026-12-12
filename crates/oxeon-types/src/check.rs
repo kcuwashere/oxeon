@@ -77,13 +77,16 @@ pub enum FloatTy {
 }
 
 /// A query filter the language knows: `With<T>`, `Without<T>`,
-/// `Changed<T>`, `Added<T>`.
+/// `Changed<T>`, `Added<T>`; or [`Other`](Self::Other), any other type
+/// written as a filter (kept as written, so code generation refuses the
+/// system rather than run it unfiltered).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QueryFilter {
     With,
     Without,
     Changed,
     Added,
+    Other,
 }
 
 impl QueryFilter {
@@ -103,6 +106,7 @@ impl QueryFilter {
             Self::Without => "Without",
             Self::Changed => "Changed",
             Self::Added => "Added",
+            Self::Other => "",
         }
     }
 }
@@ -377,7 +381,10 @@ impl Ty {
                     .collect();
                 let filters: Vec<String> = filters
                     .iter()
-                    .map(|(f, t)| format!("{}<{}>", f.name(), t.display(res)))
+                    .map(|(f, t)| match f {
+                        QueryFilter::Other => t.display(res),
+                        f => format!("{}<{}>", f.name(), t.display(res)),
+                    })
                     .collect();
                 let one_or_tuple = |xs: &[String]| {
                     if xs.len() == 1 {

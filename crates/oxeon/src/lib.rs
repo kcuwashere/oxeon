@@ -1158,6 +1158,7 @@ fn install_mods(world: &mut World) {
             Pending::Remove(id) => {
                 if let Some(old) = world.resource_mut::<LoadedMods>().0.remove(&id) {
                     uninstall(world, &old);
+                    editor::unloaded(world, &old.m.path);
                     old.m.status.remove(&old.m.path);
                     reflect::unregister(world, &old.m.path);
                     if restart {
@@ -1183,6 +1184,9 @@ fn install_mods(world: &mut World) {
                 ));
                 if let Some(old) = world.resource_mut::<LoadedMods>().0.remove(&id) {
                     uninstall(world, &old);
+                    // An editor plugin's: before the new version's
+                    // `plugin` and `Startup` systems run.
+                    editor::unloaded(world, &old.m.path);
                     if restart {
                         restart_mod(world, &old.m.path);
                     } else {

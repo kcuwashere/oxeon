@@ -207,6 +207,25 @@ impl<E> std::ops::Deref for On<E> {
     fn deref(&self) -> &E { &self.event }
 }
 
+/// Bevy's query filters: `Query<&mut Health, With<Boss>>` matches only
+/// the entities that have a `Boss`. The checker knows them by these lang
+/// items, so a mod's own `With<T>` isn't one.
+#[lang = "query_with"]
+pub struct With<T> { components: std::marker::PhantomData<T> }
+/// Only the entities without a `T`.
+#[lang = "query_without"]
+pub struct Without<T> { components: std::marker::PhantomData<T> }
+/// Only the entities whose `T` changed since the system last ran.
+#[lang = "query_changed"]
+pub struct Changed<T> { components: std::marker::PhantomData<T> }
+/// Only the entities whose `T` was added since the system last ran.
+#[lang = "query_added"]
+pub struct Added<T> { components: std::marker::PhantomData<T> }
+/// Bevy's `Or<(F1, F2, ..)>`: mods can't filter by it yet, and a system
+/// that does isn't compiled (with a note).
+#[lang = "query_or"]
+pub struct Or<T> { filters: std::marker::PhantomData<T> }
+
 /// Bevy's lifecycle events, for `On<Add<T>>` and the others: `T` (a
 /// component, or a tuple of them, any of which) was added to `entity`.
 /// Runs before `Insert`.
