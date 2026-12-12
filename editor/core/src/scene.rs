@@ -94,18 +94,31 @@ impl Scene {
         // The file's own permissions, which a private scene keeps (the new
         // file's are the umask's); a file not there yet gets the umask's.
         let permissions = std::fs::metadata(path).ok().map(|m| m.permissions());
+        let mut options = std::fs::OpenOptions::new();
         // `create_new` never opens through a link or over another write's
         // file.
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        options.write(true).create_new(true);
+        // On Unix the new file has the old one's mode from its start (the
+        // umask may only take bits away), so a private scene is never
+        // readable by others, not even until the rename; without setuid,
+        // setgid or sticky bits.
+        #[cfg(unix)]
+        let permissions = permissions.map(|p| {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mode = p.mode() & 0o777;
+            options.mode(mode);
+            std::fs::Permissions::from_mode(mode)
+        });
+        options
             .open(&temporary)
             .and_then(|mut file| {
                 use std::io::Write;
-                file.write_all(self.to_ron().as_bytes())?;
+                // Exactly the old mode (the umask may have taken bits), set
+                // before writing; elsewhere, the read-only flag.
                 if let Some(permissions) = permissions {
                     file.set_permissions(permissions)?;
                 }
+                file.write_all(self.to_ron().as_bytes())?;
                 file.sync_all()
             })
             .and_then(|()| std::fs::rename(&temporary, path))
@@ -740,10 +753,22 @@ mod tests {
         let path = dir.join("private.scn.ron");
         let scene = Scene::parse(BEVY).unwrap();
         scene.write(&path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        for (old, new) in [
+            (0o600, 0o600),
+            (0o640, 0o640),
+            (0o4755, 0o755),
+            (0o2644, 0o644),
+        ] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(old)).unwrap();
+            scene.write(&path).unwrap();
+            assert_eq!(mode(&path), new, "{old:o}");
+        }
+        // A read-only file is written again, and stays read-only.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
         scene.write(&path).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        assert_eq!(mode(&path), 0o400);
+        assert_eq!(Scene::read(&path).unwrap(), scene);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
