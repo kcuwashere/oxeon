@@ -1233,3 +1233,55 @@ fn calls_making_events_are_refused_while_events_are_delivered() {
     assert_eq!(score(&mut editor), json!(6));
     assert_eq!(editor.take_events(usize::MAX).len(), 2);
 }
+
+/// The refusal comes before the call reads the game, so it can't depend on
+/// the game's answer: a read that fails first (an unknown or ambiguous
+/// entity, a session that isn't, or, on a slow machine, a game that doesn't
+/// answer a plugin's read in time, `timed_out`) would hide it, and the
+/// plugin would take the refusal for a failure worth retrying.
+#[test]
+fn a_call_making_events_is_refused_before_it_reads_the_game() {
+    let (mut editor, _game) = attached();
+    let all = Plugin::new(
+        "all",
+        [
+            EditorGrant::Read,
+            EditorGrant::Edit,
+            EditorGrant::Sessions,
+            EditorGrant::Scene,
+        ],
+    );
+    editor.take_events(usize::MAX);
+    editor.set_delivering(true);
+    let set = |session: u32, id: &str| json!({ "call": "world.set", "session": session, "entity": { "id": id }, "component": "Score", "value": 1 });
+    for call in [
+        set(1, "nobody"),
+        set(1, "twin"),
+        set(9, "player"),
+        json!({ "call": "log.revert", "n": 1 }),
+        json!({ "call": "log.replay", "session": 1 }),
+        json!({ "call": "scene.move", "session": 1, "entity": { "id": "nobody" } }),
+        json!({ "call": "session.detach", "session": 9 }),
+        run("set #nobody Score 4"),
+    ] {
+        let refused = editor.call_json_as(&all, call.clone()).unwrap_err();
+        assert_eq!(refused.code, "in_event", "{call}: {refused}");
+    }
+    // Reads still go to the game, and a replay's end changes nothing.
+    assert_eq!(
+        code(editor.call_json_as(
+            &all,
+            json!({ "call": "world.get", "session": 1, "entity": { "id": "nobody" } })
+        )),
+        "no_entity"
+    );
+    assert_eq!(
+        code(editor.call_json_as(&all, json!({ "call": "log.replay_end" }))),
+        "no_replay"
+    );
+    editor.set_delivering(false);
+    assert_eq!(
+        code(editor.call_json_as(&all, set(1, "nobody"))),
+        "no_entity"
+    );
+}
