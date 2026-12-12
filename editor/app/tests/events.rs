@@ -121,6 +121,19 @@ impl Run {
         }
     }
 
+    /// Runs frames until `done` (at most `max`): for what a plugin's system
+    /// makes, which a slow game may make a later frame (its reads wait only
+    /// `PLUGIN_TIMEOUT`, then it tries again).
+    fn until(&mut self, max: usize, done: impl Fn(&Run) -> bool) {
+        for _ in 0..max {
+            if done(self) {
+                return;
+            }
+            self.frames(1);
+        }
+        assert!(done(self), "not done in {max} frames: {:?}", self.reports);
+    }
+
     /// Runs `line` as the user.
     fn line(&mut self, line: &str) -> serde_json::Value {
         self.app
@@ -221,9 +234,11 @@ fn observers_hear_edits_by_the_user_and_by_plugins() {
     assert!(run.refused.is_empty(), "{:?}", run.refused);
 
     run.line(&format!(":attach {game} {TOKEN}"));
-    // The attach is heard; the writer's edit, made by its system, is
-    // queued for the next frame.
+    // The attach is heard; the writer's edit, made by its system (a frame
+    // later if a read of a slow game timed out), is queued for the next
+    // frame.
     run.frames(1);
+    run.until(500, |run| run.heard("writer").contains(&"set"));
     assert_eq!(run.heard("listener"), ["attached 1"], "{:?}", run.reports);
     assert_eq!(
         run.heard("writer"),
