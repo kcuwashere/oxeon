@@ -156,6 +156,7 @@ pub fn plugin(app: &mut App) {
 - **What it gets:** `On<E>` derefs to the event (`defeated.points`), and `event()` gives it. The event's fields cross as a message's do (numbers, `bool`, `char`, `String`, structs and enums of those, `Option`s and `Vec`s), as a copy, which the observer only reads (there's no `event_mut` yet). After `On<E>` come any system parameters.
 - **Limits and failures:** each call has a system's fuel and time limits, and a failure is reported with the observer's name and handled by the `ModFailurePolicy`, as a system's is. A new version of the mod replaces its observers; unloading it removes them.
 - **What's refused:** `On<E>` anywhere but first, a function taking it added with `add_systems`, and a type of the game's it hasn't exposed as an event. Each fails with a report saying so.
+- **Events only the game triggers:** `expose_host_event_to_mods::<E>()` gives mods `E` to observe, not to trigger: a mod's `commands.trigger` of it fails the mod's call, so no mod can make the others hear one the game didn't send.
 - **Events about entities:** an event holding an `Entity` (Bevy's `EntityEvent`, its target in `entity`, or any other field) gives the mod that `Entity`, which it compares, finds in a query, or passes to `commands.entity(..)`.
 
 ### Observing one entity
