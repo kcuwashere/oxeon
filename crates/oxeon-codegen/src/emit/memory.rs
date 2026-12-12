@@ -116,7 +116,82 @@ impl Emitter<'_, '_> {
         }
     }
 
+    /// The address the code ends with (before `end`), when it's a local
+    /// plus a constant (`local.get b` or `local.get b; i32.const k;
+    /// i32.add`): where that code starts, `b` and `k`. Code another part
+    /// of the emitter patches or may take out later isn't one.
+    fn simple_address(&self, end: usize) -> Option<(usize, u32, u32)> {
+        let (start, base, offset) = match self.code.get(end.checked_sub(3)?..end)? {
+            [I::LocalGet(b), I::I32Const(k), I::I32Add] if *k >= 0 => (end - 3, *b, *k as u32),
+            [.., I::LocalGet(b)] => (end - 1, *b, 0),
+            _ => return None,
+        };
+        let touched = |at: usize| at >= start && at < end;
+        if self.slot_at.is_some_and(touched)
+            || self.frame_patches.iter().any(|&at| touched(at))
+            || self.registering.iter().any(|&(a, b)| a < end && start < b)
+        {
+            return None;
+        }
+        Some((start, base, offset))
+    }
+
     fn copy_small(&mut self, size: u32) {
+        let mut chunks = Vec::new();
+        let mut at = 0;
+        for width in [8, 4, 2, 1] {
+            while size - at >= width {
+                chunks.push((at, width));
+                at += width;
+            }
+        }
+        // Both addresses a local plus a constant (a frame slot, a field
+        // behind a reference): the constants become the loads' and
+        // stores' offsets, and nothing is kept in locals but what's read
+        // ahead of overlapping stores.
+        let end = self.code.len();
+        if let Some((s_start, src, s_off)) = self.simple_address(end)
+            && let Some((d_start, dst, d_off)) = self.simple_address(s_start)
+            && s_off.checked_add(size).is_some()
+            && d_off.checked_add(size).is_some()
+        {
+            self.code[d_start..end].fill(I::Nop);
+            // In one go when nothing stored can be read after: one chunk,
+            // or two places at a known distance that don't overlap (or
+            // are the same).
+            let apart =
+                src == dst && (s_off == d_off || s_off + size <= d_off || d_off + size <= s_off);
+            if chunks.len() == 1 || apart {
+                for &(at, width) in &chunks {
+                    self.emit(I::LocalGet(dst));
+                    self.emit(I::LocalGet(src));
+                    self.emit(Self::small_load(width, s_off + at));
+                    self.emit(Self::small_store(width, d_off + at));
+                }
+                return;
+            }
+            let mut held = Vec::new();
+            let (mut wide, mut narrow) = (0, 0);
+            for &(at, width) in &chunks {
+                let local = if width == 8 {
+                    wide += 1;
+                    self.copy_local(true, wide - 1)
+                } else {
+                    narrow += 1;
+                    self.copy_local(false, narrow - 1)
+                };
+                self.emit(I::LocalGet(src));
+                self.emit(Self::small_load(width, s_off + at));
+                self.emit(I::LocalSet(local));
+                held.push(local);
+            }
+            for (&(at, width), local) in chunks.iter().zip(held) {
+                self.emit(I::LocalGet(dst));
+                self.emit(I::LocalGet(local));
+                self.emit(Self::small_store(width, d_off + at));
+            }
+            return;
+        }
         let (dst, src) = match self.copy_locals.addrs {
             Some(a) => a,
             None => {
@@ -127,14 +202,6 @@ impl Emitter<'_, '_> {
         };
         self.emit(I::LocalSet(src));
         self.emit(I::LocalSet(dst));
-        let mut chunks = Vec::new();
-        let mut at = 0;
-        for width in [8, 4, 2, 1] {
-            while size - at >= width {
-                chunks.push((at, width));
-                at += width;
-            }
-        }
         let (mut wide, mut narrow) = (0, 0);
         let mut held = Vec::new();
         for &(at, width) in &chunks {
@@ -176,6 +243,38 @@ impl Emitter<'_, '_> {
                 2 => I::I32Store16(m),
                 _ => I::I32Store8(m),
             });
+        }
+    }
+
+    /// A small copy's load of `width` bytes at `offset`.
+    fn small_load(width: u32, offset: u32) -> I<'static> {
+        let m = MemArg {
+            offset: u64::from(offset),
+            align: 0,
+            target: wasm_encoder::MemArgTarget::Memory(0),
+            ordering: None,
+        };
+        match width {
+            8 => I::I64Load(m),
+            4 => I::I32Load(m),
+            2 => I::I32Load16U(m),
+            _ => I::I32Load8U(m),
+        }
+    }
+
+    /// A small copy's store of `width` bytes at `offset`.
+    fn small_store(width: u32, offset: u32) -> I<'static> {
+        let m = MemArg {
+            offset: u64::from(offset),
+            align: 0,
+            target: wasm_encoder::MemArgTarget::Memory(0),
+            ordering: None,
+        };
+        match width {
+            8 => I::I64Store(m),
+            4 => I::I32Store(m),
+            2 => I::I32Store16(m),
+            _ => I::I32Store8(m),
         }
     }
 

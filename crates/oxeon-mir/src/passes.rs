@@ -6,7 +6,7 @@
 
 use oxeon_diagnostics::Diagnostic;
 
-use crate::{Body, Context, borrowck, drops};
+use crate::{Body, Context, borrowck, drops, moves};
 
 /// A pass that reports problems without changing the MIR.
 pub struct Analysis {
@@ -37,6 +37,10 @@ pub const LOWERINGS: &[Lowering] = &[
     Lowering {
         name: "query borrows",
         run: remove_query_borrows,
+    },
+    Lowering {
+        name: "moves through temporaries",
+        run: moves::collapse,
     },
     Lowering {
         name: "drop elaboration",
