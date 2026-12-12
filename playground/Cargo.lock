@@ -4770,6 +4770,7 @@ name = "oxeon-package"
 version = "0.0.14"
 dependencies = [
  "serde",
+ "sha2",
  "toml",
 ]
 

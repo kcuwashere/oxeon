@@ -43,18 +43,25 @@ pub struct Approval {
     /// Its crate's name.
     #[serde(rename = "crate")]
     pub crate_name: String,
-    /// Its source ([`ExtensionInfo::source_id`]).
+    /// Its source ([`ExtensionInfo::pinned_source`]: a `path` one's with
+    /// the hash of its files).
     pub source: String,
 }
 
 impl Approval {
-    /// The approval of `ext` for the package in `package`.
-    pub fn of(package: &Path, ext: &ExtensionInfo) -> Approval {
+    /// The approval of `ext` as it is now for the package in `package`
+    /// (a `path` one's files are read and hashed).
+    pub fn of(package: &Path, ext: &ExtensionInfo) -> Result<Approval, String> {
+        Ok(Approval::with_source(package, ext, ext.pinned_source()?))
+    }
+
+    /// The approval of `ext` from `source` for the package in `package`.
+    pub fn with_source(package: &Path, ext: &ExtensionInfo, source: String) -> Approval {
         Approval {
             package: package.display().to_string(),
             name: ext.name.clone(),
             crate_name: ext.crate_name.clone(),
-            source: ext.source_id(),
+            source,
         }
     }
 }
@@ -109,16 +116,15 @@ impl Approvals {
         }
     }
 
-    /// Whether the package in `package` may build and run `ext`: approved
-    /// for it, from the same crate and source.
-    pub fn allows(&self, package: &Path, ext: &ExtensionInfo) -> bool {
-        self.approved.contains(&Approval::of(package, ext))
+    /// Whether `approval` (an extension as it is now, [`Approval::of`])
+    /// was approved: for the same package, crate and source.
+    pub fn allows(&self, approval: &Approval) -> bool {
+        self.approved.contains(approval)
     }
 
-    /// Approves `ext` for the package in `package`, in place of what was
-    /// approved for its name before. Whether it wasn't approved already.
-    pub fn approve(&mut self, package: &Path, ext: &ExtensionInfo) -> bool {
-        let new = Approval::of(package, ext);
+    /// Approves `new`, in place of what was approved for its package and
+    /// name before. Whether it wasn't approved already.
+    pub fn approve(&mut self, new: Approval) -> bool {
         if self.approved.contains(&new) {
             return false;
         }
@@ -178,6 +184,11 @@ mod tests {
     use super::*;
     use crate::GitOrigin;
 
+    /// `ext`'s approval by its source id, without reading its folder.
+    fn of(package: &Path, ext: &ExtensionInfo) -> Approval {
+        Approval::with_source(package, ext, ext.source_id())
+    }
+
     fn ext(name: &str, git: Option<&str>) -> ExtensionInfo {
         ExtensionInfo {
             name: name.to_owned(),
@@ -196,10 +207,10 @@ mod tests {
         let app = Path::new("/home/ada/app");
         let mut approvals = Approvals::default();
         let sqlite = ext("sqlite", Some(&"a".repeat(40)));
-        assert!(!approvals.allows(app, &sqlite));
-        assert!(approvals.approve(app, &sqlite));
-        assert!(approvals.approve(app, &ext("test", None)));
-        assert!(!approvals.approve(app, &sqlite));
+        assert!(!approvals.allows(&of(app, &sqlite)));
+        assert!(approvals.approve(of(app, &sqlite)));
+        assert!(approvals.approve(of(app, &ext("test", None))));
+        assert!(!approvals.approve(of(app, &sqlite)));
         let text = approvals.to_text();
         assert!(
             text.starts_with("# Written by `oxeon extensions approve`"),
@@ -215,26 +226,26 @@ mod tests {
         assert!(text.contains("source = \"path+/src/test\"\n"), "{text}");
         let read = Approvals::parse(&text).unwrap();
         assert_eq!(read, approvals);
-        assert!(read.allows(app, &sqlite) && read.allows(app, &ext("test", None)));
+        assert!(read.allows(&of(app, &sqlite)) && read.allows(&of(app, &ext("test", None))));
         // Another package, commit, folder or crate isn't approved.
-        assert!(!read.allows(Path::new("/home/ada/other"), &sqlite));
+        assert!(!read.allows(&of(Path::new("/home/ada/other"), &sqlite)));
         let moved = ext("sqlite", Some(&"b".repeat(40)));
-        assert!(!read.allows(app, &moved));
+        assert!(!read.allows(&of(app, &moved)));
         let elsewhere = ExtensionInfo {
             dir: PathBuf::from("/elsewhere/test"),
             ..ext("test", None)
         };
-        assert!(!read.allows(app, &elsewhere));
+        assert!(!read.allows(&of(app, &elsewhere)));
         let renamed = ExtensionInfo {
             crate_name: "oxeon-ext-other".to_owned(),
             ..ext("test", None)
         };
-        assert!(!read.allows(app, &renamed));
+        assert!(!read.allows(&of(app, &renamed)));
         // Approving the new commit replaces the old.
         let mut again = read.clone();
-        assert!(again.approve(app, &moved));
+        assert!(again.approve(of(app, &moved)));
         assert_eq!(again.approved.len(), 2);
-        assert!(again.allows(app, &moved) && !again.allows(app, &sqlite));
+        assert!(again.allows(&of(app, &moved)) && !again.allows(&of(app, &sqlite)));
     }
 
     #[test]
@@ -262,9 +273,50 @@ mod tests {
         let path = dir.join("home").join(APPROVALS);
         assert_eq!(Approvals::read(&path), Ok(Approvals::default()));
         let mut approvals = Approvals::default();
-        approvals.approve(Path::new("/p"), &ext("test", None));
+        approvals.approve(of(Path::new("/p"), &ext("test", None)));
         approvals.write(&path).unwrap();
         assert_eq!(Approvals::read(&path), Ok(approvals));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn content_hash() {
+        let dir = std::env::temp_dir().join(format!("oxeon-ext-hash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+        let hash = |d: &Path| crate::extension::content_hash(d).unwrap();
+        let first = hash(&dir);
+        assert_eq!(first.len(), 64);
+        assert_eq!(hash(&dir), first);
+        // `target/` and `.git/` at the top don't count.
+        std::fs::create_dir_all(dir.join("target/debug")).unwrap();
+        std::fs::write(dir.join("target/debug/x"), "x").unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".git/HEAD"), "x").unwrap();
+        assert_eq!(hash(&dir), first);
+        // A changed, new or moved file does.
+        std::fs::write(dir.join("build.rs"), "fn main() {}").unwrap();
+        let built = hash(&dir);
+        assert_ne!(built, first);
+        std::fs::write(dir.join("build.rs"), "fn main() { }").unwrap();
+        assert_ne!(hash(&dir), built);
+        std::fs::remove_file(dir.join("build.rs")).unwrap();
+        assert_eq!(hash(&dir), first);
+        std::fs::create_dir_all(dir.join("src/target")).unwrap();
+        std::fs::write(dir.join("src/target/a.rs"), "").unwrap();
+        assert_ne!(hash(&dir), first);
+        std::fs::remove_dir_all(dir.join("src/target")).unwrap();
+        std::fs::rename(dir.join("src/lib.rs"), dir.join("src/main.rs")).unwrap();
+        assert_ne!(hash(&dir), first);
+        // A symbolic link is refused.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc/hostname", dir.join("src/link.rs")).unwrap();
+            let err = crate::extension::content_hash(&dir).unwrap_err();
+            assert!(err.contains("is a symbolic link"), "{err}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

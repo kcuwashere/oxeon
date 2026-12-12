@@ -277,7 +277,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Host extensions' text and bytes: an extension's source passes `s.as_ptr() as usize` and `buf.as_mut_ptr() as usize`, and the extension reads and writes them through checked ranges
 - [x] Host extensions in packages: `[extensions]` in `Oxeon.toml` (`path` and `git`), `use ext::sqlite::Connection;`, the `ext:<name>` grant, custom runners `oxeon build` builds with Cargo, `oxeon run` and `oxeon inspect` ([PROGRAMS.md](PROGRAMS.md) section 7, step 4)
 - [x] `oxeon test` for packages with host extensions: test executables on their custom runner, as `cargo test` builds them
-- [x] Host extensions are built only once the user approves them (`oxeon extensions approve`), for the package and pinned to their git commit or folder, in `$OXEON_HOME`, never the project's files
+- [x] Host extensions are built only once the user approves them (`oxeon extensions approve`), for the package and pinned to their git commit or to a `path` one's folder and the hash of its files, in `$OXEON_HOME`, never the project's files
 - [x] Host extensions reach files only inside the program's sandbox: `Extension::state` takes an `oxeon_host::Sandbox` (granted directories, `resolve`, memory limit, fuel) ([PROGRAMS.md](PROGRAMS.md) section 7, step 5)
 - [x] Program 10: a notes store on SQLite through an extension (`oxeon-ext-sqlite` in `extensions/sqlite`, over `rusqlite` with its files kept in the sandbox), compared with the same program built by `rustc` with `rusqlite`
 - [x] Fields of every kind across the bridge ([PROGRAMS.md](PROGRAMS.md) section 8, step 1): enums, `Option`, `String`, `Vec`

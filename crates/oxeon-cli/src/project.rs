@@ -169,7 +169,14 @@ pub fn approve_extensions(names: &[String], package: Option<&str>) -> ExitCode {
             if !names.is_empty() && !names.contains(&e.name) {
                 continue;
             }
-            if approvals.approve(&p.dir, e) {
+            let approval = match oxeon_package::Approval::of(&p.dir, e) {
+                Ok(approval) => approval,
+                Err(message) => {
+                    return fail(format!("could not approve `{}`: {message}", e.name));
+                }
+            };
+            let source = approval.source.clone();
+            if approvals.approve(approval) {
                 eprintln!(
                     "{:>12} {} for `{}`: {} {} ({})",
                     "Approving",
@@ -177,11 +184,11 @@ pub fn approve_extensions(names: &[String], package: Option<&str>) -> ExitCode {
                     p.name,
                     e.crate_name,
                     oxeon_package::extension::plain(&e.version),
-                    oxeon_package::extension::plain(&e.source_id())
+                    oxeon_package::extension::plain(&source)
                 );
                 if e.git.is_none() {
                     eprintln!(
-                        "note: `{}` is a `path` extension: the approval is for its folder, not what's in it, so a change there (a `git pull`, its `build.rs`) is built without approving it again",
+                        "note: `{}` is a `path` extension: it's approved as its files are now, and a change to any of them (a `git pull`, its `build.rs`) needs approving again",
                         e.name
                     );
                 }
@@ -234,11 +241,16 @@ fn trusted_home(project: &Project) -> Result<PathBuf, String> {
 fn check_approved(home: &Path, p: &oxeon_package::PackageInfo) -> Result<(), String> {
     let path = home.join(oxeon_package::approval::APPROVALS);
     let approvals = oxeon_package::Approvals::read(&path).map_err(|e| e.to_string())?;
-    let missing: Vec<&oxeon_package::ExtensionInfo> = p
-        .extensions
-        .iter()
-        .filter(|e| !approvals.allows(&p.dir, e))
-        .collect();
+    let mut missing: Vec<&oxeon_package::ExtensionInfo> = Vec::new();
+    for e in &p.extensions {
+        // A `path` one's files are hashed again: a change since its
+        // approval is refused as another commit is.
+        let approval = oxeon_package::Approval::of(&p.dir, e)
+            .map_err(|message| format!("host extension `{}`: {message}", e.name))?;
+        if !approvals.allows(&approval) {
+            missing.push(e);
+        }
+    }
     if missing.is_empty() {
         return Ok(());
     }

@@ -106,9 +106,7 @@ fn planted_runner_files_are_not_built() {
     let (status, _, err) = oxeon(&p.0, &["extensions", "approve"]);
     assert_eq!(status, Some(0), "{err}");
     assert!(
-        err.contains(
-            "note: `test` is a `path` extension: the approval is for its folder, not what's in it"
-        ),
+        err.contains("note: `test` is a `path` extension: it's approved as its files are now"),
         "{err}"
     );
     let (status, out, err) = oxeon(&p.0, &["run"]);
@@ -306,7 +304,8 @@ fn extension_crate(dir: &Path, name: &str) {
 /// with `oxeon extensions approve`, for this package and at this source:
 /// kept in `$OXEON_HOME`, never in the project, whose own files can't
 /// approve anything. A `path` extension in the package's own folder needs
-/// approving too, and again once the path names another folder.
+/// approving too, and again once the path names another folder or a
+/// file in it changes.
 #[test]
 fn extensions_are_built_only_once_approved() {
     let p = Fresh::new("approve");
@@ -387,6 +386,46 @@ fn extensions_are_built_only_once_approved() {
     let text = std::fs::read_to_string(&file).unwrap();
     assert_eq!(text.matches("name = \"local\"").count(), 1, "{text}");
     assert!(text.contains("ext2"), "{text}");
+    // Pinned to its files: approved as they are, with their hash.
+    assert!(
+        err.contains("#sha256=")
+            && err.contains(
+                "note: `local` is a `path` extension: it's approved as its files are now"
+            ),
+        "{err}"
+    );
+    let refused = |what: &str| {
+        let (status, _, err) = oxeon(&p.0, &["run"]);
+        assert_eq!(status, Some(1), "{what}: {err}");
+        assert!(
+            err.contains("the host extension `local` (oxeon-ext-local 0.2.0, ")
+                && err.contains("isn't approved")
+                && err.contains("run `oxeon extensions approve local`"),
+            "{what}: {err}"
+        );
+    };
+    let approve = || {
+        let (status, _, err) = oxeon(&p.0, &["extensions", "approve", "local"]);
+        assert_eq!(status, Some(0), "{err}");
+        assert!(err.contains("Approving local"), "{err}");
+    };
+    // A changed `build.rs`, then a new file under `src/`, need approving
+    // again; once approved, the build isn't refused for it.
+    std::fs::write(p.0.join("ext2/build.rs"), "fn main() {}\n").unwrap();
+    refused("a new build.rs");
+    approve();
+    std::fs::write(p.0.join("ext2/build.rs"), "fn main() { }\n").unwrap();
+    refused("a changed build.rs");
+    approve();
+    let (_, _, err) = oxeon(&p.0, &["run"]);
+    assert!(!err.contains("isn't approved"), "{err}");
+    std::fs::create_dir_all(p.0.join("ext2/src")).unwrap();
+    std::fs::write(p.0.join("ext2/src/extra.rs"), "").unwrap();
+    refused("a new file in src/");
+    approve();
+    let (status, _, err) = oxeon(&p.0, &["extensions", "approve", "local"]);
+    assert_eq!(status, Some(0), "{err}");
+    assert!(err.contains("approved already"), "{err}");
 }
 
 /// What's wrong is said before anything is built: a grant of an extension

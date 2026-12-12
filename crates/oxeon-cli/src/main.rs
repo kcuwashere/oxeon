@@ -222,7 +222,8 @@ enum Command {
     /// procedural macros), and its code runs outside the sandbox.
     /// `oxeon run`, `build` and `test` refuse to build one until it's
     /// approved for the package, at its source: a git extension at the
-    /// commit `Oxeon.lock` names, a `path` one in its folder. Approvals are
+    /// commit `Oxeon.lock` names, a `path` one in its folder with its files as they
+    /// are (any change needs approving again). Approvals are
     /// yours, in `~/.oxeon` (or `$OXEON_HOME`), never in the project.
     Extensions {
         #[command(subcommand)]
