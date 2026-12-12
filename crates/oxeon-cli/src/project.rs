@@ -143,6 +143,7 @@ pub fn approve_extensions(names: &[String], package: Option<&str>) -> ExitCode {
                 .iter()
                 .flat_map(|p| p.extensions.iter().map(|e| e.name.as_str()))
                 .collect();
+            has.sort_unstable();
             has.dedup();
             return fail(format!(
                 "no host extension `{name}` in `[extensions]` (it has: {})",
@@ -154,8 +155,8 @@ pub fn approve_extensions(names: &[String], package: Option<&str>) -> ExitCode {
             ));
         }
     }
-    let path = match oxeon_package::Approvals::path() {
-        Ok(path) => path,
+    let path = match trusted_home(&project) {
+        Ok(home) => home.join(oxeon_package::approval::APPROVALS),
         Err(message) => return fail(message),
     };
     let mut approvals = match oxeon_package::Approvals::read(&path) {
@@ -178,6 +179,12 @@ pub fn approve_extensions(names: &[String], package: Option<&str>) -> ExitCode {
                     oxeon_package::extension::plain(&e.version),
                     oxeon_package::extension::plain(&e.source_id())
                 );
+                if e.git.is_none() {
+                    eprintln!(
+                        "note: `{}` is a `path` extension: the approval is for its folder, not what's in it, so a change there (a `git pull`, its `build.rs`) is built without approving it again",
+                        e.name
+                    );
+                }
                 approved += 1;
             } else {
                 already += 1;
@@ -196,11 +203,36 @@ pub fn approve_extensions(names: &[String], package: Option<&str>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `$OXEON_HOME`, where approvals are kept and extension runners built,
+/// created if it isn't there: refused inside the project, whose files the
+/// package writes (approvals it wrote itself would approve its extensions,
+/// and Cargo run there would read its `.cargo/config.toml`).
+fn trusted_home(project: &Project) -> Result<PathBuf, String> {
+    let home = oxeon_package::git::oxeon_home()?;
+    std::fs::create_dir_all(&home)
+        .map_err(|e| format!("could not write `{}`: {e}", home.display()))?;
+    let canonical = oxeon_package::canonical(&home)
+        .map_err(|e| format!("could not open `{}`: {e}", home.display()))?;
+    let root = oxeon_package::canonical(&project.root).unwrap_or_else(|_| project.root.clone());
+    if canonical.starts_with(&root)
+        || project.packages[..project.members]
+            .iter()
+            .any(|p| canonical.starts_with(&p.dir))
+    {
+        return Err(format!(
+            "`OXEON_HOME` (`{}`) is inside the project `{}`: approvals of host extensions and their runners are yours, and the project's files are its own; set `OXEON_HOME` to a folder outside it",
+            oxeon_package::extension::plain(&home.display().to_string()),
+            oxeon_package::extension::plain(&root.display().to_string())
+        ));
+    }
+    Ok(canonical)
+}
+
 /// Refuses to build package `p`'s host extensions unless the user approved
 /// each for it, at its source (`oxeon extensions approve`): building one
 /// runs its code on this machine.
-fn check_approved(p: &oxeon_package::PackageInfo) -> Result<(), String> {
-    let path = oxeon_package::Approvals::path()?;
+fn check_approved(home: &Path, p: &oxeon_package::PackageInfo) -> Result<(), String> {
+    let path = home.join(oxeon_package::approval::APPROVALS);
     let approvals = oxeon_package::Approvals::read(&path).map_err(|e| e.to_string())?;
     let missing: Vec<&oxeon_package::ExtensionInfo> = p
         .extensions
@@ -736,12 +768,13 @@ fn extension_runner(
         None => {
             if let Some(t) = target.filter(|t| t.foreign()) {
                 return Err(format!(
-                    "`{}` uses host extensions, and `oxeon` builds a runner with them only for this platform: give one for `{}` with `--runner` (`oxeon build` on {} builds it, into `target/runners/cargo/runner/`)",
+                    "`{}` uses host extensions, and `oxeon` builds a runner with them only for this platform: give one for `{}` with `--runner` (`oxeon build` on {} builds it, into `~/.oxeon/runners/ext/cargo/runner/`)",
                     p.name, t.triple, t.platform
                 ));
             }
-            check_approved(p)?;
-            let path = crate::ext_runner::build(&project.target_dir(), &p.extensions)?;
+            let home = trusted_home(project)?;
+            check_approved(&home, p)?;
+            let path = crate::ext_runner::build(&home, &p.extensions)?;
             crate::standalone::find_runner(Some(&path), None)?
         }
     };

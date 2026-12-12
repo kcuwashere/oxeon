@@ -94,6 +94,78 @@ fn oxeon(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
+/// The runner's crate and Cargo's build are in `$OXEON_HOME`, and its
+/// manifest finds no targets by itself: a `build.rs` (or a `src/bin/`)
+/// planted where the runner's crate is, in the package's `target/` (its
+/// key is predictable) or beside the crate itself, isn't built. An
+/// `OXEON_HOME` inside the project is refused.
+#[test]
+fn planted_runner_files_are_not_built() {
+    let p = Fresh::new("planted");
+    package(&p.0, r#""log", "args", "ext:test""#, MAIN);
+    let (status, _, err) = oxeon(&p.0, &["extensions", "approve"]);
+    assert_eq!(status, Some(0), "{err}");
+    assert!(
+        err.contains(
+            "note: `test` is a `path` extension: the approval is for its folder, not what's in it"
+        ),
+        "{err}"
+    );
+    let (status, out, err) = oxeon(&p.0, &["run"]);
+    assert_eq!(
+        (status, out.as_str()),
+        (Some(0), "hello, world\n42 1\n"),
+        "{err}"
+    );
+    let runners = home(&p.0).join("runners").join("ext");
+    let keys: Vec<std::ffi::OsString> = std::fs::read_dir(&runners)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n != "cargo")
+        .collect();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert!(!p.0.join("target").join("runners").exists());
+    let marker = p.0.with_extension("planted");
+    let _ = std::fs::remove_file(&marker);
+    let build_rs = format!(
+        "fn main() {{ std::fs::write({:?}, \"ran\").unwrap(); }}\n",
+        marker.to_string_lossy()
+    );
+    for dir in [
+        p.0.join("target").join("runners").join(&keys[0]),
+        runners.join(&keys[0]),
+    ] {
+        std::fs::create_dir_all(dir.join("src").join("bin")).unwrap();
+        std::fs::write(dir.join("build.rs"), &build_rs).unwrap();
+        std::fs::write(
+            dir.join("src").join("bin").join("planted.rs"),
+            "compile_error!(\"planted\");\n",
+        )
+        .unwrap();
+    }
+    let (status, out, err) = oxeon(&p.0, &["run"]);
+    assert_eq!(
+        (status, out.as_str()),
+        (Some(0), "hello, world\n42 1\n"),
+        "{err}"
+    );
+    assert!(!marker.exists(), "a planted build.rs ran");
+
+    // `OXEON_HOME` inside the project, relative or not, is refused.
+    for inside in [".oxeon", "target/home"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+            .current_dir(&p.0)
+            .args(["run"])
+            .env("OXEON_HOME", inside)
+            .env("OXEON_RUNNER_SOURCE", checkout())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert!(err.contains("is inside the project"), "{err}");
+    }
+}
+
 /// A program uses its extension through `ext::test`: `oxeon run` builds
 /// the runner and runs the program on it, `oxeon build` puts it on the
 /// same runner, `oxeon inspect` shows both lists, and the sandbox must

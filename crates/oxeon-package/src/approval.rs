@@ -147,7 +147,10 @@ impl Approvals {
         out
     }
 
-    /// Writes the file at `path`, whole or not at all.
+    /// Writes the file at `path`, whole or not at all. Not locked: of two
+    /// `oxeon extensions approve` at once (each reads, changes, writes),
+    /// the later rename wins and the other's approval is lost, which only
+    /// refuses a build until it's approved again.
     pub fn write(&self, path: &Path) -> Result<(), Error> {
         let fail = |e: std::io::Error| Error::at(path, format!("could not write it: {e}"));
         if let Some(dir) = path.parent() {

@@ -1068,12 +1068,15 @@ fn notes_target() -> PathBuf {
 /// executable.
 fn notes_built(name: &str) -> (PathBuf, PathBuf) {
     let dir = notes_copy(name);
-    // Its extension approved first (in an `$OXEON_HOME` of its own).
+    // Its extension approved first (in an `$OXEON_HOME` of its own,
+    // outside the package, as `oxeon` requires).
+    let home = dir.with_extension("home");
+    let _ = std::fs::remove_dir_all(&home);
     for args in [&["extensions", "approve"][..], &["build"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
             .args(args)
             .current_dir(&dir)
-            .env("OXEON_HOME", dir.join("target").join("home"))
+            .env("OXEON_HOME", &home)
             .env(
                 "OXEON_RUNNER_SOURCE",
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
