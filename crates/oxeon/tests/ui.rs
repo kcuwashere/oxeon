@@ -984,6 +984,194 @@ fn tree(world: &mut World) -> String {
     out
 }
 
+/// What Bevy says when it starts a system taking `system`'s parameters:
+/// its panic's message.
+fn bevy_refuses<M>(
+    system: impl bevy_ecs::schedule::IntoScheduleConfigs<bevy_ecs::system::ScheduleSystem, M>,
+) -> String {
+    #[derive(Resource, Default)]
+    struct Unused;
+    let mut app = App::new();
+    app.init_resource::<Unused>()
+        .init_resource::<native_conflicts::Score>()
+        .add_message::<native_conflicts::Hit>()
+        .add_systems(bevy_app::Update, system);
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.update()))
+        .expect_err("Bevy refuses the system");
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default()
+}
+
+/// The native side of [`conflicting_params_are_refused_as_bevy_refuses_them`].
+mod native_conflicts {
+    use bevy_ecs::prelude::*;
+    #[derive(Resource, Default)]
+    pub struct Score;
+    #[derive(Message)]
+    pub struct Hit;
+    #[derive(Component)]
+    pub struct Mark;
+}
+
+/// Parameters of one system that Bevy refuses together: rustc accepts
+/// them, and Bevy panics when it starts the system (error[B0001] for
+/// queries, B0002 for resources and messages; checked here on the same
+/// parameters). As a mod, the system isn't compiled, with a note naming
+/// the parameters, and the rest of the mod loads.
+#[test]
+fn conflicting_params_are_refused_as_bevy_refuses_them() {
+    use native_conflicts::{Hit, Mark, Score};
+    let decls = "\n#[derive(Component)] struct Mark;\n\
+         #[derive(Resource, Default)] struct Score(u32);\n\
+         #[derive(Message)] struct Hit;";
+    let pair = |code: &str, data: &str| {
+        format!(
+            "it takes `a` and `b`, which Bevy refuses together (error[{code}], a panic when the system starts): `b` uses {data} in a way that conflicts with `a`"
+        )
+    };
+    let cases = [
+        (
+            "a: Query<&mut Text>, b: Query<&mut Text>) {}",
+            bevy_refuses(|_a: Query<&mut Text>, _b: Query<&mut Text>| {}),
+            "error[B0001]",
+            pair("B0001", "`Text`"),
+        ),
+        (
+            "a: Query<&mut Text>, b: Query<&Text>) {}",
+            bevy_refuses(|_a: Query<&mut Text>, _b: Query<&Text>| {}),
+            "error[B0001]",
+            pair("B0001", "`Text`"),
+        ),
+        (
+            "a: Query<&mut Text>, b: Query<&Mark, Changed<Text>>) {}",
+            bevy_refuses(|_a: Query<&mut Text>, _b: Query<&Mark, Changed<Text>>| {}),
+            "error[B0001]",
+            pair("B0001", "`Text`"),
+        ),
+        (
+            "a: Query<&mut Text>, b: Query<&Mark, Added<Text>>) {}",
+            bevy_refuses(|_a: Query<&mut Text>, _b: Query<&Mark, Added<Text>>| {}),
+            "error[B0001]",
+            pair("B0001", "`Text`"),
+        ),
+        // Disjoint on one side only: still the same entities.
+        (
+            "a: Query<&mut Text, Without<Mark>>, b: Query<&mut Text>) {}",
+            bevy_refuses(|_a: Query<&mut Text, Without<Mark>>, _b: Query<&mut Text>| {}),
+            "error[B0001]",
+            pair("B0001", "`Text`"),
+        ),
+        (
+            "a: ResMut<Score>, b: Res<Score>) {}",
+            bevy_refuses(|_a: ResMut<Score>, _b: Res<Score>| {}),
+            "error[B0002]",
+            pair("B0002", "the resource `Score`"),
+        ),
+        (
+            "a: ResMut<Score>, b: ResMut<Score>) {}",
+            bevy_refuses(|_a: ResMut<Score>, _b: ResMut<Score>| {}),
+            "error[B0002]",
+            pair("B0002", "the resource `Score`"),
+        ),
+        (
+            "a: MessageReader<Hit>, b: MessageWriter<Hit>) {}",
+            bevy_refuses(|_a: MessageReader<Hit>, _b: MessageWriter<Hit>| {}),
+            "error[B0002]",
+            pair("B0002", "`Hit` messages"),
+        ),
+        (
+            "a: Query<(&mut Text, &Text)>) {}",
+            bevy_refuses(|_a: Query<(&mut Text, &Text)>| {}),
+            "conflicts with a previous access in this query",
+            "it takes `a`, a query whose `&Text` conflicts with a previous access in this query, which Bevy refuses (it panics when the system starts): query `Text` once".to_owned(),
+        ),
+    ];
+    for (body, bevy, says, note) in cases {
+        assert!(bevy.contains(says), "{body}: Bevy says {bevy}");
+        let (ok, seen) = refused(&format!("{body}{decls}"));
+        assert!(
+            !ok && seen.contains("Loaded")
+                && seen.contains(&format!("`look` isn't compiled to WebAssembly yet: {note}")),
+            "{body}\n{seen}"
+        );
+    }
+}
+
+/// The resources the host's own system parameters read (`Time`,
+/// `AssetServer`; its others aren't known to mods) can't be taken from it
+/// by a mod: `ResMut<Time>` is a copy and `ResMut<AssetServer>` nothing,
+/// and a mod's queries skip resources' entities (`Without<IsResource>`),
+/// so `Query<&mut Time>` beside them never conflicts and Bevy never
+/// panics.
+#[test]
+fn the_hosts_own_params_cant_conflict() {
+    for body in [
+        "a: ResMut<ModMessages>) {}",
+        "a: ResMut<AppTypeRegistry>) {}",
+        "a: ResMut<ModFailurePolicy>) {}",
+    ] {
+        let (ok, seen) = refused(body);
+        assert!(
+            !ok && seen.contains("it uses a type that isn't known yet"),
+            "{body}\n{seen}"
+        );
+    }
+    let mut app = game_with(|app| {
+        app.init_resource::<bevy_time::Time>();
+    });
+    let reports = load(
+        &mut app,
+        "use bevy::prelude::*;\n\
+         fn look(t: ResMut<Time>, a: ResMut<AssetServer>, q: Query<&mut Time>, r: Query<(Entity, &mut AssetServer)>) {\n\
+         let mut n = 0; for _ in &q { n += 1; } for _ in &r { n += 1; } info!(\"{} {}\", t.delta_secs(), n); }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, look); }\n",
+    );
+    assert!(loaded(&reports), "{reports:?}");
+    app.update();
+    app.update();
+    let failed: Vec<_> = app
+        .world_mut()
+        .resource_mut::<bevy_ecs::message::Messages<ModReport>>()
+        .drain()
+        .filter(|r| matches!(r, ModReport::Failed(_)))
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// `tests/mods/disjoint.ox`, compiled by rustc: the native side of
+/// [`disjoint_params_match_bevys`].
+#[path = "mods/disjoint.ox"]
+mod disjoint_mod;
+
+/// Parameters Bevy lets meet in one system (`&mut Text` queries apart by
+/// `With`/`Without`, read-only queries, two `Res` of one resource) run as
+/// a mod as they do in Bevy.
+#[test]
+fn disjoint_params_match_bevys() {
+    let run = |native: bool| {
+        let mut app = game_with(|app| {
+            if native {
+                app.add_plugins(disjoint_mod::plugin);
+            }
+        });
+        if native {
+            app.update();
+        } else {
+            let reports = load(&mut app, include_str!("mods/disjoint.ox"));
+            assert!(loaded(&reports), "{reports:?}");
+        }
+        app.update();
+        app.update();
+        tree(app.world_mut())
+    };
+    let native = run(true);
+    assert_eq!(native, "cold...\nhot666\n");
+    assert_eq!(run(false), native);
+}
+
 /// `with_children`, `with_child`, `children!` (nested, and inserted into
 /// an entity that has children) and `TextFont`: the tree a mod builds is
 /// the one Bevy builds from the same code compiled by rustc, children in
