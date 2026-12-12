@@ -16,7 +16,7 @@ use crate::Core;
 /// four spacing steps, smallest first; sizes are in logical pixels, and
 /// `line_height` is a multiple of the font size.
 #[derive(Resource, Reflect, Clone, Debug, PartialEq)]
-#[reflect(Resource, Component)]
+#[reflect(Resource)]
 pub struct Theme {
     pub name: String,
     pub surface: Color,

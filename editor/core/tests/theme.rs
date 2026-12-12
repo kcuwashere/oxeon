@@ -231,6 +231,11 @@ fn bad_colours_and_sizes_are_bad_arguments() {
         with("font_size", json!(0.0)),
         with("line_height", json!(-1.0)),
         with("space", json!([2.0, 4.0, 0.0, 16.0])),
+        // Sizes are bounded, so no theme can break the layout.
+        with("font_size", json!(3e38)),
+        with("font_size_large", json!(1000.5)),
+        with("space", json!([2.0, 4.0, 8.0, 1001.0])),
+        with("line_height", json!(10.5)),
     ] {
         assert_eq!(
             call(&mut editor, &plugin, define("t", t.clone())),
@@ -238,6 +243,10 @@ fn bad_colours_and_sizes_are_bad_arguments() {
             "{t}"
         );
     }
+    // The bounds themselves are sizes.
+    let mut t = with("font_size_large", json!(1000.0));
+    t["line_height"] = json!(10.0);
+    assert_eq!(call(&mut editor, &plugin, define("max", t)), Ok(json!({})));
     // A missing, extra or mistyped token is a call that isn't one.
     let mut missing = tokens();
     missing.as_object_mut().unwrap().remove("error");

@@ -54,6 +54,13 @@ pub const MIN_CONTRAST: f64 = 4.5;
 /// The longest name a theme may have (`namespace.name`), in bytes.
 pub const MAX_THEME_NAME: usize = 64;
 
+/// The largest size a token takes, in logical pixels: no theme can make the
+/// editor's layout unusable.
+pub const MAX_SIZE: f32 = 1000.0;
+
+/// The largest `line_height`, a multiple of the font size.
+pub const MAX_LINE_HEIGHT: f32 = 10.0;
+
 /// The most themes a plugin may define (the user's aren't limited).
 pub const MAX_THEMES: usize = 16;
 
@@ -121,7 +128,7 @@ impl Tokens {
     }
 
     /// `bad_argument` for a colour that isn't `#rrggbb` or a size that
-    /// isn't positive; `low_contrast` for a checked pair below
+    /// isn't positive or is past [`MAX_SIZE`] ([`MAX_LINE_HEIGHT`]); `low_contrast` for a checked pair below
     /// [`MIN_CONTRAST`]. Colours come back lowercase.
     fn check(&mut self) -> Result<(), ApiError> {
         for (name, value) in self.colors_mut() {
@@ -142,13 +149,16 @@ impl Tokens {
                 ("font_size_small".to_owned(), self.font_size_small),
                 ("font_size".to_owned(), self.font_size),
                 ("font_size_large".to_owned(), self.font_size_large),
-                ("line_height".to_owned(), self.line_height),
-            ]);
-        for (name, value) in sizes {
-            if !(value.is_finite() && value > 0.0) {
+            ])
+            .map(|(name, value)| (name, value, MAX_SIZE))
+            .chain([("line_height".to_owned(), self.line_height, MAX_LINE_HEIGHT)]);
+        for (name, value, max) in sizes {
+            if !(value.is_finite() && value > 0.0 && value <= max) {
                 return Err(ApiError::new(
                     "bad_argument",
-                    format!("the token `{name}` is {value}: a size is a positive number"),
+                    format!(
+                        "the token `{name}` is {value}: a size is a positive number, at most {max}"
+                    ),
                 ));
             }
         }
