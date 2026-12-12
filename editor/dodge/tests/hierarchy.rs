@@ -1,12 +1,13 @@
 //! The hierarchy panel (`editor/examples/hierarchy`), an example plugin,
 //! against dodge: installed from its folder as a user installs it, run by
 //! the editor's app headless, its rows read from the app's world as the
-//! user attaches, renames an entity and detaches.
+//! user attaches, renames an entity, selects one and detaches.
 
 mod common;
 
 use bevy::prelude::*;
-use serde_json::Value;
+use bevy_ui_widgets::Button;
+use serde_json::{Value, json};
 
 use common::{Run, attach, example, first, free_port, start_dodge};
 
@@ -95,6 +96,91 @@ fn the_hierarchy_panel_shows_dodges_entities() {
     assert!(!lines.iter().any(|(t, _)| t == "Score #score"), "{lines:?}");
 
     run.line("detach");
+    run.lines_once(PANEL, |l| first(l, "No game attached"));
+    run.assert_ran();
+}
+
+/// Pressing an entity's row (Bevy's `Activate`, as a click gives) selects
+/// it: the row shows the selection, wherever it was set, and the
+/// inspector beside the hierarchy follows.
+#[test]
+fn pressing_a_row_selects_its_entity() {
+    let port = free_port();
+    let _game = start_dodge(port);
+    let mut run = Run::start(
+        "hierarchy-select",
+        &[
+            (example("hierarchy"), "read"),
+            (example("inspector"), "read"),
+        ],
+    );
+    let theme = run.theme();
+    attach(&mut run.editor().editor, port);
+    run.lines_once(PANEL, |l| l.iter().any(|(t, _)| t == "Score #score"));
+    let selected = |run: &mut Run, text: &str| -> bool {
+        let row = run.line_entity(PANEL, text);
+        run.app.world().get::<BackgroundColor>(row).map(|b| b.0) == Some(theme.selection)
+    };
+    // Entities' rows are buttons; the summary isn't.
+    let summary = run.line_entities(PANEL)[0].2;
+    assert!(run.app.world().get::<Button>(summary).is_none());
+    let score = run.line_entity(PANEL, "Score #score");
+    assert!(run.app.world().get::<Button>(score).is_some());
+    assert!(!selected(&mut run, "Score #score"));
+
+    run.press(score);
+    let bits = run.line(":get #score")["entity"].clone();
+    assert_eq!(
+        run.editor()
+            .editor
+            .call_json(json!({ "call": "selection.get" }))
+            .unwrap(),
+        json!({ "session": 1, "entities": [bits] }),
+        "{:?}",
+        run.logs
+    );
+    run.lines_once("inspector.entity", |l| first(l, "Score #score"));
+    for _ in 0..50 {
+        if selected(&mut run, "Score #score") {
+            break;
+        }
+        run.frames(1);
+    }
+    assert!(selected(&mut run, "Score #score"));
+    assert!(!selected(&mut run, "Camera #camera"));
+
+    // Selected elsewhere (the command line): the rows follow.
+    run.line(":select #camera");
+    for _ in 0..50 {
+        if selected(&mut run, "Camera #camera") {
+            break;
+        }
+        run.frames(1);
+    }
+    assert!(selected(&mut run, "Camera #camera"));
+    assert!(!selected(&mut run, "Score #score"));
+    run.lines_once("inspector.entity", |l| first(l, "Camera #camera"));
+
+    // A row of a session detached since (pressed before the panel shows
+    // it): the refusal is logged, and nothing is selected.
+    let score = run.line_entity(PANEL, "Score #score");
+    run.line("detach");
+    run.press(score);
+    assert_eq!(
+        run.editor()
+            .editor
+            .call_json(json!({ "call": "selection.get" }))
+            .unwrap(),
+        json!({ "entities": [] })
+    );
+    run.frames(1);
+    assert!(
+        run.logs
+            .iter()
+            .any(|l| l.contains("hierarchy: can't select: no_session")),
+        "{:?}",
+        run.logs
+    );
     run.lines_once(PANEL, |l| first(l, "No game attached"));
     run.assert_ran();
 }

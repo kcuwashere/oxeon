@@ -78,7 +78,7 @@ EntityRow = { entity: u64, display: string, id?: string, name?: string, parent?:
 - It needs `read`, as `world.get`.
 - **At most 10,000 rows** (`MAX_ENTITY_ROWS`, about 1 MiB of JSON), the lowest indices; `truncated` counts the entities past them (0 when `rows` is the whole list), as the UI's rule on lists asks. The list is one response, well within a plugin's 4 MiB. Paging comes with the virtualized list (see "UI", "Lists"), when a game needs it. A plugin reading it pays fuel for each row it parses (the `editor` library's JSON, about 12,000 fuel a row): some 800 rows fit in one call's fuel now, fewer than the response allows.
 - **In the `editor` library**: `editor::world::entities(session)`, and `editor::session::list()` (`session.list`) to find the session.
-- **The hierarchy panel** built on it is an example plugin (`editor/examples/hierarchy`, [EDITOR.md](../EDITOR.md), "Running in the editor"): the tree of the newest attached session's entities, each under its parent.
+- **The hierarchy panel** built on it is an example plugin (`editor/examples/hierarchy`, [EDITOR.md](../EDITOR.md), "Running in the editor"): the tree of the newest attached session's entities, each under its parent; a row pressed selects its entity ("The selection").
 
 ## The selection
 
@@ -96,12 +96,13 @@ Selection = { session?: SessionId, entities: [u64] }
 - `entities` are `Entity::to_bits`, as `world.entities`' rows give them, so a plugin compares a row with the selection as it is. In the order given, the first being the one a panel showing one entity shows; an entity given twice is kept once, the first time. `entities: []` selects nothing, and the answer leaves `session` out.
 - **The editor's state, not the game's.** Setting the selection sends nothing to the game, so an entity selected may be gone, or go on the game's next frame: reading it is `no_entity`, which a panel shows as such.
   *Why not check:* a check would cost a request to the game on every click, and would be stale a frame later all the same.
-- **At most 10,000 entities** (`MAX_SELECTION`, as many as `world.entities` lists); more is `bad_argument`.
+- **At most 10,000 entities** (`MAX_SELECTION`, as many as `world.entities` lists); more is `bad_argument`, counted as given, before an entity given twice is dropped.
 - **Changing it** queues `core.selection_changed` (see "Events"); setting the selection it already is queues nothing. Detaching the selection's session selects nothing, with the event; a lost session keeps its selection (reading it is `lost`).
 - It needs `read`, as both name a game's entities. From an observer of the editor's events, a `selection.set` that would change it is refused with `in_event`, as it makes an event; a plugin selecting in answer to an event does it from a system.
 - **On the command line**, `:select <entity>*` selects entities of the current session (`12v0`, or `#id`, which the game is asked for, as `:get` does); none selects nothing.
 - **In the `editor` library**: `editor::selection::get()`, `editor::selection::set(session, entities)` (`entities` a `Vec<u64>`), and the event `editor::SelectionChanged`.
-- **The inspector panel** built on it is an example plugin (`editor/examples/inspector`, [EDITOR.md](../EDITOR.md), "Running in the editor"): the first selected entity's components and their values, read-only.
+- **The hierarchy panel** sets it: pressing an entity's row selects that entity, and the selected rows show it.
+- **The inspector panel** built on it is an example plugin (`editor/examples/inspector`, [EDITOR.md](../EDITOR.md), "Running in the editor"): the first selected entity's components and their values, each number with `-` and `+` buttons that write it a step away with `world.set` (so it needs `edit`, and the edit log undoes it).
 
 ## Reading a resource
 
@@ -159,6 +160,7 @@ LogEntry = { n: u32, session: SessionId, entity?: u64, id?: string, component?: 
 - A read-only session refuses `world.set` (and reverting) with `read_only`, before anything is read or written. The companion refuses every write of a read-only game as well.
 - Pause and step (to come) set Bevy's virtual time. They are resource writes underneath but stay out of the log: "revert all" shouldn't unpause the game.
 - The log is in memory: it ends with the editor. An edit outlives it only kept, in the scene file (below).
+- **In the `editor` library**: `editor::world::set(session, entity, component, field, value)` (`entity` as `Entity::to_bits`, `component` a full type path, `field` an `Option<&str>`, `value` a `Json`) gives the entry; `editor::log::list()`.
 
 ## Replaying the log, one edit at a time
 
@@ -416,7 +418,7 @@ What changes in the editor, for plugins' observers ([EDITOR.md](../EDITOR.md), "
 - **Observers don't make events.** While the app delivers events, a plugin's call that would make one is refused with `in_event`: a write to a game (`world.set`, `world.set_resource`, `log.revert`, a replay's step, ..., also from a command the observer runs), `session.attach`, `session.detach`, changing the selection (`selection.set`, and `:select` from a command, whatever it selects) and changing the current theme (`theme.set` of another, `theme.define` of the current one), before the call reads anything, so the refusal doesn't depend on the game's answer. Reads go on. So observers can't answer each other's edits forever (one alone, editing on each `core.edit_applied`, or two feeding each other), and the edit log can't grow that way; a plugin that edits in answer to an event does it from a system, in a later frame.
 - **Failing alone.** An observer that traps or runs out of fuel fails as a mod's system does (`ModReport::Failed`); other plugins' observers of the same event hear it and the later ones.
 - **Only the editor triggers them.** A plugin's `commands.trigger(EditApplied { .. })` fails its call (`` `EditApplied` is triggered only by the host ``), so no plugin can make another hear what didn't happen. Plugins' own events (`commands.trigger` of their types) are theirs, as mods' are, whatever their names: a plugin's own `EditApplied` (in a module, `mine::EditApplied`, or at its root, where it shadows the editor's) is another event, which only the plugin's own triggers reach.
-- **Bounds.** The app triggers at most 64 events a frame (`MAX_EVENTS_PER_FRAME`); the rest wait, in order, for the next frames. The core keeps at most 1024 waiting (`MAX_QUEUED_EVENTS`): past it, the newest of the edit log's events is dropped first, so the sessions' events are kept (one of those is dropped only when no edit's is left), and the next frame delivers `core.events_dropped` with the count first (the app logs a warning too): a plugin that hears it reads the state again (`log.list`, `session.list`). A plugin's observer runs once per event within the plugin's fuel and its 64 calls for the frame.
+- **Bounds.** The app triggers at most 64 events a frame (`MAX_EVENTS_PER_FRAME`); the rest wait, in order, for the next frames. The core keeps at most 1024 waiting (`MAX_QUEUED_EVENTS`): past it, the newest of the edit log's events is dropped first, so the sessions' events are kept (one of those is dropped only when no edit's is left); the selection's and the theme's are kept as the sessions' are, so a plugin selecting often can push queued edit events out (counted in `core.events_dropped`), and the next frame delivers `core.events_dropped` with the count first (the app logs a warning too): a plugin that hears it reads the state again (`log.list`, `session.list`). A plugin's observer runs once per event within the plugin's fuel and its 64 calls for the frame.
 
 ## The companion
 

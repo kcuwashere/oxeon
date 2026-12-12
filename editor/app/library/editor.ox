@@ -138,6 +138,30 @@ pub mod world {
             ],
         ))
     }
+
+    /// `world.set`: writes `value` into `component` (a full type path) of
+    /// `entity` in the game attached as `session`, the whole value or its
+    /// `field` (`translation.1`), and records it in the edit log, where
+    /// `log.revert` undoes it: the log's entry. Needs `edit`.
+    pub fn set(
+        session: u32,
+        entity: u64,
+        component: &str,
+        field: Option<&str>,
+        value: Json,
+    ) -> Result<Json, Error> {
+        let entity = Json::Object(vec![("entity".to_string(), Json::Number(entity.to_string()))]);
+        let mut fields = vec![
+            ("session".to_string(), Json::Number(session.to_string())),
+            ("entity".to_string(), entity),
+            ("component".to_string(), Json::Str(component.to_string())),
+        ];
+        if let Some(field) = field {
+            fields.push(("field".to_string(), Json::Str(field.to_string())));
+        }
+        fields.push(("value".to_string(), value));
+        super::call(&super::message("world.set", fields))
+    }
 }
 
 /// The selection (API.md, "The selection"): entities of one session the

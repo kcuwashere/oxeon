@@ -6,8 +6,10 @@ kind = "mod"
 [editor]
 api = 0
 
-# Reading the selection (`selection.get`) and the entity (`world.get`), and
-# hearing the selection's, the sessions' and the log's events need `read`;
-# a panel and the theme need no grant.
+# Editing a value (`world.set`) needs `edit`, which gives `read`: reading
+# the selection (`selection.get`) and the entity (`world.get`), and hearing
+# the selection's, the sessions' and the log's events. Approved `read`
+# alone, the panel shows the entity and refuses edits. A panel and the
+# theme need no grant.
 [sandbox]
-editor = ["read"]
+editor = ["edit"]

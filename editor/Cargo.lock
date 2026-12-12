@@ -4478,6 +4478,7 @@ name = "oxeon-editor-dodge"
 version = "0.0.0"
 dependencies = [
  "bevy",
+ "bevy_ui_widgets",
  "oxeon",
  "oxeon-editor",
  "oxeon-editor-app",

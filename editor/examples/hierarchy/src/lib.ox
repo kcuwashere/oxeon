@@ -17,13 +17,19 @@
 //!   read again every second;
 //! - rows are made only for what shows: the first 50 lines, and a line
 //!   counting the rest;
+//! - each entity's row is a button (Bevy UI's `Button`): pressing it
+//!   (Bevy's `Activate`, heard by one observer) selects the entity with
+//!   `selection.set`; the selected rows have the theme's `selection`
+//!   background, and `core.selection_changed` marks the rows stale;
 //! - colours and sizes are the theme's tokens (`Res<editor::Theme>`).
 //!
-//! It needs `read` (`world.entities`, `session.list`, and hearing the
-//! sessions' and the log's events).
+//! It needs `read` (`world.entities`, `session.list`, `selection.get` and
+//! `selection.set`, and hearing the sessions', the log's and the
+//! selection's events).
 
 use bevy::prelude::*;
-use std::collections::HashMap;
+use bevy::ui_widgets::{Activate, Button};
+use std::collections::{HashMap, HashSet};
 
 /// The panel's name, in the plugin's namespace: `hierarchy.tree`.
 const PANEL: &str = "tree";
@@ -50,6 +56,14 @@ struct Tree {
 #[derive(Component)]
 struct Rows;
 
+/// An entity's row: pressing it selects the entity. (A plugin's own
+/// components hold numbers, not strings: the row keeps the entity's bits.)
+#[derive(Component)]
+struct Pick {
+    session: u32,
+    entity: u64,
+}
+
 /// How a line is shown.
 #[derive(Clone, Copy, PartialEq)]
 enum Tone {
@@ -64,10 +78,13 @@ enum Tone {
 struct Line {
     text: String,
     tone: Tone,
+    /// The entity's row: its session and bits, and whether it's selected.
+    pick: Option<(u32, u64)>,
+    selected: bool,
 }
 
 fn line(text: String, tone: Tone) -> Line {
-    Line { text, tone }
+    Line { text, tone, pick: None, selected: false }
 }
 
 fn attached(_: On<SessionAttached>, mut tree: ResMut<Tree>) {
@@ -97,6 +114,24 @@ fn dropped(_: On<EventsDropped>, mut tree: ResMut<Tree>) {
 
 fn restyle(_: On<ThemeChanged>, mut tree: ResMut<Tree>) {
     tree.stale = true;
+}
+
+/// The selection changed (here or anywhere else): the rows show it.
+fn selected(_: On<SelectionChanged>, mut tree: ResMut<Tree>) {
+    tree.stale = true;
+}
+
+/// A row pressed: its entity becomes the selection. (Presses of other
+/// buttons, and of other plugins' (out of this plugin's reach), aren't
+/// rows.) The call makes `core.selection_changed`, which marks the rows
+/// stale; a refusal (the session detached since) is logged.
+fn pick(press: On<Activate>, picks: Query<&Pick>) {
+    let Ok(pick) = picks.get(press.entity) else {
+        return;
+    };
+    if let Err(e) = editor::selection::set(pick.session, vec![pick.entity]) {
+        warn!("hierarchy: can't select: {}: {}", e.code, e.message);
+    }
 }
 
 /// Makes the panel the first time, and its rows again when they're stale
@@ -165,7 +200,15 @@ fn refresh(
             Tone::Muted => theme.text_muted,
             Tone::Warning => theme.warning,
         };
-        commands.spawn((Text::new(l.text), font.clone(), TextColor(color), ChildOf(container)));
+        let row = commands
+            .spawn((Text::new(l.text), font.clone(), TextColor(color), ChildOf(container)))
+            .id();
+        if let Some((session, entity)) = l.pick {
+            commands.entity(row).insert((Button, Pick { session, entity }));
+        }
+        if l.selected {
+            commands.entity(row).insert(BackgroundColor(theme.selection));
+        }
     }
 }
 
@@ -179,7 +222,27 @@ fn read() -> Result<Vec<Line>, editor::Error> {
     let empty = editor::Json::Array(Vec::new());
     let rows = entities.get("rows").unwrap_or(&empty);
     let truncated = entities.get("truncated").and_then(|t| t.as_u64()).unwrap_or(0);
-    Ok(tree_lines(rows, truncated))
+    let mut lines = tree_lines(rows, truncated);
+    // Each entity's line picks it; the selected ones (of this session)
+    // show as such.
+    let selection = editor::selection::get()?;
+    let mut selected: HashSet<u64> = HashSet::new();
+    if selection.get("session").and_then(|s| s.as_u64()) == Some(session as u64) {
+        if let Some(list) = selection.get("entities") {
+            for i in 0..list.len() {
+                if let Some(entity) = list.at(i).and_then(|e| e.as_u64()) {
+                    selected.insert(entity);
+                }
+            }
+        }
+    }
+    for l in lines.iter_mut() {
+        if let Some((_, entity)) = l.pick {
+            l.pick = Some((session, entity));
+            l.selected = selected.contains(&entity);
+        }
+    }
+    Ok(lines)
 }
 
 /// The game the command line works on: the newest session still attached.
@@ -284,7 +347,10 @@ fn describe(row: &editor::Json, depth: usize) -> Line {
         None => text.push_str(row.get("display").and_then(|d| d.as_str()).unwrap_or("?")),
     }
     let tone = if name.is_none() && id.is_none() { Tone::Muted } else { Tone::Text };
-    line(text, tone)
+    let mut l = line(text, tone);
+    // The session is filled in by `read`.
+    l.pick = entity(row).map(|e| (0, e));
+    l
 }
 
 pub fn plugin(app: &mut App) {
@@ -296,5 +362,7 @@ pub fn plugin(app: &mut App) {
     app.add_observer(reverted);
     app.add_observer(dropped);
     app.add_observer(restyle);
+    app.add_observer(selected);
+    app.add_observer(pick);
     app.add_systems(Update, refresh);
 }

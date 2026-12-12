@@ -527,6 +527,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `world.entities` without Bevy's observers and registered systems (unreflected markers BRP can't filter by): the companion marks them `Internal`, and the core filters them out
 - [x] The hierarchy panel as an example plugin (`editor/examples/hierarchy`): the attached game's entities as a tree from one `world.entities`, named as the command line names them; tested headless against dodge
 - [x] The inspector panel as an example plugin (`editor/examples/inspector`): the first selected entity's components and values from one `world.get`, read-only, following `core.selection_changed`; tested headless against dodge
-- [ ] Examples, the rest: editing values in the inspector, and selecting from the hierarchy (a row chosen sets the selection); then the other panels it comes with, as plugins to copy and change
+- [x] Selecting from the hierarchy (a row pressed sets the selection, the selected rows show it) and editing numbers in the inspector (`-` and `+` through `world.set` and the edit log, `editor::world::set`); tested headless against dodge
+- [ ] Examples, the rest: editing other values in the inspector (text entry, once mods have it); then the other panels it comes with, as plugins to copy and change
 - [ ] The `editor` library's JSON within one call's fuel for long lists: 1,000 rows still cost more than the 10 million a plugin's call gets (about 400 fit)
 - [ ] The oxeon.dev/editor/ section
