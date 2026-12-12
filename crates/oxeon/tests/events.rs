@@ -1521,6 +1521,54 @@ pub fn plugin(app: &mut App) {
     assert_eq!(app.world().resource::<Tally>().n, 0);
 }
 
+/// The host's event (`expose_host_event_to_mods`): only the game triggers
+/// it. A mod's observer hears it; a mod's trigger of it fails the call,
+/// changing nothing.
+#[derive(Event, Reflect, Clone)]
+struct Announced {
+    n: u32,
+}
+
+#[test]
+fn a_host_event_is_observed_but_never_triggered_by_mods() {
+    let mut app = game_with(|app| {
+        app.expose_host_event_to_mods::<Announced>();
+    });
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    let mut seen = load(
+        &mut app,
+        r#"
+fn on_announced(a: On<Announced>, mut tally: ResMut<Tally>) {
+    tally.n += a.n;
+}
+
+fn forge(mut commands: Commands, mut tally: ResMut<Tally>) {
+    tally.n += 100;
+    commands.trigger(Announced { n: 1000 });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(on_announced);
+    app.add_systems(Update, forge);
+}
+"#,
+    );
+    seen.extend(reports(&mut app));
+    let failed = failed(seen);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0]
+            .error
+            .contains("`Announced` is triggered only by the host: mods observe it"),
+        "{failed:?}"
+    );
+    assert_eq!(app.world().resource::<Tally>().n, 0);
+    // (A mod whose call failed runs nothing more in that frame.)
+    app.update();
+    app.world_mut().trigger(Announced { n: 7 });
+    assert_eq!(app.world().resource::<Tally>().n, 7);
+}
+
 /// [`pressing_game`] with the game's own observer of `Pressed`, a mod
 /// loaded from `source` and its failures disabling the system; what it
 /// loaded.

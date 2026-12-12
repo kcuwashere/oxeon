@@ -34,6 +34,9 @@ pub(crate) struct EventFns {
     /// Triggers an event built from a reflected value (a mod's
     /// `commands.trigger(..)`); false if it doesn't convert.
     pub trigger: fn(&mut World, &dyn PartialReflect) -> bool,
+    /// Whether mods may trigger it: not an event only the host triggers
+    /// ([`crate::OxeonAppExt::expose_host_event_to_mods`]).
+    pub mods_trigger: bool,
 }
 
 impl EventFns {
@@ -52,6 +55,7 @@ impl EventFns {
                 }
                 None => false,
             },
+            mods_trigger: true,
         }
     }
 }
