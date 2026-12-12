@@ -27,6 +27,12 @@ pub const INTERNAL: &[&str] = &[
     oxeon_editor_protocol::INTERNAL_TYPE_PATH,
 ];
 
+/// The `without` filters `world.entities` tries in turn while the game's
+/// BRP refuses one (a game that takes a type it doesn't register as an
+/// error): [`INTERNAL`], then the companion's marker alone (which every
+/// companion that has it registers), then none.
+pub const FILTERS: &[&[&str]] = &[INTERNAL, &[oxeon_editor_protocol::INTERNAL_TYPE_PATH], &[]];
+
 /// An entity's index and generation, from its bits: the order Bevy
 /// displays entities in.
 pub fn order(bits: u64) -> (u32, u32) {

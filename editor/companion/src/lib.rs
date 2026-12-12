@@ -78,8 +78,8 @@ pub struct StableId(pub String);
 /// It is registered without `ReflectComponent` on purpose: BRP can filter
 /// by it, but not insert or read it (as data, a query gets no value for
 /// it), so the editor can't hide one of the game's own entities with it.
-/// Taken off an observer (`world.remove_components`), it is back the next
-/// frame.
+/// A writing method naming it (insert, spawn, remove) is refused before it
+/// reaches BRP: inserting a type without `ReflectComponent` panics Bevy.
 #[derive(Component, Reflect, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Internal;
 
@@ -368,8 +368,7 @@ type Unmarked = (
 );
 
 /// Puts [`Internal`] on the observers and registered systems that don't
-/// have it yet: those spawned since the last frame (or that a request took
-/// it off). In `RemoteLast`, the frame's last schedule, right before BRP
+/// have it yet: those spawned since the last frame. In `RemoteLast`, the frame's last schedule, right before BRP
 /// answers, so every request sees them marked. Once they all are, the
 /// query matches no archetype: it costs next to nothing a frame.
 fn mark_internal(mut commands: Commands, unmarked: Query<Entity, Unmarked>) {

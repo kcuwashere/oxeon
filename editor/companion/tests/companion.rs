@@ -660,15 +660,39 @@ fn observers_and_systems_are_marked_internal() {
     assert!(game.contains(&player(addr)), "{game:?}");
     assert!(game.iter().all(|e| !engine.contains(e)), "{game:?}");
 
-    // Not a component to BRP: it can't be put on the game's entities (to
-    // hide one) or read.
-    let insert = call(
-        addr,
-        "world.insert_components",
-        json!({ "entity": player(addr), "components": { INTERNAL: null } }),
-    );
-    assert!(insert.get("error").is_some(), "{insert}");
+    // No writing method may name it: BRP has no `ReflectComponent` for it,
+    // so an insert would panic the game, and a removal would list an
+    // observer until the next frame. Refused before BRP, the game runs on.
+    for (method, params) in [
+        (
+            "world.insert_components",
+            json!({ "entity": player(addr), "components": { INTERNAL: {} } }),
+        ),
+        (
+            "world.spawn_entity",
+            json!({ "components": { INTERNAL: {} } }),
+        ),
+        (
+            "world.remove_components",
+            json!({ "entity": engine[0], "components": [INTERNAL] }),
+        ),
+    ] {
+        let refused = call(addr, method, params);
+        assert_eq!(
+            refused["error"]["code"],
+            json!(-32602),
+            "{method}: {refused}"
+        );
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(INTERNAL),
+            "{refused}"
+        );
+    }
     assert_eq!(entities(addr, json!({ "with": [INTERNAL] })), engine);
+    // Reading it gets no value.
     let read = call(
         addr,
         "world.get_components",
@@ -689,16 +713,4 @@ fn observers_and_systems_are_marked_internal() {
             .all(|row| row["components"].get(INTERNAL).is_none()),
         "{data:?}"
     );
-
-    // Taken off, it's back by the next frame.
-    let removed = call(
-        addr,
-        "world.remove_components",
-        json!({ "entity": engine[0], "components": [INTERNAL] }),
-    );
-    let start = Instant::now();
-    while !entities(addr, json!({ "with": [INTERNAL] })).contains(&engine[0]) {
-        assert!(start.elapsed() < Duration::from_secs(30), "{removed}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
 }

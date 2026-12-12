@@ -499,7 +499,7 @@ impl Editor {
     pub fn entities(&mut self, session: SessionId) -> Result<Entities, ApiError> {
         let index = self.index(session)?;
         let paths = [STABLE_ID_TYPE_PATH, bevy::NAME, bevy::CHILD_OF];
-        let mut filter = true;
+        let mut filter = 0;
         let rows = match self.query_entities(index, &paths, &mut filter) {
             Ok(rows) => rows,
             // The companion refuses a query naming a hidden type, and
@@ -559,30 +559,30 @@ impl Editor {
     }
 
     /// `world.query` for every entity, with `paths` if it has them
-    /// (`option`) and, while `filter` holds, without Bevy's own entities
-    /// ([`bevy::INTERNAL`]). A game whose BRP refuses the filter (one that
-    /// takes a type it doesn't register as an error) is asked again
-    /// without it, and `filter` stays off for the call's later queries.
+    /// (`option`) and without Bevy's own entities, by the filter
+    /// `bevy::FILTERS[filter]`. A game whose BRP refuses the filter (one
+    /// that takes a type it doesn't register as an error) is asked again
+    /// with the next, and `filter` stays there for the call's later
+    /// queries.
     fn query_entities(
         &mut self,
         index: usize,
         paths: &[&str],
-        filter: &mut bool,
+        filter: &mut usize,
     ) -> Result<Value, ApiError> {
-        let query = |filter: bool| {
+        loop {
+            let without = bevy::FILTERS[*filter];
             let mut query = json!({ "data": { "option": paths } });
-            if filter {
-                query["filter"] = json!({ "without": bevy::INTERNAL });
+            if !without.is_empty() {
+                query["filter"] = json!({ "without": without });
             }
-            query
-        };
-        if *filter {
-            match self.brp(index, "world.query", query(true)) {
-                Err(error) if error.code == "game_error" => *filter = false,
+            match self.brp(index, "world.query", query) {
+                Err(error) if error.code == "game_error" && *filter + 1 < bevy::FILTERS.len() => {
+                    *filter += 1
+                }
                 answer => return answer,
             }
         }
-        self.brp(index, "world.query", query(false))
     }
 
     /// The type paths of an entity's components.
