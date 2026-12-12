@@ -57,7 +57,9 @@ pub fn check(
 pub(crate) fn is_copy(res: &Resolution, types: &TypeckResults, ty: &Ty) -> bool {
     match ty {
         Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
-        Ty::FnDef(..) | Ty::FnPtr(..) | Ty::Str | Ty::Query(_) | Ty::Unknown | Ty::Infer(_) => true,
+        Ty::FnDef(..) | Ty::FnPtr(..) | Ty::Str | Ty::Query(..) | Ty::Unknown | Ty::Infer(_) => {
+            true
+        }
         // `&mut T` isn't `Copy` in Rust, but passing one reborrows it
         // implicitly; treating it as `Copy` gives the same answers here.
         Ty::Ref(..) => true,
@@ -678,19 +680,26 @@ impl Checker<'_> {
                     };
                     self.error(Diagnostic::error(message, a.span).with_code(code));
                 } else if let Ty::Ref(false, _) = ty {
-                    let verb = if a.kind == AccessKind::Write {
-                        "assign to"
+                    // As rustc says it: E0594 for an assignment, E0596 for
+                    // a borrow.
+                    let (message, code) = if a.kind == AccessKind::Write {
+                        (
+                            format!("cannot assign to `{what}`, which is behind a `&` reference"),
+                            "E0594",
+                        )
                     } else {
-                        "borrow as mutable"
+                        (
+                            format!(
+                                "cannot borrow `{what}` as mutable, as it is behind a `&` reference"
+                            ),
+                            "E0596",
+                        )
                     };
                     let behind = self.describe(&reference);
                     self.error(
-                        Diagnostic::error(
-                            format!("cannot {verb} `{what}`, which is behind a `&` reference"),
-                            a.span,
-                        )
-                        .with_code("E0594")
-                        .with_help(format!("`{behind}` would need to be a `&mut` reference")),
+                        Diagnostic::error(message, a.span)
+                            .with_code(code)
+                            .with_help(format!("`{behind}` would need to be a `&mut` reference")),
                     );
                 }
                 continue;
@@ -978,6 +987,105 @@ impl Checker<'_> {
                         .with_note("a `Box<dyn Trait>` holds only what it owns: move the value in, or clone it");
                         self.error(d);
                     }
+                }
+            }
+        }
+        // A type without a lifetime parameter holds only `'static`
+        // references (a reference field needs a lifetime, E0106): one made
+        // or changed from a borrow of a local (a system's query's row, `t`
+        // in `keep.0 = Some(t)`) would outlive it (rustc's E0597).
+        // (rustc promotes a borrowed constant to `'static`: `&5`, `&[1, 2]`,
+        // `&(1, 2)`, `&Unit`: a temporary made of constants only.)
+        let mut constant: Vec<bool> = self.body.locals.iter().map(|l| l.name.is_none()).collect();
+        for block in &self.body.blocks {
+            if let Some(dest) = block.terminator.dest() {
+                constant[dest.local.index()] = false;
+            }
+        }
+        loop {
+            let mut changed = false;
+            for Statement::Assign(dest, rvalue) in
+                self.body.blocks.iter().flat_map(|b| &b.statements)
+            {
+                let d = dest.local.index();
+                if !constant[d] {
+                    continue;
+                }
+                let of_constants = |op: &Operand| match op {
+                    Operand::Const(_) => true,
+                    Operand::Copy(p) => constant[p.local.index()],
+                };
+                let ok = dest.projection.is_empty()
+                    && match rvalue {
+                        Rvalue::Use(op) => of_constants(op),
+                        Rvalue::Aggregate(_, fields) => {
+                            fields.iter().all(|(_, op)| of_constants(op))
+                        }
+                        _ => false,
+                    };
+                if !ok {
+                    constant[d] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for (b, block) in self.body.blocks.iter().enumerate() {
+            if !reachable[b] {
+                continue;
+            }
+            for (i, Statement::Assign(dest, rvalue)) in block.statements.iter().enumerate() {
+                // What's stored in `'static` references: the whole value
+                // assigned to such a field, or a struct's or variant's
+                // operands for the fields declared with a reference in them
+                // (not a generic one beside them, `t` in `G { s: "a", t: &x }`).
+                let from: Vec<&Operand> = if self.static_field_in(dest) {
+                    match rvalue {
+                        Rvalue::Use(op) | Rvalue::Cast(op, _) => vec![op],
+                        Rvalue::Aggregate(_, fields) => fields.iter().map(|(_, op)| op).collect(),
+                        _ => Vec::new(),
+                    }
+                } else if let Rvalue::Aggregate(kind, fields) = rvalue {
+                    let names = self.static_ref_fields(kind);
+                    fields
+                        .iter()
+                        .filter(|(n, _)| names.contains(&n))
+                        .map(|(_, op)| op)
+                        .collect()
+                } else {
+                    continue;
+                };
+                let usage =
+                    if matches!(rvalue, Rvalue::Aggregate(..)) && !self.static_field_in(dest) {
+                        "this usage"
+                    } else {
+                        "assignment"
+                    };
+                let from: Vec<Local> = from
+                    .into_iter()
+                    .filter_map(|op| match op {
+                        Operand::Copy(p) => Some(p.local),
+                        Operand::Const(_) => None,
+                    })
+                    .collect();
+                for (l, loan) in loans.iter().enumerate() {
+                    if loan.place.projection.contains(&Projection::Deref)
+                        || constant[loan.place.local.index()]
+                        || !from.iter().any(|f| carriers[l].contains(f))
+                    {
+                        continue;
+                    }
+                    let what = self.describe(&loan.place);
+                    let d =
+                        Diagnostic::error(format!("`{what}` does not live long enough"), loan.span)
+                            .with_code("E0597")
+                            .with_label(
+                                block.info[i].span,
+                                format!("{usage} requires that `{what}` is borrowed for `'static`"),
+                            );
+                    self.error(d);
                 }
             }
         }
@@ -1755,9 +1863,79 @@ impl Checker<'_> {
                     .iter()
                     .any(|cap| self.may_hold_reference(&cap.stored_ty().subst(&map)))
             }),
-            Ty::Query(_) => true,
+            Ty::Query(..) => true,
             _ => false,
         }
+    }
+
+    /// Whether `place` is in a field, declared with a reference in it, of
+    /// a type without a lifetime parameter: one that holds only `'static`
+    /// references (`(*keep).0` for `struct Keep(Option<&'static Text>)`).
+    fn static_field_in(&self, place: &Place) -> bool {
+        let mut ty = self.body.local_ty(place.local).clone();
+        let mut variant = None;
+        for proj in &place.projection {
+            match proj {
+                Projection::Deref => match ty {
+                    Ty::Ref(_, t) | Ty::Box(t) => ty = *t,
+                    _ => return false,
+                },
+                Projection::Downcast(v) => variant = Some(*v),
+                Projection::Field { name, ty: field_ty } => {
+                    if let Ty::Adt(d, _) = &ty
+                        && !self.types.adt_lifetimes.contains(d)
+                        && self
+                            .declared_fields(*d, variant)
+                            .any(|(n, t)| n == name && mentions_reference(t))
+                    {
+                        return true;
+                    }
+                    ty = field_ty.clone();
+                    variant = None;
+                }
+            }
+        }
+        false
+    }
+
+    /// The fields declared with a reference in them of the struct or
+    /// variant `kind` builds, when its type has no lifetime parameter (so
+    /// they hold only `'static` references).
+    fn static_ref_fields(&self, kind: &crate::AggregateKind) -> Vec<&String> {
+        let (def, variant) = match kind {
+            crate::AggregateKind::Struct(d) => (*d, None),
+            crate::AggregateKind::Variant(v, _) => match self.adts.variants.get(v) {
+                Some((e, _)) => (*e, Some(*v)),
+                None => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        if self.types.adt_lifetimes.contains(&def) {
+            return Vec::new();
+        }
+        self.declared_fields(def, variant)
+            .filter(|(_, t)| mentions_reference(t))
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    /// The fields of struct `def` as declared, or of its variant `variant`
+    /// (all its variants' when not known) for an enum.
+    fn declared_fields(
+        &self,
+        def: oxeon_types::DefId,
+        variant: Option<oxeon_types::DefId>,
+    ) -> impl Iterator<Item = (&String, &Ty)> {
+        let structs = self.adts.structs.get(&def).into_iter().flatten();
+        let enums = self
+            .adts
+            .enums
+            .get(&def)
+            .into_iter()
+            .flatten()
+            .filter(move |(v, _)| variant.is_none_or(|w| w == *v))
+            .flat_map(|(_, fs)| fs.iter());
+        structs.chain(enums).map(|(n, t)| (n, t))
     }
 
     /// Whether a struct's or enum's fields (not its type parameters, which
@@ -1876,4 +2054,14 @@ fn fields(p: &Place) -> Vec<&Projection> {
         .iter()
         .filter(|p| !matches!(p, Projection::Downcast(_)))
         .collect()
+}
+
+/// Whether `ty`, as declared, has a reference in it (`Option<&'static T>`).
+fn mentions_reference(ty: &Ty) -> bool {
+    match ty {
+        Ty::Ref(..) => true,
+        Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().any(mentions_reference),
+        Ty::Array(t, _) | Ty::Slice(t) | Ty::Box(t) => mentions_reference(t),
+        _ => false,
+    }
 }

@@ -70,6 +70,62 @@ fn a_borrow_cant_outlive_its_variable() {
     assert_eq!(e, ["`s` does not live long enough"]);
 }
 
+/// A type without a lifetime parameter holds only `'static` references:
+/// one built or changed from a borrow of a variable is rustc's E0597
+/// ("this usage requires that `x` is borrowed for `'static`"). A borrowed
+/// constant (`&5`) and a generic field (`Wrap<&i32>`) can hold others.
+#[test]
+fn a_type_without_lifetimes_holds_only_static_borrows() {
+    let decls = "struct Plain { n: &'static i32 }\n\
+                 enum Held { Ref(&'static str), Empty }\n\
+                 struct Wrap<T>(T);\n";
+    for main in [
+        "fn main() { let x = 1; let p = Plain { n: &x }; println!(\"{}\", p.n); }",
+        "fn main() { let s = String::from(\"a\"); let h = Held::Ref(s.as_str()); \
+         if let Held::Ref(r) = h { println!(\"{r}\"); } }",
+        "fn main() { let mut p = Plain { n: &1 }; let y = 2; p.n = &y; println!(\"{}\", p.n); }",
+    ] {
+        let e = errors(&format!("{decls}{main}\n"));
+        assert_eq!(e.len(), 1, "{main}: {e:?}");
+        assert!(e[0].ends_with("does not live long enough"), "{main}: {e:?}");
+    }
+    let src = format!(
+        "{decls}fn main() {{ let p = Plain {{ n: &5 }}; let x = 3; let w = Wrap(&x); \
+         let h = Held::Ref(\"lit\"); let _e = Held::Empty; \
+         if let Held::Ref(r) = h {{ println!(\"{{}} {{}} {{r}}\", p.n, w.0); }} }}\n"
+    );
+    assert_eq!(run(&src), "5 3 lit\n");
+}
+
+/// What rustc promotes to `'static` (borrowed constants: arrays, tuples,
+/// unit structs, `const` items, `Some(&5)`), and a generic field beside a
+/// `'static` one, can be kept in a type without a lifetime parameter.
+#[test]
+fn promoted_constants_and_generic_fields_beside_static_ones() {
+    let src = "struct P { n: &'static [i32] }\n\
+               struct T { t: &'static (i32, i32) }\n\
+               struct U;\n\
+               struct H { u: &'static U }\n\
+               const C: [i32; 2] = [3, 4];\n\
+               struct O { o: Option<&'static i32> }\n\
+               struct G<X> { s: &'static str, t: X }\n\
+               enum E<X> { Both(&'static str, X) }\n\
+               fn main() {\n\
+                   let a = P { n: &[1, 2] };\n\
+                   let b = T { t: &(1, 2) };\n\
+                   let c = H { u: &U };\n\
+                   let d = P { n: &C };\n\
+                   let e = O { o: Some(&5) };\n\
+                   let x = 7;\n\
+                   let g = G { s: \"a\", t: &x };\n\
+                   let E::Both(s, t) = E::Both(\"b\", &x);\n\
+                   let _ = c.u;\n\
+                   println!(\"{:?} {:?} {:?} {:?} {} {} {} {}\", a.n, b.t, d.n, e.o, g.s, g.t, s, t);\n\
+               }\n";
+    // rustc's output.
+    assert_eq!(run(src), "[1, 2] (1, 2) [3, 4] Some(5) a 7 b 7\n");
+}
+
 /// A `let`'s temporaries are dropped at its end, so a borrow of one
 /// can't outlive the statement (E0716); `&make()` and the like are kept
 /// as long as the variable, as Rust keeps them.

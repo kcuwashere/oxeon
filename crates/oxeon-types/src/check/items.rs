@@ -566,15 +566,27 @@ impl<'a> Tables<'a> {
             "ResMut" => Some(Ty::Ref(true, Box::new(self.lower(first, self_ty, allowed)))),
             // A reader is a read-only query over the messages sent since the
             // system last ran: `for hit in reader.read()`.
-            "MessageReader" => Some(Ty::Query(vec![(
-                false,
-                self.lower(first, self_ty, allowed),
-            )])),
+            "MessageReader" => Some(Ty::Query(
+                vec![(false, self.lower(first, self_ty, allowed))],
+                Vec::new(),
+            )),
             "Query" => {
                 let items = match &first.kind {
                     TyKind::Tuple(ts) => ts.iter().collect(),
                     _ => vec![first],
                 };
+                // `F`: one filter or a tuple of them (`()` for none).
+                let filters = args
+                    .iter()
+                    .filter_map(|a| match a {
+                        ast::GenericArg::Type(t) => Some(t),
+                        _ => None,
+                    })
+                    .nth(1)
+                    .map_or_else(Vec::new, |f| match &f.kind {
+                        TyKind::Tuple(ts) => ts.iter().collect(),
+                        _ => vec![f],
+                    });
                 Some(Ty::Query(
                     items
                         .into_iter()
@@ -588,10 +600,37 @@ impl<'a> Tables<'a> {
                             _ => (false, self.lower(t, self_ty, allowed)),
                         })
                         .collect(),
+                    filters
+                        .into_iter()
+                        .filter_map(|f| self.lower_query_filter(f, self_ty, allowed))
+                        .collect(),
                 ))
             }
             _ => None,
         }
+    }
+
+    /// One of a query's filters, `With<T>` and the like: `None` for one the
+    /// language doesn't know (code generation ignores those too).
+    fn lower_query_filter(
+        &self,
+        f: &ast::Ty,
+        self_ty: &Ty,
+        allowed: &HashSet<DefId>,
+    ) -> Option<(QueryFilter, Ty)> {
+        let TyKind::Path(p) = &f.kind else {
+            return None;
+        };
+        let last = p.segments.last()?;
+        let filter = QueryFilter::from_name(&last.ident.name)?;
+        let Some(ast::GenericArgs::AngleBracketed { args, .. }) = &last.args else {
+            return None;
+        };
+        let component = args.iter().find_map(|a| match a {
+            ast::GenericArg::Type(t) => Some(t),
+            _ => None,
+        })?;
+        Some((filter, self.lower(component, self_ty, allowed)))
     }
 
     /// Parameter and return types of something callable. `None` when it

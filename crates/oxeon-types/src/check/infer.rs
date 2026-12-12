@@ -58,7 +58,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Array(t, n) => Ty::Array(Box::new(self.deep(&t)), n),
             Ty::Slice(t) => Ty::Slice(Box::new(self.deep(&t))),
             Ty::Range(t) => Ty::Range(Box::new(self.deep(&t))),
-            Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, self.deep(t))).collect()),
+            Ty::Query(items, filters) => Ty::Query(
+                items.iter().map(|(m, t)| (*m, self.deep(t))).collect(),
+                filters.iter().map(|(f, t)| (*f, self.deep(t))).collect(),
+            ),
             Ty::FnDef(d, ts) => Ty::FnDef(d, ts.iter().map(|t| self.deep(t)).collect()),
             Ty::FnPtr(ps, r) => Ty::FnPtr(
                 ps.iter().map(|t| self.deep(t)).collect(),
@@ -86,9 +89,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Array(t, n) => Ty::Array(Box::new(self.finalize(&t)), n),
             Ty::Slice(t) => Ty::Slice(Box::new(self.finalize(&t))),
             Ty::Range(t) => Ty::Range(Box::new(self.finalize(&t))),
-            Ty::Query(items) => {
-                Ty::Query(items.iter().map(|(m, t)| (*m, self.finalize(t))).collect())
-            }
+            Ty::Query(items, filters) => Ty::Query(
+                items.iter().map(|(m, t)| (*m, self.finalize(t))).collect(),
+                filters
+                    .iter()
+                    .map(|(f, t)| (*f, self.finalize(t)))
+                    .collect(),
+            ),
             Ty::Assoc(t, d) => self.t.normalize(&Ty::Assoc(Box::new(self.finalize(&t)), d)),
             Ty::FnDef(d, ts) => Ty::FnDef(d, ts.iter().map(|t| self.finalize(t)).collect()),
             Ty::FnPtr(ps, r) => Ty::FnPtr(
@@ -210,13 +217,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             (Ty::Array(x, a), Ty::Array(y, b)) => lengths_match(*a, *b) && self.unify(x, y),
             (Ty::Slice(x), Ty::Slice(y)) | (Ty::Range(x), Ty::Range(y)) => self.unify(x, y),
-            (Ty::Query(xs), Ty::Query(ys)) => {
+            (Ty::Query(xs, fx), Ty::Query(ys, fy)) => {
                 xs.len() == ys.len()
+                    && fx.len() == fy.len()
                     && xs
                         .clone()
                         .iter()
                         .zip(ys.clone().iter())
                         .all(|((m1, x), (m2, y))| m1 == m2 && self.unify(x, y))
+                    && fx
+                        .clone()
+                        .iter()
+                        .zip(fy.clone().iter())
+                        .all(|((f1, x), (f2, y))| f1 == f2 && self.unify(x, y))
             }
             _ => false,
         }

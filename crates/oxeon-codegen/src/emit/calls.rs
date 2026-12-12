@@ -678,6 +678,12 @@ impl Emitter<'_, '_> {
         self.load(POINTER, fat_offset);
         params.push(ValType::I32);
         for a in &args[1..] {
+            if self.lent_query(a).is_some() {
+                return Err(
+                    "lends a query through a function pointer or `dyn`, which isn't supported yet"
+                        .to_owned(),
+                );
+            }
             params.push(match self.class(&self.body.operand_ty(a))? {
                 Class::Scalar(s) => s.val_type(),
                 Class::Memory(_) => ValType::I32,
@@ -810,6 +816,12 @@ impl Emitter<'_, '_> {
             params.push(ValType::I32);
         }
         for a in args {
+            if self.lent_query(a).is_some() {
+                return Err(
+                    "lends a query through a function pointer or `dyn`, which isn't supported yet"
+                        .to_owned(),
+                );
+            }
             params.push(match self.class(&self.body.operand_ty(a))? {
                 Class::Scalar(s) => s.val_type(),
                 Class::Memory(_) => ValType::I32,

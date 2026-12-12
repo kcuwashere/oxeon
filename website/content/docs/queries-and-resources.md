@@ -28,7 +28,7 @@ Filters: `With<T>`, `Without<T>`, `Changed<T>` and `Added<T>`, alone or in a tup
 
 `get` and `get_mut` borrow the query as Bevy's `&self` and `&mut self` do, and the borrow checker holds a mod to it as rustc would: `get_mut` needs `mut q` (E0596), two of its results can't be used at once, nor one inside `for x in &mut q` (E0499), and `get` can't be called while a `get_mut` result is still used (E0502). `for x in &mut q` borrows `q` mutably for the loop, so it needs `mut q` too.
 
-`get` searches the rows the query matched one by one, where Bevy looks the entity up: its time grows with the query's rows. Calling it for each of many entities, against a query of many rows, costs their product; a query that has all the items at once, iterated, doesn't. A helper function given `&Query` can't call `get` yet (the function isn't compiled, and `oxeon check` says why): call it in the system.
+`get` searches the rows the query matched one by one, where Bevy looks the entity up: its time grows with the query's rows. Calling it for each of many entities, against a query of many rows, costs their product; a query that has all the items at once, iterated, doesn't.
 
 ```oxeon
 // Each child heals the unit it's under.
@@ -37,6 +37,23 @@ fn heal_parents(children: Query<&ChildOf>, mut units: Query<&mut Health>) {
         if let Ok(mut hp) = units.get_mut(child_of.parent()) {
             hp.current += 1.0;
         }
+    }
+}
+```
+
+A system can lend its query to a function, as in Bevy: `helper(&q)` for a `q: &Query<..>` parameter, `helper(&mut q)` for `&mut Query<..>`. The function iterates it (`for x in q.iter()`, `for x in q`), calls `get` and `get_mut` on it, passes it on, and can return references into its rows; `get_mut` needs the `&mut Query`, as in rustc (E0596). The parameter's type is the system query's, filters included: a `Query<&Text, Without<Label>>` is lent as `&Query<&Text, Without<Label>>`, and lending it as `&Query<&Text>` is rustc's E0308. A reference into its rows stays in the system: keeping one in a resource is rustc's E0597. A query lent to a function carries its entities, as one `get` is called on does, so its rows are a little larger. Lending it any other way (captured by a closure, through a function pointer or a `dyn Fn`) isn't compiled yet: `oxeon check` says so.
+
+```oxeon
+// The same, with the healing in a function the system lends its query.
+fn heal(units: &mut Query<&mut Health>, unit: Entity) {
+    if let Ok(mut hp) = units.get_mut(unit) {
+        hp.current += 1.0;
+    }
+}
+
+fn heal_parents(children: Query<&ChildOf>, mut units: Query<&mut Health>) {
+    for child_of in &children {
+        heal(&mut units, child_of.parent());
     }
 }
 ```

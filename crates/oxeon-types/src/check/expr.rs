@@ -625,7 +625,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
                 // `q.iter()` / `q.iter_mut()` on a query iterate like `&q` /
                 // `&mut q`, and so does `reader.read()` on a message reader.
-                if let Ty::Query(_) = base
+                if let Ty::Query(..) = base
                     && matches!(method.name.as_str(), "iter" | "iter_mut" | "read")
                     && args.is_empty()
                 {
@@ -634,7 +634,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 // `q.get(entity)` / `q.get_mut(entity)`: the entity's row,
                 // as Bevy's `Result<Item, QueryEntityError>` (`get`'s items
                 // read-only, `Entity` by value).
-                if let Ty::Query(items) = &base
+                if let Ty::Query(items, _) = &base
                     && matches!(method.name.as_str(), "get" | "get_mut")
                     && let [arg] = args.as_slice()
                     && let (Some(result), Some(entity), Some(error)) = (
@@ -1665,8 +1665,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let elem = match self.deep(&it) {
                     // `&mut q` / `q.iter_mut()`: each item borrows its
                     // components; `&q` / `q.iter()` only reads them.
-                    Ty::Ref(m, q) if matches!(*q, Ty::Query(_)) => {
-                        let Ty::Query(items) = *q else { unreachable!() };
+                    Ty::Ref(m, q) if matches!(*q, Ty::Query(..)) => {
+                        let Ty::Query(items, _) = *q else {
+                            unreachable!()
+                        };
                         let res = self.t.res;
                         let mut refs: Vec<Ty> = items
                             .into_iter()

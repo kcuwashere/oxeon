@@ -102,6 +102,49 @@ enum Repr {
     },
 }
 
+/// Gives each `&Query`/`&mut Query` local made from a query (`&q`, `&mut
+/// q`, `&*q`, a copy of a lent one) its source's rows and count: a query
+/// has no address, so lending one passes those two locals
+/// ([`crate::candidates::lent_query`]). The rows must be laid out as a
+/// lent query's of that type, which `system_param` sees to for the
+/// queries a system lends.
+fn lend_queries(e: &mut Emitter, body: &Body, lcx: &LayoutCx) -> Result<()> {
+    loop {
+        let mut changed = false;
+        for Statement::Assign(dest, rvalue) in body.blocks.iter().flat_map(|b| &b.statements) {
+            let d = dest.local.index();
+            if !dest.projection.is_empty() || matches!(e.reprs[d], Repr::Query { .. }) {
+                continue;
+            }
+            let src = match rvalue {
+                Rvalue::Ref(_, p) | Rvalue::Use(Operand::Copy(p)) => p,
+                _ => continue,
+            };
+            if !(src.projection.is_empty() || src.projection == [Projection::Deref]) {
+                continue;
+            }
+            let Repr::Query { query, .. } = &e.reprs[src.local.index()] else {
+                continue;
+            };
+            let Some(lent) = crate::candidates::lent_query(lcx, &body.locals[d].ty) else {
+                continue;
+            };
+            if !crate::candidates::same_rows(query, &lent?) {
+                return Err(
+                    "lends a query other than by `&q` or `&mut q` in a call, which isn't \
+                     supported yet"
+                        .to_owned(),
+                );
+            }
+            e.reprs[d] = e.reprs[src.local.index()].clone();
+            changed = true;
+        }
+        if !changed {
+            return Ok(());
+        }
+    }
+}
+
 /// What an enclosing WebAssembly construct is, for computing branch depths.
 #[derive(Clone, Copy, PartialEq)]
 enum Ctx {
@@ -293,8 +336,9 @@ pub(crate) fn function<'r>(
         if !addressed.contains(&i) {
             continue;
         }
-        if let (Repr::Value(w), Class::Scalar(s)) = (&e.reprs[i], lcx.class(&body.locals[i].ty)?) {
-            let w = *w;
+        if let Repr::Value(w) = e.reprs[i]
+            && let Class::Scalar(s) = lcx.class(&body.locals[i].ty)?
+        {
             let offset = e.alloc(&*lcx.layout(&body.locals[i].ty)?);
             spills.push((w, offset, s));
             e.reprs[i] = Repr::Memory { base: e.fp, offset };
@@ -354,6 +398,7 @@ pub(crate) fn function<'r>(
             }
         };
     }
+    lend_queries(&mut e, body, lcx)?;
     // A cleanup reaches what's passed by address (a parameter's copy)
     // through the address, kept in the frame.
     let mut by_address = Vec::new();
@@ -1127,6 +1172,12 @@ impl Emitter<'_, '_> {
         for (k, Statement::Assign(place, rvalue)) in block.statements.iter().enumerate() {
             if let Some(info) = block.info.get(k) {
                 self.mark(info.span);
+            }
+            // A lent query ([`lend_queries`]) is its source's locals.
+            if place.projection.is_empty()
+                && matches!(self.reprs[place.local.index()], Repr::Query { .. })
+            {
+                continue;
             }
             self.assign(place, rvalue)?;
             if let Some(&(_, slot)) = self.mirrors.iter().find(|m| m.0 == place.local.index())

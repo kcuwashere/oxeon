@@ -502,7 +502,7 @@ fn system_param(
     lcx: &LayoutCx,
 ) -> Result<(Option<SystemParam>, ParamRepr)> {
     let kind = bevy_param_kind(ast_ty);
-    if let Ty::Query(items) = ty {
+    if let Ty::Query(items, _) = ty {
         let mut q = QueryLocal {
             items: Vec::new(),
             offsets: Vec::new(),
@@ -532,7 +532,9 @@ fn system_param(
             });
         }
         // `q.get(entity)` finds the row by its entity: a query that
-        // doesn't name `Entity` gets it after its items.
+        // doesn't name `Entity` gets it after its items, and so does one
+        // the system lends a function (`&q`), whose rows are laid out as
+        // [`lent_query`] lays them out.
         let has_entity = items.iter().any(|(_, t)| oxeon_types::is_entity(t, res));
         if !has_entity
             && let ast::PatKind::Ident { name, .. } = &pat.kind
@@ -689,11 +691,80 @@ pub(crate) fn generic_params(res: &Resolution, f: &ast::FnItem) -> Vec<DefId> {
 }
 
 pub(crate) fn param_repr(lcx: &LayoutCx, ty: &Ty) -> Result<ParamRepr> {
+    if let Some(q) = lent_query(lcx, ty) {
+        return Ok(ParamRepr::Query(q?));
+    }
     match lcx.class(ty)? {
         Class::None => Ok(ParamRepr::None),
         Class::Scalar(s) => Ok(ParamRepr::Value(s)),
         Class::Memory(_) => Ok(ParamRepr::Memory),
     }
+}
+
+/// A `&Query`/`&mut Query` a function is lent (`fn helper(q: &Query<..>)`):
+/// passed as the system's query is, its rows pointer and count, so the
+/// helper reads the system's rows. Its rows are laid out from its type
+/// alone, with an `Entity` column after the items when they don't name
+/// one (for `get`), so they're the same whichever system lends it: a
+/// system lending a query gives it that column too (`system_param`), and
+/// code generation checks the two agree where the query is lent.
+pub(crate) fn lent_query(lcx: &LayoutCx, ty: &Ty) -> Option<Result<QueryLocal>> {
+    let Ty::Ref(_, inner) = ty else {
+        return None;
+    };
+    let Ty::Query(items, _) = &**inner else {
+        return None;
+    };
+    let res = lcx.res;
+    let mut items = items.clone();
+    if !items.iter().any(|(_, t)| oxeon_types::is_entity(t, res))
+        && let Some(entity) = res.lang(oxeon_types::LangItem::Entity)
+    {
+        items.push((false, Ty::Adt(entity, Vec::new())));
+    }
+    let mut q = QueryLocal {
+        items: Vec::new(),
+        offsets: Vec::new(),
+        row_size: 0,
+    };
+    let mut row_align = 1;
+    for (mutable, item) in &items {
+        // A component or `Entity`, as in a system's query (not yet
+        // `Option<&T>`, which no system's query compiles with either).
+        let Ty::Adt(d, args) = item else {
+            return Some(Err(format!(
+                "queries `{}`, which code generation can't handle yet",
+                item.display(res)
+            )));
+        };
+        if !args.is_empty() {
+            return Some(Err(format!(
+                "queries `{}`, which code generation can't handle yet",
+                item.display(res)
+            )));
+        }
+        let layout = match lcx.layout(item) {
+            Ok(l) => l,
+            Err(e) => return Some(Err(e)),
+        };
+        let offset = align_to(q.row_size, layout.align);
+        q.items.push((*mutable, *d));
+        q.offsets.push(offset);
+        q.row_size = offset + layout.size;
+        row_align = row_align.max(layout.align);
+    }
+    q.row_size = align_to(q.row_size, row_align);
+    Some(Ok(q))
+}
+
+/// Whether a query whose rows are laid out as `source` can be read as
+/// `lent`: the same items, at the same offsets, in rows of the same size.
+/// Anything else would read the wrong columns, or past a row.
+pub(crate) fn same_rows(source: &QueryLocal, lent: &QueryLocal) -> bool {
+    let items = |q: &QueryLocal| q.items.iter().map(|(_, d)| *d).collect::<Vec<_>>();
+    source.row_size == lent.row_size
+        && source.offsets == lent.offsets
+        && items(source) == items(lent)
 }
 
 /// Whether `ty` is one of Bevy's lifecycle events (`Add<B>`, ..), the
@@ -715,8 +786,9 @@ fn is_lifecycle(res: &Resolution, ty: &Ty) -> bool {
 }
 
 /// Whether `body` calls `get` or `get_mut` on the variable `name` (a query
-/// parameter: `q.get(entity)`). Shadowing can make it say yes for another
-/// `q`, which only costs the rows a column.
+/// parameter: `q.get(entity)`), or lends it (`&q`, `&mut q`, other than
+/// as what a `for` loop iterates). Shadowing can make it say yes for
+/// another `q`, which only costs the rows a column.
 fn calls_get(body: &ast::Block, name: &str) -> bool {
     calls_get_with(name, |f| oxeon_syntax::visit::Visitor::visit_block(f, body))
 }
@@ -732,26 +804,43 @@ fn calls_get_with(name: &str, visit: impl FnOnce(&mut GetFinder)) -> bool {
     finder.1
 }
 
-/// Finds `name.get(..)` and `name.get_mut(..)`.
+/// Finds `name.get(..)`, `name.get_mut(..)`, and `&name`/`&mut name`
+/// other than as a `for` loop's.
 struct GetFinder<'n>(&'n str, bool);
+
+impl GetFinder<'_> {
+    fn names(&self, e: &ast::Expr) -> bool {
+        matches!(&unparen(e).kind, ast::ExprKind::Path(p)
+            if p.segments.len() == 1 && p.segments[0].ident.name == self.0)
+    }
+}
+
+fn unparen(e: &ast::Expr) -> &ast::Expr {
+    match &e.kind {
+        ast::ExprKind::Paren(inner) => unparen(inner),
+        _ => e,
+    }
+}
 
 impl oxeon_syntax::visit::Visitor for GetFinder<'_> {
     fn visit_expr(&mut self, e: &ast::Expr) {
-        fn unparen(e: &ast::Expr) -> &ast::Expr {
-            match &e.kind {
-                ast::ExprKind::Paren(inner) => unparen(inner),
-                _ => e,
+        match &e.kind {
+            ast::ExprKind::MethodCall {
+                receiver, method, ..
+            } if matches!(method.name.as_str(), "get" | "get_mut") && self.names(receiver) => {
+                self.1 = true;
             }
-        }
-        if let ast::ExprKind::MethodCall {
-            receiver, method, ..
-        } = &e.kind
-            && matches!(method.name.as_str(), "get" | "get_mut")
-            && let ast::ExprKind::Path(p) = &unparen(receiver).kind
-            && p.segments.len() == 1
-            && p.segments[0].ident.name == self.0
-        {
-            self.1 = true;
+            ast::ExprKind::Ref { expr, .. } if self.names(expr) => self.1 = true,
+            // `for x in &q`: the loop's own borrow, not a lend.
+            ast::ExprKind::For {
+                pat, iter, body, ..
+            } if matches!(&unparen(iter).kind, ast::ExprKind::Ref { expr, .. } if self.names(expr)) =>
+            {
+                self.visit_pat(pat);
+                self.visit_block(body);
+                return;
+            }
+            _ => {}
         }
         oxeon_syntax::visit::walk_expr(self, e);
     }
