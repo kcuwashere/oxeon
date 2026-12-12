@@ -63,8 +63,13 @@ pub struct EventsDropped {
 #[derive(Event, Reflect, Clone, Debug, Default, PartialEq)]
 pub struct ThemeChanged {}
 
+/// `core.selection_changed`: the selection changed; read it with
+/// `selection.get`. Fieldless: the selection may be long.
+#[derive(Event, Reflect, Clone, Debug, Default, PartialEq)]
+pub struct SelectionChanged {}
+
 /// Each event's name in plugins' code, and in the API.
-const NAMES: [(&str, &str); 7] = [
+const NAMES: [(&str, &str); 8] = [
     ("SessionAttached", "core.session_attached"),
     ("SessionDetached", "core.session_detached"),
     ("SessionLost", "core.session_lost"),
@@ -72,6 +77,7 @@ const NAMES: [(&str, &str); 7] = [
     ("EditReverted", "core.edit_reverted"),
     ("EventsDropped", "core.events_dropped"),
     ("ThemeChanged", "core.theme_changed"),
+    ("SelectionChanged", "core.selection_changed"),
 ];
 
 /// Gives plugins the events, and delivers them each frame.
@@ -83,6 +89,7 @@ pub(crate) fn add(app: &mut App) {
         .expose_host_event_to_mods::<EditReverted>()
         .expose_host_event_to_mods::<EventsDropped>()
         .expose_host_event_to_mods::<ThemeChanged>()
+        .expose_host_event_to_mods::<SelectionChanged>()
         .add_systems(First, deliver);
 }
 
@@ -115,6 +122,7 @@ pub(crate) fn deliver(world: &mut World) {
             CoreEvent::EditApplied { n } => world.trigger(EditApplied { n }),
             CoreEvent::EditReverted { n } => world.trigger(EditReverted { n }),
             CoreEvent::ThemeChanged => world.trigger(ThemeChanged {}),
+            CoreEvent::SelectionChanged => world.trigger(SelectionChanged {}),
         }
     }
     world.resource_mut::<Core>().editor.set_delivering(false);

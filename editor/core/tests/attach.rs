@@ -471,6 +471,7 @@ fn short_names_and_namespaces() {
             "core.revert",
             "core.revert_all",
             "core.scene",
+            "core.select",
             "core.sessions",
             "core.set",
             "core.set_resource",
@@ -1012,6 +1013,9 @@ fn a_plugin_without_grants_is_refused_the_game() {
         json!({ "call": "world.get_resource", "session": 1, "resource": "x::R" }),
         json!({ "call": "world.entities", "session": 1 }),
         run("entities"),
+        json!({ "call": "selection.get" }),
+        json!({ "call": "selection.set", "session": 1, "entities": [] }),
+        run("select"),
         json!({ "call": "log.list" }),
         json!({ "call": "log.replay_state" }),
         set_score(8),
@@ -1376,6 +1380,8 @@ fn a_call_making_events_is_refused_before_it_reads_the_game() {
         json!({ "call": "scene.move", "session": 1, "entity": { "id": "nobody" } }),
         json!({ "call": "session.detach", "session": 9 }),
         run("set #nobody Score 4"),
+        // `:select #id` asks the game for the id first.
+        run("select #nobody"),
     ] {
         let refused = editor.call_json_as(&all, call.clone()).unwrap_err();
         assert_eq!(refused.code, "in_event", "{call}: {refused}");
@@ -1637,4 +1643,135 @@ fn entities_stop_at_the_row_cap() {
         rows[MAX_ENTITY_ROWS - 1]["display"],
         json!(format!("{}v0", MAX_ENTITY_ROWS - 1))
     );
+}
+
+// The selection: the editor's state, of one session.
+
+/// `:select` and `selection.set` select entities of a session, each once,
+/// in order; a change queues `core.selection_changed`, the same selection
+/// again nothing; detaching its session selects nothing.
+#[test]
+fn selecting_entities() {
+    use oxeon_editor::Event;
+    let (mut editor, game) = attached();
+    let none = json!({ "entities": [] });
+    assert_eq!(
+        editor
+            .call_json(json!({ "call": "selection.get" }))
+            .unwrap(),
+        none
+    );
+    editor.take_events(usize::MAX);
+
+    let player = editor.run_line("get #player").unwrap();
+    let player_bits = player["entity"].as_u64().unwrap();
+    let other_bits = editor.run_line(&format!("get {}", game.other)).unwrap()["entity"]
+        .as_u64()
+        .unwrap();
+    // `world.get` says how Bevy displays the entity.
+    assert_eq!(
+        player["display"],
+        json!(Entity::from_bits(player_bits).to_string())
+    );
+    let selected = editor
+        .run_line(&format!("select #player {} #player", game.other))
+        .unwrap();
+    let both = json!({ "session": 1, "entities": [player_bits, other_bits] });
+    assert_eq!(selected, both);
+    assert_eq!(
+        editor
+            .call_json(json!({ "call": "selection.get" }))
+            .unwrap(),
+        both
+    );
+    assert_eq!(editor.take_events(usize::MAX), [Event::SelectionChanged]);
+    // The same selection, as a call: nothing changes.
+    let same =
+        json!({ "call": "selection.set", "session": 1, "entities": [player_bits, other_bits] });
+    assert_eq!(editor.call_json(same).unwrap(), both);
+    assert_eq!(editor.take_events(usize::MAX), []);
+    // Setting sends nothing to the game: an entity it hasn't is selected.
+    let gone = json!({ "call": "selection.set", "session": 1, "entities": [u64::MAX >> 1] });
+    assert_eq!(
+        editor.call_json(gone).unwrap()["entities"],
+        json!([u64::MAX >> 1])
+    );
+    assert_eq!(editor.take_events(usize::MAX), [Event::SelectionChanged]);
+    // An id the game hasn't, on the command line, is the game's answer.
+    assert_eq!(code(editor.run_line("select #nobody")), "no_entity");
+
+    assert_eq!(editor.run_line("select").unwrap(), none);
+    assert_eq!(editor.take_events(usize::MAX), [Event::SelectionChanged]);
+    for (call, expected) in [
+        (
+            json!({ "call": "selection.set", "session": 9, "entities": [1] }),
+            "no_session",
+        ),
+        (
+            json!({ "call": "selection.set", "session": 1, "entities": (0..=oxeon_editor::MAX_SELECTION as u64).collect::<Vec<_>>() }),
+            "bad_argument",
+        ),
+        (json!({ "call": "selection.set", "session": 1 }), "bad_call"),
+    ] {
+        assert_eq!(code(editor.call_json(call.clone())), expected, "{call}");
+    }
+    // Up to the cap, duplicates aside.
+    let mut many: Vec<u64> = (0..oxeon_editor::MAX_SELECTION as u64).collect();
+    many.push(0);
+    let at_cap = json!({ "call": "selection.set", "session": 1, "entities": many });
+    assert_eq!(
+        editor.call_json(at_cap).unwrap()["entities"]
+            .as_array()
+            .unwrap()
+            .len(),
+        oxeon_editor::MAX_SELECTION
+    );
+    editor.take_events(usize::MAX);
+
+    // Detaching another session keeps the selection; its own, clears it.
+    editor.run_line("select #player").unwrap();
+    editor.take_events(usize::MAX);
+    editor.run_line("detach").unwrap();
+    assert_eq!(
+        editor.take_events(usize::MAX),
+        [
+            Event::SessionDetached { session: 1 },
+            Event::SelectionChanged
+        ]
+    );
+    assert_eq!(
+        editor
+            .call_json(json!({ "call": "selection.get" }))
+            .unwrap(),
+        none
+    );
+    assert_eq!(code(editor.run_line("select")), "no_session");
+}
+
+/// From an observer, `selection.set` is refused when it would change the
+/// selection (it makes an event), and goes on when it wouldn't.
+#[test]
+fn an_observer_cant_change_the_selection() {
+    let (mut editor, _game) = attached();
+    let reader = Plugin::new("reader", [EditorGrant::Read]);
+    let select =
+        |entities: Vec<u64>| json!({ "call": "selection.set", "session": 1, "entities": entities });
+    editor.call_json_as(&reader, select(vec![1])).unwrap();
+    editor.take_events(usize::MAX);
+    editor.set_delivering(true);
+    let refused = editor.call_json_as(&reader, select(vec![2])).unwrap_err();
+    assert_eq!(refused.code, "in_event", "{refused}");
+    assert!(refused.message.contains("`selection.set`"), "{refused}");
+    assert_eq!(
+        editor.call_json_as(&reader, select(vec![1])).unwrap(),
+        json!({ "session": 1, "entities": [1] })
+    );
+    assert_eq!(
+        editor
+            .call_json_as(&reader, json!({ "call": "selection.get" }))
+            .unwrap(),
+        json!({ "session": 1, "entities": [1] })
+    );
+    editor.set_delivering(false);
+    assert_eq!(editor.take_events(usize::MAX), []);
 }

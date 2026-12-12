@@ -43,7 +43,7 @@ Session   = { id: SessionId, address: string, bevy: string, read_only: bool, sta
 
 ```text
 EntityRef  = { entity: u64 } | { id: string }
-EntityData = { entity: u64, id?: string, components: { <type path>: <value> }, skipped: { <type path>: string } }
+EntityData = { entity: u64, display: string, id?: string, components: { <type path>: <value> }, skipped: { <type path>: string } }
 ```
 
 - `{ entity }` is Bevy's `Entity` as BRP sends it (`Entity::to_bits`). It names an entity for this session only: the next run of the game may give it to another.
@@ -57,6 +57,7 @@ EntityData = { entity: u64, id?: string, components: { <type path>: <value> }, s
 - Without `components`, every component of the entity is read. A component the game didn't register for reflection, or one that can't be serialized, is listed in `skipped` with the reason; it never fails the call.
 - A component the game hides (see "The companion") is never listed: reading every component leaves it out, as if the entity didn't have it. Naming it is `hidden`, and nothing is read.
 - `ambiguous_id` means two entities carry the same stable id (the game spawned a copy); the message names both.
+- `display` is the entity as Bevy displays it (`12v0`), as `world.entities`' rows have it, so a plugin shows it without decoding `entity`.
 - A read sees the world between two frames: after all of the game's systems, before the next frame.
 
 ## Listing entities
@@ -78,6 +79,29 @@ EntityRow = { entity: u64, display: string, id?: string, name?: string, parent?:
 - **At most 10,000 rows** (`MAX_ENTITY_ROWS`, about 1 MiB of JSON), the lowest indices; `truncated` counts the entities past them (0 when `rows` is the whole list), as the UI's rule on lists asks. The list is one response, well within a plugin's 4 MiB. Paging comes with the virtualized list (see "UI", "Lists"), when a game needs it. A plugin reading it pays fuel for each row it parses (the `editor` library's JSON, about 12,000 fuel a row): some 800 rows fit in one call's fuel now, fewer than the response allows.
 - **In the `editor` library**: `editor::world::entities(session)`, and `editor::session::list()` (`session.list`) to find the session.
 - **The hierarchy panel** built on it is an example plugin (`editor/examples/hierarchy`, [EDITOR.md](../EDITOR.md), "Running in the editor"): the tree of the newest attached session's entities, each under its parent.
+
+## The selection
+
+What the user works on: entities of one session, which panels follow (the inspector shows the first).
+
+```text
+Selection = { session?: SessionId, entities: [u64] }
+```
+
+| Call | Request | Response | Errors |
+|---|---|---|---|
+| `selection.set` | `{ session, entities: [u64] }` | `Selection` | `no_session`, `bad_argument`, `in_event` |
+| `selection.get` | `{}` | `Selection` | |
+
+- `entities` are `Entity::to_bits`, as `world.entities`' rows give them, so a plugin compares a row with the selection as it is. In the order given, the first being the one a panel showing one entity shows; an entity given twice is kept once, the first time. `entities: []` selects nothing, and the answer leaves `session` out.
+- **The editor's state, not the game's.** Setting the selection sends nothing to the game, so an entity selected may be gone, or go on the game's next frame: reading it is `no_entity`, which a panel shows as such.
+  *Why not check:* a check would cost a request to the game on every click, and would be stale a frame later all the same.
+- **At most 10,000 entities** (`MAX_SELECTION`, as many as `world.entities` lists); more is `bad_argument`.
+- **Changing it** queues `core.selection_changed` (see "Events"); setting the selection it already is queues nothing. Detaching the selection's session selects nothing, with the event; a lost session keeps its selection (reading it is `lost`).
+- It needs `read`, as both name a game's entities. From an observer of the editor's events, a `selection.set` that would change it is refused with `in_event`, as it makes an event; a plugin selecting in answer to an event does it from a system.
+- **On the command line**, `:select <entity>*` selects entities of the current session (`12v0`, or `#id`, which the game is asked for, as `:get` does); none selects nothing.
+- **In the `editor` library**: `editor::selection::get()`, `editor::selection::set(session, entities)` (`entities` a `Vec<u64>`), and the event `editor::SelectionChanged`.
+- **The inspector panel** built on it is an example plugin (`editor/examples/inspector`, [EDITOR.md](../EDITOR.md), "Running in the editor"): the first selected entity's components and their values, read-only.
 
 ## Reading a resource
 
@@ -247,6 +271,7 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
 | `core.sessions` | | `session.list` |
 | `core.get` | `entity`, `component*` | `world.get` on the current session |
 | `core.entities` | `session?` | `world.entities`, the current session by default |
+| `core.select` | `entity*` | `selection.set` on the current session; none selects nothing |
 | `core.resource` | `resource` | `world.get_resource` on the current session; `resource` is a full type path or the last part of one of the game's resources (`Speed`) |
 | `core.set_resource` | `resource`, `value` | `world.set` of a resource on the current session; `resource` as for `core.resource`, with `.field` after it, if any (`Rules.lives`); `value` as for `core.set` |
 | `core.set` | `entity`, `component`, `value` | `world.set` on the current session; `component` is a component's name with `.field` after it, if any (`Transform.translation.1`); `value` is JSON, or a string when it isn't JSON (`hello` is `"hello"`) |
@@ -271,7 +296,7 @@ A plugin's calls are checked against its grants: `editor = [..]` in its `Oxeon.t
 
 | Grant | Calls that need it |
 |---|---|
-| `read` | `session.list`, `session.timing`, `world.get`, `world.get_resource`, `log.list`, `log.replay_state`; `log.keep` (with `scene`) |
+| `read` | `session.list`, `session.timing`, `world.get`, `world.entities`, `world.get_resource`, `selection.get`, `selection.set`, `log.list`, `log.replay_state`; `log.keep` (with `scene`) |
 | `edit` (gives `read`) | `world.set`, `log.revert`, `log.revert_all`, `log.replay`, `log.step`, `log.back`, `log.replay_end`; `scene.move` (with `scene`) |
 | `sessions` | `session.attach`, `session.detach` |
 | `scene` | `session.scene`, and with the above, `log.keep` and `scene.move` |
@@ -371,7 +396,7 @@ fn show() {
 
 ## Events
 
-What changes in the editor, for plugins' observers ([EDITOR.md](../EDITOR.md), "Events"). Built: the sessions', the edit log's and the theme's events; `core.selection_changed` comes with the selection (`selection.set`, `selection.get`).
+What changes in the editor, for plugins' observers ([EDITOR.md](../EDITOR.md), "Events"). Built: the sessions', the edit log's, the selection's and the theme's events.
 
 | Event | In a plugin | Fields | When |
 |---|---|---|---|
@@ -380,6 +405,7 @@ What changes in the editor, for plugins' observers ([EDITOR.md](../EDITOR.md), "
 | `core.session_lost` | `editor::SessionLost` | `session` | a request finds the game gone (once per session) |
 | `core.edit_applied` | `editor::EditApplied` | `n`, the log entry | `world.set`, `world.set_resource`, a replay's `log.step` |
 | `core.edit_reverted` | `editor::EditReverted` | `n` | `log.revert`, `log.revert_all` (one per entry), a replay's `log.back` |
+| `core.selection_changed` | `editor::SelectionChanged` | none: read `selection.get` | `selection.set` or `core.select` changing the selection, detaching its session |
 | `core.theme_changed` | `editor::ThemeChanged` | none: read `Res<editor::Theme>`, already the new theme | `theme.set` or `core.theme` choosing another theme, `theme.define` replacing the current one |
 | `core.events_dropped` | `editor::EventsDropped` | `n`, how many | events were dropped, more than the core keeps waiting; heard first |
 
@@ -387,7 +413,7 @@ What changes in the editor, for plugins' observers ([EDITOR.md](../EDITOR.md), "
 - **Grants.** Each of these needs the grant its read needs: `read`, but `core.theme_changed` none (as `theme.get`). A plugin with an observer of one it isn't granted is refused when it loads (`PluginRefused`, `not_granted`, naming the event), so it never hears it.
 - **Delivered after the call, in order.** The core queues events while a call runs (a refused call queues none); the app triggers them in the editor's world at the start of each frame (Bevy's `First`), oldest first, before the plugins' systems run. So an observer's calls see the state after the call that caused the event, and the core is never re-entered from inside a call. Events queued before a plugin has loaded aren't kept for it: a plugin reads the state it starts with.
 - **A plugin's own calls.** An edit a plugin makes (from a system or a command) is heard by every plugin granted `read`, the one that made it too, in a later frame (events carry no author).
-- **Observers don't make events.** While the app delivers events, a plugin's call that would make one is refused with `in_event`: a write to a game (`world.set`, `world.set_resource`, `log.revert`, a replay's step, ..., also from a command the observer runs), `session.attach`, `session.detach`, and changing the current theme (`theme.set` of another, `theme.define` of the current one), before the call reads anything, so the refusal doesn't depend on the game's answer. Reads go on. So observers can't answer each other's edits forever (one alone, editing on each `core.edit_applied`, or two feeding each other), and the edit log can't grow that way; a plugin that edits in answer to an event does it from a system, in a later frame.
+- **Observers don't make events.** While the app delivers events, a plugin's call that would make one is refused with `in_event`: a write to a game (`world.set`, `world.set_resource`, `log.revert`, a replay's step, ..., also from a command the observer runs), `session.attach`, `session.detach`, changing the selection (`selection.set`, and `:select` from a command, whatever it selects) and changing the current theme (`theme.set` of another, `theme.define` of the current one), before the call reads anything, so the refusal doesn't depend on the game's answer. Reads go on. So observers can't answer each other's edits forever (one alone, editing on each `core.edit_applied`, or two feeding each other), and the edit log can't grow that way; a plugin that edits in answer to an event does it from a system, in a later frame.
 - **Failing alone.** An observer that traps or runs out of fuel fails as a mod's system does (`ModReport::Failed`); other plugins' observers of the same event hear it and the later ones.
 - **Only the editor triggers them.** A plugin's `commands.trigger(EditApplied { .. })` fails its call (`` `EditApplied` is triggered only by the host ``), so no plugin can make another hear what didn't happen. Plugins' own events (`commands.trigger` of their types) are theirs, as mods' are, whatever their names: a plugin's own `EditApplied` (in a module, `mine::EditApplied`, or at its root, where it shadows the editor's) is another event, which only the plugin's own triggers reach.
 - **Bounds.** The app triggers at most 64 events a frame (`MAX_EVENTS_PER_FRAME`); the rest wait, in order, for the next frames. The core keeps at most 1024 waiting (`MAX_QUEUED_EVENTS`): past it, the newest of the edit log's events is dropped first, so the sessions' events are kept (one of those is dropped only when no edit's is left), and the next frame delivers `core.events_dropped` with the count first (the app logs a warning too): a plugin that hears it reads the state again (`log.list`, `session.list`). A plugin's observer runs once per event within the plugin's fuel and its 64 calls for the frame.
