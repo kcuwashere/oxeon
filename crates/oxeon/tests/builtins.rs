@@ -44,6 +44,7 @@ fn game_with(more: impl FnOnce(&mut App)) -> App {
     .register_type::<bevy_ui::widget::Text>()
     .register_type::<bevy_ui::BackgroundColor>()
     .register_type::<bevy_ui::BorderColor>()
+    .register_type::<bevy_ui::widget::ImageNode>()
     .init_resource::<ButtonInput<KeyCode>>()
     .init_resource::<ButtonInput<MouseButton>>()
     .expose_bevy_to_mods()

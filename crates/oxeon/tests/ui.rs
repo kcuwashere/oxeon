@@ -1517,3 +1517,199 @@ fn a_mod_cant_name_another_mods_entity_in_a_value() {
     failed.dedup();
     assert_eq!(failed, ["insert_at", "trigger_at", "write_at"]);
 }
+
+/// `tests/mods/images.ox`, compiled by rustc: the native side of
+/// [`images_and_fonts_match_bevys`].
+#[path = "mods/images.ox"]
+mod images_mod;
+
+/// A handle as the test shows it: its asset's path, Bevy's default
+/// handle, or Bevy UI's transparent image.
+fn shown<A: bevy_asset::Asset>(world: &World, handle: &bevy_asset::Handle<A>) -> String {
+    if *handle == bevy_asset::Handle::default() {
+        return "default".to_owned();
+    }
+    if handle.id().untyped() == bevy_image::TRANSPARENT_IMAGE_HANDLE.id().untyped() {
+        return "transparent".to_owned();
+    }
+    world
+        .resource::<bevy_asset::AssetServer>()
+        .get_path(handle.id())
+        .map_or_else(|| "unnamed".to_owned(), |p| p.to_string())
+}
+
+/// A font as the test shows it (handles by path).
+fn font_source(world: &World, font: &bevy_text::FontSource) -> String {
+    use bevy_text::FontSource;
+    match font {
+        FontSource::Handle(h) => shown(world, h),
+        FontSource::Family(f) => format!("family {f}"),
+        FontSource::Families(f) => format!("families {f}"),
+        FontSource::List(l) => {
+            let all: Vec<String> = l.iter().map(|f| font_source(world, f)).collect();
+            format!("[{}]", all.join(", "))
+        }
+        FontSource::Generic(g) => format!("{g:?}"),
+    }
+}
+
+/// Each text's entity (sorted by its text): its `ImageNode` and `TextFont`.
+fn images_and_fonts(world: &mut World) -> String {
+    use bevy_text::TextFont;
+    use bevy_ui::widget::ImageNode;
+    let mut rows: Vec<String> = world
+        .query::<(&Text, Option<&ImageNode>, Option<&TextFont>)>()
+        .iter(world)
+        .map(|(text, image, font)| {
+            let mut row = text.0.clone();
+            if let Some(i) = image {
+                row.push_str(&format!(
+                    " image {} {:?} flip {} {} rect {:?} {:?}",
+                    shown(world, &i.image),
+                    i.color.to_srgba(),
+                    i.flip_x,
+                    i.flip_y,
+                    i.rect,
+                    i.image_mode,
+                ));
+            }
+            if let Some(f) = font {
+                row.push_str(&format!(
+                    " font {} {:?} {}",
+                    font_source(world, &f.font),
+                    f.font_size,
+                    f.weight.0
+                ));
+            }
+            row
+        })
+        .collect();
+    rows.sort();
+    rows.join("\n")
+}
+
+/// [`game_with`], with Bevy's images and fonts as assets and
+/// `ImageNode` and `TextFont` registered, as Bevy's plugins do.
+fn images_game(more: impl FnOnce(&mut App)) -> App {
+    game_with(|app| {
+        use bevy_asset::AssetApp;
+        app.init_asset::<bevy_image::Image>()
+            .init_asset::<bevy_text::Font>()
+            .register_type::<bevy_ui::widget::ImageNode>()
+            .register_type::<bevy_text::TextFont>();
+        more(app);
+    })
+}
+
+/// `ImageNode` (Bevy's constructors and default, whose image is Bevy UI's
+/// transparent one; a handle the mod loads) and `TextFont`'s font (a handle,
+/// a family, families, a generic family, a list of them; read and written):
+/// what a mod builds and changes is what Bevy builds from the same code
+/// compiled by rustc.
+#[test]
+fn images_and_fonts_match_bevys() {
+    let run = |native: bool| {
+        let mut app = images_game(|app| {
+            if native {
+                app.add_plugins(images_mod::plugin);
+            }
+        });
+        if !native {
+            let reports = load(&mut app, include_str!("mods/images.ox"));
+            assert!(loaded(&reports), "{reports:?}");
+        }
+        app.update();
+        app.update();
+        let failed = reports(&mut app);
+        assert!(failed.is_empty(), "{failed:?}");
+        images_and_fonts(app.world_mut())
+    };
+    let native = run(true);
+    assert_eq!(
+        native,
+        "bold font fonts/bold.ttf Px(20.0) 400\n\
+         bold too font fonts/bold.ttf Rem(1.0) 700\n\
+         bold too=handle bold=handle borrowed=handle css=families Arial, sans-serif mono=Monospace \
+         named=family Noto Sans sans=family Fira Sans font default Rem(1.0) 400\n\
+         borrowed font fonts/bold.ttf Px(12.0) 400\n\
+         css font families Arial, sans-serif Rem(1.0) 400\n\
+         default transparent=true plain=false image transparent \
+         Srgba { red: 0.0, green: 0.0, blue: 1.0, alpha: 1.0 } flip true false rect None Auto \
+         font default Rem(1.0) 400\n\
+         icon image icon.png Srgba { red: 0.99999994, green: 0.99999994, blue: 0.99999994, alpha: 1.0 } \
+         flip false false rect None Auto font default Rem(1.0) 400\n\
+         mono font family Mono X Rem(1.0) 400\n\
+         named font family Noto Sans Rem(1.0) 400\n\
+         red image default Srgba { red: 1.0, green: 0.0, blue: 0.0, alpha: 1.0 } flip true false \
+         rect None Auto font default Rem(1.0) 400\n\
+         sans font fonts/sans.ttf Rem(1.0) 400\n\
+         tiled image icon.png Srgba { red: 0.99999994, green: 0.99999994, blue: 0.99999994, alpha: 1.0 } \
+         flip false true rect Some(Rect { min: Vec2(0.0, 0.0), max: Vec2(8.0, 4.0) }) \
+         Tiled { tile_x: true, tile_y: false, stretch_value: 2.0 } font default Rem(1.0) 400"
+    );
+    assert_eq!(run(false), native);
+}
+
+/// Loads `systems` (with a `plugin` adding `look` to `Update`) into
+/// `app`, runs a frame: its reports, those of loading included.
+fn run_look(app: &mut App, systems: &str) -> String {
+    let source = format!(
+        "use bevy::prelude::*;\n{systems}\n\
+         pub fn plugin(app: &mut App) {{ app.add_systems(Update, look); }}\n"
+    );
+    let mut seen = load(app, &source);
+    app.update();
+    seen.extend(reports(app));
+    format!("{seen:?}")
+}
+
+/// `FontSource::List` holds `FontSource`s, and the layouts the host walks
+/// can't contain themselves, so mods don't see it: naming it is an error
+/// (rustc's for a variant that isn't there), and a call a game's list
+/// would cross into fails, naming it, and changes nothing.
+#[test]
+fn a_font_list_doesnt_cross_yet() {
+    use bevy_text::{FontSource, GenericFontFamily, TextFont};
+    let mut app = images_game(|_| {});
+    let seen = run_look(
+        &mut app,
+        "fn look() { let _ = FontSource::List(Vec::new()); }",
+    );
+    assert!(seen.contains("E0599") && seen.contains("List"), "{seen}");
+
+    let mut app = images_game(|_| {});
+    let list = FontSource::List(vec![FontSource::Generic(GenericFontFamily::Monospace)]);
+    app.world_mut()
+        .spawn((Text::new("list"), TextFont::from(list.clone())));
+    let seen = run_look(
+        &mut app,
+        "fn look(q: Query<&mut TextFont>, mut commands: Commands) {\n\
+             for _ in &q { commands.spawn(Text::new(\"seen\")); }\n\
+         }",
+    );
+    assert!(
+        seen.contains("`FontSource` has no variant `List` in mods"),
+        "{seen}"
+    );
+    let mut texts = app.world_mut().query::<(&Text, &TextFont)>();
+    let texts: Vec<_> = texts.iter(app.world()).collect();
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0].1.font, list);
+}
+
+/// The handles every mod is given are only those the game's declarations
+/// name: an id a mod makes up with `Handle::__given` is refused as any
+/// other id it wasn't given, and the call changes nothing.
+#[test]
+fn a_mod_cant_make_up_a_given_handle() {
+    let mut app = images_game(|_| {});
+    let seen = run_look(
+        &mut app,
+        "fn look(mut commands: Commands) {\n\
+             commands.spawn(ImageNode::new(Handle::__given(13835058055282163713)));\n\
+         }",
+    );
+    assert!(seen.contains("a handle the mod wasn't given"), "{seen}");
+    let mut nodes = app.world_mut().query::<&bevy_ui::widget::ImageNode>();
+    assert_eq!(nodes.iter(app.world()).count(), 0);
+}

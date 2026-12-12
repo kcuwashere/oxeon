@@ -6,6 +6,7 @@ use std::any::TypeId;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use bevy_asset::{ReflectHandle, UntypedHandle};
 use bevy_ecs::prelude::*;
 use bevy_ecs::reflect::ReflectComponent;
 use bevy_reflect::enums::{VariantInfo, VariantType};
@@ -42,6 +43,10 @@ pub struct OxeonBindings {
     /// The game's methods mods may call, by their name in modules
     /// (`ButtonInput<KeyCode>::pressed`).
     pub(crate) methods: HashMap<String, Arc<ModMethod>>,
+    /// Handles every mod is given (Bevy's constant handles that
+    /// built-ins' defaults hold: `ImageNode`'s transparent image), by
+    /// index: the declarations name each by `handles::given_id`.
+    pub(crate) given: Vec<UntypedHandle>,
 }
 
 /// The types declared for mods so far, by name: structs and enums used as
@@ -91,6 +96,7 @@ pub(crate) fn generate(
         events: HashMap::new(),
         assets: HashMap::new(),
         methods: HashMap::new(),
+        given: Vec::new(),
     };
     let mut problems = Vec::new();
     let mut declared = Declared::default();
@@ -146,7 +152,7 @@ pub(crate) fn generate(
             .filter_map(|id| registry.get(*id))
             .map(|r| r.type_info().type_path()),
     );
-    match bevy_defaults(registry, &paths) {
+    match bevy_defaults(registry, &paths, &mut bindings.given) {
         Ok(text) => {
             bindings.prelude.push_str(&text);
             bindings.declarations.push_str(&text);
@@ -429,6 +435,7 @@ fn declare(
             .map(|fields| format!("pub struct {name}({});\n", fields.join(", "))),
         TypeInfo::Enum(e) => e
             .iter()
+            .filter(|v| !hidden.contains(&v.name()))
             .map(|v| match v {
                 VariantInfo::Unit(v) => Ok(format!("    {},\n", v.name())),
                 VariantInfo::Tuple(v) => v
@@ -468,7 +475,8 @@ fn field_ty(
             "its field of type `{type_path}` isn't a number, `bool`, `char`, `String`, a `Handle`, or a struct, enum, `Option` or `Vec` of those"
         )
     };
-    if type_path == "alloc::string::String" {
+    // (`SmolStr`, Bevy's font names, crosses as a `String`.)
+    if type_path == "alloc::string::String" || type_path == SMOL_STR {
         return Ok("String".to_owned());
     }
     // (Its bits; a mod's new entities are resolved when commands apply.)
@@ -554,6 +562,10 @@ fn field_ty(
     Ok(short)
 }
 
+/// `SmolStr`'s type path: Bevy's short strings (font names), which mods
+/// hold as `String`s.
+pub(crate) const SMOL_STR: &str = "smol_str::SmolStr";
+
 /// Bevy's math types, which the prelude declares with glam's methods.
 const PRELUDE_TYPES: &[&str] = &["glam::Vec2", "glam::Vec3", "glam::Vec4", "glam::Quat"];
 
@@ -565,7 +577,8 @@ struct Builtin {
     methods: &'static str,
     /// Fields mods don't see (their types can't cross yet). A value a mod
     /// builds gets Bevy's default for them: the type reflects `Default`, so
-    /// `FromReflect` starts from it.
+    /// `FromReflect` starts from it. For an enum, variants mods don't see:
+    /// a game's value of one fails the call it would cross into.
     hidden: &'static [&'static str],
     /// Whether its fields are private, as Bevy's are (`Children`'s): mods
     /// read them through its methods, and can't build one with others.
@@ -742,11 +755,10 @@ const BUILTINS: &[Builtin] = {
             private: true,
             ..ui("bevy_ecs::hierarchy::Children", "Debug, PartialEq, Eq", "")
         },
-        // `TextFont`: its size and weight (the font itself, a handle or a
-        // family name, and the rest hidden: Bevy's default font).
+        // `TextFont`: its font (a handle, family names or a generic
+        // family), size and weight (the rest hidden: Bevy's defaults).
         Builtin {
             hidden: &[
-                "font",
                 "width",
                 "style",
                 "font_smoothing",
@@ -759,6 +771,34 @@ const BUILTINS: &[Builtin] = {
                 lib::TEXT_FONT,
             )
         },
+        // (Neither reflects `Default`: theirs are in the library. `List`
+        // holds `FontSource`s: layouts the host walks can't contain
+        // themselves, so mods don't see it.)
+        Builtin {
+            hidden: &["List"],
+            ..b(
+                "bevy_text::text::FontSource",
+                "Clone, Debug, PartialEq",
+                lib::FONT_SOURCE,
+            )
+        },
+        b(
+            "bevy_text::text::GenericFontFamily",
+            "Clone, Copy, Debug, PartialEq, Eq, Hash",
+            "",
+        ),
+        // `ImageNode`: its default image is Bevy UI's transparent one, a
+        // handle every mod is given (`OxeonBindings::given`).
+        ui(
+            "bevy_ui::widget::image::ImageNode",
+            "Clone, Debug",
+            lib::IMAGE_NODE,
+        ),
+        ui(
+            "bevy_ui::widget::image::NodeImageMode",
+            "Clone, Debug, PartialEq",
+            "",
+        ),
         // (`PartialEq` by hand, as Bevy's; `FontWeight`'s constants and
         // `Default` with it.)
         b(
@@ -817,6 +857,7 @@ pub(crate) const BEVY_COMPONENTS: &[&str] = &[
     "bevy_ecs::hierarchy::ChildOf",
     "bevy_ecs::hierarchy::Children",
     "bevy_text::text::TextFont",
+    "bevy_ui::widget::image::ImageNode",
     "bevy_ui_widgets::button::Button",
 ];
 
@@ -843,7 +884,12 @@ pub(crate) fn with_bevy_components(registry: &TypeRegistry, exposed: Vec<TypeId>
 /// `impl Default` for each of `declared` (type paths) that's a built-in
 /// with Bevy's default: Bevy's own value (`ReflectDefault`), written out
 /// field by field.
-fn bevy_defaults(registry: &TypeRegistry, declared: &[&str]) -> Result<String, String> {
+fn bevy_defaults(
+    registry: &TypeRegistry,
+    declared: &[&str],
+    given: &mut Vec<UntypedHandle>,
+) -> Result<String, String> {
+    let mut cx = Written { registry, given };
     let mut out = String::new();
     for b in BUILTINS.iter().filter(|b| b.bevy_default) {
         if !declared.contains(&b.path) {
@@ -857,7 +903,7 @@ fn bevy_defaults(registry: &TypeRegistry, declared: &[&str]) -> Result<String, S
             .ok_or_else(|| format!("`{}` doesn't reflect `Default`", b.path))?
             .default();
         let name = registration.type_info().type_path_table().short_path();
-        let value = expression(default.as_partial_reflect())
+        let value = expression(default.as_partial_reflect(), &mut cx)
             .map_err(|e| format!("`{name}`'s default: {e}"))?;
         out.push_str(&format!(
             "impl Default for {name} {{\n    /// Bevy's default.\n    fn default() -> {name} {{ {value} }}\n}}\n"
@@ -866,9 +912,17 @@ fn bevy_defaults(registry: &TypeRegistry, declared: &[&str]) -> Result<String, S
     Ok(out)
 }
 
+/// What writing values out needs: the registry (handles' `ReflectHandle`),
+/// and the handles every mod is given, which a value's handles join.
+struct Written<'a> {
+    registry: &'a TypeRegistry,
+    given: &'a mut Vec<UntypedHandle>,
+}
+
 /// A value as an Oxeon expression (of its declared fields: a built-in's
-/// hidden ones are left out).
-fn expression(v: &dyn PartialReflect) -> Result<String, String> {
+/// hidden ones are left out). A handle other than the default one is one
+/// every mod is given (`cx.given`).
+fn expression(v: &dyn PartialReflect, cx: &mut Written<'_>) -> Result<String, String> {
     if let Some(x) = v.try_downcast_ref::<f32>() {
         return Ok(float(f64::from(*x), "f32", format!("{x:?}")));
     }
@@ -878,15 +932,43 @@ fn expression(v: &dyn PartialReflect) -> Result<String, String> {
     if let Some(x) = v.try_downcast_ref::<String>() {
         return Ok(format!("String::from({x:?})"));
     }
+    if let Some(x) = v.try_downcast_ref::<smol_str::SmolStr>() {
+        return Ok(format!("String::from({:?})", x.as_str()));
+    }
     let info = v
         .get_represented_type_info()
         .ok_or("a value has no type information")?;
+    if let Some(handle) = v.try_as_reflect().and_then(|v| {
+        cx.registry
+            .get_type_data::<ReflectHandle>(v.reflect_type_info().type_id())?
+            .downcast_handle_untyped(v.as_any())
+    }) {
+        if handle == UntypedHandle::default_for_type(handle.type_id()) {
+            return Ok("Handle::default()".to_owned());
+        }
+        let index = match cx.given.iter().position(|h| *h == handle) {
+            Some(i) => i,
+            None => {
+                cx.given.push(handle);
+                cx.given.len() - 1
+            }
+        };
+        return Ok(format!(
+            "Handle::__given({})",
+            crate::handles::given_id(index)
+        ));
+    }
+    if info.type_path_table().module_path() == Some("bevy_asset::handle") {
+        return Err(format!("`{}` isn't registered", info.type_path()));
+    }
     if PRIMITIVES.contains(&info.type_path()) {
         return Ok(format!("{v:?}"));
     }
     let name = info.type_path_table().short_path();
-    let fields = |values: &mut dyn Iterator<Item = &dyn PartialReflect>| {
-        values.map(expression).collect::<Result<Vec<_>, _>>()
+    let fields = |values: &mut dyn Iterator<Item = &dyn PartialReflect>, cx: &mut Written<'_>| {
+        values
+            .map(|v| expression(v, cx))
+            .collect::<Result<Vec<_>, _>>()
     };
     Ok(match v.reflect_ref() {
         ReflectRef::Struct(s) => {
@@ -897,7 +979,7 @@ fn expression(v: &dyn PartialReflect) -> Result<String, String> {
                 if !hidden.contains(&field) {
                     out.push(format!(
                         "{field}: {}",
-                        expression(s.field_at(i).expect("in range"))?
+                        expression(s.field_at(i).expect("in range"), cx)?
                     ));
                 }
             }
@@ -908,7 +990,7 @@ fn expression(v: &dyn PartialReflect) -> Result<String, String> {
             }
         }
         ReflectRef::TupleStruct(t) => {
-            format!("{name}({})", fields(&mut t.iter_fields())?.join(", "))
+            format!("{name}({})", fields(&mut t.iter_fields(), cx)?.join(", "))
         }
         ReflectRef::Enum(e) => {
             let variant = e.variant_name();
@@ -921,7 +1003,7 @@ fn expression(v: &dyn PartialReflect) -> Result<String, String> {
                 VariantType::Unit => format!("{prefix}{variant}"),
                 VariantType::Tuple => format!(
                     "{prefix}{variant}({})",
-                    fields(&mut e.iter_fields().map(|f| f.value()))?.join(", ")
+                    fields(&mut e.iter_fields().map(|f| f.value()), cx)?.join(", ")
                 ),
                 VariantType::Struct => {
                     let out = e
@@ -930,7 +1012,7 @@ fn expression(v: &dyn PartialReflect) -> Result<String, String> {
                             Ok(format!(
                                 "{}: {}",
                                 f.name().unwrap_or_default(),
-                                expression(f.value())?
+                                expression(f.value(), cx)?
                             ))
                         })
                         .collect::<Result<Vec<_>, String>>()?;
@@ -939,7 +1021,7 @@ fn expression(v: &dyn PartialReflect) -> Result<String, String> {
             }
         }
         ReflectRef::List(l) if l.is_empty() => "Vec::new()".to_owned(),
-        ReflectRef::List(l) => format!("vec![{}]", fields(&mut l.iter())?.join(", ")),
+        ReflectRef::List(l) => format!("vec![{}]", fields(&mut l.iter(), cx)?.join(", ")),
         _ => return Err(format!("a `{}` can't be written out", info.type_path())),
     })
 }

@@ -31,6 +31,8 @@ bevy_input = { workspace = true, features = ["keyboard", "mouse"] }
 bevy_ui_widgets = { workspace = true, optional = true }
 oxeon-diagnostics.workspace = true
 serde = { workspace = true, features = ["derive"] }
+# `SmolStr` (font names in `TextFont`) crossing as a mod's `String`.
+smol_str.workspace = true
 
 [dev-dependencies]
 # The example mods, compiled by rustc into their games (`--native`).

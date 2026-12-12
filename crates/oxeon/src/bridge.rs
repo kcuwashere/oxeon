@@ -1126,6 +1126,9 @@ fn field_value(
             };
             let text = String::from_utf8(bytes)
                 .map_err(|_| format!("`{}.{name}` isn't UTF-8", owner.name()))?;
+            if info().is_ok_and(|i| i.type_path() == crate::bindings::SMOL_STR) {
+                return Ok(Box::new(smol_str::SmolStr::from(text)));
+            }
             Ok(Box::new(text))
         }
         FieldView::Vec(parts, elem) => {
@@ -1382,6 +1385,11 @@ fn write_view(
         FieldViewMut::String(bytes) => {
             let text = v
                 .try_downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| {
+                    v.try_downcast_ref::<smol_str::SmolStr>()
+                        .map(|s| s.as_str())
+                })
                 .ok_or_else(|| format!("`{}` isn't a `String`", what()))?;
             let parts = if text.is_empty() {
                 HeapParts::default()

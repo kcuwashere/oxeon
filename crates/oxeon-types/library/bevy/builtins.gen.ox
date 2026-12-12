@@ -1171,6 +1171,70 @@ impl EntityCommands {
 /// The game's `Children`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Children(Vec<Entity>);
+/// The game's asset type `Font`: mods hold handles to it.
+pub struct Font { unused: u8 }
+impl Asset for Font {}
+/// The game's `GenericFontFamily`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GenericFontFamily {
+    Serif,
+    SansSerif,
+    Cursive,
+    Fantasy,
+    Monospace,
+    SystemUi,
+    UiSerif,
+    UiSansSerif,
+    UiMonospace,
+    UiRounded,
+    Emoji,
+    Math,
+    FangSong,
+}
+/// The game's `FontSource`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FontSource {
+    Handle(Handle<Font>),
+    Family(String),
+    Families(String),
+    Generic(GenericFontFamily),
+}
+impl FontSource {
+    /// The font of this family name.
+    pub fn family<S: Into<String>>(family: S) -> FontSource { FontSource::Family(family.into()) }
+    /// The first font found of a CSS font-family list (`"Arial, sans-serif"`).
+    pub fn families<S: Into<String>>(source: S) -> FontSource { FontSource::Families(source.into()) }
+}
+
+impl Default for FontSource {
+    /// Bevy's default font.
+    fn default() -> FontSource { FontSource::Handle(Handle::default()) }
+}
+
+impl From<Handle<Font>> for FontSource {
+    /// This font.
+    fn from(handle: Handle<Font>) -> FontSource { FontSource::Handle(handle) }
+}
+
+impl From<&Handle<Font>> for FontSource {
+    /// This font.
+    fn from(handle: &Handle<Font>) -> FontSource { FontSource::Handle(handle.clone()) }
+}
+
+impl From<&str> for FontSource {
+    /// The first font found of a CSS font-family list.
+    fn from(families: &str) -> FontSource { FontSource::Families(String::from(families)) }
+}
+
+impl From<GenericFontFamily> for FontSource {
+    /// A font of this generic family.
+    fn from(generic: GenericFontFamily) -> FontSource { FontSource::Generic(generic) }
+}
+
+impl Default for GenericFontFamily {
+    /// Serif, as Bevy's `Default` gives.
+    fn default() -> GenericFontFamily { GenericFontFamily::Serif }
+}
 /// The game's `FontSize`.
 #[derive(Clone, Copy, Debug)]
 pub enum FontSize {
@@ -1256,6 +1320,7 @@ pub struct FontWeight(pub u16);
 /// The game's `TextFont`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextFont {
+    pub font: FontSource,
     pub font_size: FontSize,
     pub weight: FontWeight,
 }
@@ -1267,6 +1332,18 @@ impl TextFont {
     /// Bevy's default font, of this weight.
     pub fn from_font_weight<W: Into<FontWeight>>(weight: W) -> TextFont {
         TextFont::default().with_font_weight(weight)
+    }
+    /// This font, the same size and weight.
+    pub fn with_font(self, font: Handle<Font>) -> TextFont {
+        let mut text = self;
+        text.font = FontSource::Handle(font);
+        text
+    }
+    /// The font of this family name, the same size and weight.
+    pub fn with_family<S: Into<String>>(self, family: S) -> TextFont {
+        let mut text = self;
+        text.font = FontSource::Family(family.into());
+        text
     }
     /// The same font, of this size.
     pub fn with_font_size<S: Into<FontSize>>(self, font_size: S) -> TextFont {
@@ -1280,6 +1357,115 @@ impl TextFont {
         font.weight = weight.into();
         font
     }
+}
+
+impl From<FontSource> for TextFont {
+    /// This font, Bevy's default size and weight.
+    fn from(font: FontSource) -> TextFont { TextFont { font, ..Default::default() } }
+}
+
+impl From<Handle<Font>> for TextFont {
+    /// This font, Bevy's default size and weight.
+    fn from(font: Handle<Font>) -> TextFont { TextFont::from(FontSource::Handle(font)) }
+}
+
+impl From<&Handle<Font>> for TextFont {
+    /// This font, Bevy's default size and weight.
+    fn from(font: &Handle<Font>) -> TextFont { TextFont::from(FontSource::Handle(font.clone())) }
+}
+
+impl From<&str> for TextFont {
+    /// The first font found of a CSS font-family list.
+    fn from(families: &str) -> TextFont { TextFont::from(FontSource::from(families)) }
+}
+
+impl From<GenericFontFamily> for TextFont {
+    /// A font of this generic family.
+    fn from(generic: GenericFontFamily) -> TextFont { TextFont::from(FontSource::Generic(generic)) }
+}
+/// The game's `NodeImageMode`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NodeImageMode {
+    Auto,
+    Stretch,
+    Sliced(TextureSlicer),
+    Tiled { tile_x: bool, tile_y: bool, stretch_value: f32 },
+}
+/// The game's `ImageNode`.
+#[derive(Clone, Debug)]
+pub struct ImageNode {
+    pub color: Color,
+    pub image: Handle<Image>,
+    pub texture_atlas: Option<TextureAtlas>,
+    pub flip_x: bool,
+    pub flip_y: bool,
+    pub rect: Option<Rect>,
+    pub image_mode: NodeImageMode,
+    pub visual_box: VisualBox,
+}
+impl ImageNode {
+    /// A node showing this image, untinted.
+    pub fn new(texture: Handle<Image>) -> ImageNode {
+        ImageNode { image: texture, color: Color::WHITE, ..Default::default() }
+    }
+    /// A node of one color (Bevy's default image, white, tinted).
+    pub fn solid_color(color: Color) -> ImageNode {
+        ImageNode {
+            image: Handle::default(),
+            color,
+            flip_x: false,
+            flip_y: false,
+            texture_atlas: None,
+            rect: None,
+            image_mode: NodeImageMode::Auto,
+            visual_box: VisualBox::ContentBox,
+        }
+    }
+    /// A node showing a part of this image, as the texture atlas says.
+    pub fn from_atlas_image(image: Handle<Image>, atlas: TextureAtlas) -> ImageNode {
+        ImageNode { image, texture_atlas: Some(atlas), ..Default::default() }
+    }
+    /// The same node, tinted with this color.
+    pub fn with_color(self, color: Color) -> ImageNode {
+        let mut node = self;
+        node.color = color;
+        node
+    }
+    /// The same node, its image flipped left to right.
+    pub fn with_flip_x(self) -> ImageNode {
+        let mut node = self;
+        node.flip_x = true;
+        node
+    }
+    /// The same node, its image flipped upside down.
+    pub fn with_flip_y(self) -> ImageNode {
+        let mut node = self;
+        node.flip_y = true;
+        node
+    }
+    /// The same node, showing only this part of its image.
+    pub fn with_rect(self, rect: Rect) -> ImageNode {
+        let mut node = self;
+        node.rect = Some(rect);
+        node
+    }
+    /// The same node, its image fitted this way.
+    pub fn with_mode(self, mode: NodeImageMode) -> ImageNode {
+        let mut node = self;
+        node.image_mode = mode;
+        node
+    }
+    /// The same node, its image filling this box of it.
+    pub fn with_visual_box(self, visual_box: VisualBox) -> ImageNode {
+        let mut node = self;
+        node.visual_box = visual_box;
+        node
+    }
+}
+
+impl From<Handle<Image>> for ImageNode {
+    /// A node showing this image (`ImageNode::new`).
+    fn from(texture: Handle<Image>) -> ImageNode { ImageNode::new(texture) }
 }
 /// The game's `Button`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1391,7 +1577,15 @@ impl Default for Children {
 }
 impl Default for TextFont {
     /// Bevy's default.
-    fn default() -> TextFont { TextFont { font_size: FontSize::Rem(1.0), weight: FontWeight(400) } }
+    fn default() -> TextFont { TextFont { font: FontSource::Handle(Handle::default()), font_size: FontSize::Rem(1.0), weight: FontWeight(400) } }
+}
+impl Default for ImageNode {
+    /// Bevy's default.
+    fn default() -> ImageNode { ImageNode { color: Color::LinearRgba(LinearRgba { red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0 }), image: Handle::__given(13835058055282163712), texture_atlas: None, flip_x: false, flip_y: false, rect: None, image_mode: NodeImageMode::Auto, visual_box: VisualBox::ContentBox } }
+}
+impl Default for NodeImageMode {
+    /// Bevy's default.
+    fn default() -> NodeImageMode { NodeImageMode::Auto }
 }
 /// The game's `NativeKeyCode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
