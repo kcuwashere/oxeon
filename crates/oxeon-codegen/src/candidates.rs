@@ -342,6 +342,20 @@ pub(crate) struct Filters {
     pub(crate) added: Vec<String>,
 }
 
+/// Whether `d` is one of Bevy's query filters (`With`, `Or`, ..).
+fn is_filter(d: DefId, res: &Resolution) -> bool {
+    use oxeon_types::LangItem as L;
+    [
+        L::QueryWith,
+        L::QueryWithout,
+        L::QueryChanged,
+        L::QueryAdded,
+        L::QueryOr,
+    ]
+    .into_iter()
+    .any(|item| res.lang(item) == Some(d))
+}
+
 /// The `With`, `Without`, `Changed` and `Added` filters of a query's
 /// checked type (aliases expanded, tuples flattened), by component name.
 /// A filter code generation can't express refuses the system: run
@@ -493,6 +507,14 @@ fn system_param(
                     item.display(res)
                 ));
             };
+            // A filter written as data (`Query<With<A>>`): rustc's E0277,
+            // as Bevy's filters aren't `QueryData`.
+            if is_filter(*d, res) {
+                return Err(format!(
+                    "queries `{}`, a filter: a query's filters come second (`Query<&T, With<A>>`)",
+                    item.display(res)
+                ));
+            }
             let layout = layouts.get(d).ok_or_else(|| {
                 format!("queries `{}`, which has no memory layout", res.def(*d).name)
             })?;

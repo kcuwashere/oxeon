@@ -22,7 +22,7 @@ fn changed(q: Query<&Health, Changed<Health>>) {
 }
 ```
 
-Filters: `With<T>`, `Without<T>`, `Changed<T>` and `Added<T>`, alone or in a tuple (`(With<A>, Without<B>)`), written out or through type aliases (`type Plain = (Without<Boss>, Without<Shield>);`, generic ones too); the items can be an alias as well. A system with any other filter isn't compiled yet, and `oxeon check` says so: it never runs with the filter left out. `Changed` and `Added` are tracked per mod system, as Bevy tracks them per system. Iterate with `for x in &q` or `for x in &mut q` (also `q.iter()` and `q.iter_mut()`).
+Filters: `With<T>`, `Without<T>`, `Changed<T>` and `Added<T>`, alone or in a tuple (`(With<A>, Without<B>)`), written out or through type aliases (`type Plain = (Without<Boss>, Without<Shield>);`, generic ones too); the items can be an alias as well. A system with any other filter (`Or<..>`, a type of its own named `With`, a filter written as the query's data) isn't compiled yet, and `oxeon check` says so: it never runs with the filter left out. `Changed` and `Added` are tracked per mod system, as Bevy tracks them per system. Iterate with `for x in &q` or `for x in &mut q` (also `q.iter()` and `q.iter_mut()`).
 
 `q.get(entity)` finds one entity's row, as in Bevy: `Ok` of its items (read-only), or `Err(QueryEntityError)` when the query doesn't match the entity; `q.get_mut(entity)` gives its `&mut` items to change. The error reads as Bevy's ("The query does not match entity 5v0"), and `?` returns it from a system that returns `Result`. Bevy's error also tells an entity that isn't spawned from one the query doesn't match; a mod's says "doesn't match" for both, without Bevy's archetype.
 

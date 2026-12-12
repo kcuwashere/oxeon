@@ -667,8 +667,7 @@ impl<'a> Tables<'a> {
                     }
                     return;
                 }
-                if let Some(last) = p.segments.last()
-                    && let Some(filter) = QueryFilter::from_name(&last.ident.name)
+                if let Some(filter) = self.query_filter(p)
                     && let [component] = self.written_args(p, self_ty, allowed).as_slice()
                 {
                     out.push((filter, component.clone()));
@@ -678,6 +677,27 @@ impl<'a> Tables<'a> {
             _ => {}
         }
         out.push((QueryFilter::Other, self.lower(f, self_ty, allowed)));
+    }
+
+    /// The Bevy filter `p` names: the library's `With` and the others,
+    /// by their lang items, so a mod's own `struct With<T>` (or a game's
+    /// type of that name) is no filter. A name that resolves to nothing
+    /// is taken by name: that's only without the library (the compiler's
+    /// unit tests), as a program with it reports an unknown name.
+    fn query_filter(&self, p: &ast::Path) -> Option<QueryFilter> {
+        const FILTERS: [(LangItem, QueryFilter); 4] = [
+            (LangItem::QueryWith, QueryFilter::With),
+            (LangItem::QueryWithout, QueryFilter::Without),
+            (LangItem::QueryChanged, QueryFilter::Changed),
+            (LangItem::QueryAdded, QueryFilter::Added),
+        ];
+        match self.path_def(p) {
+            Some(d) => FILTERS
+                .into_iter()
+                .find(|(item, _)| self.res.lang(*item) == Some(d))
+                .map(|(_, filter)| filter),
+            None => QueryFilter::from_name(&p.segments.last()?.ident.name),
+        }
     }
 
     /// Parameter and return types of something callable. `None` when it

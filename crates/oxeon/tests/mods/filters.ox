@@ -1,5 +1,6 @@
 // Query filters and data written as type aliases: a tuple of filters, an
-// alias of an alias, a generic alias, an aliased tuple of items.
+// alias of an alias, a generic alias, an alias from another module, an
+// aliased tuple of items.
 // `tests/ui.rs` runs it as a mod and, compiled by rustc, as part of the
 // game, and compares the texts. Without their filters the `&mut Text`
 // queries would conflict (Bevy's B0001) and the game would panic.
@@ -13,8 +14,12 @@ struct Boss;
 struct Shield;
 
 type Not<T> = Without<T>;
-type Minion = (Not<Boss>, Without<Shield>);
-type Plain = Minion;
+mod kinds {
+    use super::{Boss, Not, Shield};
+    use bevy::prelude::*;
+    pub(super) type Minion = (Not<Boss>, Without<Shield>);
+}
+type Plain = kinds::Minion;
 type Guard<'a> = (&'a mut Text, &'a Shield);
 
 fn setup(mut commands: Commands) {

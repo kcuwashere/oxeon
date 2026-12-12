@@ -1018,6 +1018,53 @@ fn filter_aliases_match_bevys() {
     assert_eq!(run(false), native);
 }
 
+/// Only Bevy's filters filter. A mod's own `struct With<T>`, `Or<..>`
+/// (written out, through an alias, or an alias from another module) and
+/// a filter written as a query's data aren't compiled, with a note,
+/// rather than run unfiltered (two `&mut Text` queries would then
+/// conflict, Bevy's B0001). The rest of the mod loads.
+#[test]
+fn filters_mods_cant_use_are_refused() {
+    let mark = "\n#[derive(Component)] struct Mark;";
+    let cases = [
+        (
+            format!("q: Query<&mut Text, With<Mark>>) {{}}{mark}\nstruct With<T>(T);"),
+            "it filters its query by `With<Mark>`, which mods can't use yet",
+        ),
+        (
+            format!("q: Query<&mut Text, Or<(With<Mark>, Without<Text>)>>) {{}}{mark}"),
+            "it filters its query by `Or<(With<Mark>, Without<Text>)>`",
+        ),
+        (
+            format!("q: Query<&mut Text, F>) {{}}{mark}\ntype F = (Or<(With<Mark>,)>,);"),
+            "it filters its query by `Or<(With<Mark>,)>`",
+        ),
+        (
+            format!(
+                "q: Query<&mut Text, m::F>) {{}}{mark}\n\
+                 mod m {{ use bevy::prelude::*; pub type F = Or<(With<super::Mark>, Changed<Text>)>; }}"
+            ),
+            "it filters its query by `Or<(With<Mark>, Changed<Text>)>`",
+        ),
+        (
+            format!("q: Query<With<Mark>>) {{}}{mark}"),
+            "it queries `With<Mark>`, a filter",
+        ),
+        (
+            format!("q: Query<(&mut Text, Or<(With<Mark>,)>)>) {{}}{mark}"),
+            "it queries `Or<(With<Mark>,)>`, a filter",
+        ),
+    ];
+    for (body, note) in cases {
+        let (ok, seen) = refused(&body);
+        assert!(
+            !ok && seen.contains("Loaded")
+                && seen.contains(&format!("`look` isn't compiled to WebAssembly yet: {note}")),
+            "{body}\n{seen}"
+        );
+    }
+}
+
 /// `with_children`, `with_child`, `children!` (nested, and inserted into
 /// an entity that has children) and `TextFont`: the tree a mod builds is
 /// the one Bevy builds from the same code compiled by rustc, children in
