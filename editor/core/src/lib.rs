@@ -52,6 +52,10 @@ struct Command {
     /// The grants a plugin needs to run it, checked before it runs (its
     /// code is checked again where it takes effect).
     needs: &'static [EditorGrant],
+    /// Whether it writes to a game or changes the sessions (one of the
+    /// core's: `core_writes`): refused to a plugin while events are
+    /// delivered (`in_event`) before it reads anything.
+    writes: bool,
     /// The namespace of the plugin that registered it (one plugin per
     /// namespace: `install.rs`); `None` for the core's, and those
     /// registered from Rust.
@@ -543,6 +547,7 @@ impl Editor {
         field: Option<&str>,
         value: Value,
     ) -> Result<LogEntry, ApiError> {
+        self.not_in_event("`world.set`")?;
         let index = self.writable(session)?;
         self.not_replaying(session)?;
         let bits = self.resolve(index, entity)?;
@@ -562,6 +567,7 @@ impl Editor {
         field: Option<&str>,
         value: Value,
     ) -> Result<LogEntry, ApiError> {
+        self.not_in_event("`world.set`")?;
         let index = self.writable(session)?;
         self.not_replaying(session)?;
         let whole = self.resource(index, resource)?.value;
@@ -648,6 +654,7 @@ impl Editor {
     /// `log.revert`: writes an applied edit's old value back, if the value
     /// is still the edit's.
     pub fn revert(&mut self, n: u32) -> Result<LogEntry, ApiError> {
+        self.not_in_event("`log.revert`")?;
         let k = self.entry(n)?;
         self.not_replaying(self.log[k].session)?;
         self.revert_entry(n)
@@ -723,6 +730,7 @@ impl Editor {
     /// entries it changed. One the game changed since is marked
     /// `overwritten` and left.
     pub fn revert_all(&mut self) -> Result<Vec<LogEntry>, ApiError> {
+        self.not_in_event("`log.revert_all`")?;
         if let Some(replay) = &self.replay {
             return Err(replaying(replay.session));
         }
@@ -847,6 +855,7 @@ impl Editor {
         entity: &EntityRef,
         id: Option<String>,
     ) -> Result<Moved, ApiError> {
+        self.not_in_event("`scene.move`")?;
         let index = self.writable(session)?;
         let bits = self.resolve(index, entity)?;
         let data = self.read(index, entity, bits, None)?;
@@ -988,6 +997,7 @@ impl Editor {
     /// The ones of another session (an earlier run of the game) are
     /// replayed by stable id; their own game isn't changed.
     pub fn replay(&mut self, session: SessionId) -> Result<Replay, ApiError> {
+        self.not_in_event("`log.replay`")?;
         if let Some(replay) = &self.replay {
             return Err(replaying(replay.session));
         }
@@ -1039,6 +1049,7 @@ impl Editor {
     /// in the game is skipped (left out, and listed with its error), and the
     /// one after it is tried.
     pub fn step(&mut self) -> Result<Replay, ApiError> {
+        self.not_in_event("`log.step`")?;
         let (session, at, len) = self.replaying()?;
         if at == len {
             return Err(ApiError::new(
@@ -1107,6 +1118,7 @@ impl Editor {
     /// `log.back`: reverts the replay's current edit. One the game changed
     /// since is left out of the replay, and listed with its error.
     pub fn back(&mut self) -> Result<Replay, ApiError> {
+        self.not_in_event("`log.back`")?;
         let (_, at, _) = self.replaying()?;
         if at == 0 {
             return Err(ApiError::new(
@@ -1306,6 +1318,7 @@ impl Editor {
                 spec,
                 handler: Arc::from(handler),
                 needs: &[],
+                writes: false,
                 owner: None,
             },
         );
@@ -1403,6 +1416,7 @@ impl Editor {
                     editor.run_plugins(&code, &plugin, &handler, &name, args)
                 }),
                 needs: &[],
+                writes: false,
                 owner: Some(owner),
             },
         );
@@ -1566,6 +1580,9 @@ impl Editor {
         for &grant in command.needs {
             self.need(grant, &format!("`{name}`"))?;
         }
+        if self.commands[&name].writes {
+            self.not_in_event(&format!("`{name}`"))?;
+        }
         let command = &self.commands[&name];
         let args = arguments(&command.spec, typed)?;
         let handler = command.handler.clone();
@@ -1685,7 +1702,11 @@ impl Editor {
     }
 
     /// Refuses `what` (in backticks) to a plugin while events are delivered
-    /// ([`Editor::set_delivering`]).
+    /// ([`Editor::set_delivering`]). Each call that writes checks it first,
+    /// before it reads the game: a read failing first (`timed_out`, as a
+    /// plugin's reads wait only [`brp::PLUGIN_TIMEOUT`]) would hide the
+    /// refusal, so the plugin's outcome would hang on the game's speed.
+    /// `brp` checks again, for a write made another way.
     fn not_in_event(&self, what: &str) -> Result<(), ApiError> {
         match self.callers.first() {
             Some(plugin) if self.delivering => Err(ApiError::new(
@@ -2174,6 +2195,24 @@ fn split_field(typed: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Whether the core's command `name` writes to a game or changes the
+/// sessions, so makes an event (`replay_end` only ends the replay).
+fn core_writes(name: &str) -> bool {
+    matches!(
+        name.strip_prefix("core.").unwrap_or(name),
+        "attach"
+            | "detach"
+            | "set"
+            | "set_resource"
+            | "revert"
+            | "revert_all"
+            | "replay"
+            | "step"
+            | "back"
+            | "move"
+    )
+}
+
 /// Level 0's core commands (`docs/editor/API.md`).
 /// The grants a plugin needs to run one of the core's commands: those of
 /// the call it makes.
@@ -2526,11 +2565,9 @@ fn core_commands(editor: &mut Editor) {
         editor
             .register(spec.clone(), handler)
             .expect("the core's commands are valid");
-        editor
-            .commands
-            .get_mut(&spec.name)
-            .expect("registered")
-            .needs = needs;
+        let command = editor.commands.get_mut(&spec.name).expect("registered");
+        command.needs = needs;
+        command.writes = core_writes(&spec.name);
     }
 }
 
