@@ -1324,11 +1324,49 @@ impl Emitter<'_, '_> {
                         self.emit(I::Call(import));
                     }
                     HostFn::Observe(observer) => {
-                        let index = self.calls.borrow_mut().observed(*observer);
+                        let index = self
+                            .calls
+                            .borrow_mut()
+                            .observed(crate::instances::Observed::Fn(*observer));
                         let import = self.calls.borrow_mut().import("observe");
-                        // (entity, the observer's index)
+                        // (entity, the observer's index, no captures)
                         self.operand(&args[0])?;
                         self.emit(I::I32Const(index as i32));
+                        self.emit(I::I32Const(0));
+                        self.emit(I::I32Const(0));
+                        self.emit(I::Call(import));
+                    }
+                    HostFn::ObserveClosure(id) => {
+                        let index = {
+                            let mut calls = self.calls.borrow_mut();
+                            calls.observer_closure(*id);
+                            calls.observed(crate::instances::Observed::Closure(*id))
+                        };
+                        let import = self.calls.borrow_mut().import("observe");
+                        // (entity, the observer's index, the address and
+                        // size of the closure value: its captures, which
+                        // the host copies)
+                        self.operand(&args[0])?;
+                        self.emit(I::I32Const(index as i32));
+                        let place = match &args[1] {
+                            Operand::Copy(p) => Some(p),
+                            _ => None,
+                        };
+                        match place.map(|p| self.access(p)).transpose()? {
+                            Some(Access::Memory {
+                                base,
+                                offset,
+                                layout,
+                            }) => {
+                                self.push_address(base, offset);
+                                self.emit(I::I32Const(layout.size as i32));
+                            }
+                            // Nothing captured.
+                            _ => {
+                                self.emit(I::I32Const(0));
+                                self.emit(I::I32Const(0));
+                            }
+                        }
                         self.emit(I::Call(import));
                     }
                     HostFn::LogSave | HostFn::LogRestore => {

@@ -1379,8 +1379,13 @@ fn observe(
     m: &Arc<LoadedMod>,
     info: &oxeon_compiler::SystemInfo,
 ) -> Result<Entity, String> {
-    let observer =
-        events::Observes::of(world, bindings, m, info)?.observer(world, bindings, m, info);
+    let observer = events::Observes::of(world, bindings, m, info)?.observer(
+        world,
+        bindings,
+        m,
+        info,
+        Vec::new(),
+    );
     Ok(world.spawn(observer).id())
 }
 

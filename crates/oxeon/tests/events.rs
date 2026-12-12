@@ -2636,3 +2636,326 @@ pub fn plugin(app: &mut App) {{
     assert_eq!(app.world().resource::<Tally>().n, 110);
     assert!(failures(&mut app).is_empty());
 }
+
+/// What [`OBSERVE_CLOSURE`] does, in Rust: observes the first of two
+/// entities it spawns with closures, one keeping a count of its own
+/// (moved in, changed by each event), one capturing nothing.
+mod observe_closure_in_rust {
+    use super::*;
+
+    pub fn setup(mut commands: Commands) {
+        let mut presses = 0u32;
+        let step = 1000u32;
+        commands
+            .spawn(Health { hp: 10.0, hits: 0 })
+            .observe(
+                move |pressed: On<Pressed>,
+                      mut q: Query<(Entity, &mut Health)>,
+                      mut tally: ResMut<Tally>| {
+                    presses += pressed.times;
+                    tally.n += step + presses;
+                    for (e, mut h) in &mut q {
+                        if e == pressed.entity {
+                            h.hits = presses;
+                        }
+                    }
+                },
+            )
+            .observe(|_remove: On<Remove<Health>>, mut tally: ResMut<Tally>| {
+                tally.n += 1_000_000;
+            });
+        // The closure has its own copy.
+        presses += 5;
+        commands.spawn(Health {
+            hp: 20.0,
+            hits: presses,
+        });
+    }
+}
+
+const OBSERVE_CLOSURE: &str = r#"
+fn setup(mut commands: Commands) {
+    let mut presses = 0u32;
+    let step = 1000u32;
+    commands
+        .spawn(Health { hp: 10.0, hits: 0 })
+        .observe(
+            move |pressed: On<Pressed>,
+                  mut q: Query<(Entity, &mut Health)>,
+                  mut tally: ResMut<Tally>| {
+                presses += pressed.times;
+                tally.n += step + presses;
+                for (e, mut h) in &mut q {
+                    if e == pressed.entity {
+                        h.hits = presses;
+                    }
+                }
+            },
+        )
+        .observe(|_remove: On<Remove<Health>>, mut tally: ResMut<Tally>| {
+            tally.n += 1_000_000;
+        });
+    // The closure has its own copy.
+    presses += 5;
+    commands.spawn(Health { hp: 20.0, hits: presses });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#;
+
+/// A closure as an entity's observer: what it captures (moved in, as
+/// Rust's `'static` observers do) is its own, kept between events and
+/// changed by them, and goes when its entity despawns, as in Rust.
+#[test]
+fn a_mods_closure_observer_keeps_its_captures_as_rusts_does() {
+    let mut rust = pressing_game(None::<fn(On<Pressed>)>);
+    rust.add_systems(bevy_app::Startup, observe_closure_in_rust::setup);
+    rust.update();
+    let base = observers(&mut rust);
+    let expected = press_each(&mut rust);
+    assert_eq!(
+        expected,
+        (
+            vec![
+                (1001, vec![1, 5]),
+                (1001, vec![1, 5]),
+                (1_001_001, vec![0, 0]),
+                (1_002_102, vec![0, 0]),
+                (1_002_102, vec![0, 0]),
+            ],
+            base - 2
+        ),
+        "Bevy's own run"
+    );
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let base = observers(&mut app);
+    let loaded = load(&mut app, OBSERVE_CLOSURE);
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    assert_eq!(observers(&mut app), base + 2);
+    assert_eq!(press_each(&mut app), (expected.0, base));
+    assert!(failures(&mut app).is_empty());
+}
+
+/// Each closure observing an entity gets a copy of the captures of its
+/// own, from the closure value at the `observe`: two entities observed
+/// by one closure expression count apart, as in Rust.
+#[test]
+fn each_closure_observer_has_its_own_captures() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let loaded = load(
+        &mut app,
+        r#"
+fn setup(mut commands: Commands) {
+    for i in 1..3u32 {
+        let mut seen = 0u32;
+        let e = commands.spawn(Health { hp: i as f32, hits: 0 }).id();
+        commands.entity(e).observe(move |p: On<Pressed>, mut tally: ResMut<Tally>| {
+            seen += p.times;
+            tally.n += seen * i;
+        });
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#,
+    );
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    let (steps, _) = press_each(&mut app);
+    // Presses `hp` 1 once (seen 1, + 1), then `hp` 2 ten times (seen 10,
+    // + 20); no `Health` is no matter to them; `hp` 1 a hundred times
+    // more (seen 101, + 101).
+    let tallies: Vec<u32> = steps.iter().map(|(t, _)| *t).collect();
+    assert_eq!(tallies, vec![1, 21, 21, 122, 122]);
+    assert!(failures(&mut app).is_empty());
+}
+
+/// Observes new entities, each with a closure capturing 4 KiB, as many
+/// as the tally says (`fill` up to 1000, `more` past it, 1000 less).
+const BIG_CAPTURES: &str = r#"
+fn fill(mut commands: Commands, mut tally: ResMut<Tally>) {
+    if tally.n == 0 || tally.n >= 1000 {
+        return;
+    }
+    observe(&mut commands, tally.n);
+    tally.n = 0;
+}
+
+fn more(mut commands: Commands, mut tally: ResMut<Tally>) {
+    if tally.n < 1000 {
+        return;
+    }
+    observe(&mut commands, tally.n - 1000);
+    tally.n = 0;
+}
+
+fn observe(commands: &mut Commands, n: u32) {
+    for _ in 0..n {
+        let mut big = [0u32; 1024];
+        big[0] = 7;
+        commands.spawn(Health { hp: 1.0, hits: 0 }).observe(
+            move |_p: On<Pressed>, mut q: Query<&mut Health>| {
+                let step = big[0];
+                big[1] += step;
+                for mut h in &mut q {
+                    h.hits = big[1];
+                }
+            },
+        );
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, (fill, more));
+}
+"#;
+
+/// What closure observers keep is limited per mod
+/// (`MAX_CAPTURE_BYTES`, 1 MiB): a call past it fails with nothing
+/// applied; an observer despawned with its entity frees its captures'
+/// room, and reloading the mod frees all of it.
+#[test]
+fn a_mods_closure_observers_captures_are_limited_and_freed() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let base = observers(&mut app);
+    let failed = load_failing(&mut app, BIG_CAPTURES);
+    assert!(failed.is_empty(), "{failed:?}");
+    let fill = |app: &mut App, n: u32| {
+        app.world_mut().resource_mut::<Tally>().n = n;
+        app.update();
+        (healths(app), observers(app), failures(app))
+    };
+    // 256 of 4 KiB: 1 MiB, the most.
+    let (n, observing, failed) = fill(&mut app, 128);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!((n, observing), (128, base + 128));
+    let (n, observing, failed) = fill(&mut app, 128);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!((n, observing), (256, base + 256));
+    let (n, observing, failed) = fill(&mut app, 1001);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0]
+            .error
+            .contains("more than 1048576 bytes of what closures observing entities capture"),
+        "{failed:?}"
+    );
+    assert_eq!((n, observing), (256, base + 256), "nothing applied");
+
+    // The captures are kept, and changed, between events. (A frame
+    // first: the mod's calls stop for the rest of the frame it failed
+    // in, which the game's next commands are still part of.)
+    app.update();
+    let mut q = app.world_mut().query::<(Entity, &Health)>();
+    let e = q.iter(app.world()).next().unwrap().0;
+    for _ in 0..2 {
+        app.world_mut().commands().trigger(Pressed {
+            entity: e,
+            by: e,
+            times: 1,
+        });
+        app.update();
+    }
+    assert!(failures(&mut app).is_empty());
+    assert_eq!(app.world().get::<Health>(e).unwrap().hits, 14);
+
+    // Despawned: its room is free again.
+    app.world_mut().despawn(e);
+    assert_eq!(observers(&mut app), base + 255);
+    let (n, observing, failed) = fill(&mut app, 1);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!((n, observing), (256, base + 256));
+
+    // Reloaded: the old observers go, and their captures' room.
+    let failed = load_failing(&mut app, &BIG_CAPTURES.replace("= 7", "= 8"));
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(observers(&mut app), base);
+    let (n, observing, failed) = fill(&mut app, 256);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!((n, observing), (512, base + 256));
+}
+
+/// A closure observer that borrows a local of the system (no `move`) is
+/// refused, as rustc refuses it (E0373): the observer outlives the call.
+#[test]
+fn a_closure_observer_borrowing_a_local_is_refused_as_in_rust() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let seen = load(
+        &mut app,
+        r#"
+fn setup(mut commands: Commands) {
+    let mut presses = 0u32;
+    commands.spawn(Health { hp: 1.0, hits: 0 }).observe(|p: On<Pressed>| {
+        presses += p.times;
+    });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#,
+    );
+    let errors: Vec<&String> = seen
+        .iter()
+        .flat_map(|r| match r {
+            ModReport::CompileFailed { errors, .. } => errors.iter().collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert!(
+        errors.iter().any(|e| e.contains("error[E0373]: closure may outlive the current function, but it borrows `presses`, which is owned by the current function")),
+        "{seen:?}"
+    );
+}
+
+/// A closure observer capturing what owns memory of the mod's (a
+/// `String`) isn't there yet: the compiler warns, and the host refuses
+/// the `observe`, adding nothing.
+#[test]
+fn a_closure_observer_capturing_a_string_is_reported() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let base = observers(&mut app);
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    let mut seen = load(
+        &mut app,
+        r#"
+fn setup(mut commands: Commands) {
+    let name = String::from("crate");
+    commands.spawn(Health { hp: 1.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        info!("{name}");
+    });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#,
+    );
+    let notes: Vec<&String> = seen
+        .iter()
+        .flat_map(|r| match r {
+            ModReport::Loaded { notes, .. } => notes.iter().collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("observes an entity but won't run") && n.contains("`String`")),
+        "{seen:?}"
+    );
+    seen.extend(reports(&mut app));
+    let failed = failed(seen);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(observers(&mut app), base);
+    assert_eq!(healths(&mut app), 0, "nothing of the call applied");
+}

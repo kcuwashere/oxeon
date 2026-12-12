@@ -24,6 +24,7 @@ pub const EXPLANATIONS: &[(&str, &str)] = &[
     ("E0366", include_str!("../errors/E0366.md")),
     ("E0367", include_str!("../errors/E0367.md")),
     ("E0369", include_str!("../errors/E0369.md")),
+    ("E0373", include_str!("../errors/E0373.md")),
     ("E0381", include_str!("../errors/E0381.md")),
     ("E0382", include_str!("../errors/E0382.md")),
     ("E0384", include_str!("../errors/E0384.md")),
