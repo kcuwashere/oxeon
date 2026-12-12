@@ -1,0 +1,12 @@
+[package]
+name = "edit_log"
+version = "0.1.0"
+kind = "mod"
+
+[editor]
+api = 0
+
+# Reading the log (`log.list`) and hearing its events need `read`; a panel
+# and the theme need no grant.
+[sandbox]
+editor = ["read"]
