@@ -165,13 +165,15 @@ impl Approvals {
         let part = path.with_extension(format!("{}.part", std::process::id()));
         // A new file, never through a link left in its place.
         let _ = std::fs::remove_file(&part);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&part)
-            .map_err(fail)?;
-        std::io::Write::write_all(&mut file, self.to_text().as_bytes()).map_err(fail)?;
-        drop(file);
+        {
+            // Closed at the end of this block, before the rename.
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&part)
+                .map_err(fail)?;
+            std::io::Write::write_all(&mut file, self.to_text().as_bytes()).map_err(fail)?;
+        }
         std::fs::rename(&part, path).map_err(|e| {
             let _ = std::fs::remove_file(&part);
             fail(e)
