@@ -28,6 +28,56 @@ impl ExtensionInfo {
     pub fn source(&self) -> PathBuf {
         self.dir.join("oxeon").join(format!("{}.ox", self.name))
     }
+
+    /// Where its code comes from, as an approval pins it, in Cargo's
+    /// spelling of a source: `git+<url>#<commit>`, or `path+<folder>` (the
+    /// crate's folder, links followed).
+    pub fn source_id(&self) -> String {
+        match &self.git {
+            Some(git) => format!("git+{}#{}", git.url, git.commit),
+            None => format!("path+{}", self.dir.display()),
+        }
+    }
+
+    /// Its source as an approval pins it: [`ExtensionInfo::source_id`],
+    /// and for a `path` one the hash of its crate's files
+    /// (`path+<folder>#sha256=<hex>`, [`content_hash`]), since its folder
+    /// can change under the same path. A git one is pinned by its commit.
+    pub fn pinned_source(&self) -> Result<String, String> {
+        match &self.git {
+            Some(_) => Ok(self.source_id()),
+            None => Ok(format!(
+                "{}#sha256={}",
+                self.source_id(),
+                content_hash(&self.dir)?
+            )),
+        }
+    }
+
+    /// Where its code comes from, as Cargo shows a crate's source when it
+    /// compiles it: `<url>#<commit, short>`, or its folder.
+    /// Control characters in it are escaped: a package names its own
+    /// folders and URLs, and they mustn't send a terminal escape sequences.
+    pub fn origin(&self) -> String {
+        plain(&match &self.git {
+            Some(git) => format!("{}#{}", git.url, &git.commit[..git.commit.len().min(8)]),
+            None => self.dir.display().to_string(),
+        })
+    }
+}
+
+/// `text` as it's shown on a terminal: its control characters (a
+/// terminal's escape sequences) escaped, since a package writes it.
+pub fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// Whether `name` can be an extension's name: lowercase letters, digits
@@ -181,6 +231,84 @@ pub(crate) fn extension_in(root: &Path, name: &str) -> Result<PathBuf, String> {
             more.len()
         )),
     }
+}
+
+/// The SHA-256 of a `path` extension's crate in `dir`: every file in it
+/// (what Cargo could read: `Cargo.toml`, `build.rs`, `src/`, and anything
+/// else), but `target/` and `.git/` at its top, each as its path from
+/// `dir` (`/`-separated), its length and its bytes, in order of path.
+/// A symbolic link, or anything but a file or a folder, is refused: what
+/// it names could change without the folder changing.
+pub fn content_hash(dir: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    fn walk(
+        root: &Path,
+        rel: &mut Vec<String>,
+        files: &mut Vec<(String, PathBuf)>,
+    ) -> Result<(), String> {
+        let dir = rel.iter().fold(root.to_path_buf(), |d, c| d.join(c));
+        let entries = std::fs::read_dir(&dir).map_err(|e| {
+            format!(
+                "could not read `{}`: {e}",
+                plain(&dir.display().to_string())
+            )
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|e| {
+                format!(
+                    "could not read `{}`: {e}",
+                    plain(&dir.display().to_string())
+                )
+            })?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if rel.is_empty() && (name == "target" || name == ".git") {
+                continue;
+            }
+            // Not followed: `file_type` is the entry's own.
+            let kind = entry.file_type().map_err(|e| {
+                format!(
+                    "could not read `{}`: {e}",
+                    plain(&path.display().to_string())
+                )
+            })?;
+            rel.push(name);
+            if kind.is_dir() {
+                walk(root, rel, files)?;
+            } else if kind.is_file() {
+                files.push((rel.join("/"), path));
+            } else {
+                return Err(format!(
+                    "`{}` is {} in the extension's folder: an extension approved by its contents holds only files and folders",
+                    plain(&path.display().to_string()),
+                    if kind.is_symlink() {
+                        "a symbolic link"
+                    } else {
+                        "neither a file nor a folder"
+                    }
+                ));
+            }
+            rel.pop();
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(dir, &mut Vec::new(), &mut files)?;
+    files.sort();
+    let mut hash = Sha256::new();
+    for (rel, path) in files {
+        let bytes = std::fs::read(&path).map_err(|e| {
+            format!(
+                "could not read `{}`: {e}",
+                plain(&path.display().to_string())
+            )
+        })?;
+        hash.update((rel.len() as u64).to_le_bytes());
+        hash.update(rel.as_bytes());
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(&bytes);
+    }
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(test)]

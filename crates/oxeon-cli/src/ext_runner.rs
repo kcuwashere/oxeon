@@ -1,8 +1,10 @@
 //! Runners with host extensions (docs/PROGRAMS.md, section 7): a package
 //! whose `[extensions]` names some runs on a runner that has their code. It
 //! is a Rust program, `oxeon_standalone::main_with` and the extension
-//! crates, which `oxeon` writes into `target/runners/<hash>/` and builds
-//! with Cargo.
+//! crates, which `oxeon` writes into `$OXEON_HOME/runners/ext/<hash>/`
+//! and builds with Cargo there, outside the package: a package writes its
+//! own folder (`target/` included), so a crate or build output in it could
+//! run its code beside the extensions the user approved.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,13 +31,14 @@ pub fn listed(extensions: &[ExtensionInfo]) -> Vec<(String, String)> {
 }
 
 /// The runner for `extensions` (a package's, in order of name), built in
-/// the project's `target` folder: its file. Cargo runs each time, which
-/// does nothing when nothing changed.
-pub fn build(target_dir: &Path, extensions: &[ExtensionInfo]) -> Result<PathBuf, String> {
+/// `home` (`$OXEON_HOME`, outside the package): its file. Cargo runs each
+/// time, which does nothing when nothing changed.
+pub fn build(home: &Path, extensions: &[ExtensionInfo]) -> Result<PathBuf, String> {
     let source = std::env::var_os("OXEON_RUNNER_SOURCE").map(PathBuf::from);
     let key = key(extensions, source.as_deref());
     let name = format!("oxeon-runner-{key}");
-    let dir = target_dir.join("runners").join(&key);
+    let runners = home.join("runners").join("ext");
+    let dir = runners.join(&key);
     let files = [
         (
             "Cargo.toml",
@@ -48,13 +51,22 @@ pub fn build(target_dir: &Path, extensions: &[ExtensionInfo]) -> Result<PathBuf,
     // Built against a checkout, it has the versions the checkout is tested
     // with, as they are now (copied when they change, so that Cargo
     // doesn't look them up again on every run).
+    let mut copied = false;
     if let Some(source) = &source
         && let Ok(lock) = std::fs::read(source.join("Cargo.lock"))
         && std::fs::read(dir.join("source.lock")).ok() != Some(lock.clone())
     {
         let _ = std::fs::write(dir.join("Cargo.lock"), &lock);
         let _ = std::fs::write(dir.join("source.lock"), &lock);
+        copied = true;
     }
+    // The crates it was built with stay those of its lock file once it has
+    // one: `--locked`, unless an extension is a `path` one, whose crate
+    // (and its dependencies) can change under the same runner (and not
+    // when the lock was just copied from the checkout, which lacks the
+    // runner's own crate).
+    let locked =
+        !copied && dir.join("Cargo.lock").is_file() && extensions.iter().all(|e| e.git.is_some());
     for (file, text) in files {
         let path = dir.join(file);
         // Written only when it changes: Cargo rebuilds what's newer.
@@ -64,9 +76,16 @@ pub fn build(target_dir: &Path, extensions: &[ExtensionInfo]) -> Result<PathBuf,
         }
     }
     let build_dir = match std::env::var_os("OXEON_RUNNER_TARGET_DIR") {
-        Some(d) => PathBuf::from(d),
-        None => target_dir.join("runners").join("cargo"),
+        Some(d) => std::path::absolute(d).map_err(|e| format!("`OXEON_RUNNER_TARGET_DIR`: {e}"))?,
+        None => runners.join("cargo"),
     };
+    // Cargo runs in `$OXEON_HOME`, never in the package: Cargo reads
+    // `.cargo/config.toml` (a linker, a `rustc` wrapper) and rustup
+    // `rust-toolchain.toml` (a toolchain's path) from the folder it runs
+    // in and those above, and the package writes its own folder. Its code
+    // that's built is the extensions', which the user approved. The
+    // manifest turns off every target Cargo would find by itself
+    // (`build.rs`, `src/bin/`, `tests/`, ..): the runner is `main.rs` only.
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     // `runner` unless `OXEON_RUNNER_PROFILE` says (`dev` builds sooner).
     let profile = std::env::var("OXEON_RUNNER_PROFILE")
@@ -75,7 +94,14 @@ pub fn build(target_dir: &Path, extensions: &[ExtensionInfo]) -> Result<PathBuf,
         .unwrap_or_else(|| "runner".to_owned());
     let shown: Vec<String> = extensions
         .iter()
-        .map(|e| format!("{} {}", e.name, e.version))
+        .map(|e| {
+            format!(
+                "{} {} ({})",
+                e.name,
+                oxeon_package::extension::plain(&e.version),
+                e.origin()
+            )
+        })
         .collect();
     eprintln!(
         "{:>12} the runner for the host extensions {}",
@@ -87,6 +113,8 @@ pub fn build(target_dir: &Path, extensions: &[ExtensionInfo]) -> Result<PathBuf,
         .arg(dir.join("Cargo.toml"))
         .arg("--target-dir")
         .arg(&build_dir)
+        .args(locked.then_some("--locked"))
+        .current_dir(home)
         .status()
         .map_err(|e| {
             format!(
@@ -141,7 +169,7 @@ fn manifest(
     source: Option<&Path>,
 ) -> Result<String, String> {
     let mut out = format!(
-        "# Written by oxeon: a runner with the host extensions a package uses.\n[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n[[bin]]\nname = \"{name}\"\npath = \"main.rs\"\n\n[dependencies]\noxeon-standalone = \"={}\"\n",
+        "# Written by oxeon: a runner with the host extensions a package uses.\n[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\nbuild = false\nautobins = false\nautoexamples = false\nautotests = false\nautobenches = false\nautolib = false\n\n[[bin]]\nname = \"{name}\"\npath = \"main.rs\"\n\n[dependencies]\noxeon-standalone = \"={}\"\n",
         env!("CARGO_PKG_VERSION")
     );
     for e in extensions {

@@ -257,30 +257,43 @@ allow = ["log", "ext:sqlite"]
 
 Its code uses each as a module of the crate `ext`: `use ext::sqlite::Connection;`. `oxeon check` and the editor read only the extension's `Cargo.toml` and its Oxeon file, so they don't need Rust.
 
-The extension's code isn't in `oxeon`, so a program with extensions runs on a runner that has it. `oxeon` writes that runner, a small Rust program on `oxeon-standalone` with the extension crates, into `target/runners/<hash>/`, and builds it with Cargo (so Rust must be installed). `oxeon build` puts the program on it, and `oxeon run` builds the executable into `target/run/` and runs it, as `cargo run` does (its `[sandbox]` folders are then found from the current folder, as an executable finds them). Cargo runs each time, and does nothing when nothing changed:
+The extension's code isn't in `oxeon`, so a program with extensions runs on a runner that has it. `oxeon` writes that runner, a small Rust program on `oxeon-standalone` with the extension crates, into `~/.oxeon/runners/ext/<hash>/`, and builds it with Cargo there (so Rust must be installed), outside the package: nothing in the package's folder, `target/` included, is built into it. `oxeon build` puts the program on it, and `oxeon run` builds the executable into `target/run/` and runs it, as `cargo run` does (its `[sandbox]` folders are then found from the current folder, as an executable finds them). Cargo runs each time, and does nothing when nothing changed:
 
 ```text
 $ oxeon run -- Ada
-    Building the runner for the host extensions test 0.1.0
+    Building the runner for the host extensions test 0.1.0 (/home/ada/oxeon-ext-test)
     Finished `runner` profile [optimized] target(s) in 0.10s
      Running `target/run/greeter`
 hello, Ada
 ```
 
+A package with `[extensions]` runs code at build time: building an extension runs its build script and procedural macros (and its dependencies') on your machine, and its code then runs outside the sandbox. So `oxeon run`, `build` and `test` build one only once you've approved it for the package, with `oxeon extensions approve` (or `oxeon extensions approve sqlite`), which shows each extension's crate and source as it approves it:
+
+```text
+$ oxeon run
+error: the host extension `sqlite` (oxeon-ext-sqlite 0.1.0, https://github.com/x/oxeon-ext-sqlite#4f1c2a3b) of `notes` isn't approved: building it runs its code on this machine (build scripts, procedural macros), outside the sandbox
+
+help: read its code, then run `oxeon extensions approve sqlite`
+$ oxeon extensions approve
+   Approving sqlite for `notes`: oxeon-ext-sqlite 0.1.0 (git+https://github.com/x/oxeon-ext-sqlite#4f1c2a3b9e0d7c6b5a4f3e2d1c0b9a8f7e6d5c4b)
+```
+
+An approval is pinned to the extension's source: a git extension's commit (the one `Oxeon.lock` names), or a `path` extension's folder, links followed, and its files as they are: `oxeon` hashes every file in the crate's folder (but `target/` and `.git/` at its top) when it approves it, and again before each build. After `oxeon update` moves it to another commit, its `path` names another folder, or any of its files changes, is added or goes (a `git pull` of a package that carries its extension, a new `build.rs`), it needs approving again, and `oxeon extensions approve` says so when it approves a `path` one. A `path` extension's folder may hold only files and folders: a symbolic link in it is refused, since what it names could change without the folder changing. An approval also covers the extension's own crate only, not its dependencies: Cargo resolves those when it first builds the runner, from crates.io or wherever the extension's `Cargo.toml` names them, and their build scripts and procedural macros run too. A `path` extension inside the package itself needs approving too: the package is what isn't trusted yet. Approvals are yours, kept in `~/.oxeon/approved-extensions.toml` (or `$OXEON_HOME`), never in the project: a package writes its own `Oxeon.toml` and `Oxeon.lock`, so nothing in them can approve its extensions. `oxeon check`, the language server and the editor read an extension without building it, and need no approval, and neither does a runner given with `--runner`. The runner's crate is built in `~/.oxeon` too, and Cargo runs there, never in the package's folder (`OXEON_HOME` must be outside the project), so a `.cargo/config.toml` or `rust-toolchain.toml` the package carries (which could name a linker, a `rustc` wrapper or a toolchain to run) doesn't apply. Once the runner has a lock file and its extensions all come from git, Cargo builds it again with `--locked`.
+
 The runner records the extensions it has and the executable the ones its program was compiled with, by name and version; a runner without one, or with another version, refuses the program. `oxeon inspect` shows both:
 
 ```text
 runner:   oxeon-standalone 0.0.14, for x86_64-linux, with the host extensions test 0.1.0
-uses:     the host extensions test 0.1.0
+uses:     the host extensions test 0.1.0 (native code, outside the sandbox)
 ```
 
 `oxeon test` builds a test executable the same way, as `cargo test` builds a test binary: the package's tests on its runner, in `target/test/<name>` (`<name>-lib` for its library's), run with the filter and the test options, and reported as `oxeon test` reports any package's. `oxeon inspect` says it's one (`tests:    4 tests of src/main.ox (a test executable)`).
 
-`OXEON_RUNNER_PROFILE` builds runners with another Cargo profile (`dev` builds sooner; the default is `runner`, small and fast), and `OXEON_RUNNER_TARGET_DIR` moves the folder Cargo builds them in (`target/runners/cargo`). For another platform, `oxeon build --target` takes a runner built there with `--runner`.
+`OXEON_RUNNER_PROFILE` builds runners with another Cargo profile (`dev` builds sooner; the default is `runner`, small and fast), and `OXEON_RUNNER_TARGET_DIR` moves the folder Cargo builds them in (`~/.oxeon/runners/ext/cargo`). For another platform, `oxeon build --target` takes a runner built there with `--runner`.
 
 An extension that opens files opens only those the program could open itself: its `Extension::state` is given the program's sandbox (`oxeon_host::Sandbox`: the granted directories, the memory limit, and whether fuel is limited), and `Sandbox::resolve(path, write)` names a path as the program's `std::fs` does and gives its place on the machine, refusing a path outside the granted directories, `..`, a link on the way, and writing where the program may only read. `Sandbox::resolve_top` asks more, for a file opened by name more than once (a database, beside which SQLite makes its journal): it must be directly in a granted directory that isn't inside another the program may write.
 
-Extensions are trusted native code: what they do isn't sandboxed, so add only those you'd run yourself. A dependency can't name extensions yet, and extensions don't come from crates.io yet (`sqlite = "0.1"`). [PROGRAMS.md](https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md), section 7, has the plan.
+Extensions are trusted native code: what they do isn't sandboxed, so add and approve only those you'd run yourself. A dependency can't name extensions yet, and extensions don't come from crates.io yet (`sqlite = "0.1"`). [PROGRAMS.md](https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md), section 7, has the plan.
 
 ### SQLite
 

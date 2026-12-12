@@ -1068,22 +1068,29 @@ fn notes_target() -> PathBuf {
 /// executable.
 fn notes_built(name: &str) -> (PathBuf, PathBuf) {
     let dir = notes_copy(name);
-    let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
-        .arg("build")
-        .current_dir(&dir)
-        .env(
-            "OXEON_RUNNER_SOURCE",
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        )
-        .env("OXEON_RUNNER_PROFILE", "dev")
-        .env("OXEON_RUNNER_TARGET_DIR", notes_target())
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // Its extension approved first (in an `$OXEON_HOME` of its own,
+    // outside the package, as `oxeon` requires).
+    let home = dir.with_extension("home");
+    let _ = std::fs::remove_dir_all(&home);
+    for args in [&["extensions", "approve"][..], &["build"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+            .args(args)
+            .current_dir(&dir)
+            .env("OXEON_HOME", &home)
+            .env(
+                "OXEON_RUNNER_SOURCE",
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+            )
+            .env("OXEON_RUNNER_PROFILE", "dev")
+            .env("OXEON_RUNNER_TARGET_DIR", notes_target())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
     let exe = dir
         .join("target")
         .join(format!("notes{}", std::env::consts::EXE_SUFFIX));

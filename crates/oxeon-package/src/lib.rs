@@ -29,11 +29,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub mod approval;
 pub mod extension;
 pub mod git;
 pub mod lock;
 pub mod schema;
 
+pub use approval::{APPROVALS, Approval, Approvals};
 pub use extension::{ExtensionInfo, check_extension_name, read_extension};
 pub use git::{GitRef, GitSource};
 pub use lock::{LOCK, Lock, Locked};

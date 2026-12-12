@@ -48,7 +48,9 @@ impl GitSource {
 /// Where git dependencies are kept: `$OXEON_HOME`, or `~/.oxeon`.
 pub fn oxeon_home() -> Result<PathBuf, String> {
     if let Some(home) = std::env::var_os("OXEON_HOME").filter(|h| !h.is_empty()) {
-        return Ok(PathBuf::from(home));
+        // Absolute: a relative one would move with the current folder,
+        // into a package's.
+        return std::path::absolute(home).map_err(|e| format!("`OXEON_HOME`: {e}"));
     }
     std::env::home_dir()
         .map(|h| h.join(".oxeon"))
