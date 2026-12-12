@@ -256,6 +256,6 @@ fn another_metadata_format_is_refused() {
     let err = load(&module, "").err().unwrap();
     assert_eq!(
         err,
-        "the module was compiled by another version of Oxeon (metadata format 3, this one reads 7): compile it again"
+        "the module was compiled by another version of Oxeon (metadata format 3, this one reads 8): compile it again"
     );
 }

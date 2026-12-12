@@ -212,6 +212,76 @@ pub mod command {
     }
 }
 
+/// The editor's UI (API.md, "UI"): a panel is a node the editor keeps in
+/// a dock for the plugin; the plugin builds its own UI under it, with Bevy
+/// UI (`commands.entity(panel.entity).with_children(..)`, or `ChildOf`).
+/// The editor's own nodes, and other plugins' panels, are out of reach.
+pub mod ui {
+    use super::{Error, Json};
+    use bevy::prelude::Entity;
+
+    /// A panel: `entity` is the node to put the plugin's own under.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Panel {
+        pub name: String,
+        pub title: String,
+        /// `left`, `right` or `bottom`.
+        pub dock: String,
+        pub entity: Entity,
+        pub shown: bool,
+    }
+
+    fn panel_of(value: &Json) -> Panel {
+        let text = |name: &str| value.get(name).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let bits = value.get("entity").and_then(|v| v.as_u64()).unwrap_or(0);
+        Panel {
+            name: text("name"),
+            title: text("title"),
+            dock: text("dock"),
+            entity: Entity::try_from_bits(bits).unwrap_or(Entity::PLACEHOLDER),
+            shown: value.get("shown").and_then(|v| v.as_bool()).unwrap_or(false),
+        }
+    }
+
+    /// `ui.panel`: a panel named `name` (in the plugin's namespace:
+    /// `log` is `<package>.log`) with `title`, in `dock` (`left`, `right`
+    /// or `bottom`). One the plugin made already is made again, empty.
+    pub fn panel(name: &str, title: &str, dock: &str) -> Result<Panel, Error> {
+        let value = super::call(&super::message(
+            "ui.panel",
+            vec![
+                ("name".to_string(), Json::Str(name.to_string())),
+                ("title".to_string(), Json::Str(title.to_string())),
+                ("dock".to_string(), Json::Str(dock.to_string())),
+            ],
+        ))?;
+        Ok(panel_of(&value))
+    }
+
+    /// `ui.close`: the plugin's panel `name` goes, with what's in it.
+    pub fn close(name: &str) -> Result<(), Error> {
+        super::call(&super::message(
+            "ui.close",
+            vec![("name".to_string(), Json::Str(name.to_string()))],
+        ))?;
+        Ok(())
+    }
+
+    /// `ui.panels`: every panel, by name.
+    pub fn panels() -> Result<Vec<Panel>, Error> {
+        let value = super::call(&super::message("ui.panels", Vec::new()))?;
+        let mut panels = Vec::new();
+        let mut i = 0;
+        while i < value.len() {
+            if let Some(p) = value.at(i) {
+                panels.push(panel_of(p));
+            }
+            i += 1;
+        }
+        Ok(panels)
+    }
+}
+
 /// JSON values, as the editor's messages carry them: a number keeps its
 /// text, so an entity's 64 bits or a value from the game reads back as
 /// written.

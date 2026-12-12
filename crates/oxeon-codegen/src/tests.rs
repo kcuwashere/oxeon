@@ -893,6 +893,47 @@ fn entity_observers() {
     assert_eq!(out.observed, vec!["on_hit".to_owned()]);
 }
 
+/// A closure a system observes an entity with is compiled again as the
+/// observer: its captures ([`SystemParam::Captures`], the closure value's
+/// size) first, then its parameters as a system's.
+#[test]
+fn closure_entity_observers() {
+    let src = "struct Hit { damage: f32 }\n\
+         struct Health { hp: f32 }\n\
+         struct Entity { bits: u64 }\n\
+         struct Commands { unused: u8 }\n\
+         struct EntityCommands { entity: Entity }\n\
+         impl Commands { fn entity(&mut self, entity: Entity) -> EntityCommands { EntityCommands { entity } } }\n\
+         impl EntityCommands { fn observe<S>(self, observer: S) -> EntityCommands { self } }\n\
+         struct On<E> { event: E }\n\
+         impl<E> On<E> { fn event(&self) -> &E { &self.event } }\n\
+         fn watch(mut commands: Commands) {\n\
+             let mut hits = 0u32;\n\
+             let scale = 2.0f32;\n\
+             commands.entity(Entity { bits: 7 }).observe(move |hit: On<Hit>, mut q: Query<&mut Health>| {\n\
+                 hits += 1;\n\
+                 for mut h in &mut q { h.hp -= hit.event().damage * scale; }\n\
+             });\n\
+         }";
+    let out = build(src);
+    assert!(
+        out.notes.is_empty(),
+        "{:?}",
+        out.notes.iter().map(|n| &n.message).collect::<Vec<_>>()
+    );
+    assert_eq!(out.observed.len(), 1);
+    let observer: Vec<_> = out
+        .systems
+        .iter()
+        .filter(|s| s.name == out.observed[0])
+        .collect();
+    assert_eq!(observer.len(), 1, "{:?}", out.systems);
+    assert_eq!(observer[0].schedule.as_deref(), Some(ENTITY_OBSERVER));
+    assert_eq!(observer[0].params[0], SystemParam::Captures { size: 8 });
+    assert!(matches!(&observer[0].params[1], SystemParam::On { ty, .. } if ty == "Hit"));
+    assert!(matches!(&observer[0].params[2], SystemParam::Query { .. }));
+}
+
 /// Numbers whose address is taken live in the stack frame, so `&x` works
 /// for them too, including parameters.
 #[test]

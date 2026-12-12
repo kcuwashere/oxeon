@@ -379,7 +379,7 @@ pub(crate) fn uses(s: &SystemInfo) -> Vec<Use<'_>> {
                 with: Vec::new(),
                 without: Vec::new(),
             }),
-            SystemParam::Commands | SystemParam::On { .. } => {}
+            SystemParam::Commands | SystemParam::On { .. } | SystemParam::Captures { .. } => {}
         }
     }
     out

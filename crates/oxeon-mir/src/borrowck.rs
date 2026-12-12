@@ -146,6 +146,7 @@ impl Checker<'_> {
         self.check_moves(&reachable, &accesses);
         self.check_borrows(&reachable, &accesses);
         self.check_lifetimes(&reachable);
+        self.check_observers(&reachable);
         self.errors
     }
 
@@ -1147,6 +1148,48 @@ impl Checker<'_> {
                         .with_help(format!("declare `{what}` in the outer block, so it lives as long as the borrow")),
                 );
             }
+        }
+    }
+
+    /// A closure observing an entity (`commands.entity(e).observe(..)`)
+    /// outlives the call, as Bevy's observers are `'static`: one that
+    /// borrows a local is refused, as rustc refuses it.
+    fn check_observers(&mut self, reachable: &[bool]) {
+        for (b, block) in self.body.blocks.iter().enumerate() {
+            let Terminator::HostCall {
+                func: crate::HostFn::ObserveClosure(id),
+                ..
+            } = &block.terminator
+            else {
+                continue;
+            };
+            if !reachable[b] {
+                continue;
+            }
+            let Some(info) = self.types.closures.get(id) else {
+                continue;
+            };
+            let Some(capture) = info
+                .captures
+                .iter()
+                .find(|c| c.mode != oxeon_types::check::CaptureMode::Value)
+            else {
+                continue;
+            };
+            let name = &self.res.def(capture.def).name;
+            self.error(
+                Diagnostic::error(
+                    format!(
+                        "closure may outlive the current function, but it borrows `{name}`, which is owned by the current function"
+                    ),
+                    Span::new(*id, *id + 1),
+                )
+                .with_code("E0373")
+                .with_label(self.res.def(capture.def).name_span, format!("`{name}` is declared here"))
+                .with_help(format!(
+                    "to force the closure to take ownership of `{name}` (and any other referenced variables), use the `move` keyword"
+                )),
+            );
         }
     }
 

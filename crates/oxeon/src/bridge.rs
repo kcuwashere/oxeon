@@ -217,7 +217,7 @@ impl LoadedMod {
     }
 
     /// The component a command names, resolved when the mod loaded.
-    fn component(&self, name: &str) -> Result<&ComponentRef, String> {
+    pub(crate) fn component(&self, name: &str) -> Result<&ComponentRef, String> {
         match self.components.get(name) {
             Some(Ok(c)) => Ok(c),
             Some(Err(e)) => Err(e.clone()),
@@ -274,15 +274,40 @@ pub(crate) fn check_commands(
     crate::events::reserve_observers(&m.observer_counts, &observed_entities(calls))
 }
 
-/// The entity of each of `calls`' `observe`s, in order.
-fn observed_entities(calls: &[HostCall]) -> Vec<u64> {
+/// The room each of `calls`' `observe`s takes, in order: its entity and
+/// what its closure captures.
+fn observed_entities(calls: &[HostCall]) -> Vec<crate::events::Room> {
     calls
         .iter()
         .filter_map(|c| match c {
-            HostCall::Observe { entity, .. } => Some(*entity),
+            HostCall::Observe {
+                entity, captures, ..
+            } => Some(crate::events::Room {
+                key: *entity,
+                bytes: captures.len(),
+            }),
             _ => None,
         })
         .collect()
+}
+
+/// The observer `info` of an entity that `observe` names, and the size
+/// of what it captures (0 for a function's).
+fn entity_observer(m: &LoadedMod, observer: u32) -> Result<(&SystemInfo, usize), String> {
+    let name = m
+        .observed
+        .get(observer as usize)
+        .ok_or("a command names an unknown observer")?;
+    let info = m
+        .systems
+        .iter()
+        .find(|s| s.name == *name && s.schedule.as_deref() == Some(oxeon_compiler::ENTITY_OBSERVER))
+        .ok_or_else(|| format!("`{name}` isn't compiled as an observer"))?;
+    let size = match info.params.first() {
+        Some(oxeon_compiler::SystemParam::Captures { size }) => *size as usize,
+        _ => 0,
+    };
+    Ok((info, size))
 }
 
 /// Gives back the room [`check_commands`] reserved for `calls`' observers,
@@ -290,7 +315,7 @@ fn observed_entities(calls: &[HostCall]) -> Vec<u64> {
 pub(crate) fn release_observers(m: &LoadedMod, calls: &[HostCall]) {
     drop(crate::events::Reserved {
         counts: m.observer_counts.clone(),
-        keys: observed_entities(calls).into(),
+        rooms: observed_entities(calls).into(),
     });
 }
 
@@ -318,11 +343,23 @@ fn check_each_command(
             HostCall::Spawn(id) => {
                 spawned.insert(*id, Entity::PLACEHOLDER);
             }
-            HostCall::Observe { observer, .. } => {
+            HostCall::Observe {
+                observer, captures, ..
+            } => {
                 match m.observes.get().and_then(|o| o.get(*observer as usize)) {
                     Some(Ok(_)) => {}
                     Some(Err(e)) => return Err(e.clone()),
                     None => return Err("a command names an unknown observer".to_owned()),
+                }
+                // What a closure captures is its closure value, all of
+                // it (made up, in a module not compiled here).
+                let (info, size) = entity_observer(m, *observer)?;
+                if captures.len() != size {
+                    return Err(format!(
+                        "`{}` captures {size} bytes, but the command gives {}",
+                        info.name,
+                        captures.len()
+                    ));
                 }
             }
             HostCall::Insert {
@@ -579,9 +616,10 @@ pub(crate) fn apply_commands(
     // back as its `observe` applies (the rest if the call stops early).
     let mut reserved = crate::events::Reserved {
         counts: m.observer_counts.clone(),
-        keys: observed_entities(&calls).into(),
+        rooms: observed_entities(&calls).into(),
     };
     refuse_child_of_cycles(world, m, &calls)?;
+    crate::reach::refuse_out_of_reach(world, m, &calls)?;
     let mut spawned: HashMap<u64, Entity> = HashMap::new();
     let resolve = |bits: u64, spawned: &HashMap<u64, Entity>, world: &World| -> Option<Entity> {
         let entity = if bits & PROVISIONAL != 0 {
@@ -752,18 +790,23 @@ pub(crate) fn apply_commands(
                     world.despawn(e);
                 }
             }
-            HostCall::Observe { entity, observer } => {
+            HostCall::Observe {
+                entity,
+                observer,
+                captures,
+            } => {
                 // (Its room, reserved by `check_commands`: given back
                 // here, and taken for its observer if one is spawned.)
-                let key = reserved.keys.pop_front().unwrap_or(entity);
+                let room = reserved.rooms.pop_front().unwrap_or(crate::events::Room {
+                    key: entity,
+                    bytes: captures.len(),
+                });
                 let give_back = || {
-                    crate::events::give_back(&m.observer_counts, key);
+                    crate::events::give_back(&m.observer_counts, room);
                 };
                 // Checked by `check_commands`.
-                let (Some(name), Some(Ok(observes))) = (
-                    m.observed.get(observer as usize),
-                    m.observes.get().and_then(|o| o.get(observer as usize)),
-                ) else {
+                let Some(Ok(observes)) = m.observes.get().and_then(|o| o.get(observer as usize))
+                else {
                     give_back();
                     return Err(
                         "a command names an observer that can't observe an entity".to_owned()
@@ -773,12 +816,12 @@ pub(crate) fn apply_commands(
                     give_back();
                     continue;
                 };
-                let Some(info) = m.systems.iter().find(|s| {
-                    s.name == *name
-                        && s.schedule.as_deref() == Some(oxeon_compiler::ENTITY_OBSERVER)
-                }) else {
-                    give_back();
-                    return Err(format!("`{name}` isn't compiled as an observer"));
+                let info = match entity_observer(m, observer) {
+                    Ok((info, _)) => info,
+                    Err(err) => {
+                        give_back();
+                        return Err(err);
+                    }
                 };
                 {
                     let mut observing = m.entity_observers.lock().unwrap();
@@ -797,9 +840,9 @@ pub(crate) fn apply_commands(
                 }
                 let observer =
                     world.resource_scope(|world, bindings: Mut<crate::OxeonBindings>| {
-                        observes.observer(world, &bindings, m, info)
+                        observes.observer(world, &bindings, m, info, captures)
                     });
-                let slot = crate::events::take_reserved(&m.observer_counts, key, e);
+                let slot = crate::events::take_reserved(&m.observer_counts, room, e);
                 let id = world.spawn((observer.with_entity(e), slot)).id();
                 if let Some(observing) = m.entity_observers.lock().unwrap().as_mut() {
                     observing.push(id);

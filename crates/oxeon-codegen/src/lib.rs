@@ -227,6 +227,12 @@ pub enum SystemParam {
         /// library declares them: `ty` names its components.
         lifecycle: bool,
     },
+    /// What a closure observing an entity captures, first: a pointer to
+    /// the host's copy of the closure value (`size` bytes, aligned to 8),
+    /// which the closure may change and the host keeps for its next call.
+    Captures {
+        size: u32,
+    },
 }
 
 /// The [`SystemInfo::schedule`] of a function `plugin` adds with
@@ -584,6 +590,12 @@ fn generate_once(
             let candidate = match key.0 {
                 Callee::Closure(id) => closure_candidate(id, &key.1, types, &lcx),
                 Callee::StaticInit(def) => instances::static_candidate(def, types, cx, &lcx),
+                Callee::Observer(id) => match cx.closure(id) {
+                    Some(closure) => {
+                        candidates::observer_candidate(id, closure, types, &layouts, &lcx)
+                    }
+                    None => Err("has a closure it can't find".to_owned()),
+                },
                 Callee::ClosurePointer(id) => {
                     closure_candidate(id, &key.1, types, &lcx).map(|mut c| {
                         c.params[0].1 = ParamRepr::None;
@@ -678,7 +690,9 @@ fn generate_once(
                             | Callee::Tracked(d, _)
                             | Callee::FnAsDyn(d) => res.def(*d).name.clone(),
                             Callee::StaticInit(d) => format!("static {}", res.def(*d).name),
-                            Callee::Closure(id) | Callee::ClosurePointer(id) => {
+                            Callee::Closure(id)
+                            | Callee::ClosurePointer(id)
+                            | Callee::Observer(id) => {
                                 format!("closure {id}")
                             }
                         };
@@ -1211,6 +1225,8 @@ fn generate_once(
                 ));
                 continue;
             }
+            // Warned about with the observed functions, below.
+            Callee::Observer(_) => continue,
             // A closure that can't be compiled: its caller's note says so too.
             Callee::Closure(id) | Callee::ClosurePointer(id) => {
                 notes.push(Diagnostic::note(
@@ -1262,6 +1278,17 @@ fn generate_once(
             }
             None => continue,
         };
+        // A closure observing an entity: an observer the host adds when
+        // the `observe` applies, in no schedule.
+        if c.closure.is_some() {
+            systems.push(SystemInfo {
+                name: c.export_name.clone(),
+                schedule: Some(ENTITY_OBSERVER.to_owned()),
+                params: params.clone(),
+                after: Vec::new(),
+            });
+            continue;
+        }
         let observes_entity = own(c)
             && c.closure.is_none()
             && c.subst.is_empty()
@@ -1346,21 +1373,42 @@ fn generate_once(
     // the command naming it).
     let observed: Vec<String> = observed
         .iter()
-        .map(|def| match system_names.get(def) {
+        .map(|observed| match *observed {
+            instances::Observed::Closure(id) => {
+                let name = instances::observer_name(id);
+                let compiled = compiled
+                    .iter()
+                    .any(|c| c.closure == Some(id) && c.system.is_some());
+                if !compiled {
+                    let why = skipped
+                        .get(&(Callee::Observer(id), Vec::new()))
+                        .map_or("its parameters aren't an observer's (`On<E>` first, then system parameters)", String::as_str);
+                    notes.push(
+                        Diagnostic::warning(
+                            format!("a closure observes an entity but won't run: it {why}"),
+                            oxeon_diagnostics::Span::new(id, id + 1),
+                        )
+                        .with_code("system_wont_run"),
+                    );
+                }
+                name
+            }
+            instances::Observed::Fn(def) => match system_names.get(&def) {
             Some(name) => name.clone(),
             None => {
-                let name = &res.def(*def).name;
+                let name = &res.def(def).name;
                 notes.push(
                     Diagnostic::warning(
                         format!(
                             "`{name}` observes an entity (`.observe({name})`) but won't run: its parameters aren't an observer's (`On<E>` first, then system parameters), or it returns something other than `()` or `Result<(), E>`"
                         ),
-                        res.def(*def).name_span,
+                        res.def(def).name_span,
                     )
                     .with_code("system_wont_run"),
                 );
                 name.clone()
             }
+            },
         })
         .collect();
     // How `add_systems` orders them: sorted so (with no cycle) a system

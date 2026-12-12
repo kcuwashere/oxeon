@@ -132,6 +132,9 @@ enum Param {
     Lifecycle,
     /// `Commands` and `MessageWriter`: a pointer the system doesn't use.
     Placeholder,
+    /// What a closure observer captures: a pointer to a copy of the
+    /// observer's [`SystemState::captures`], `size` bytes.
+    Captures { size: usize },
     /// What the game can't give it: the call fails, saying why.
     Missing(String),
 }
@@ -239,7 +242,24 @@ fn plan(
                         system.name
                     ));
                 }
-                SystemParam::On { ty, .. } if index != 0 => {
+                // A closure observer's captures, before its `On<E>`.
+                SystemParam::Captures { size } => {
+                    if index != 0 || system.schedule.as_deref() != Some(ENTITY_OBSERVER) {
+                        return Err(
+                            "a closure's captures go first, in an observer of an entity".to_owned()
+                        );
+                    }
+                    Param::Captures {
+                        size: *size as usize,
+                    }
+                }
+                SystemParam::On { ty, .. }
+                    if index
+                        != usize::from(matches!(
+                            system.params.first(),
+                            Some(SystemParam::Captures { .. })
+                        )) =>
+                {
                     return Err(format!(
                         "an observer takes `On<{ty}>` as its first parameter"
                     ));
@@ -447,6 +467,9 @@ fn plan(
                     // `Changed<T>`/`Added<T>` read `T`'s change ticks.
                     let changed = ids(changed)?;
                     let added = ids(added)?;
+                    // The host's own entities aren't the mod's to see.
+                    spec.without
+                        .extend(world.components().component_id::<crate::HiddenFromMods>());
                     for id in changed.iter().chain(&added) {
                         spec.with.push(*id);
                         if !spec.writes.contains(id) {
@@ -505,6 +528,10 @@ struct SystemState {
     /// What stands in for the editor's core while a call has it
     /// (`crate::editor`).
     editor_spare: crate::editor::Spare,
+    /// A closure observer's copy of what it captures (its closure value):
+    /// passed to each call, and kept as the call left it. Freed with the
+    /// observer.
+    captures: Vec<u8>,
 }
 
 /// One call of a system, with what Bevy gave it.
@@ -581,6 +608,8 @@ impl Call<'_, '_, '_, '_, '_> {
         let limit = m.runtime.config().max_memory_bytes;
         let mut args = Vec::new();
         let mut write_backs = Vec::new();
+        // Where a closure observer's captures are in the call's data.
+        let mut captures_at = None;
         let (last_run, this_run) = (ticks.last_run(), ticks.this_run());
 
         for (index, param) in params.iter().enumerate() {
@@ -645,6 +674,24 @@ impl Call<'_, '_, '_, '_, '_> {
                 Param::Placeholder => {
                     let at = align(&mut buf, 8);
                     buf.resize(at + 8, 0);
+                    args.push(Value::I32((base + at) as i32));
+                }
+                Param::Captures { size } => {
+                    // (The `observe` that made the observer gave its
+                    // closure value's bytes: checked against the
+                    // closure's size there.)
+                    if state.captures.len() != *size {
+                        return Err(host(format!(
+                            "the observer keeps {} bytes of captures, but its closure takes {size}",
+                            state.captures.len()
+                        )));
+                    }
+                    let at = align(&mut buf, 8);
+                    if at + size > limit {
+                        return Err(host("the captures are larger than the mod's memory".into()));
+                    }
+                    buf.extend_from_slice(&state.captures);
+                    captures_at = Some(at);
                     args.push(Value::I32((base + at) as i32));
                 }
                 Param::ModMessages {
@@ -913,7 +960,7 @@ impl Call<'_, '_, '_, '_, '_> {
         // What values point to is read through `mem`: checked, and no more
         // in all than the mod's memory holds.
         let mut mem = Live::new(instance, limit, &m.handles, registry);
-        let checked = (|| -> Result<Vec<Write>, String> {
+        let checked = (|| -> Result<(Vec<Write>, Option<Vec<u8>>), String> {
             // Assets first: the values may hold their handles.
             load_assets(m, assets, &calls)?;
             let mut writes = Vec::new();
@@ -924,6 +971,16 @@ impl Call<'_, '_, '_, '_, '_> {
                 mem.instance()
                     .read_memory(base, buf.len())
                     .map_err(|e| e.to_string())?
+            };
+            // The closure's captures as the call left them, kept for
+            // its next call (once the call's commands check).
+            let captures = match captures_at {
+                Some(at) => Some(
+                    mem.instance()
+                        .read_memory(base + at, state.captures.len())
+                        .map_err(|e| e.to_string())?,
+                ),
+                None => None,
             };
             for wb in write_backs {
                 let range = wb.offset..wb.offset + wb.layout.size();
@@ -1009,11 +1066,16 @@ impl Call<'_, '_, '_, '_, '_> {
                 bridge::release_observers(m, &calls);
                 return Err(e);
             }
-            Ok(writes)
+            Ok((writes, captures))
         })();
         let snapshot = std::mem::take(&mut mem.snapshot);
         let writes = match checked {
-            Ok(writes) => writes,
+            Ok((writes, captures)) => {
+                if let Some(captures) = captures {
+                    state.captures = captures;
+                }
+                writes
+            }
             Err(e) => return Err((e.into(), calls)),
         };
         // Nothing can fail from here: the system has these components to
@@ -1388,8 +1450,10 @@ pub(crate) fn observer<E: Event + Reflect>(
     bindings: &OxeonBindings,
     m: &Arc<LoadedMod>,
     system: &SystemInfo,
+    captures: Vec<u8>,
 ) -> Observer {
     let (mut runner, specs) = Runner::new(world, bindings, m, system);
+    runner.state.captures = captures;
     let system = mod_system!(world, specs, |on: On<E>| given, commands => {
         runner.call(given, &mut commands, Some(Fired::Event(on.event().as_partial_reflect())))
     });
@@ -1405,8 +1469,10 @@ pub(crate) fn own_observer(
     m: &Arc<LoadedMod>,
     system: &SystemInfo,
     key: String,
+    captures: Vec<u8>,
 ) -> Observer {
     let (mut runner, specs) = Runner::new(world, bindings, m, system);
+    runner.state.captures = captures;
     let system = mod_system!(world, specs, |on: On<ModEvent>| given, commands => {
         if on.event().key == key {
             runner.call(given, &mut commands, Some(Fired::Own(&on.event().bytes)));
@@ -1423,8 +1489,10 @@ pub(crate) fn lifecycle_observer<P: EventPattern<Event: EntityEvent>>(
     bindings: &OxeonBindings,
     m: &Arc<LoadedMod>,
     system: &SystemInfo,
+    captures: Vec<u8>,
 ) -> Observer {
     let (mut runner, specs) = Runner::new(world, bindings, m, system);
+    runner.state.captures = captures;
     let system = mod_system!(world, specs, |on: On<P>| given, commands => {
         runner.call(given, &mut commands, Some(Fired::Lifecycle(on.event().event_target())))
     });
@@ -1482,6 +1550,11 @@ fn apply(
     snapshot: &mut Snapshot,
     depth: u32,
 ) {
+    if m.module.calls_editor()
+        && let Some(hook) = world.get_resource::<crate::editor::EditorHook>().copied()
+    {
+        (hook.apply)(world);
+    }
     let registry = world.resource::<AppTypeRegistry>().clone();
     let result = bridge::apply_commands(world, &registry.read(), m, calls, snapshot, depth);
     // Checked when the call returned, so this only fails if something the

@@ -543,6 +543,63 @@ fn dodge_session(command: &mut Command) -> &mut Command {
         .env("DODGE_SEED", "7")
 }
 
+/// Runs `command` to the end within `secs`, or kills it and fails with what it
+/// printed so far (a hung child must not hang the job until its time limit).
+fn output_within(what: &str, command: &mut Command, secs: u64) -> std::process::Output {
+    use std::io::Read;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let drain = |mut pipe: Box<dyn Read + Send>| {
+        let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let shared = buf.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                shared.lock().unwrap().extend_from_slice(&chunk[..n]);
+            }
+        });
+        buf
+    };
+    let out = drain(Box::new(child.stdout.take().unwrap()));
+    let err = drain(Box::new(child.stderr.take().unwrap()));
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if start.elapsed().as_secs() >= secs {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    // The reader threads end at EOF; a grandchild holding a pipe open must
+    // not hold us: give them a moment, then take what they have.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let stdout = out.lock().unwrap().clone();
+    let stderr = err.lock().unwrap().clone();
+    let Some(status) = status else {
+        panic!(
+            "{what} didn't finish in {secs} s and was killed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        );
+    };
+    std::process::Output {
+        status,
+        stdout,
+        stderr,
+    }
+}
+
 /// What a run printed (its snapshots), after it succeeded.
 fn snapshots(what: &str, out: std::process::Output) -> String {
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -563,17 +620,15 @@ fn dodge_plays_as_its_rust_build() {
     // `oxeon run`'s and the built game's runs at once (each takes
     // 1200 frames at 60 a second), while Cargo builds the Rust one.
     let ran = dodge_copy("dodge-run");
-    let run = dodge_session(oxeon(&ran, &runner, DODGE_FRAMES).arg("run"))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let run = std::thread::spawn(move || run.wait_with_output().unwrap());
+    let mut run = oxeon(&ran, &runner, DODGE_FRAMES);
+    dodge_session(run.arg("run"));
+    let run = std::thread::spawn(move || output_within("oxeon run", &mut run, 300));
     let built = dodge_copy("dodge-built");
-    let out = oxeon(&built, &runner, DODGE_FRAMES)
-        .arg("build")
-        .output()
-        .unwrap();
+    let out = output_within(
+        "oxeon build",
+        oxeon(&built, &runner, DODGE_FRAMES).arg("build"),
+        900,
+    );
     assert!(
         out.status.success(),
         "{}",
@@ -582,13 +637,10 @@ fn dodge_plays_as_its_rust_build() {
     let exe = built
         .join("target")
         .join(format!("dodge{}", std::env::consts::EXE_SUFFIX));
-    let built_run = dodge_session(&mut Command::new(&exe))
-        .current_dir(&*built)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let built_run = std::thread::spawn(move || built_run.wait_with_output().unwrap());
+    let mut built_run = Command::new(&exe);
+    dodge_session(&mut built_run).current_dir(&*built);
+    let built_run =
+        std::thread::spawn(move || output_within("the built game", &mut built_run, 300));
 
     // Cargo's build, beside the runner's (its Bevy the same), as CI's
     // `game` job and scripts/check.sh build it.
@@ -600,12 +652,14 @@ fn dodge_plays_as_its_rust_build() {
         PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("dodge")
     };
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-    let out = Command::new(cargo)
-        .args(["build", "--locked", "--quiet", "--target-dir"])
-        .arg(&target)
-        .current_dir(&*rust)
-        .output()
-        .unwrap();
+    let out = output_within(
+        "cargo build",
+        Command::new(cargo)
+            .args(["build", "--locked", "--quiet", "--target-dir"])
+            .arg(&target)
+            .current_dir(&*rust),
+        3600,
+    );
     assert!(
         out.status.success(),
         "{}",
@@ -614,12 +668,11 @@ fn dodge_plays_as_its_rust_build() {
     let rust_exe = target
         .join("debug")
         .join(format!("dodge{}", std::env::consts::EXE_SUFFIX));
+    let mut rust_run = Command::new(rust_exe);
+    dodge_session(&mut rust_run).current_dir(&*rust);
     let rust_log = snapshots(
         "the Rust build",
-        dodge_session(&mut Command::new(rust_exe))
-            .current_dir(&*rust)
-            .output()
-            .unwrap(),
+        output_within("the Rust build's run", &mut rust_run, 300),
     );
     let run_log = snapshots("oxeon run", run.join().unwrap());
     let built_log = snapshots("oxeon build", built_run.join().unwrap());

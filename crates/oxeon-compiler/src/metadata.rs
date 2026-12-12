@@ -18,7 +18,7 @@ use oxeon_diagnostics::Span;
 pub const SECTION: &str = "oxeon";
 
 /// The section's format; a module of another one isn't loaded.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 
 /// `compiled`'s module with its metadata, for `bindings` (the host
 /// prelude it was compiled with), in a custom section at its end.
@@ -78,6 +78,10 @@ pub fn embed(compiled: &Compiled, bindings: &str) -> Vec<u8> {
                     w.u8(5);
                     w.str(ty);
                     w.u8(*lifecycle as u8);
+                }
+                SystemParam::Captures { size } => {
+                    w.u8(6);
+                    w.u32(*size);
                 }
             }
         }
@@ -205,6 +209,7 @@ pub fn load(wasm: &[u8], bindings: &str) -> Result<Compiled, String> {
                         ty: r.str()?,
                         lifecycle: r.u8()? != 0,
                     },
+                    6 => SystemParam::Captures { size: r.u32()? },
                     _ => return None,
                 });
             }

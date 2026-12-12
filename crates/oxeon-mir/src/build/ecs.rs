@@ -338,6 +338,21 @@ impl Builder<'_> {
                     self.host_call(HostFn::Despawn, vec![bits], Ty::Unit);
                     Ok(Operand::unit())
                 } else if host == "observe" {
+                    // A closure (`observe(move |hit: On<Hit>, ..| ..)`):
+                    // the module exports its body as an observer, and the
+                    // host keeps a copy of the closure value, its
+                    // captures, for each observer.
+                    if let Some(arg) = args.first()
+                        && let Ty::Closure(id, generics) = self.ty(arg)?
+                    {
+                        if !generics.is_empty() {
+                            return Err("observes an entity with a closure in a generic function"
+                                .to_owned());
+                        }
+                        let closure = self.expr(arg)?;
+                        self.host_call(HostFn::ObserveClosure(id), vec![bits, closure], Ty::Unit);
+                        return Ok(Operand::Copy(ec));
+                    }
                     // The observer is a function the module exports
                     // (`observe(on_hit)`), which the host runs as one.
                     let observer = match args.first().map(|a| &a.kind) {
@@ -346,7 +361,7 @@ impl Builder<'_> {
                             .filter(|d| self.res.def(*d).kind == DefKind::Function),
                         _ => None,
                     }
-                    .ok_or("observes with other than a function's name (`.observe(on_hit)`)")?;
+                    .ok_or("observes with other than a function's name or a closure (`.observe(on_hit)`)")?;
                     self.host_call(HostFn::Observe(observer), vec![bits], Ty::Unit);
                     Ok(Operand::Copy(ec))
                 } else {
