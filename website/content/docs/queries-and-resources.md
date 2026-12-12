@@ -109,7 +109,7 @@ fn steer(keys: Res<ButtonInput<KeyCode>>, mut q: Query<&mut Transform, With<Heal
 
 ## Messages
 
-`MessageWriter<M>` sends and `MessageReader<M>` reads. The game's message types need `expose_message_to_mods`; a mod can also declare its own with `#[derive(Message)]`, shared with mods that declare the same type the same way.
+`MessageWriter<M>` sends and `MessageReader<M>` reads. The game's message types need `expose_message_to_mods`; a mod can also declare its own with `#[derive(Message)]`, shared with mods that declare the same type the same way (at the same path in the mod, laid out the same). A mod's own message is never the game's, even with its name (`mine::Hit` beside the game's `Hit`).
 
 ```oxeon
 fn hurt(q: Query<&Health>, mut hits: MessageWriter<Hit>) {
@@ -156,6 +156,7 @@ pub fn plugin(app: &mut App) {
 - **What it gets:** `On<E>` derefs to the event (`defeated.points`), and `event()` gives it. The event's fields cross as a message's do (numbers, `bool`, `char`, `String`, structs and enums of those, `Option`s and `Vec`s), as a copy, which the observer only reads (there's no `event_mut` yet). After `On<E>` come any system parameters.
 - **Limits and failures:** each call has a system's fuel and time limits, and a failure is reported with the observer's name and handled by the `ModFailurePolicy`, as a system's is. A new version of the mod replaces its observers; unloading it removes them.
 - **What's refused:** `On<E>` anywhere but first, a function taking it added with `add_systems`, and a type of the game's it hasn't exposed as an event. Each fails with a report saying so.
+- **Events only the game triggers:** `expose_host_event_to_mods::<E>()` gives mods `E` to observe, not to trigger: a mod's `commands.trigger` of it fails the mod's call, so no mod can make the others hear one the game didn't send.
 - **Events about entities:** an event holding an `Entity` (Bevy's `EntityEvent`, its target in `entity`, or any other field) gives the mod that `Entity`, which it compares, finds in a query, or passes to `commands.entity(..)`.
 
 ### Observing one entity
@@ -175,7 +176,7 @@ fn on_pressed(pressed: On<Pressed>, mut tally: ResMut<Tally>) {
 - **Which events:** those about an entity, as Rust's `observe` takes: the game's exposed `EntityEvent`s (run for the event's target) and Bevy's lifecycle events (`On<Remove<Health>>`, run for that entity's `Health`). The game's plain events and a mod's own (`#[derive(Event)]`) have no target: observing an entity with one is refused, the call failing before any of its commands applies.
 - **Which entities:** any in the world, as `insert` and `despawn` reach any; one despawned by then is skipped, as Bevy skips a command for a gone entity. The command needs the `commands` capability.
 - **How long:** the observer is despawned with the entity, as Bevy's is, and when the mod unloads or reloads (a new version's `Startup` observes anew). Observing an entity twice adds two observers, as in Bevy, and each runs for an event about it: a mod has at most 64 observers on one entity, and 10,000 of entities in all, counting those despawned with their entities no more. A call past either limit fails and changes nothing, reported as any failure (a system observing the same entity each frame, a bug in Rust too, fails within about a second rather than making each event cost more).
-- **Not yet:** a closure as the observer (name a function: `.observe(on_pressed)`).
+- **A closure:** `.observe(move |pressed: On<Pressed>, mut tally: ResMut<Tally>| { seen += pressed.times; .. })` works as in Rust: write each parameter's type, as Bevy needs too. The closure takes what it captures by `move` (one that borrows a local is refused, as rustc refuses it, E0373: the observer outlives the system), and each observer keeps its own copy, read and changed by each event, until it goes with its entity or the mod. What it captures is plain data for now (numbers, `bool`, `char`, `Entity`, and arrays, tuples and `Copy` structs and enums of them); a closure capturing a `String`, a `Vec` or a `Box` isn't compiled yet (the compiler warns, and the `observe` fails). A mod's closure observers keep at most 1 MiB of captures in all; a call past it fails and changes nothing.
 
 ### Triggering events
 
@@ -207,7 +208,7 @@ pub fn plugin(app: &mut App) {
 ```
 
 - **When its observers run:** when the system's commands are applied, in order with them (an entity spawned before the trigger is there), as in Rust.
-- **Who hears a mod's own event:** the observers of every mod that declares the same event the same way (its name and layout, all the way down), as for a mod's own messages, so mods can talk to each other. A mod whose `Fainted` is laid out otherwise doesn't hear it. Like a mod's own components and messages, it holds numbers, `bool`, `char`, `Entity`, and structs, enums and `Option`s of those, but no `String` or `Vec` yet.
+- **Who hears a mod's own event:** the observers of every mod that declares the same event the same way (its path in the mod and its layout, all the way down), as for a mod's own messages, so mods can talk to each other. A mod whose `Fainted` is laid out otherwise doesn't hear it. Like a mod's own components and messages, it holds numbers, `bool`, `char`, `Entity`, and structs, enums and `Option`s of those, but no `String` or `Vec` yet.
 - **A mod's own events are global:** every observer of the event runs, wherever its entity is. They don't propagate, and an `Entity` field is plain data, not a target Bevy routes by (no `EntityEvent` of a mod's own yet).
 - **The game's events about entities:** a mod triggers them at any entity in the world, as its `insert` and `despawn` reach any, not only ones it spawned. Every `Entity` in the event must be in the world when it's triggered: one despawned (by the same call's earlier commands, say) or `Entity::PLACEHOLDER` fails the trigger, reported, before any observer runs. The call's commands before it are applied.
 - **Limits:** observers triggering events nest at most 64 deep, a loop through the game's observers too (an observer triggering what it observes never ends; Rust's overflows the stack), and mods together trigger at most 10,000 events a frame. The limit counts triggers, not the work their observers do (each observer call has its own fuel). The call past either limit fails and changes nothing, reported as any failure.

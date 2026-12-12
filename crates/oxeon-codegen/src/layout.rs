@@ -121,6 +121,8 @@ pub(crate) struct LayoutCx<'a> {
     pub closures: &'a HashMap<u32, ClosureInfo>,
     cache: RefCell<HashMap<Ty, Rc<TyLayout>>>,
     in_progress: RefCell<HashSet<Ty>>,
+    /// The names the host knows types by.
+    pub names: crate::names::HostNames,
 }
 
 impl<'a> LayoutCx<'a> {
@@ -135,7 +137,13 @@ impl<'a> LayoutCx<'a> {
             closures,
             cache: RefCell::default(),
             in_progress: RefCell::default(),
+            names: Default::default(),
         }
+    }
+
+    /// The name the host knows `ty` by (see [`crate::names::HostNames`]).
+    pub fn host_name(&self, ty: &Ty) -> String {
+        self.names.name(ty, self.res)
     }
 
     /// The unsized type a struct is when its only field is one (`str`,

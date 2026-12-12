@@ -188,11 +188,55 @@ fn enum_layouts_round_trip() {
          fn main() {}\n",
     )
     .unwrap();
-    let mode = compiled.layouts.iter().find(|l| l.name == "Mode").unwrap();
+    let mode = compiled
+        .layouts
+        .iter()
+        .find(|l| l.name == "crate::Mode")
+        .unwrap();
     assert_eq!(mode.variants.len(), 3);
     assert!(compiled.layouts.iter().any(|l| l.name == "Option<u32>"));
     let loaded = load(&embed(&compiled, ""), "").unwrap();
     assert_eq!(loaded.layouts, compiled.layouts);
+}
+
+/// A module's own types go by their path from `crate::`: metadata that
+/// names one otherwise (made up: the compiler never writes it), as a game
+/// type's name or under another path, is refused.
+#[test]
+fn own_types_outside_their_path_are_refused() {
+    let compile = || {
+        oxeon_compiler::compile("mod mine { pub struct Health { pub hp: f32 } }\nfn main() {}\n")
+            .unwrap()
+    };
+    let compiled = compile();
+    let own = compiled
+        .types
+        .iter()
+        .find(|t| t.path == "mine::Health")
+        .expect("mine::Health");
+    assert_eq!(own.layout.name, "crate::mine::Health");
+    load(&embed(&compiled, ""), "").expect("loads as compiled");
+    for (path, name) in [
+        // The game's `Health`.
+        ("Health", "Health"),
+        ("mine::Health", "Health"),
+        ("mine::Health", "mine::Health"),
+        ("mine::Health", "crate::other::Health"),
+    ] {
+        let mut forged = compile();
+        let t = forged
+            .types
+            .iter_mut()
+            .find(|t| t.path == "mine::Health")
+            .unwrap();
+        t.path = path.to_owned();
+        t.layout.name = name.to_owned();
+        let err = load(&embed(&forged, ""), "").err().unwrap();
+        assert!(
+            err.contains(&format!("its own type `{path}` is laid out as `{name}`")),
+            "{err}"
+        );
+    }
 }
 
 /// A module whose metadata format isn't this one's says so.
@@ -212,6 +256,6 @@ fn another_metadata_format_is_refused() {
     let err = load(&module, "").err().unwrap();
     assert_eq!(
         err,
-        "the module was compiled by another version of Oxeon (metadata format 3, this one reads 6): compile it again"
+        "the module was compiled by another version of Oxeon (metadata format 3, this one reads 8): compile it again"
     );
 }

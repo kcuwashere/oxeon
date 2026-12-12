@@ -24,8 +24,8 @@ pub use sandbox::Target;
 pub const SOURCE_EXTENSION: &str = "ox";
 
 pub use oxeon_codegen::{
-    ENTITY_OBSERVER, FieldLayout, FunctionInfo, Layout, MethodUse, OBSERVER, QueryComponent,
-    SystemInfo, SystemParam, VariantLayout,
+    ENTITY_OBSERVER, FieldLayout, FunctionInfo, Layout, MethodUse, OBSERVER, OWN_PREFIX,
+    QueryComponent, SystemInfo, SystemParam, VariantLayout, shown_type_names,
 };
 
 pub struct Compiled {
@@ -112,7 +112,10 @@ fn declared_types(
                 }
             }
             ItemKind::Struct(s) => {
-                let Some(layout) = layouts.iter().find(|l| l.name == s.name.name) else {
+                // (Laid out under its path from `crate::`, as the host
+                // knows the module's own types.)
+                let host_name = format!("{}{prefix}{}", oxeon_codegen::OWN_PREFIX, s.name.name);
+                let Some(layout) = layouts.iter().find(|l| l.name == host_name) else {
                     continue;
                 };
                 let derives = item

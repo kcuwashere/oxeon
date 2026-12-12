@@ -1,6 +1,6 @@
 # The editor's API, level 0: sessions, commands, reading and editing an entity
 
-Status: the spec of the first building blocks, before their code; the UI and the theme are specified, not built. The rest of the API (events, keymaps, storage) gets a spec of its own before it is built. The design behind it is [EDITOR.md](../EDITOR.md).
+Status: the spec of the first building blocks, before their code; the UI and the theme are specified, not built. The rest of the API (keymaps, storage) gets a spec of its own before it is built. The design behind it is [EDITOR.md](../EDITOR.md).
 
 This is API level 0: breaking changes are allowed, each with a migration note in the changelog. Level 1 is the first stable one.
 
@@ -348,6 +348,28 @@ fn show() {
 | `unavailable` | a call outside a system or observer |
 | `not_granted` | a call needing a grant the plugin hasn't |
 
+## Events
+
+What changes in the editor, for plugins' observers ([EDITOR.md](../EDITOR.md), "Events"). Built: the sessions' and the edit log's events; `core.selection_changed` comes with the selection (`selection.set`, `selection.get`), `core.theme_changed` with the theme.
+
+| Event | In a plugin | Fields | When |
+|---|---|---|---|
+| `core.session_attached` | `editor::SessionAttached` | `session` | `session.attach` |
+| `core.session_detached` | `editor::SessionDetached` | `session` | `session.detach` |
+| `core.session_lost` | `editor::SessionLost` | `session` | a request finds the game gone (once per session) |
+| `core.edit_applied` | `editor::EditApplied` | `n`, the log entry | `world.set`, `world.set_resource`, a replay's `log.step` |
+| `core.edit_reverted` | `editor::EditReverted` | `n` | `log.revert`, `log.revert_all` (one per entry), a replay's `log.back` |
+| `core.events_dropped` | `editor::EventsDropped` | `n`, how many | events were dropped, more than the core keeps waiting; heard first |
+
+- **Observing.** A plugin's observer takes the event first, as a mod's takes a game's: `app.add_observer(on_edit)` with `fn on_edit(e: On<editor::EditApplied>)` (the bare name, `EditApplied`, works too). An event carries ids only: the plugin reads what changed with a call (`log.list`, `world.get`).
+- **Grants.** Each of these needs `read`, the grant its read needs. A plugin with an observer of one it isn't granted is refused when it loads (`PluginRefused`, `not_granted`, naming the event), so it never hears it.
+- **Delivered after the call, in order.** The core queues events while a call runs (a refused call queues none); the app triggers them in the editor's world at the start of each frame (Bevy's `First`), oldest first, before the plugins' systems run. So an observer's calls see the state after the call that caused the event, and the core is never re-entered from inside a call. Events queued before a plugin has loaded aren't kept for it: a plugin reads the state it starts with.
+- **A plugin's own calls.** An edit a plugin makes (from a system or a command) is heard by every plugin granted `read`, the one that made it too, in a later frame (events carry no author).
+- **Observers don't make events.** While the app delivers events, a plugin's call that would make one is refused with `in_event`: a write to a game (`world.set`, `world.set_resource`, `log.revert`, a replay's step, ..., also from a command the observer runs) and `session.attach` and `session.detach`. Reads go on. So observers can't answer each other's edits forever (one alone, editing on each `core.edit_applied`, or two feeding each other), and the edit log can't grow that way; a plugin that edits in answer to an event does it from a system, in a later frame.
+- **Failing alone.** An observer that traps or runs out of fuel fails as a mod's system does (`ModReport::Failed`); other plugins' observers of the same event hear it and the later ones.
+- **Only the editor triggers them.** A plugin's `commands.trigger(EditApplied { .. })` fails its call (`` `EditApplied` is triggered only by the host ``), so no plugin can make another hear what didn't happen. Plugins' own events (`commands.trigger` of their types) are theirs, as mods' are, named otherwise: a plugin declaring a type named as one of these (`mine::EditApplied`) is refused when it loads (`bad_plugin`), as a mod's types and the host's are told apart by name alone.
+- **Bounds.** The app triggers at most 64 events a frame (`MAX_EVENTS_PER_FRAME`); the rest wait, in order, for the next frames. The core keeps at most 1024 waiting (`MAX_QUEUED_EVENTS`): past it, the newest of the edit log's events is dropped first, so the sessions' events are kept (one of those is dropped only when no edit's is left), and the next frame delivers `core.events_dropped` with the count first (the app logs a warning too): a plugin that hears it reads the state again (`log.list`, `session.list`). A plugin's observer runs once per event within the plugin's fuel and its 64 calls for the frame.
+
 ## The companion
 
 The game-side piece is a Bevy plugin, `OxeonEditorCompanion`, added next to Bevy's `RemotePlugin` in place of `RemoteHttpPlugin`. Its wire protocol is internal: plugins never see it, and it can change at any level. It is written down here because its checks are a security boundary.
@@ -398,10 +420,9 @@ Panel = { name: string, title: string, dock: Dock, entity: u64, shown: bool }
 - The user shows and hides panels: `core.panels` (`ui.panels`), `core.hide <name>` and `core.show <name>`; a plugin running `hide` or `show` is refused (`not_granted`). A hidden panel keeps its nodes (`Display::None` on its outer node, the core's); its plugin's systems still run.
 - **The core's own nodes are out of plugins' reach**: the window's root, the docks, the panels' outer nodes and title rows, and the command line (`oxeon::HiddenFromMods`). A plugin's queries don't see them, and a call whose commands insert on one, despawn it, observe it or put an entity under it (or under anything below it) is refused before any of them applies, a failure reported as any other (`ModReport::Failed`).
   *Why:* what the user approves (installs, grants) and types (tokens on `:attach`) goes through the command line, which a plugin must not be able to draw over or read.
-- **A panel is its plugin's**: its node is `oxeon::OwnedByMod`. Another plugin's commands can't put an entity under it, nor insert on, despawn or observe it or anything under it, refused as above. Its plugin can do all of these but despawn or move the panel's node itself (`ui.close` does that). Other plugins' queries still see a panel's nodes and may write them, as mods in a game share its world.
-  *Why:* a plugin can't take over or empty another's panel by mistake; queries stay as Bevy's, without a filter per plugin.
-  *Known gap:* so another plugin's query can still read a panel's `Text` and rewrite its `Text`, `Node` or `BackgroundColor`. Next on the roadmap: panels isolated from other plugins' queries.
-  *Known gap:* observers of Bevy's lifecycle events (`On<Add<Node>>`) still hear the core's nodes being made: they get the entity, and nothing they can do with it.
+- **A panel is its plugin's**: its node is `oxeon::OwnedByMod`. Another plugin's commands can't put an entity under it, nor insert on, despawn or observe it or anything under it, refused as above. Its plugin can do all of these but despawn or move the panel's node itself (`ui.close` does that). Other plugins' queries don't see the panel's node or anything under it (a node added later, or moved in, included), so they can't read or write its `Text`, `Node`, `BackgroundColor` or any other component; its own plugin's queries see them all. A plugin can't name another's nodes (or the core's) in an event, a message or a component's `Entity` field, can't move into its own panel an entity it didn't spawn (which would hide it from the others), and can't insert `Children` on its panel's nodes (which would set them loose), each refused as above.
+  *Why:* a plugin can't read, take over or empty another's panel, by mistake or not. The filter is by archetype (each node in a panel carries its plugin's marker), so it costs a query nothing per row.
+  *Known gap:* observers of Bevy's lifecycle events (`On<Add<Node>>`) still hear the core's nodes and other plugins' panel nodes being made: they get the entity, and nothing they can do with it.
 - **Input.** Keys reach plugins as commands (on the command line, and later through keymaps), not as raw input: the editor doesn't give plugins `ButtonInput`. Pointer presses on a plugin's own nodes come with buttons (Bevy UI for mods).
 - **Lists.** A panel that lists many things makes rows only for what shows; a virtualized list for that comes with the first panel that needs it (the hierarchy), with its own spec.
 - **Grants.** None: panels reach neither a game nor the machine.
@@ -441,4 +462,4 @@ Color  = "#rrggbb"
 
 ## Not in level 0's first blocks
 
-Starting a game, watches, events, edits of assets, setting a handle, keymaps and storage. Each gets a spec like this one before its code (the events' design is in [EDITOR.md](../EDITOR.md), "Events").
+Starting a game, watches, edits of assets, setting a handle, keymaps and storage. Each gets a spec like this one before its code.

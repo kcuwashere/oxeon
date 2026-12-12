@@ -23,8 +23,9 @@ use crate::messages::ModMessages;
 /// Typed access to the game's events of one type.
 #[derive(Clone, Copy)]
 pub(crate) struct EventFns {
-    /// A mod's observer of this event type, to spawn.
-    pub observe: fn(&mut World, &OxeonBindings, &Arc<LoadedMod>, &SystemInfo) -> Observer,
+    /// A mod's observer of this event type, to spawn, with what it
+    /// captures (a closure's; empty for a function).
+    pub observe: fn(&mut World, &OxeonBindings, &Arc<LoadedMod>, &SystemInfo, Vec<u8>) -> Observer,
     /// Whether the event is about an entity (Bevy's `EntityEvent`), so an
     /// observer of one entity runs for it.
     pub about_entity: bool,
@@ -33,6 +34,9 @@ pub(crate) struct EventFns {
     /// Triggers an event built from a reflected value (a mod's
     /// `commands.trigger(..)`); false if it doesn't convert.
     pub trigger: fn(&mut World, &dyn PartialReflect) -> bool,
+    /// Whether mods may trigger it: not an event only the host triggers
+    /// ([`crate::OxeonAppExt::expose_host_event_to_mods`]).
+    pub mods_trigger: bool,
 }
 
 impl EventFns {
@@ -51,6 +55,7 @@ impl EventFns {
                 }
                 None => false,
             },
+            mods_trigger: true,
         }
     }
 }
@@ -204,7 +209,7 @@ impl Observes {
         let Some(SystemParam::On {
             ty,
             lifecycle: is_lifecycle,
-        }) = info.params.first()
+        }) = on_param(info)
         else {
             return Err(format!(
                 "an observer takes `On<E>` as its first parameter (`fn {}(event: On<E>, ..)`)",
@@ -265,29 +270,42 @@ impl Observes {
         }
     }
 
-    /// The mod's observer `info` of it, to spawn.
+    /// The mod's observer `info` of it, to spawn, with what it captures
+    /// (a closure's, kept by the observer for its calls; empty for a
+    /// function).
     pub fn observer(
         &self,
         world: &mut World,
         bindings: &OxeonBindings,
         m: &Arc<LoadedMod>,
         info: &SystemInfo,
+        captures: Vec<u8>,
     ) -> Observer {
         use crate::systems::lifecycle_observer as o;
+        let c = captures;
         match self {
-            Observes::Game(fns) => (fns.observe)(world, bindings, m, info),
+            Observes::Game(fns) => (fns.observe)(world, bindings, m, info, c),
             Observes::Lifecycle(kind, components) => match kind {
-                Lifecycle::Add => o::<Add<()>>(world, bindings, m, info),
-                Lifecycle::Insert => o::<Insert<()>>(world, bindings, m, info),
-                Lifecycle::Discard => o::<Discard<()>>(world, bindings, m, info),
-                Lifecycle::Remove => o::<Remove<()>>(world, bindings, m, info),
-                Lifecycle::Despawn => o::<Despawn<()>>(world, bindings, m, info),
+                Lifecycle::Add => o::<Add<()>>(world, bindings, m, info, c),
+                Lifecycle::Insert => o::<Insert<()>>(world, bindings, m, info, c),
+                Lifecycle::Discard => o::<Discard<()>>(world, bindings, m, info, c),
+                Lifecycle::Remove => o::<Remove<()>>(world, bindings, m, info, c),
+                Lifecycle::Despawn => o::<Despawn<()>>(world, bindings, m, info, c),
             }
             .with_components(components.iter().copied()),
             Observes::Own(key) => {
-                crate::systems::own_observer(world, bindings, m, info, key.clone())
+                crate::systems::own_observer(world, bindings, m, info, key.clone(), c)
             }
         }
+    }
+}
+
+/// An observer's `On<E>`: its first parameter, after a closure's
+/// captures.
+pub(crate) fn on_param(info: &SystemInfo) -> Option<&SystemParam> {
+    match info.params.first() {
+        Some(SystemParam::Captures { .. }) => info.params.get(1),
+        first => first,
     }
 }
 
@@ -309,17 +327,26 @@ pub(crate) const MAX_ENTITY_OBSERVERS: usize = 10_000;
 /// bug is plain to see.
 pub(crate) const MAX_OBSERVERS_PER_ENTITY: u32 = 64;
 
+/// How many bytes closures observing entities may capture, all of a
+/// mod's together: the host keeps each observer's copy until its entity
+/// despawns, so this bounds what they hold, as [`MAX_ENTITY_OBSERVERS`]
+/// does their number. 1 MiB is 100 bytes for each of 10,000 observers
+/// (an entity and a few numbers each), or a few large ones.
+pub(crate) const MAX_CAPTURE_BYTES: usize = 1 << 20;
+
 /// A mod's observers of entities, counted (those its calls' commands
-/// will add among them, reserved when the call returned), all together
-/// and by entity: what [`MAX_ENTITY_OBSERVERS`] and
-/// [`MAX_OBSERVERS_PER_ENTITY`] are checked against, with no world at
-/// hand. An observer's count goes with its [`ObserverSlot`].
+/// will add among them, reserved when the call returned), all together,
+/// by entity and by the bytes their closures capture: what
+/// [`MAX_ENTITY_OBSERVERS`], [`MAX_OBSERVERS_PER_ENTITY`] and
+/// [`MAX_CAPTURE_BYTES`] are checked against, with no world at hand. An
+/// observer's count goes with its [`ObserverSlot`].
 #[derive(Default, Debug)]
 pub(crate) struct ObserverCounts {
     total: usize,
     /// By the entity's bits as the mod gave them (a reserved observer of
     /// an entity the call spawns: by the call's stand-in for it).
     by_entity: HashMap<u64, u32>,
+    bytes: usize,
 }
 
 pub(crate) type SharedObserverCounts = Arc<std::sync::Mutex<ObserverCounts>>;
@@ -328,40 +355,51 @@ fn lock(counts: &SharedObserverCounts) -> std::sync::MutexGuard<'_, ObserverCoun
     counts.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// One `observe`'s room: its entity (as [`ObserverCounts::by_entity`]
+/// keys it) and the bytes its closure captures.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Room {
+    pub key: u64,
+    pub bytes: usize,
+}
+
 impl ObserverCounts {
-    fn add(&mut self, key: u64, n: u32) {
+    fn add(&mut self, room: Room, n: u32) {
         self.total += n as usize;
-        *self.by_entity.entry(key).or_default() += n;
+        *self.by_entity.entry(room.key).or_default() += n;
+        self.bytes += room.bytes;
     }
 
-    fn remove(&mut self, key: u64) {
+    fn remove(&mut self, room: Room) {
         self.total = self.total.saturating_sub(1);
-        if let Some(n) = self.by_entity.get_mut(&key) {
+        self.bytes = self.bytes.saturating_sub(room.bytes);
+        if let Some(n) = self.by_entity.get_mut(&room.key) {
             *n -= 1;
             if *n == 0 {
-                self.by_entity.remove(&key);
+                self.by_entity.remove(&room.key);
             }
         }
     }
 }
 
-/// Reserves room for the observers a call's commands add (`entities`,
-/// the entity of each `observe`), or fails, reserving nothing, if they'd
-/// go past a limit. [`take_reserved`] gives each back as its command
-/// applies.
+/// Reserves room for the observers a call's commands add (`rooms`, one
+/// for each `observe`), or fails, reserving nothing, if they'd go past a
+/// limit. [`take_reserved`] gives each back as its command applies.
 pub(crate) fn reserve_observers(
     counts: &SharedObserverCounts,
-    entities: &[u64],
+    rooms: &[Room],
 ) -> Result<(), String> {
-    if entities.is_empty() {
+    if rooms.is_empty() {
         return Ok(());
     }
     let mut batch: HashMap<u64, u32> = HashMap::new();
-    for e in entities {
-        *batch.entry(*e).or_default() += 1;
+    let mut bytes = 0usize;
+    for r in rooms {
+        *batch.entry(r.key).or_default() += 1;
+        bytes = bytes.saturating_add(r.bytes);
     }
     let mut c = lock(counts);
-    if c.total + entities.len() > MAX_ENTITY_OBSERVERS {
+    if c.total + rooms.len() > MAX_ENTITY_OBSERVERS {
         return Err(format!(
             "observes entities with more than {MAX_ENTITY_OBSERVERS} observers of entities at once"
         ));
@@ -373,61 +411,70 @@ pub(crate) fn reserve_observers(
             ));
         }
     }
-    for (e, n) in batch {
-        c.add(e, n);
+    if c.bytes.saturating_add(bytes) > MAX_CAPTURE_BYTES {
+        return Err(format!(
+            "observes entities with more than {MAX_CAPTURE_BYTES} bytes of what closures observing entities capture, at once"
+        ));
+    }
+    for r in rooms {
+        c.add(*r, 1);
     }
     Ok(())
 }
 
-/// Gives back the room reserved for one `observe` of `key`, its
-/// observer not spawned.
-pub(crate) fn give_back(counts: &SharedObserverCounts, key: u64) {
-    lock(counts).remove(key);
+/// Gives back the room reserved for one `observe`, its observer not
+/// spawned.
+pub(crate) fn give_back(counts: &SharedObserverCounts, room: Room) {
+    lock(counts).remove(room);
 }
 
-/// Moves the room reserved for one `observe` of `key` to its observer,
-/// about to be spawned on `entity`: the [`ObserverSlot`] to spawn it with.
+/// Moves the room reserved for one `observe` to its observer, about to
+/// be spawned on `entity`: the [`ObserverSlot`] to spawn it with.
 pub(crate) fn take_reserved(
     counts: &SharedObserverCounts,
-    key: u64,
+    room: Room,
     entity: Entity,
 ) -> ObserverSlot {
     let mut c = lock(counts);
-    c.remove(key);
-    c.add(entity.to_bits(), 1);
+    c.remove(room);
+    let room = Room {
+        key: entity.to_bits(),
+        bytes: room.bytes,
+    };
+    c.add(room, 1);
     ObserverSlot {
         counts: counts.clone(),
-        key: entity.to_bits(),
+        room,
     }
 }
 
-/// On a mod's observer of an entity: its count in the mod's
-/// [`ObserverCounts`], given back when the observer goes (despawned with
-/// its entity, or when the mod unloads).
+/// On a mod's observer of an entity: its count (and its captures' bytes)
+/// in the mod's [`ObserverCounts`], given back when the observer goes
+/// (despawned with its entity, or when the mod unloads).
 #[derive(Component)]
 pub(crate) struct ObserverSlot {
     counts: SharedObserverCounts,
-    key: u64,
+    room: Room,
 }
 
 impl Drop for ObserverSlot {
     fn drop(&mut self) {
-        lock(&self.counts).remove(self.key);
+        lock(&self.counts).remove(self.room);
     }
 }
 
-/// The room reserved for a call's `observe`s not applied yet (by their
-/// entities, in order), given back if the call's commands stop early.
+/// The room reserved for a call's `observe`s not applied yet (in order),
+/// given back if the call's commands stop early.
 pub(crate) struct Reserved {
     pub counts: SharedObserverCounts,
-    pub keys: std::collections::VecDeque<u64>,
+    pub rooms: std::collections::VecDeque<Room>,
 }
 
 impl Drop for Reserved {
     fn drop(&mut self) {
         let mut c = lock(&self.counts);
-        for key in self.keys.drain(..) {
-            c.remove(key);
+        for room in self.rooms.drain(..) {
+            c.remove(room);
         }
     }
 }
@@ -453,7 +500,7 @@ pub(crate) fn entity_observers(
                 .ok_or_else(|| format!("`{name}` isn't compiled as an observer"))?;
             let observes = Observes::of(world, bindings, m, info)?;
             if !observes.about_entity() {
-                let Some(SystemParam::On { ty, .. }) = info.params.first() else {
+                let Some(SystemParam::On { ty, .. }) = on_param(info) else {
                     unreachable!("`Observes::of` found its `On`");
                 };
                 return Err(format!(

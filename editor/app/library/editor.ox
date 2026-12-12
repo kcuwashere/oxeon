@@ -13,6 +13,11 @@ fn __editor_response(addr: usize, len: usize) -> u32;
 
 pub use json::Json;
 
+/// The core's events, for a plugin's observers (`fn on_edit(e:
+/// On<editor::EditApplied>)`): ids only, read with a call. Observing one
+/// needs `read`. (They're the editor's, given as a game gives its events.)
+pub use {EditApplied, EditReverted, EventsDropped, SessionAttached, SessionDetached, SessionLost};
+
 /// A call's error: `code` is stable, for matching (`not_granted`,
 /// `no_session`, ...); `message` is for people.
 #[derive(Debug, Clone, PartialEq)]

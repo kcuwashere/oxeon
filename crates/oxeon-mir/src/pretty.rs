@@ -229,6 +229,7 @@ fn terminator_str(t: &Terminator, res: &Resolution) -> String {
                 ),
                 crate::HostFn::Despawn => "host::despawn".to_owned(),
                 crate::HostFn::Observe(f) => format!("host::observe::<{}>", res.def(*f).name),
+                crate::HostFn::ObserveClosure(id) => format!("host::observe::<{{closure@{id}}}>"),
                 crate::HostFn::Write(t) => format!("host::write::<{}>", t.display(res)),
                 crate::HostFn::Trigger(t) => format!("host::trigger::<{}>", t.display(res)),
                 crate::HostFn::LoadAsset(t) => format!("host::load_asset::<{}>", t.display(res)),
