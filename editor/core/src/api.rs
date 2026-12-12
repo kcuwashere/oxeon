@@ -76,6 +76,8 @@ pub enum EntityRef {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EntityData {
     pub entity: u64,
+    /// As Bevy displays it: `12v0`.
+    pub display: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// By full type path, as Bevy's reflection serializes them.
@@ -379,6 +381,14 @@ pub enum Call {
     ThemeGet,
     #[serde(rename = "theme.list")]
     ThemeList,
+    /// `entities` as `Entity::to_bits`; none selects nothing.
+    #[serde(rename = "selection.set")]
+    SelectionSet {
+        session: SessionId,
+        entities: Vec<u64>,
+    },
+    #[serde(rename = "selection.get")]
+    SelectionGet,
 }
 
 impl Call {
@@ -415,6 +425,8 @@ impl Call {
             | Call::WorldGet { .. }
             | Call::WorldEntities { .. }
             | Call::WorldGetResource { .. }
+            | Call::SelectionSet { .. }
+            | Call::SelectionGet
             | Call::LogList
             | Call::LogReplayState => &[Read],
             Call::WorldSet { .. }

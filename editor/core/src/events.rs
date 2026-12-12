@@ -31,6 +31,8 @@ pub enum Event {
     /// `core.theme_changed`: the current theme changed, chosen
     /// (`theme.set`, `:theme`) or redefined; read `editor::Theme` again.
     ThemeChanged,
+    /// `core.selection_changed`: read `selection.get`.
+    SelectionChanged,
 }
 
 impl Event {
@@ -44,6 +46,7 @@ impl Event {
             Event::EditReverted { .. } => "core.edit_reverted",
             Event::EventsDropped { .. } => "core.events_dropped",
             Event::ThemeChanged => "core.theme_changed",
+            Event::SelectionChanged => "core.selection_changed",
         }
     }
 
@@ -55,7 +58,7 @@ impl Event {
 
 /// The core's events by name, with the grant hearing each needs: the grant
 /// its read needs (`None`: none, as `theme.get` needs none).
-pub const EVENTS: [(&str, Option<EditorGrant>); 7] = [
+pub const EVENTS: [(&str, Option<EditorGrant>); 8] = [
     ("core.session_attached", Some(EditorGrant::Read)),
     ("core.session_detached", Some(EditorGrant::Read)),
     ("core.session_lost", Some(EditorGrant::Read)),
@@ -63,6 +66,7 @@ pub const EVENTS: [(&str, Option<EditorGrant>); 7] = [
     ("core.edit_reverted", Some(EditorGrant::Read)),
     ("core.events_dropped", Some(EditorGrant::Read)),
     ("core.theme_changed", None),
+    ("core.selection_changed", Some(EditorGrant::Read)),
 ];
 
 /// The most events the core keeps for the app to take: past it, the edit

@@ -16,6 +16,7 @@ mod grants;
 mod install;
 mod line;
 mod scene;
+mod selection;
 mod theme;
 mod ui;
 
@@ -37,6 +38,7 @@ use oxeon_editor_protocol::{
     READING_METHODS, STABLE_ID_TYPE_PATH, TIMING_METHOD, TO_RON_METHOD,
 };
 use scene::Scene;
+pub use selection::{MAX_SELECTION, Selection};
 use serde_json::{Value, json};
 pub use theme::{
     CONTRAST_PAIRS, DEFAULT_THEME, MAX_THEME_NAME, MAX_THEMES, MIN_CONTRAST, Theme, Tokens,
@@ -142,6 +144,8 @@ pub struct Editor {
     ui: ui::Ui,
     /// The themes, and the current one.
     themes: theme::Themes,
+    /// The entities the user works on (`selection.get`).
+    selection: Selection,
 }
 
 /// A replay of the edit log: `edits[..at]` are applied, the rest reverted.
@@ -187,6 +191,7 @@ impl Editor {
             delivering: false,
             ui: ui::Ui::default(),
             themes: theme::Themes::default(),
+            selection: Selection::default(),
         };
         core_commands(&mut editor);
         editor
@@ -295,6 +300,7 @@ impl Editor {
         let index = self.index(session)?;
         self.sessions.remove(index);
         self.events.push(Event::SessionDetached { session });
+        self.unselect_session(session);
         Ok(())
     }
 
@@ -666,6 +672,7 @@ impl Editor {
         });
         Ok(EntityData {
             entity: bits,
+            display: bevy::display(bits),
             id,
             components,
             skipped,
@@ -1826,6 +1833,8 @@ impl Editor {
             Call::ThemeSet { name } => to_json(self.set_theme(&name)?),
             Call::ThemeGet => to_json(self.theme()),
             Call::ThemeList => to_json(self.themes()),
+            Call::SelectionSet { session, entities } => to_json(self.select(session, entities)?),
+            Call::SelectionGet => to_json(self.selection()),
         })
     }
 }
@@ -2362,7 +2371,8 @@ fn split_field(typed: &str) -> (&str, Option<&str>) {
 }
 
 /// Whether the core's command `name` writes to a game or changes the
-/// sessions, so makes an event (`replay_end` only ends the replay).
+/// sessions or the selection, so makes an event (`replay_end` only ends
+/// the replay). (`:select #id` reads the game before it selects.)
 fn core_writes(name: &str) -> bool {
     matches!(
         name.strip_prefix("core.").unwrap_or(name),
@@ -2376,6 +2386,7 @@ fn core_writes(name: &str) -> bool {
             | "step"
             | "back"
             | "move"
+            | "select"
     )
 }
 
@@ -2386,7 +2397,7 @@ fn core_needs(name: &str) -> &'static [EditorGrant] {
     use EditorGrant::{Edit, Read, Scene, Sessions};
     match name.strip_prefix("core.").unwrap_or(name) {
         "attach" | "detach" => &[Sessions],
-        "sessions" | "get" | "entities" | "resource" | "timing" | "log" => &[Read],
+        "sessions" | "get" | "entities" | "select" | "resource" | "timing" | "log" => &[Read],
         "set" | "set_resource" | "revert" | "revert_all" | "replay" | "step" | "back"
         | "replay_end" => &[Edit],
         "keep" => &[Read, Scene],
@@ -2406,7 +2417,7 @@ fn core_commands(editor: &mut Editor) {
         summary: summary.to_owned(),
         args,
     };
-    let core: [(CommandSpec, Handler); 27] = [
+    let core: [(CommandSpec, Handler); 28] = [
         (
             command(
                 "attach",
@@ -2651,6 +2662,22 @@ fn core_commands(editor: &mut Editor) {
                     None => editor.current()?,
                 };
                 Ok(to_json(editor.entities(session)?))
+            }),
+        ),
+        (
+            command(
+                "select",
+                "Select entities of the current game, for the panels that follow the selection; none selects nothing.",
+                vec![ArgSpec::new("entity", ArgKind::Entity).optional().many()],
+            ),
+            Box::new(|editor, args| {
+                let session = editor.current()?;
+                let index = editor.index(session)?;
+                let entities = args
+                    .iter()
+                    .map(|arg| editor.resolve(index, &entity_arg(arg)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(to_json(editor.select(session, entities)?))
             }),
         ),
         (

@@ -22,7 +22,7 @@ pub use Theme;
 /// On<editor::EditApplied>)`): ids only, read with a call. Observing one
 /// needs `read`, but `ThemeChanged` (read `Res<editor::Theme>`) none.
 /// (They're the editor's, given as a game gives its events.)
-pub use {EditApplied, EditReverted, EventsDropped, SessionAttached, SessionDetached, SessionLost, ThemeChanged};
+pub use {EditApplied, EditReverted, EventsDropped, SelectionChanged, SessionAttached, SessionDetached, SessionLost, ThemeChanged};
 
 /// A call's error: `code` is stable, for matching (`not_granted`,
 /// `no_session`, ...); `message` is for people.
@@ -125,7 +125,9 @@ pub mod world {
     }
 
     /// `world.get`: every component of `entity` (`Entity::to_bits`, as
-    /// BRP gives it) in the game attached as `session`. Needs `read`.
+    /// BRP gives it) in the game attached as `session`: `{ entity,
+    /// display, id?, components, skipped }`, `components` by full type
+    /// path, `skipped` those that couldn't be read, with why. Needs `read`.
     pub fn get(session: u32, entity: u64) -> Result<Json, Error> {
         let entity = Json::Object(vec![("entity".to_string(), Json::Number(entity.to_string()))]);
         super::call(&super::message(
@@ -133,6 +135,38 @@ pub mod world {
             vec![
                 ("session".to_string(), Json::Number(session.to_string())),
                 ("entity".to_string(), entity),
+            ],
+        ))
+    }
+}
+
+/// The selection (API.md, "The selection"): entities of one session the
+/// user works on, which panels follow; `SelectionChanged` says it changed.
+pub mod selection {
+    use super::{Error, Json};
+
+    /// `selection.get`: `{ session, entities }`, `entities` as
+    /// `Entity::to_bits`, the first being the one a panel showing one
+    /// entity shows; `{ entities: [] }` when nothing is selected. Needs
+    /// `read`.
+    pub fn get() -> Result<Json, Error> {
+        super::call(&super::message("selection.get", Vec::new()))
+    }
+
+    /// `selection.set`: `entities` (as `world.entities`' rows give them)
+    /// of the game attached as `session` become the selection; none
+    /// selects nothing. Needs `read`; refused in an observer of the
+    /// editor's events (`in_event`) when it would change the selection.
+    pub fn set(session: u32, entities: Vec<u64>) -> Result<Json, Error> {
+        let mut list = Vec::new();
+        for entity in entities {
+            list.push(Json::Number(entity.to_string()));
+        }
+        super::call(&super::message(
+            "selection.set",
+            vec![
+                ("session".to_string(), Json::Number(session.to_string())),
+                ("entities".to_string(), Json::Array(list)),
             ],
         ))
     }

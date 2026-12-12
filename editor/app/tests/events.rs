@@ -292,19 +292,35 @@ fn observing_without_read_is_refused() {
         &["sessions"],
         "use bevy::prelude::*;\n\nfn applied(e: On<editor::EditApplied>) {\n    info!(\"applied {}\", e.n);\n}\n\npub fn plugin(app: &mut App) {\n    app.add_observer(applied);\n}\n",
     );
-    let mut run = Run::start(editor);
-    assert_eq!(run.refused.len(), 2, "{:?}", run.refused);
-    assert_eq!(run.refused[1].plugin.as_deref(), Some("blind_too"));
-    assert!(
-        run.refused[1]
-            .error
-            .message
-            .contains("observing `core.edit_applied`"),
-        "{:?}",
-        run.refused[1]
+    plugin(
+        &mut editor,
+        &root,
+        "blind_three",
+        &[],
+        "use bevy::prelude::*;\n\nfn selected(_: On<SelectionChanged>) {\n    info!(\"selected\");\n}\n\npub fn plugin(app: &mut App) {\n    app.add_observer(selected);\n}\n",
     );
-    let refused = &run.refused[0];
-    assert_eq!(refused.plugin.as_deref(), Some("blind"));
+    let mut run = Run::start(editor);
+    assert_eq!(run.refused.len(), 3, "{:?}", run.refused);
+    let refused = |name: &str| {
+        run.refused
+            .iter()
+            .find(|r| r.plugin.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("{name}: {:?}", run.refused))
+    };
+    for (name, observed) in [
+        ("blind_too", "core.edit_applied"),
+        ("blind_three", "core.selection_changed"),
+    ] {
+        let refused = refused(name);
+        assert!(
+            refused
+                .error
+                .message
+                .contains(&format!("observing `{observed}`")),
+            "{refused:?}"
+        );
+    }
+    let refused = refused("blind");
     assert_eq!(refused.error.code, "not_granted");
     assert!(
         refused
@@ -315,6 +331,7 @@ fn observing_without_read_is_refused() {
         refused.error.message
     );
     run.line(&format!(":attach {game} {TOKEN}"));
+    run.line(":select 0v0");
     run.frames(2);
     assert!(run.logs.is_empty(), "{:?}", run.logs);
 }
