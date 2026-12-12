@@ -151,6 +151,36 @@ struct QuerySpec {
     owned: Option<(ComponentId, ComponentId)>,
 }
 
+/// The first two of a system's queries that Bevy refuses together, as
+/// its access check does: one changes a component the other reads or
+/// changes, and no `With`/`Without` keeps them apart. One query refusing
+/// itself (a component read and changed) is `(i, i)`.
+fn conflicting(specs: &[QuerySpec]) -> Option<(usize, usize)> {
+    let touches = |x: &QuerySpec, y: &QuerySpec| {
+        x.writes
+            .iter()
+            .any(|id| y.writes.contains(id) || y.reads.contains(id))
+    };
+    for (j, b) in specs.iter().enumerate() {
+        let itself = b
+            .writes
+            .iter()
+            .enumerate()
+            .any(|(k, id)| b.reads.contains(id) || b.writes[..k].contains(id));
+        if itself {
+            return Some((j, j));
+        }
+        for (i, a) in specs[..j].iter().enumerate() {
+            let disjoint = a.with.iter().any(|id| b.without.contains(id))
+                || b.with.iter().any(|id| a.without.contains(id));
+            if (touches(a, b) || touches(b, a)) && !disjoint {
+                return Some((i, j));
+            }
+        }
+    }
+    None
+}
+
 /// A mutable component (or resource) to copy back after the call, if the
 /// system changed it.
 /// Unchanged values aren't written back, so they aren't marked as changed:
@@ -1305,7 +1335,8 @@ impl Runner {
         system: &SystemInfo,
     ) -> (Runner, Vec<QuerySpec>) {
         let registry = world.resource::<AppTypeRegistry>().clone();
-        let (params, mut specs, receivers) = plan(world, &registry.read(), bindings, m, system);
+        let (mut params, mut specs, mut receivers) =
+            plan(world, &registry.read(), bindings, m, system);
         // A plugin's calls to the editor: it takes what answers them
         // mutably, so Bevy runs such systems one at a time.
         let editor = match world.get_resource::<EditorHook>() {
@@ -1318,6 +1349,18 @@ impl Runner {
             }
             _ => None,
         };
+        // Bevy panics on queries of one system that conflict (B0001).
+        // Code generation refuses such a system first; should one get
+        // here anyway, it gets no access and each call fails, saying why.
+        let mut editor = editor;
+        if let Some((a, b)) = conflicting(&specs) {
+            params = vec![Param::Missing(format!(
+                "its parameters conflict (queries {a} and {b} reach the same data, one changing it): Bevy refuses such a system (error[B0001])"
+            ))];
+            specs.clear();
+            receivers.clear();
+            editor = None;
+        }
         let runner = Runner {
             m: m.clone(),
             system: system.clone(),
@@ -1664,5 +1707,46 @@ mod tests {
         assert!(err.contains("more than the mod's memory can hold"), "{err}");
         assert!(super::grow(&mut buf, 8, usize::MAX, 2, usize::MAX).is_err());
         assert_eq!(buf.len(), 8 + 64);
+    }
+
+    /// Queries Bevy refuses together are found as its access check finds
+    /// them; disjoint ones (`With<A>` against `Without<A>`) and readers
+    /// aren't.
+    #[test]
+    fn conflicting_queries_are_found() {
+        use super::{QuerySpec, conflicting};
+        use bevy_ecs::component::ComponentId;
+        let (t, a) = (ComponentId::new(1), ComponentId::new(2));
+        let spec = |reads: &[ComponentId],
+                    writes: &[ComponentId],
+                    with: &[ComponentId],
+                    without: &[ComponentId]| {
+            QuerySpec {
+                reads: reads.to_vec(),
+                writes: writes.to_vec(),
+                with: [reads, writes, with].concat(),
+                without: without.to_vec(),
+                owned: None,
+            }
+        };
+        let write = spec(&[], &[t], &[], &[]);
+        let read = spec(&[t], &[], &[], &[]);
+        assert_eq!(
+            conflicting(&[spec(&[a], &[], &[], &[]), write, spec(&[], &[t], &[], &[])]),
+            Some((1, 2))
+        );
+        assert_eq!(
+            conflicting(&[read, spec(&[], &[t], &[], &[])]),
+            Some((0, 1))
+        );
+        assert_eq!(conflicting(&[spec(&[t], &[t], &[], &[])]), Some((0, 0)));
+        assert_eq!(
+            conflicting(&[spec(&[t], &[], &[], &[]), spec(&[t], &[], &[], &[])]),
+            None
+        );
+        assert_eq!(
+            conflicting(&[spec(&[], &[t], &[a], &[]), spec(&[], &[t], &[], &[a])]),
+            None
+        );
     }
 }

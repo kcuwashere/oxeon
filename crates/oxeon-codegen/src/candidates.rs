@@ -457,6 +457,14 @@ pub(crate) fn candidate<'a>(
         Class::Scalar(s) => RetRepr::Value(s),
         Class::Memory(_) => RetRepr::Memory,
     };
+    // Parameters Bevy refuses together (`Query<&mut T>` twice): a panic
+    // when the game starts the system, so it's never compiled as one.
+    if system_params {
+        let names: Vec<String> = f.sig.params.iter().map(|p| pat_name(&p.pat)).collect();
+        if let Some(why) = crate::schedule::param_conflict(&system, &names) {
+            return Err(why);
+        }
+    }
     let is_system = system_params && !f.sig.params.is_empty() && ret == RetRepr::None;
     // `-> Result<(), E>`: compiled again as a system ([`Callee::System`]).
     let returns_result = matches!(&ret_ty, Ty::Adt(d, args)
@@ -647,9 +655,23 @@ pub(crate) fn observer_candidate<'a>(
             "observes an entity with a closure returning something other than `()`".to_owned(),
         );
     }
+    let names: Vec<String> = std::iter::once("_".to_owned())
+        .chain(closure.params.iter().map(|p| pat_name(&p.pat)))
+        .collect();
+    if let Some(why) = crate::schedule::param_conflict(&system, &names) {
+        return Err(why);
+    }
     c.export_name = crate::instances::observer_name(id);
     c.system = Some(system);
     Ok(c)
+}
+
+/// A parameter's name, for messages (`_` for any other pattern).
+fn pat_name(p: &ast::Pat) -> String {
+    match &p.kind {
+        ast::PatKind::Ident { name, .. } => name.name.to_string(),
+        _ => "_".to_owned(),
+    }
 }
 
 /// Whether values of `ty` are plain data the host can keep as bytes
