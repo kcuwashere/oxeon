@@ -1190,7 +1190,10 @@ pub(crate) fn decide(
         name: m.path.clone(),
         system: system.to_owned(),
         kind: e.kind,
-        error: e.message,
+        error: match e.kind {
+            ModFailureKind::Host => oxeon_compiler::shown_type_names(&e.message),
+            _ => e.message,
+        },
         action: ModFailurePolicy::strict(e.kind),
     };
     failure.action = policy.decide(&failure);

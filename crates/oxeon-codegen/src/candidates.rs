@@ -344,7 +344,7 @@ pub(crate) struct Filters {
 
 /// The `With`, `Without`, `Changed` and `Added` filters of `Query<D, F>`.
 /// `F` is one filter or a tuple of them.
-pub(crate) fn query_filters(ty: &ast::Ty) -> Filters {
+pub(crate) fn query_filters(ty: &ast::Ty, lcx: &LayoutCx) -> Filters {
     let mut out = Filters::default();
     let ast::TyKind::Path(path) = &ty.kind else {
         return out;
@@ -384,7 +384,11 @@ pub(crate) fn query_filters(ty: &ast::Ty) -> Filters {
         let ast::TyKind::Path(cp) = &t.kind else {
             continue;
         };
-        let Some(component) = cp.segments.last().map(|s| s.ident.name.clone()) else {
+        let Some(component) = lcx
+            .names
+            .path_name(cp, lcx.res)
+            .or_else(|| cp.segments.last().map(|s| s.ident.name.clone()))
+        else {
             continue;
         };
         match last.ident.name.as_str() {
@@ -548,7 +552,7 @@ fn system_param(
             });
         }
         q.row_size = align_to(q.row_size, row_align);
-        let filters = query_filters(ast_ty);
+        let filters = query_filters(ast_ty, lcx);
         let param = if kind == Some("MessageReader") {
             SystemParam::Messages {
                 ty: components[0].ty.clone(),
@@ -569,16 +573,16 @@ fn system_param(
     let repr = param_repr(lcx, ty)?;
     let param = match (kind, ty) {
         (Some("Res" | "ResMut"), Ty::Ref(mutable, inner)) => Some(SystemParam::Res {
-            ty: inner.display(res),
+            ty: lcx.host_name(inner),
             mutable: *mutable,
         }),
         (Some("Commands"), Ty::Adt(..)) => Some(SystemParam::Commands),
         (Some("On"), Ty::Adt(_, args)) if args.len() == 1 => Some(SystemParam::On {
-            ty: args[0].display(res),
+            ty: lcx.host_name(&args[0]),
             lifecycle: is_lifecycle(res, &args[0]),
         }),
         (Some("MessageWriter"), Ty::Adt(_, args)) => Some(SystemParam::MessageWriter {
-            ty: args.first().map_or_else(String::new, |t| t.display(res)),
+            ty: args.first().map_or_else(String::new, |t| lcx.host_name(t)),
         }),
         _ => None,
     };

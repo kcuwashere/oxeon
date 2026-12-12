@@ -278,10 +278,18 @@ fn struct_layouts_fields_and_methods() {
                    fn scale(&mut self, k: f32) { self.x *= k; self.y = self.y * k; }\n\
                }";
     let out = build(src);
-    let vec2 = out.layouts.iter().find(|l| l.name == "Vec2").unwrap();
+    let vec2 = out
+        .layouts
+        .iter()
+        .find(|l| l.name == "crate::Vec2")
+        .unwrap();
     assert_eq!((vec2.size, vec2.align), (8, 4));
     // Fields keep their order, each aligned to its own size.
-    let mixed = out.layouts.iter().find(|l| l.name == "Mixed").unwrap();
+    let mixed = out
+        .layouts
+        .iter()
+        .find(|l| l.name == "crate::Mixed")
+        .unwrap();
     let offsets: Vec<(&str, u32)> = mixed
         .fields
         .iter()
@@ -328,19 +336,19 @@ fn systems_are_described_for_the_host() {
         regen.params,
         [
             SystemParam::Res {
-                ty: "Time".into(),
+                ty: "crate::Time".into(),
                 mutable: false
             },
             SystemParam::Query {
                 row_size: 8,
                 components: vec![
                     QueryComponent {
-                        ty: "Health".into(),
+                        ty: "crate::Health".into(),
                         mutable: true,
                         offset: 0
                     },
                     QueryComponent {
-                        ty: "Regen".into(),
+                        ty: "crate::Regen".into(),
                         mutable: false,
                         offset: 4
                     },
@@ -390,7 +398,10 @@ fn commands_entities_and_filters() {
         "{:?}",
         out.notes.iter().map(|n| &n.message).collect::<Vec<_>>()
     );
-    assert_eq!(out.command_components, ["Health", "Regen", "Boss"]);
+    assert_eq!(
+        out.command_components,
+        ["crate::Health", "crate::Regen", "crate::Boss"]
+    );
     let reap = out.systems.iter().find(|s| s.name == "reap").unwrap();
     assert_eq!(
         reap.params,
@@ -400,18 +411,18 @@ fn commands_entities_and_filters() {
                 row_size: 16,
                 components: vec![
                     QueryComponent {
-                        ty: "Entity".into(),
+                        ty: "crate::Entity".into(),
                         mutable: false,
                         offset: 0
                     },
                     QueryComponent {
-                        ty: "Health".into(),
+                        ty: "crate::Health".into(),
                         mutable: false,
                         offset: 8
                     },
                 ],
-                with: vec!["Regen".into()],
-                without: vec!["Boss".into()],
+                with: vec!["crate::Regen".into()],
+                without: vec!["crate::Boss".into()],
                 changed: vec![],
                 added: vec![],
             },
@@ -800,15 +811,15 @@ fn message_readers_and_writers() {
         react.params,
         [
             SystemParam::Messages {
-                ty: "Hit".into(),
+                ty: "crate::Hit".into(),
                 row_size: 8
             },
             SystemParam::MessageWriter {
-                ty: "Killed".into()
+                ty: "crate::Killed".into()
             },
         ]
     );
-    assert_eq!(out.command_components, ["Killed"]);
+    assert_eq!(out.command_components, ["crate::Killed"]);
     let module = wasmtime::Module::new(&Engine::default(), &out.wasm).unwrap();
     let imports: Vec<String> = module.imports().map(|i| i.name().to_owned()).collect();
     assert_eq!(imports, ["write"]);
@@ -843,7 +854,7 @@ fn observers() {
     assert_eq!(
         on_hit.params[0],
         SystemParam::On {
-            ty: "Hit".into(),
+            ty: "crate::Hit".into(),
             lifecycle: false
         }
     );
@@ -919,7 +930,7 @@ fn closure_entity_observers() {
     assert_eq!(observer.len(), 1, "{:?}", out.systems);
     assert_eq!(observer[0].schedule.as_deref(), Some(ENTITY_OBSERVER));
     assert_eq!(observer[0].params[0], SystemParam::Captures { size: 8 });
-    assert!(matches!(&observer[0].params[1], SystemParam::On { ty, .. } if ty == "Hit"));
+    assert!(matches!(&observer[0].params[1], SystemParam::On { ty, .. } if ty == "crate::Hit"));
     assert!(matches!(&observer[0].params[2], SystemParam::Query { .. }));
 }
 
@@ -972,7 +983,7 @@ fn host_layouts_match_compiled_layouts() {
     let t = out
         .layouts
         .iter()
-        .find(|l| l.name == "T")
+        .find(|l| l.name == "crate::T")
         .expect("a layout for T");
     let fields: Vec<(&str, &str, u32)> = t
         .fields
@@ -983,9 +994,9 @@ fn host_layouts_match_compiled_layouts() {
         fields,
         [
             ("a", "u8", 0),
-            ("v", "V", 8),
+            ("v", "crate::V", 8),
             ("b", "u16", 24),
-            ("w", "V", 32)
+            ("w", "crate::V", 32)
         ]
     );
     assert_eq!((t.size, t.align), (48, 8));
@@ -1524,4 +1535,49 @@ fn systems_added_by_names_used_in_plugin() {
         "{notes:?}"
     );
     assert!(notes.is_empty(), "{notes:?}");
+}
+
+/// Types declared in function bodies are named by the function's path, as
+/// rustc's `type_name` does, so two functions' `Mark` are two types; a
+/// module's own of that path keep it.
+#[test]
+fn types_in_function_bodies_have_their_own_paths() {
+    let src = "struct Health(f32);\n\
+         fn a() { struct Mark; fn sa(q: Query<&Health, With<Mark>>) {} }\n\
+         fn b() { struct Mark; fn sb(q: Query<&Health, With<Mark>>) {} }\n\
+         struct Game;\n\
+         impl Game { fn tick() { struct Mark; fn st(q: Query<&Health, With<Mark>>) {} } }\n\
+         mod a { pub struct Mark; }\n\
+         fn sm(q: Query<&Health, With<a::Mark>>) {}";
+    let out = build(src);
+    let with = |name: &str| {
+        let s = out.systems.iter().find(|s| s.name == name);
+        match s.map(|s| &s.params[..]) {
+            Some([SystemParam::Query { with, .. }]) => with.clone(),
+            _ => panic!("{name}: {:?}", out.systems),
+        }
+    };
+    // (`mod a`'s keeps `crate::a::Mark`.)
+    assert_eq!(with("a::sa"), ["crate::a::Mark#2"]);
+    assert_eq!(with("b::sb"), ["crate::b::Mark"]);
+    assert_eq!(with("tick::st"), ["crate::<impl Game>::tick::Mark"]);
+    assert_eq!(with("sm"), ["crate::a::Mark"]);
+}
+
+/// A query filter through a type alias filters by the aliased type.
+#[test]
+fn query_filters_through_aliases() {
+    let src = "struct Health(f32);\n\
+         struct Boss;\n\
+         mod m { pub struct Regen; pub type R = Regen; }\n\
+         type B = Boss;\n\
+         type B2 = B;\n\
+         fn reap(q: Query<&Health, (With<B2>, Without<m::R>)>) {}";
+    let out = build(src);
+    let reap = out.systems.iter().find(|s| s.name == "reap").unwrap();
+    let SystemParam::Query { with, without, .. } = &reap.params[0] else {
+        panic!("{:?}", reap.params);
+    };
+    assert_eq!(with, &["crate::Boss"]);
+    assert_eq!(without, &["crate::m::Regen"]);
 }

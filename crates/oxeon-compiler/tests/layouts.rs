@@ -27,7 +27,8 @@ fn host_layouts_of_enums_and_options() {
     };
     let field = |name: &str, ty: &str, offset| (name.to_owned(), ty.to_owned(), offset);
     let names: Vec<&str> = out.layouts.iter().map(|l| l.name.as_str()).collect();
-    let tint = get("Tint").unwrap_or_else(|| panic!("Tint is laid out for T: {names:?}"));
+    let tint = get("crate::Tint")
+        .unwrap_or_else(|| panic!("crate::Tint is laid out for crate::T: {names:?}"));
     assert!(tint.fields.is_empty());
     let variants: Vec<(&str, Vec<Field>)> = tint
         .variants
@@ -46,27 +47,30 @@ fn host_layouts_of_enums_and_options() {
                     field("2", "f32", 12)
                 ]
             ),
-            ("Named", vec![field("id", "u8", 4), field("at", "V", 8)]),
+            (
+                "Named",
+                vec![field("id", "u8", 4), field("at", "crate::V", 8)]
+            ),
         ]
     );
     assert_eq!((tint.size, tint.align), (16, 4));
-    let option_v = get("Option<V>").expect("Option<V> is laid out for T");
+    let option_v = get("Option<crate::V>").expect("Option<crate::V> is laid out for crate::T");
     assert_eq!(
         option_v
             .variants
             .iter()
             .map(|v| (v.name.as_str(), fields(&v.fields)))
             .collect::<Vec<_>>(),
-        [("None", vec![]), ("Some", vec![field("0", "V", 4)])]
+        [("None", vec![]), ("Some", vec![field("0", "crate::V", 4)])]
     );
     let option_u64 = get("Option<u64>").expect("Option<u64> too");
     assert_eq!((option_u64.size, option_u64.align), (16, 8));
-    let t = get("T").expect("T");
+    let t = get("crate::T").expect("crate::T");
     assert_eq!(
         fields(&t.fields),
         [
-            field("tint", "Tint", 0),
-            field("size", "Option<V>", 16),
+            field("tint", "crate::Tint", 0),
+            field("size", "Option<crate::V>", 16),
             field("n", "Option<u64>", 32)
         ]
     );
@@ -74,28 +78,28 @@ fn host_layouts_of_enums_and_options() {
     // `String` and `Vec` cross as themselves: their address, length and
     // capacity, whose contents the host copies.
     assert_eq!(
-        fields(&get("Text").expect("Text").fields),
+        fields(&get("crate::Text").expect("crate::Text").fields),
         [field("s", "String", 0)]
     );
     assert_eq!(
-        fields(&get("Many").expect("Many").fields),
+        fields(&get("crate::Many").expect("crate::Many").fields),
         [field("v", "Vec<u32>", 0)]
     );
-    assert_eq!(get("Many").unwrap().size, 12);
+    assert_eq!(get("crate::Many").unwrap().size, 12);
     assert_eq!(
-        fields(&get("Wrapped").expect("Wrapped").fields),
-        [field("t", "Text", 0)]
+        fields(&get("crate::Wrapped").expect("crate::Wrapped").fields),
+        [field("t", "crate::Text", 0)]
     );
     assert_eq!(
-        fields(&get("Nested").expect("Nested").fields),
+        fields(&get("crate::Nested").expect("crate::Nested").fields),
         [
             field("names", "Vec<String>", 0),
-            field("grid", "Vec<Vec<V>>", 12)
+            field("grid", "Vec<Vec<crate::V>>", 12)
         ]
     );
     assert!(get("String").is_none(), "`String` is no struct to the host");
     // A box is an address the host doesn't follow.
-    assert!(get("Boxed").is_none());
+    assert!(get("crate::Boxed").is_none());
 }
 
 /// A handle crosses as its id (a `u64`), with its asset type by name (Bevy's
@@ -118,13 +122,13 @@ fn host_layouts_of_handles() {
             .collect()
     };
     let field = |name: &str, ty: &str, offset| (name.to_owned(), ty.to_owned(), offset);
-    let badge = get("Badge").expect("Badge");
+    let badge = get("crate::Badge").expect("crate::Badge");
     assert_eq!(
         fields(&badge.fields),
         [
             field("n", "u8", 0),
-            field("picture", "Handle<Picture>", 8),
-            field("all", "Vec<Handle<Picture>>", 16)
+            field("picture", "Handle<crate::Picture>", 8),
+            field("all", "Vec<Handle<crate::Picture>>", 16)
         ]
     );
     assert!(get("Handle<Picture>").is_none(), "no struct to the host");
@@ -137,7 +141,8 @@ fn host_layouts_of_handles() {
 /// struct, aren't compiled.
 #[test]
 fn methods_the_module_calls_are_listed() {
-    let src = r#"
+    // The game's resource and its methods, as the bindings declare them.
+    let bindings = r#"
 pub struct Board { unused: u8 }
 #[doc(hidden)]
 pub struct BoardCellArgs { pub x: u32, pub y: u32 }
@@ -147,6 +152,8 @@ impl Board {
     pub fn spot(&self) -> Vec2 { HostTable.call("Board::spot", &()) }
     pub fn odd(&self, n: u32) -> u32 { HostTable.call("Board::odd", &n) }
 }
+"#;
+    let src = r#"
 fn look(board: Res<Board>) {
     let a = board.cell(1, 2) as f32 + board.len();
     let b = board.cell(0, 0) as f32 + board.len();
@@ -156,8 +163,8 @@ fn far(board: Res<Board>) { info!("{}", board.spot().x); }
 fn other(board: Res<Board>) { info!("{}", board.odd(3)); }
 pub fn plugin(app: &mut App) { app.add_systems(Update, (look, far, other)); }
 "#;
-    let prelude = oxeon_compiler::bevy_prelude();
-    let out = oxeon_compiler::compile_with_prelude(src, prelude).expect("compiles");
+    let prelude = format!("{}{bindings}", oxeon_compiler::bevy_prelude());
+    let out = oxeon_compiler::compile_with_prelude(src, &prelude).expect("compiles");
     let method = |name: &str, args: Option<&str>, ret: &str| oxeon_compiler::MethodUse {
         name: name.to_owned(),
         args: args.map(str::to_owned),
@@ -172,17 +179,13 @@ pub fn plugin(app: &mut App) { app.add_systems(Update, (look, far, other)); }
     );
     assert!(out.layouts.iter().any(|l| l.name == "BoardCellArgs"));
     let notes: Vec<String> = out.warnings.iter().map(|w| w.message.clone()).collect();
-    assert!(
-        notes.iter().any(|n| n.contains("which returns `Vec2`")),
-        "{notes:?}"
-    );
-    assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("arguments the game can't read (`u32`)")),
-        "{notes:?}"
-    );
-    let wasm = oxeon_compiler::metadata::embed(&out, prelude);
-    let back = oxeon_compiler::metadata::load(&wasm, prelude).unwrap();
+    // (The bindings' methods are the library's: the note is on the
+    // caller.)
+    for (caller, method) in [("far", "spot"), ("other", "odd")] {
+        let note = format!("`{caller}` isn't compiled to WebAssembly yet: it calls `{method}`");
+        assert!(notes.iter().any(|n| n.contains(&note)), "{notes:?}");
+    }
+    let wasm = oxeon_compiler::metadata::embed(&out, &prelude);
+    let back = oxeon_compiler::metadata::load(&wasm, &prelude).unwrap();
     assert_eq!(back.methods, out.methods);
 }
