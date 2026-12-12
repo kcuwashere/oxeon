@@ -533,17 +533,24 @@ pub mod json {
 
     /// The JSON value `text` holds, or why it doesn't.
     pub fn parse(text: &str) -> Result<Json, String> {
-        let mut p = Parser { bytes: text.as_bytes(), at: 0 };
+        let mut p = Parser { text, bytes: text.as_bytes(), len: text.len(), at: 0 };
         let value = p.value(0)?;
         p.space();
-        if p.at != p.bytes.len() {
+        if p.at != p.len {
             return Err(p.error("text after the value"));
         }
         Ok(value)
     }
 
+    // The parser is written for fuel: a plugin pays for each instruction,
+    // so the loops over bytes index `bytes` in place (no `Option` per
+    // byte), text between quotes and escapes is copied as one slice of
+    // `text` (always on a character boundary: quotes and backslashes are
+    // ASCII), and numbers are checked against JSON's grammar by hand.
     struct Parser<'a> {
+        text: &'a str,
         bytes: &'a [u8],
+        len: usize,
         at: usize,
     }
 
@@ -552,23 +559,40 @@ pub mod json {
             format!("{} at byte {}", what, self.at)
         }
 
-        fn peek(&self) -> Option<u8> {
-            self.bytes.get(self.at).copied()
+        /// The byte at `at`, or 0 at the end (no JSON value or separator
+        /// starts with 0, and strings check the end themselves).
+        fn byte(&self) -> u8 {
+            if self.at < self.len {
+                self.bytes[self.at]
+            } else {
+                0
+            }
         }
 
         fn space(&mut self) {
-            while let Some(b) = self.peek() {
-                if b == b' ' || b == b'\n' || b == b'\r' || b == b'\t' {
-                    self.at += 1;
-                } else {
-                    break;
+            self.next();
+        }
+
+        /// Skips spaces; the byte after them (not skipped), or 0 at the
+        /// end. (One call where `space` then `byte` would be two.)
+        fn next(&mut self) -> u8 {
+            let bytes = self.bytes;
+            let mut at = self.at;
+            while at < self.len {
+                let b = bytes[at];
+                if b != b' ' && b != b'\n' && b != b'\r' && b != b'\t' {
+                    self.at = at;
+                    return b;
                 }
+                at += 1;
             }
+            self.at = at;
+            0
         }
 
         fn word(&mut self, word: &str, value: Json) -> Result<Json, String> {
             let end = self.at + word.len();
-            if end <= self.bytes.len() && &self.bytes[self.at..end] == word.as_bytes() {
+            if end <= self.len && &self.bytes[self.at..end] == word.as_bytes() {
                 self.at = end;
                 Ok(value)
             } else {
@@ -580,97 +604,140 @@ pub mod json {
             if depth > MAX_DEPTH {
                 return Err(self.error("arrays and objects nested too deep"));
             }
-            self.space();
-            match self.peek() {
-                None => Err(self.error("the text ends before a value")),
-                Some(b'n') => self.word("null", Json::Null),
-                Some(b't') => self.word("true", Json::Bool(true)),
-                Some(b'f') => self.word("false", Json::Bool(false)),
-                Some(b'"') => Ok(Json::Str(self.string()?)),
-                Some(b'[') => {
-                    self.at += 1;
-                    let mut items = Vec::new();
-                    self.space();
-                    if self.peek() == Some(b']') {
-                        self.at += 1;
-                        return Ok(Json::Array(items));
-                    }
-                    loop {
-                        items.push(self.value(depth + 1)?);
-                        self.space();
-                        match self.peek() {
-                            Some(b',') => self.at += 1,
-                            Some(b']') => {
-                                self.at += 1;
-                                return Ok(Json::Array(items));
-                            }
-                            _ => return Err(self.error("expected `,` or `]`")),
-                        }
-                    }
+            let b = self.next();
+            if b == b'"' {
+                return Ok(Json::Str(self.string()?));
+            }
+            if b == b'-' || (b >= b'0' && b <= b'9') {
+                return self.number();
+            }
+            if b == b'{' {
+                return self.object(depth);
+            }
+            if b == b'[' {
+                return self.array(depth);
+            }
+            if b == b'n' {
+                return self.word("null", Json::Null);
+            }
+            if b == b't' {
+                return self.word("true", Json::Bool(true));
+            }
+            if b == b'f' {
+                return self.word("false", Json::Bool(false));
+            }
+            if self.at >= self.len {
+                return Err(self.error("the text ends before a value"));
+            }
+            Err(self.error("not a JSON value"))
+        }
+
+        fn array(&mut self, depth: usize) -> Result<Json, String> {
+            // (At `[`.)
+            self.at += 1;
+            let mut items = Vec::new();
+            if self.next() == b']' {
+                self.at += 1;
+                return Ok(Json::Array(items));
+            }
+            loop {
+                items.push(self.value(depth + 1)?);
+                let b = self.next();
+                self.at += 1;
+                if b == b']' {
+                    return Ok(Json::Array(items));
                 }
-                Some(b'{') => {
-                    self.at += 1;
-                    let mut fields = Vec::new();
-                    self.space();
-                    if self.peek() == Some(b'}') {
-                        self.at += 1;
-                        return Ok(Json::Object(fields));
-                    }
-                    loop {
-                        self.space();
-                        if self.peek() != Some(b'"') {
-                            return Err(self.error("expected a field's name"));
-                        }
-                        let key = self.string()?;
-                        self.space();
-                        if self.peek() != Some(b':') {
-                            return Err(self.error("expected `:`"));
-                        }
-                        self.at += 1;
-                        let value = self.value(depth + 1)?;
-                        fields.push((key, value));
-                        self.space();
-                        match self.peek() {
-                            Some(b',') => self.at += 1,
-                            Some(b'}') => {
-                                self.at += 1;
-                                return Ok(Json::Object(fields));
-                            }
-                            _ => return Err(self.error("expected `,` or `}`")),
-                        }
-                    }
+                if b != b',' {
+                    self.at -= 1;
+                    return Err(self.error("expected `,` or `]`"));
                 }
-                Some(b) if b == b'-' || (b >= b'0' && b <= b'9') => self.number(),
-                Some(_) => Err(self.error("not a JSON value")),
             }
         }
 
-        fn number(&mut self) -> Result<Json, String> {
-            let start = self.at;
-            while let Some(b) = self.peek() {
-                if b == b'-' || b == b'+' || b == b'.' || b == b'e' || b == b'E' || (b >= b'0' && b <= b'9') {
-                    self.at += 1;
-                } else {
-                    break;
+        fn object(&mut self, depth: usize) -> Result<Json, String> {
+            // (At `{`.)
+            self.at += 1;
+            let mut fields = Vec::new();
+            if self.next() == b'}' {
+                self.at += 1;
+                return Ok(Json::Object(fields));
+            }
+            loop {
+                if self.next() != b'"' {
+                    return Err(self.error("expected a field's name"));
+                }
+                let key = self.string()?;
+                if self.next() != b':' {
+                    return Err(self.error("expected `:`"));
+                }
+                self.at += 1;
+                let value = self.value(depth + 1)?;
+                fields.push((key, value));
+                let b = self.next();
+                self.at += 1;
+                if b == b'}' {
+                    return Ok(Json::Object(fields));
+                }
+                if b != b',' {
+                    self.at -= 1;
+                    return Err(self.error("expected `,` or `}`"));
                 }
             }
-            let text = match std::str::from_utf8(&self.bytes[start..self.at]) {
-                Ok(text) => text,
-                Err(_) => return Err(self.error("not a number")),
-            };
-            if text.parse::<f64>().is_err() {
+        }
+
+        /// The digits from `at` on: where they end.
+        fn digits(&self, mut at: usize) -> usize {
+            let bytes = self.bytes;
+            while at < self.len {
+                let b = bytes[at];
+                if b < b'0' || b > b'9' {
+                    break;
+                }
+                at += 1;
+            }
+            at
+        }
+
+        fn number(&mut self) -> Result<Json, String> {
+            // JSON's grammar: `-`, then `0` or digits not starting with
+            // `0`, then `.` and digits, then `e` or `E`, a sign and digits.
+            let bytes = self.bytes;
+            let start = self.at;
+            let mut at = start;
+            if bytes[at] == b'-' {
+                at += 1;
+            }
+            let int = at;
+            at = self.digits(at);
+            let mut ok = at > int && (bytes[int] != b'0' || at == int + 1);
+            if ok && at < self.len && bytes[at] == b'.' {
+                let frac = at + 1;
+                at = self.digits(frac);
+                ok = at > frac;
+            }
+            if ok && at < self.len && (bytes[at] == b'e' || bytes[at] == b'E') {
+                at += 1;
+                if at < self.len && (bytes[at] == b'+' || bytes[at] == b'-') {
+                    at += 1;
+                }
+                let exp = at;
+                at = self.digits(exp);
+                ok = at > exp;
+            }
+            self.at = at;
+            if !ok {
                 return Err(self.error("not a number"));
             }
-            Ok(Json::Number(text.to_string()))
+            Ok(Json::Number(String::from(&self.text[start..at])))
         }
 
         fn hex4(&mut self) -> Result<u32, String> {
             let mut n: u32 = 0;
             for _ in 0..4 {
-                let b = match self.peek() {
-                    Some(b) => b,
-                    None => return Err(self.error("a `\\u` escape cut short")),
-                };
+                if self.at >= self.len {
+                    return Err(self.error("a `\\u` escape cut short"));
+                }
+                let b = self.bytes[self.at];
                 let d = if b >= b'0' && b <= b'9' {
                     b - b'0'
                 } else if b >= b'a' && b <= b'f' {
@@ -687,71 +754,80 @@ pub mod json {
         }
 
         fn string(&mut self) -> Result<String, String> {
-            // (At the opening quote.) What lies between escapes is copied
-            // as a whole, not byte by byte: a byte's push costs a plugin
-            // far more fuel than one copy of many.
-            self.at += 1;
+            // (At the opening quote.) The text up to the next quote or
+            // backslash is copied as one slice.
+            let bytes = self.bytes;
+            let mut at = self.at + 1;
+            let mut run = at;
             let mut out = String::new();
-            let mut run = self.at;
             loop {
-                let b = match self.peek() {
-                    Some(b) => b,
-                    None => return Err(self.error("a string without its closing quote")),
-                };
-                if b != b'"' && b != b'\\' {
-                    self.at += 1;
-                    continue;
+                while at < self.len {
+                    let b = bytes[at];
+                    if b == b'"' || b == b'\\' {
+                        break;
+                    }
+                    at += 1;
                 }
-                out.push_str(self.text(run)?);
-                self.at += 1;
-                if b == b'"' {
+                if at >= self.len {
+                    self.at = at;
+                    return Err(self.error("a string without its closing quote"));
+                }
+                let piece = &self.text[run..at];
+                if bytes[at] == b'"' {
+                    self.at = at + 1;
+                    if out.is_empty() {
+                        return Ok(String::from(piece));
+                    }
+                    out.push_str(piece);
                     return Ok(out);
                 }
-                let e = match self.peek() {
-                    Some(e) => e,
-                    None => return Err(self.error("an escape cut short")),
-                };
-                self.at += 1;
-                let c = match e {
-                    b'"' => '"',
-                    b'\\' => '\\',
-                    b'/' => '/',
-                    b'b' => '\u{8}',
-                    b'f' => '\u{c}',
-                    b'n' => '\n',
-                    b'r' => '\r',
-                    b't' => '\t',
-                    b'u' => {
-                        let mut n = self.hex4()?;
-                        // A surrogate pair: two escapes for one character.
-                        if n >= 0xd800 && n < 0xdc00 && self.peek() == Some(b'\\') {
-                            self.at += 1;
-                            if self.peek() != Some(b'u') {
-                                return Err(self.error("half a surrogate pair"));
-                            }
-                            self.at += 1;
-                            let low = self.hex4()?;
-                            n = 0x10000 + ((n - 0xd800) << 10) + (low - 0xdc00);
-                        }
-                        match char::from_u32(n) {
-                            Some(c) => c,
-                            None => return Err(self.error("a `\\u` escape that isn't a character")),
-                        }
-                    }
-                    _ => return Err(self.error("an unknown escape")),
-                };
-                out.push(c);
-                run = self.at;
+                out.push_str(piece);
+                self.at = at + 1;
+                out.push(self.escape()?);
+                at = self.at;
+                run = at;
             }
         }
 
-        /// The text from `start` to here: between two ASCII bytes (quotes,
-        /// escapes) of a `&str`, so UTF-8.
-        fn text(&self, start: usize) -> Result<&'a str, String> {
-            match std::str::from_utf8(&self.bytes[start..self.at]) {
-                Ok(text) => Ok(text),
-                Err(_) => Err(self.error("a string that isn't UTF-8")),
+        /// The character an escape stands for (after its backslash).
+        fn escape(&mut self) -> Result<char, String> {
+            if self.at >= self.len {
+                return Err(self.error("an escape cut short"));
             }
+            let e = self.bytes[self.at];
+            self.at += 1;
+            let c = match e {
+                b'"' => '"',
+                b'\\' => '\\',
+                b'/' => '/',
+                b'b' => '\u{8}',
+                b'f' => '\u{c}',
+                b'n' => '\n',
+                b'r' => '\r',
+                b't' => '\t',
+                b'u' => {
+                    let mut n = self.hex4()?;
+                    // A surrogate pair: two escapes for one character.
+                    if n >= 0xd800 && n < 0xdc00 && self.byte() == b'\\' {
+                        self.at += 1;
+                        if self.byte() != b'u' {
+                            return Err(self.error("half a surrogate pair"));
+                        }
+                        self.at += 1;
+                        let low = self.hex4()?;
+                        if low < 0xdc00 || low >= 0xe000 {
+                            return Err(self.error("half a surrogate pair"));
+                        }
+                        n = 0x10000 + ((n - 0xd800) << 10) + (low - 0xdc00);
+                    }
+                    match char::from_u32(n) {
+                        Some(c) => c,
+                        None => return Err(self.error("a `\\u` escape that isn't a character")),
+                    }
+                }
+                _ => return Err(self.error("an unknown escape")),
+            };
+            Ok(c)
         }
     }
 }

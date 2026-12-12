@@ -522,7 +522,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The theme example, a theme plugin to copy (`editor/examples/light_theme`): a light theme defined with `theme.define` and chosen at start, every checked pair at 7:1; tested headless against dodge beside the edit log
 - [x] Listing a game's entities for a hierarchy: `world.entities` (each entity with its stable id, `Name`, parent and `12v0` form, Bevy's resources left out), `core.entities`, `editor::world::entities` and `editor::session::list` ([editor/API.md](editor/API.md), "Listing entities")
 - [x] `world.entities` without Bevy's observers and registered systems (unreflected markers BRP can't filter by): the companion marks them `Internal`, and the core filters them out
-- [ ] The `editor` library's JSON within a plugin's fuel for long lists (a few hundred rows fit in a call now; the parse and the values cost tens of thousands of fuel a row)
 - [x] The hierarchy panel as an example plugin (`editor/examples/hierarchy`): the attached game's entities as a tree from one `world.entities`, named as the command line names them; tested headless against dodge
 - [ ] Examples, the rest: the other panels it comes with (the inspector next) as plugins to copy and change
+- [x] The `editor` library's JSON parsed in less fuel: 1,000 `world.entities` rows (75 KB) from 59.0 million fuel to 23.1 million (bytes read in place, strings copied as slices, numbers checked by hand); a test holds it under 30 million
+- [ ] The `editor` library's JSON within one call's fuel for long lists: 1,000 rows still cost more than the 10 million a plugin's call gets (about 400 fit)
 - [ ] The oxeon.dev/editor/ section
