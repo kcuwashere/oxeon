@@ -1806,7 +1806,18 @@ impl Editor {
                 entity,
                 components,
             } => to_json(self.get(session, &entity, components)?),
-            Call::WorldEntities { session } => to_json(self.entities(session)?),
+            Call::WorldEntities {
+                session,
+                offset,
+                limit,
+            } => {
+                let Entities { rows, truncated } = self.entities(session)?;
+                let (rows, after) = page(rows, offset, limit);
+                to_json(Entities {
+                    rows,
+                    truncated: after + truncated,
+                })
+            }
             Call::WorldGetResource { session, resource } => {
                 to_json(self.get_resource(session, &resource)?)
             }
@@ -1831,7 +1842,10 @@ impl Editor {
                     ));
                 }
             }),
-            Call::LogList => to_json(self.log()),
+            Call::LogList { offset, limit } => {
+                let (entries, truncated) = page(self.log(), offset, limit);
+                to_json(LogPage { entries, truncated })
+            }
             Call::LogRevert { n } => to_json(self.revert(n)?),
             Call::LogRevertAll => to_json(self.revert_all()?),
             Call::LogKeep { n } => to_json(self.keep(n)?),
@@ -1877,8 +1891,11 @@ impl Editor {
             Call::ThemeSet { name } => to_json(self.set_theme(&name)?),
             Call::ThemeGet => to_json(self.theme()),
             Call::ThemeList => to_json(self.themes()),
-            Call::SelectionSet { session, entities } => to_json(self.select(session, entities)?),
-            Call::SelectionGet => to_json(self.selection()),
+            Call::SelectionSet { session, entities } => {
+                self.select(session, entities)?;
+                self.selection_page(None, None)
+            }
+            Call::SelectionGet { offset, limit } => self.selection_page(offset, limit),
         })
     }
 }

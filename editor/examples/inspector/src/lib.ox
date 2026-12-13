@@ -291,7 +291,9 @@ fn first_selected() -> Result<Option<(u32, u64, usize)>, editor::Error> {
     let selection = editor::selection::get()?;
     let session = selection.get("session").and_then(|s| s.as_u64());
     let entities = selection.get("entities");
-    let count = entities.map(|e| e.len()).unwrap_or(0);
+    // The first page of the selection, and how many come after it.
+    let after = selection.get("truncated").and_then(|t| t.as_u64()).unwrap_or(0) as usize;
+    let count = entities.map(|e| e.len()).unwrap_or(0) + after;
     let first = entities.and_then(|e| e.at(0)).and_then(|e| e.as_u64());
     match (session, first) {
         (Some(session), Some(entity)) => Ok(Some((session as u32, entity, count))),

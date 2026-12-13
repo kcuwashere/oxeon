@@ -142,7 +142,7 @@ fn pressing_a_row_selects_its_entity() {
             .editor
             .call_json(json!({ "call": "selection.get" }))
             .unwrap(),
-        json!({ "session": 1, "entities": [bits] }),
+        json!({ "session": 1, "entities": [bits], "truncated": 0 }),
         "{:?}",
         run.logs
     );
@@ -178,7 +178,7 @@ fn pressing_a_row_selects_its_entity() {
             .editor
             .call_json(json!({ "call": "selection.get" }))
             .unwrap(),
-        json!({ "entities": [] })
+        json!({ "entities": [], "truncated": 0 })
     );
     run.frames(1);
     assert!(
