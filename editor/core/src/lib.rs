@@ -1812,10 +1812,13 @@ impl Editor {
                 limit,
             } => {
                 let Entities { rows, truncated } = self.entities(session)?;
+                // An offset past the rows read counts from the game's whole
+                // list: the entities left out past the cap come after it too.
+                let beyond = offset.unwrap_or(0).saturating_sub(rows.len() as u64);
                 let (rows, after) = page(rows, offset, limit);
                 to_json(Entities {
                     rows,
-                    truncated: after + truncated,
+                    truncated: after + truncated.saturating_sub(beyond),
                 })
             }
             Call::WorldGetResource { session, resource } => {
