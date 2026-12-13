@@ -1723,3 +1723,301 @@ pub fn plugin(app: &mut App) {
         "{all}"
     );
 }
+
+/// Installs the plugin `name` granted `fs` to read its `data` folder
+/// (holding `in.txt`, "hello"), with `source` as its `src/lib.ox`: the
+/// editor with it installed, and the folder. Then `data/pipe` is made, a
+/// FIFO no one writes to yet.
+#[cfg(unix)]
+fn with_filer(root: &Path, name: &str, source: &str) -> (Editor, PathBuf) {
+    let dir = root.join(name);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::write(dir.join("data/in.txt"), "hello").unwrap();
+    std::fs::write(
+        dir.join("Oxeon.toml"),
+        format!(
+            "[package]\nname = \"{name}\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\neditor = [\"read\"]\nfs = {{ read = [\"data\"] }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/lib.ox"), source).unwrap();
+    let mut editor = Editor::with_config(root.join("config"));
+    editor
+        .run_line(&format!(":install \"{}\" read fs", dir.display()))
+        .unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(dir.join("data/pipe"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    (editor, dir)
+}
+
+/// Writes "hi" to the FIFO in `dir`, on a thread of its own: its open
+/// waits for a reader (the plugin's), and frees every open of it waiting
+/// for a writer.
+#[cfg(unix)]
+fn write_fifo(dir: &Path) -> std::thread::JoinHandle<()> {
+    let pipe = dir.join("data/pipe");
+    std::thread::spawn(move || {
+        let mut pipe = std::fs::OpenOptions::new().write(true).open(pipe).unwrap();
+        // (Its reader may have gone already.)
+        let _ = std::io::Write::write_all(&mut pipe, b"hi");
+    })
+}
+
+/// Opens the FIFO when `Seen` is 3, logging whether it could. (Reading
+/// it then fails: Wasmtime's WASI reads a file at its offset, `pread`,
+/// which a FIFO refuses.)
+#[cfg(unix)]
+const FIFO_READER: &str = r#"use bevy::prelude::*;
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn count(mut seen: ResMut<Seen>) {
+    seen.0 += 1;
+    info!("count {}", seen.0);
+}
+
+fn read(seen: Res<Seen>) {
+    if seen.0 == 3 {
+        match std::fs::File::open("data/pipe") {
+            Ok(_) => info!("pipe: opened"),
+            Err(e) => info!("pipe: {:?}", e.kind()),
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Update, (count, read.after(count)));
+}
+"#;
+
+/// A plugin's open of a FIFO no one writes to (which blocks, in rustc's
+/// build too) suspends its call: the editor's frames go on. Opened for
+/// writing frames later, it opens, as rustc's build does (`pipe: opened`),
+/// the wait not counted against its 250 ms time limit.
+#[cfg(unix)]
+#[test]
+fn a_plugins_fifo_open_doesnt_hold_the_frame() {
+    let root = folder("fifo-open");
+    let (editor, dir) = with_filer(&root, "fifo_reader", FIFO_READER);
+    let mut app = started(editor);
+    let w = wait_between(
+        &mut app,
+        "count 3",
+        "count 4",
+        std::time::Duration::from_secs(1),
+    );
+    // Still waiting: the plugin's next frame hasn't come.
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    assert!(!w.logs.iter().any(|(_, t)| t == "count 4"), "{all}");
+    assert!(w.frames.len() >= 10, "{:?} {all}", w.frames);
+    let writer = write_fifo(&dir);
+    let w2 = wait_between(&mut app, "", "pipe:", std::time::Duration::from_secs(30));
+    writer.join().unwrap();
+    let all = format!("{all} {:?} {:?}", w2.reports, w2.logs);
+    assert!(w2.logs.iter().any(|(_, t)| t == "pipe: opened"), "{all}");
+    let slowest = w.frames.iter().chain(&w2.frames).max().copied();
+    assert!(slowest.unwrap_or_default() < QUICK, "{slowest:?}: {all}");
+    assert!(
+        !w2.reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{all}"
+    );
+}
+
+/// A plugin's file operations that don't wait (reading a file, fifty
+/// times) end in the frame that runs them: its call isn't suspended.
+#[cfg(unix)]
+#[test]
+fn a_plugins_file_reads_end_in_their_frame() {
+    let root = folder("file-reads");
+    let (editor, _dir) = with_filer(
+        &root,
+        "file_reader",
+        r#"use bevy::prelude::*;
+
+fn read() {
+    let mut read = 0;
+    for _ in 0..50 {
+        if std::fs::read_to_string("data/in.txt").unwrap() == "hello" {
+            read += 1;
+        }
+    }
+    info!("count");
+    info!("read {}", read);
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, read);
+}
+"#,
+    );
+    let mut app = started(editor);
+    // Five calls, each in the frame that runs it; a few frames more are
+    // allowed (a read past the 2 ms quick path on a loaded machine, its
+    // thread starting late, suspends the call to the next frame).
+    let (mut reports, mut logs, mut frames_run) = (Vec::new(), Vec::new(), 0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while logs
+        .iter()
+        .filter(|(_, t): &&(String, String)| t == "read 50")
+        .count()
+        < 5
+    {
+        assert!(std::time::Instant::now() < deadline, "{reports:?} {logs:?}");
+        let (r, l) = frames(&mut app, 1);
+        reports.extend(r);
+        logs.extend(l);
+        frames_run += 1;
+    }
+    let texts: Vec<&str> = logs.iter().map(|(_, t)| t.as_str()).collect();
+    // Each call ran whole, the 50 reads in it.
+    assert!(
+        texts.chunks(2).all(|c| c == ["count", "read 50"]),
+        "{reports:?} {logs:?}"
+    );
+    assert!(
+        !reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{reports:?}"
+    );
+    assert!(frames_run <= 5 + 3, "{frames_run} frames: {logs:?}");
+}
+
+/// A plugin's open of a FIFO no one writes to ends at its bound (5 s):
+/// the call fails with `TimedOut`, no frame held meanwhile. rustc's build
+/// waits for a writer; the bound has no rustc counterpart.
+#[cfg(unix)]
+#[test]
+fn a_plugins_fifo_open_times_out_at_its_bound() {
+    let root = folder("fifo-bound");
+    let (editor, dir) = with_filer(&root, "fifo_waiter", FIFO_READER);
+    let mut app = started(editor);
+    let started = std::time::Instant::now();
+    let mut w = wait_between(
+        &mut app,
+        "count 3",
+        "count 4",
+        std::time::Duration::from_secs(30),
+    );
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    assert!(
+        w.reports.iter().any(|r| matches!(
+            r,
+            ModReport::Failed(f) if f.kind == oxeon::ModFailureKind::TimedOut
+        )),
+        "{all}"
+    );
+    let took = started.elapsed();
+    assert!(took >= std::time::Duration::from_secs(5), "{took:?}: {all}");
+    assert!(took < std::time::Duration::from_secs(9), "{took:?}: {all}");
+    w.frames.sort();
+    let slowest = w.frames.last().copied().unwrap_or_default();
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
+    // Its thread, still in the open, ends with a writer.
+    write_fifo(&dir).join().unwrap();
+}
+
+/// A plugin uninstalled while its call waits in a FIFO's open: the call
+/// is dropped, the plugin gone at once, no frame held (the open's thread
+/// stays until the machine answers: here a writer).
+#[cfg(unix)]
+#[test]
+fn uninstalling_during_a_blocked_open_frees_the_plugin() {
+    let root = folder("fifo-uninstall");
+    let (editor, dir) = with_filer(&root, "fifo_leaving", FIFO_READER);
+    let mut app = started(editor);
+    // Until it logs "count 3" (bound by the clock, not a frame count: a
+    // slow start would leave earlier logs to come after the uninstall),
+    // then a little longer so its read waits in the open.
+    let w = wait_between(&mut app, "", "count 3", std::time::Duration::from_secs(30));
+    assert!(w.logs.iter().any(|(_, t)| t == "count 3"), "{:?}", w.logs);
+    wait_between(
+        &mut app,
+        "",
+        "count 4",
+        std::time::Duration::from_millis(300),
+    );
+    app.world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor
+        .run_line(":uninstall fifo_leaving")
+        .unwrap();
+    let mut logs = Vec::new();
+    for _ in 0..20 {
+        let start = std::time::Instant::now();
+        let (_, l) = frames(&mut app, 1);
+        assert!(start.elapsed() < QUICK, "{:?}", start.elapsed());
+        logs.extend(l);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Written to now, the open ends on its thread, but no call is left to
+    // go on: nothing is read or logged.
+    write_fifo(&dir).join().unwrap();
+    for _ in 0..20 {
+        let (_, l) = frames(&mut app, 1);
+        logs.extend(l);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(logs.is_empty(), "{logs:?}");
+}
+
+/// An observer's file operation (it runs once, when its event comes, so
+/// it can't wait for a later frame) ends with the call's time limit
+/// (250 ms), the call failing as one running too long does. rustc's build
+/// waits for a writer; the limit has no rustc counterpart.
+#[cfg(unix)]
+#[test]
+fn an_observers_file_op_ends_with_its_call() {
+    let root = folder("fifo-observer");
+    let (editor, dir) = with_filer(
+        &root,
+        "fifo_observer",
+        r#"use bevy::prelude::*;
+
+fn heard(_e: On<editor::ThemeChanged>) {
+    match std::fs::read_to_string("data/pipe") {
+        Ok(text) => info!("pipe: {}", text),
+        Err(e) => info!("pipe: {:?}", e.kind()),
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(heard);
+}
+"#,
+    );
+    let mut app = started(editor);
+    frames(&mut app, 2);
+    let editor = &mut app
+        .world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor;
+    let theme = editor
+        .call_json(serde_json::json!({ "call": "theme.get" }))
+        .unwrap();
+    editor
+        .call_json(
+            serde_json::json!({ "call": "theme.define", "name": "mine.fifo", "tokens": theme["tokens"] }),
+        )
+        .unwrap();
+    editor.run_line(":theme mine.fifo").unwrap();
+    let start = std::time::Instant::now();
+    let (reports, logs) = frames(&mut app, 1);
+    let took = start.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "{took:?}: {reports:?} {logs:?}"
+    );
+    assert!(
+        reports.iter().any(|r| matches!(
+            r,
+            ModReport::Failed(f) if f.kind == oxeon::ModFailureKind::TimedOut
+        )),
+        "{reports:?} {logs:?}"
+    );
+    write_fifo(&dir).join().unwrap();
+}

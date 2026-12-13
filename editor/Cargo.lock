@@ -4622,6 +4622,7 @@ dependencies = [
  "socket2",
  "target-lexicon",
  "thiserror 2.0.21",
+ "tokio",
  "wasm-bindgen",
  "wasmparser 0.263.0",
  "wasmtime",

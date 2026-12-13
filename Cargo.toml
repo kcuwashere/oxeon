@@ -47,6 +47,10 @@ libm = "0.2"
 # the version that made it. Wasmtime pins Cranelift and its own crates.
 wasmtime = { version = "=51.0.0", default-features = false, features = ["runtime", "std"] }
 wasmtime-wasi = { version = "=51.0.0", default-features = false, features = ["p1"] }
+# An editor plugin's WASI file operations: Wasmtime's WASI runs each on a
+# Tokio blocking thread, one runtime per plugin (`oxeon-runtime`'s
+# `machine.rs`). Only `rt`: Wasmtime's WASI already builds Tokio.
+tokio = { version = "1", default-features = false, features = ["rt"] }
 # Raw mode and the size of the terminal a program runs in (`crossterm::terminal`).
 crossterm = { version = "0.29", default-features = false, features = ["windows"] }
 # The runtime's plugin children on Unix: their process groups, and `poll`
