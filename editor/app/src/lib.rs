@@ -327,14 +327,7 @@ fn load_plugins(world: &mut World) {
             }
         };
         let built = build(&package, &prelude, &how);
-        built_plugin(
-            world,
-            name,
-            package.plugin,
-            &package.access,
-            &package.dir,
-            built,
-        );
+        built_plugin(world, name, package, built);
     }
 }
 
@@ -386,17 +379,24 @@ fn unload_uninstalled(world: &mut World) {
 }
 
 /// What a plugin's build gave, as the app takes it: a module, loaded as
-/// the plugin `name` with `plugin`'s grants and reaching `access` of the
-/// machine (its new version, if it runs already); otherwise the failure
-/// reported, an old version left running.
+/// the plugin `name` with `package`'s grants, reaching its `access` of
+/// the machine (its new version, if it runs already), sharing the types of
+/// its dependencies, as `package` has them (not as the module lists them);
+/// otherwise the failure reported, an old version left running.
 fn built_plugin(
     world: &mut World,
     name: String,
-    plugin: Plugin,
-    access: &Access,
-    dir: &Path,
+    package: PluginPackage,
     built: Result<Vec<u8>, BuildFailed>,
 ) {
+    let shared = shared_names(&package.project);
+    let PluginPackage {
+        plugin,
+        access,
+        dir,
+        ..
+    } = package;
+    let (access, dir) = (&access, &dir);
     let module = match built {
         Ok(module) => module,
         Err(BuildFailed::Refused(error)) => {
@@ -445,6 +445,7 @@ fn built_plugin(
         oxeon::set_mod_os(world, handle.id(), os_grants(&name, access, dir, ports));
         if let Some(mut source) = world.resource_mut::<Assets<OxeonSource>>().get_mut(&handle) {
             source.module = Some(module);
+            source.shared = shared;
         }
         return;
     }
@@ -454,6 +455,7 @@ fn built_plugin(
             source: String::new(),
             module: Some(module),
             name: Some(name.clone()),
+            shared,
         });
     oxeon::set_mod_os(world, handle.id(), os_grants(&name, access, dir, ports));
     world.spawn(OxeonMod(handle.clone()));
@@ -569,6 +571,19 @@ impl CompileFailed {
     }
 }
 
+/// The names the types of the plugin's dependencies are shared under
+/// (`common@0.1#9f3c..`), from its project (the plugin is its first
+/// package), for the mods' plugin to let its module use.
+fn shared_names(project: &oxeon_package::Project) -> Vec<String> {
+    let mut names: Vec<String> = project
+        .crates(0, oxeon_package::Target::Lib)
+        .map(|crates| crates.into_iter().filter_map(|c| c.shared).collect())
+        .unwrap_or_default();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// The plugin `package` (as [`Editor::plugin_package`] checked it) built
 /// into one module with its dependencies, as `oxeon build` builds a mod
 /// package, against the editor's bindings `prelude`, with its metadata
@@ -601,6 +616,7 @@ pub fn build(
             deps: s.deps,
             text: s.text,
             modules: s.modules,
+            shared: s.shared,
         })
         .collect::<Vec<_>>();
     // The `editor` library, a crate of its own the plugin may use.
@@ -612,6 +628,7 @@ pub fn build(
         deps: Vec::new(),
         text: Some(LIBRARY.to_owned()),
         modules: Vec::new(),
+        shared: None,
     });
     let library = crates.len() - 1;
     if !crates[0].deps.iter().any(|(name, _)| name == "editor") {

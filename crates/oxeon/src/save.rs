@@ -48,6 +48,23 @@ pub struct SavedComponent {
     /// Its type's path in the mod (`Health`, `enemy::Speed`).
     pub path: String,
     pub value: SavedValue,
+    /// For a dependency's type mods share (`common@0.1#..::Score`), its
+    /// layout all the way down when saved: it loads only into the same
+    /// layout (mods share it only laid out alike), and is skipped
+    /// otherwise, reported in [`LoadReport::mismatched`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
+}
+
+/// A shared type's layout, all the way down (`ModMessages::key`), as its
+/// mod lays it out; `None` for a mod's own type.
+fn shared_layout(world: &World, t: &ModType) -> Option<String> {
+    let name = t.bevy_name();
+    if !oxeon_compiler::is_shared_type(&name) {
+        return None;
+    }
+    let layouts = world.resource::<ModTypes>().layouts(&t.mod_path)?;
+    Some(crate::messages::ModMessages::key(&name, t.layout(layouts)?))
 }
 
 /// An entity's mod components.
@@ -189,14 +206,25 @@ pub fn save_mods(world: &mut World) -> SavedMods {
         .map(|e| e.id())
         .collect();
     for entity in entities {
+        // A dependency's type mods share is one component: saved once,
+        // under the first mod declaring it.
+        let mut seen = Vec::new();
         let components = types
             .iter()
             .filter(|t| t.kind == ModTypeKind::Component)
+            .filter(|t| match t.component {
+                Some(c) if !seen.contains(&c) => {
+                    seen.push(c);
+                    true
+                }
+                _ => false,
+            })
             .filter_map(|t| {
                 Some(SavedComponent {
                     mod_path: t.mod_path.clone(),
                     path: t.path.clone(),
                     value: t.save(world, entity)?,
+                    layout: shared_layout(world, t),
                 })
             })
             .collect();
@@ -205,12 +233,20 @@ pub fn save_mods(world: &mut World) -> SavedMods {
             components,
         });
     }
+    let mut seen = Vec::new();
     for t in types.iter().filter(|t| t.kind == ModTypeKind::Resource) {
+        // (A shared one once.)
+        let name = t.qualified_name();
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
         if let Some(value) = t.save_resource(world) {
             saved.resources.push(SavedComponent {
                 mod_path: t.mod_path.clone(),
                 path: t.path.clone(),
                 value,
+                layout: shared_layout(world, t),
             });
         }
     }
@@ -234,16 +270,37 @@ pub fn load_mods(
             .or_insert_with(|| world.spawn_empty().id());
     }
     let mut report = LoadReport::default();
+    // A dependency's type mods share (`common@0.1::Score`) loads into
+    // whichever loaded mod declares it, if the one saved with it is gone.
     let find = |world: &World, c: &SavedComponent| {
-        world
-            .resource::<ModTypes>()
+        let types = world.resource::<ModTypes>();
+        types
             .get(&c.mod_path, &c.path)
+            .or_else(|| {
+                oxeon_compiler::is_shared_type(&c.path)
+                    .then(|| types.iter().find(|t| t.path == c.path))
+                    .flatten()
+            })
             .cloned()
+    };
+    // A shared value saved laid out otherwise than the loaded mods lay its
+    // type out: skipped, as a value that doesn't fit its field is.
+    let other_layout = |world: &World, c: &SavedComponent, t: &ModType| {
+        let (Some(saved), Some(now)) = (&c.layout, shared_layout(world, t)) else {
+            return None;
+        };
+        (*saved != now).then(|| {
+            format!(
+                "`{}` was saved laid out otherwise than the loaded mods lay it out",
+                oxeon_compiler::shown_type_names(&c.path)
+            )
+        })
     };
     for e in &saved.entities {
         let target = entities[&e.entity];
         for c in &e.components {
             match find(world, c) {
+                Some(t) if let Some(e) = other_layout(world, c, &t) => report.mismatched.push(e),
                 Some(t) => match t.load(world, target, &c.value, entities) {
                     Ok(r) => report.extend(r),
                     Err(e) => report.mismatched.push(e),
@@ -256,6 +313,7 @@ pub fn load_mods(
     }
     for c in &saved.resources {
         match find(world, c) {
+            Some(t) if let Some(e) = other_layout(world, c, &t) => report.mismatched.push(e),
             Some(t) => match t.load_resource(world, &c.value, entities) {
                 Ok(r) => report.extend(r),
                 Err(e) => report.mismatched.push(e),

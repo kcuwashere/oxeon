@@ -26,7 +26,7 @@ pub const SOURCE_EXTENSION: &str = "ox";
 pub use oxeon_codegen::{
     ENTITY_OBSERVER, FieldLayout, FunctionInfo, HeapNode, HeapShape, Layout, MethodUse, OBSERVER,
     OWN_PREFIX, QueryComponent, SystemInfo, SystemParam, VariantLayout, capture_drop_name,
-    shown_type_names,
+    is_shared_type, shown_type_names,
 };
 
 pub struct Compiled {
@@ -57,6 +57,101 @@ pub struct Compiled {
     pub types: Vec<TypeInfo>,
     /// The `#[test]` functions, when compiled for tests ([`Options::test`]).
     pub tests: Vec<testing::Test>,
+    /// The names its dependencies' types are shared under (`common@0.1`,
+    /// [`sources::Crate::shared`]): every shared type it names is one of
+    /// theirs ([`undeclared_shared`]).
+    pub shared_crates: Vec<String>,
+}
+
+/// The first type `compiled` names as a dependency's shared type
+/// (`common@0.1::Score`) whose dependency (`common@0.1`) isn't one of its
+/// [`Compiled::shared_crates`], with that dependency: a module may share
+/// only the types of the packages it was built with.
+pub fn undeclared_shared(compiled: &Compiled) -> Option<(String, String)> {
+    shared_uses(compiled)
+        .find(|(_, krate)| !compiled.shared_crates.iter().any(|c| c == krate))
+        .map(|(name, krate)| (name.to_owned(), krate.to_owned()))
+}
+
+/// The dependencies whose shared types `compiled` names (`common@0.1#..`),
+/// sorted: the shared names a game must allow for it
+/// ([`unallowed_shared`]).
+pub fn used_shared(compiled: &Compiled) -> Vec<String> {
+    let mut used: Vec<String> = shared_uses(compiled).map(|(_, k)| k.to_owned()).collect();
+    used.sort();
+    used.dedup();
+    used
+}
+
+/// The first dependency whose shared types `compiled` names that isn't one
+/// of `allowed`: the shared names a module compiled ahead of time may use
+/// come from whoever hands it over (`oxeon` for a game's module, the game
+/// for its mods), never from the module, which could list any.
+pub fn unallowed_shared<'c>(compiled: &'c Compiled, allowed: &[String]) -> Option<&'c str> {
+    shared_uses(compiled)
+        .map(|(_, krate)| krate)
+        .find(|krate| !allowed.iter().any(|a| a == krate))
+}
+
+/// Each type `compiled` names that's a dependency's shared type, with the
+/// dependency's shared name (`common@0.1#..::Score`, `common@0.1#..`).
+fn shared_uses(compiled: &Compiled) -> impl Iterator<Item = (&str, &str)> {
+    let mut names: Vec<&str> = Vec::new();
+    names.extend(compiled.layouts.iter().map(|l| l.name.as_str()));
+    for t in &compiled.types {
+        names.push(&t.path);
+        names.push(&t.layout.name);
+    }
+    names.extend(compiled.command_components.iter().map(String::as_str));
+    for s in &compiled.systems {
+        for p in &s.params {
+            match p {
+                SystemParam::Res { ty, .. }
+                | SystemParam::Messages { ty, .. }
+                | SystemParam::MessageWriter { ty }
+                | SystemParam::On { ty, .. } => names.push(ty),
+                SystemParam::Query {
+                    components,
+                    with,
+                    without,
+                    changed,
+                    added,
+                    ..
+                } => {
+                    names.extend(components.iter().map(|c| c.ty.as_str()));
+                    for list in [with, without, changed, added] {
+                        names.extend(list.iter().map(String::as_str));
+                    }
+                }
+                SystemParam::Commands | SystemParam::Captures { .. } => {}
+            }
+        }
+    }
+    names
+        .into_iter()
+        .filter(|name| is_shared_type(name))
+        .map(|name| (name, name.split("::").next().unwrap_or(name)))
+}
+
+/// The names the dependencies in `items` are shared under (the loader's
+/// `#[oxeon_shared]`), sorted.
+fn shared_crates(items: &[ast::Item]) -> Vec<String> {
+    fn walk(items: &[ast::Item], out: &mut Vec<String>) {
+        for item in items {
+            if let ast::ItemKind::Mod(m) = &item.kind {
+                if let Some(shared) = shared_crate(&item.attrs)
+                    && !out.contains(&shared)
+                {
+                    out.push(shared);
+                }
+                walk(m.items.as_deref().unwrap_or(&[]), out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(items, &mut out);
+    out.sort();
+    out
 }
 
 /// A struct a mod declares, as the host sees it.
@@ -81,6 +176,65 @@ impl TypeInfo {
     pub fn derives(&self, name: &str) -> bool {
         self.derives.iter().any(|d| d == name)
     }
+}
+
+/// `#[oxeon_shared = "common@0.1"]`'s name, on a dependency's module.
+fn shared_crate(attrs: &[ast::Attribute]) -> Option<String> {
+    oxeon_codegen::shared_attr(attrs)
+}
+
+/// `#[oxeon_shared]` written anywhere but where [`sources`] puts it (on a
+/// dependency's module, in text no file has): refused, as a module
+/// claiming a dependency's shared name would read and write the values of
+/// the mods sharing it. `from_loader` says whether an offset in the text
+/// is the loader's.
+fn forged_shared(file: &ast::SourceFile, from_loader: &dyn Fn(u32) -> bool) -> Vec<Diagnostic> {
+    use oxeon_syntax::visit::{Visitor, walk_assoc_item, walk_item};
+    struct Find<'a> {
+        from_loader: &'a dyn Fn(u32) -> bool,
+        out: Vec<Diagnostic>,
+    }
+    impl Find<'_> {
+        fn check(&mut self, attrs: &[ast::Attribute], on_mod: bool) {
+            for a in attrs {
+                let named = a
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.ident.name == sources::SHARED_ATTR);
+                if named && !(on_mod && !a.inner && (self.from_loader)(a.span.start)) {
+                    self.out.push(Diagnostic::error(
+                        format!(
+                            "`#[{}]` can't be written in source: mods share a dependency's types when they depend on its package (in `Oxeon.toml`)",
+                            sources::SHARED_ATTR
+                        ),
+                        a.span,
+                    ));
+                }
+            }
+        }
+    }
+    impl Visitor for Find<'_> {
+        fn visit_item(&mut self, item: &ast::Item) {
+            let is_mod = matches!(item.kind, ast::ItemKind::Mod(_));
+            self.check(&item.attrs, is_mod);
+            if let ast::ItemKind::Mod(m) = &item.kind {
+                self.check(&m.inner_attrs, false);
+            }
+            walk_item(self, item);
+        }
+        fn visit_assoc_item(&mut self, item: &ast::AssocItem) {
+            self.check(&item.attrs, false);
+            walk_assoc_item(self, item);
+        }
+    }
+    let mut find = Find {
+        from_loader,
+        out: Vec::new(),
+    };
+    find.check(&file.attrs, false);
+    find.visit_file(file);
+    find.out
 }
 
 /// The structs declared in `items` (before `own_len`), with their layouts.
@@ -108,14 +262,24 @@ fn declared_types(
         match &item.kind {
             ItemKind::Mod(m) => {
                 if let Some(items) = &m.items {
-                    let prefix = format!("{prefix}{}::", m.name.name);
+                    // A dependency whose types mods share: by its name
+                    // (`common@0.1::Score`), as the host knows them.
+                    let prefix = match shared_crate(&item.attrs) {
+                        Some(shared) => format!("{shared}::"),
+                        None => format!("{prefix}{}::", m.name.name),
+                    };
                     declared_types(items, source, own_len, &prefix, layouts, out);
                 }
             }
             ItemKind::Struct(s) => {
                 // (Laid out under its path from `crate::`, as the host
                 // knows the module's own types.)
-                let host_name = format!("{}{prefix}{}", oxeon_codegen::OWN_PREFIX, s.name.name);
+                let path = format!("{prefix}{}", s.name.name);
+                let host_name = if is_shared_type(&path) {
+                    path
+                } else {
+                    format!("{}{path}", oxeon_codegen::OWN_PREFIX)
+                };
                 let Some(layout) = layouts.iter().find(|l| l.name == host_name) else {
                     continue;
                 };
@@ -311,7 +475,8 @@ pub fn compile_with_options(
             None => format!("{line}:{col}"),
         }
     };
-    compile_own(source, prelude, options, &locate)
+    // (No loader: nothing in it is the loader's.)
+    compile_own(source, prelude, options, &locate, &|_| false)
 }
 
 pub use oxeon_types::features::{FEATURES, Feature};
@@ -395,14 +560,19 @@ pub fn compile_program_with(
         }
         None => "an unknown place".to_owned(),
     };
-    compile_own(&program.text, prelude, options, &locate)
+    compile_own(&program.text, prelude, options, &locate, &|offset| {
+        program.map.added(offset)
+    })
 }
 
+/// `from_loader` says whether an offset in `source` is text the loader
+/// ([`sources`]) added, not a file's.
 fn compile_own(
     source: &str,
     prelude: &str,
     options: &Options,
     locate: &dyn Fn(u32) -> String,
+    from_loader: &dyn Fn(u32) -> bool,
 ) -> Result<Compiled, Vec<Diagnostic>> {
     // The program's own macros (`macro_rules!`), expanded first: what's
     // compiled is the expansion, and what's said about it (and where its
@@ -412,13 +582,15 @@ fn compile_own(
             return Err(expansion.diagnostics);
         }
         let locate = |offset: u32| locate(expansion.to_source(offset));
+        // (What a macro expands to is the macro call's: a file's.)
+        let from_loader = |offset: u32| from_loader(expansion.to_source(offset));
         let place = |diagnostics: Vec<Diagnostic>| {
             diagnostics
                 .into_iter()
                 .map(|d| expansion.place(d))
                 .collect()
         };
-        return match compile_own(&expansion.text, prelude, options, &locate) {
+        return match compile_own(&expansion.text, prelude, options, &locate, &from_loader) {
             Ok(mut compiled) => {
                 compiled.warnings = place(compiled.warnings);
                 Ok(compiled)
@@ -449,7 +621,7 @@ fn compile_own(
             })
             .collect()
     };
-    match compile_parts(source, prelude, options) {
+    match compile_parts(source, prelude, options, from_loader) {
         Ok((mut compiled, lines)) => {
             compiled.warnings = remap(compiled.warnings);
             locate_panics(&mut compiled.log_sites, end, locate);
@@ -779,6 +951,7 @@ fn compile_parts(
     source: &str,
     prelude: &str,
     options: &Options,
+    from_loader: &dyn Fn(u32) -> bool,
 ) -> Result<(Compiled, LineTables), Vec<Diagnostic>> {
     let base = prelude_base(source.len());
     let (prelude_items, prelude_diagnostics) = take_preludes(base, prelude);
@@ -792,6 +965,7 @@ fn compile_parts(
     }
     let own_items = parsed.file.items.len();
     let mut diagnostics = parsed.diagnostics;
+    diagnostics.extend(forged_shared(&parsed.file, from_loader));
     diagnostics.extend(prelude_diagnostics.iter().cloned());
     // The program's items, then the preludes'.
     let mut items = prelude_items;
@@ -1013,6 +1187,7 @@ fn compile_file(
         log_sites: output.log_sites,
         types: declared,
         tests: Vec::new(),
+        shared_crates: shared_crates(&file.items[..]),
     };
     Ok((compiled, output.lines))
 }

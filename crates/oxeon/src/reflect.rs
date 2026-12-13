@@ -334,11 +334,14 @@ pub(crate) fn register(world: &mut World, mod_path: &str, types: &[TypeInfo], la
         };
         let name = t.layout.name.clone();
         let qualified = crate::components::qualified(mod_path, &name);
+        let shared = oxeon_compiler::is_shared_type(&name);
         let layout = layouts.get(&name);
         let component = match (kind, layout) {
-            (ModTypeKind::Component, Some(layout)) => mod_component(world, &qualified, layout).ok(),
+            (ModTypeKind::Component, Some(layout)) => {
+                mod_component(world, &qualified, shared, layout).ok()
+            }
             (ModTypeKind::Resource, Some(layout)) => {
-                mod_component(world, &format!("{qualified} (resource)"), layout).ok()
+                mod_component(world, &format!("{qualified} (resource)"), shared, layout).ok()
             }
             _ => None,
         };

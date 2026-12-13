@@ -75,6 +75,7 @@ fn game(dir: &Path, source: &str) -> GameRun {
             }],
             ..OsGrants::default()
         },
+        shared: Vec::new(),
         code: code(&module(source)),
         module: module(source),
     }
@@ -287,6 +288,82 @@ fn a_game_that_does_not_load_stops() {
     );
 }
 
+/// FALL, its `Frames` from a dependency (`common`), as `oxeon` compiles a
+/// game depending on a package: the dependency's types are shared under
+/// `shared`.
+fn with_dependency(dir: &Path, shared: &str) -> Vec<u8> {
+    use oxeon_compiler::sources::{Crate, Disk, load};
+    let write = |path: PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let root = dir.join("fall/src/main.ox");
+    let common = dir.join("common/src/lib.ox");
+    write(
+        root.clone(),
+        &FALL
+            .replace(
+                "#[derive(Resource, Default)]\nstruct Frames(u32);",
+                "use common::Frames;",
+            )
+            .replace("VERSION", "shared"),
+    );
+    write(
+        common.clone(),
+        "#[derive(Resource, Default)]\npub struct Frames(pub u32);\n",
+    );
+    let mut crates = vec![Crate::new("fall", root), Crate::new("common", common)];
+    crates[0].deps = vec![("common".to_owned(), 1)];
+    crates[1].shared = Some(shared.to_owned());
+    let program = load(&crates, &Disk);
+    let shared = shared.to_owned();
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let prelude = oxeon_compiler::game_prelude();
+            let options = oxeon_compiler::Options {
+                target: oxeon_compiler::Target::Game,
+                ..Default::default()
+            };
+            let c = oxeon_compiler::compile_program_with(&program, &prelude, &options)
+                .unwrap_or_else(|e| panic!("the game doesn't compile: {e:?}"));
+            assert_eq!(c.shared_crates, [shared]);
+            oxeon_compiler::metadata::embed(&c, &prelude)
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// A game's module uses its dependencies' shared types under the names
+/// `oxeon` hands over with it (in the signed file), never under those the
+/// module lists itself: without them, it's refused.
+#[test]
+fn a_game_shares_only_the_names_oxeon_hands_over() {
+    let dir = folder("shared");
+    let file = dir.join("fall.run");
+    let shared = "common@0.1#3fa0c1d2e4b5a697";
+    let mut run = game(&dir, FALL);
+    run.module = with_dependency(&dir, shared);
+    run.code = code(&run.module);
+    run.shared = vec![shared.to_owned()];
+    run.write(&file, &key()).unwrap();
+    let out = runner(&file, 10).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert_eq!(stdout, "shared\nframe 10: y = 90.0\n", "{stderr}");
+    run.shared.clear();
+    run.write(&file, &key()).unwrap();
+    let out = runner(&file, 10).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!("it uses the types shared by the mods depending on `{shared}`, which whoever loaded the game's module didn't hand over with it")),
+        "{stderr}"
+    );
+}
+
 /// The runner says what it is when it's given no game, and refuses a file
 /// of another version of oxeon.
 #[test]
@@ -365,6 +442,7 @@ fn built(dir: &Path, source: &str, assets: oxeon_standalone::Bundle) -> PathBuf 
             width: 320,
             height: 240,
             assets,
+            shared: Vec::new(),
         }),
     };
     let out = dir.join(format!("fall{}", std::env::consts::EXE_SUFFIX));

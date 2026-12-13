@@ -13,6 +13,14 @@ pub struct OxeonSource {
     /// The mod's name, for a source that isn't a file (see
     /// [`crate::LoadModSource`]); a file's name is its asset path.
     pub name: Option<String>,
+    /// For a module compiled ahead of time: the shared names
+    /// (`common@0.1#9f3c..`) of the dependencies whose resources and
+    /// components it may share with the other mods depending on them, as
+    /// whoever hands it over says (a module could list any, so its own list
+    /// isn't taken). A `.wasm` file gets the game's
+    /// [`OxeonPlugin::precompiled_shared`](crate::OxeonPlugin); a module
+    /// using a shared type of a dependency not listed is refused.
+    pub shared: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -24,9 +32,12 @@ pub enum OxeonLoadError {
 }
 
 /// Loads `.ox` files. Bevy's file watcher (the `hot-reload` feature)
-/// reloads them on change, and the plugin recompiles them.
+/// reloads them on change, and the plugin recompiles them. A `.wasm` file
+/// may share the types of `precompiled_shared`'s dependencies.
 #[derive(Default, TypePath)]
-pub struct OxeonSourceLoader;
+pub struct OxeonSourceLoader {
+    pub(crate) precompiled_shared: Vec<String>,
+}
 
 impl AssetLoader for OxeonSourceLoader {
     type Asset = OxeonSource;
@@ -50,12 +61,14 @@ impl AssetLoader for OxeonSourceLoader {
                 source: String::new(),
                 module: Some(bytes),
                 name: None,
+                shared: self.precompiled_shared.clone(),
             });
         }
         Ok(OxeonSource {
             source: String::from_utf8(bytes)?,
             module: None,
             name: None,
+            shared: Vec::new(),
         })
     }
 

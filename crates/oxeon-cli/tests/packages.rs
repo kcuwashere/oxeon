@@ -404,7 +404,7 @@ fn a_mod_package_builds_a_module_with_its_dependencies() {
     );
     write(
         &d.join("common/src/lib.ox"),
-        "pub fn amount(per_sec: f32, dt: f32) -> f32 {\n    per_sec * dt\n}\n\nfn floor(mut q: Query<&mut Health>) {\n    for mut h in &mut q {\n        h.current = h.current.max(1.0);\n    }\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, floor);\n}\n",
+        "#[derive(Component)]\npub struct Regen(pub f32);\n\npub fn amount(per_sec: f32, dt: f32) -> f32 {\n    per_sec * dt\n}\n\nfn floor(mut q: Query<&mut Health>) {\n    for mut h in &mut q {\n        h.current = h.current.max(1.0);\n    }\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, floor);\n}\n",
     );
     // A plain library.
     write(&d.join("util/Oxeon.toml"), "[package]\nname = \"util\"\n");
@@ -433,6 +433,13 @@ fn a_mod_package_builds_a_module_with_its_dependencies() {
         )),
         "{err}"
     );
+    // The shared names a game loading it must allow: `common`'s, whose
+    // types it has, not `util`'s, which has none.
+    assert!(
+        err.contains("a game loading it allows that with `OxeonPlugin { precompiled_shared: vec![\"common@0.0.0#"),
+        "{err}"
+    );
+    assert!(!err.contains("util@"), "{err}");
     let module = std::fs::read(&wasm).unwrap();
     assert_eq!(&module[..4], b"\0asm");
     // The game's types are needed: without them, `Health` is unknown.
