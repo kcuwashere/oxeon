@@ -59,6 +59,9 @@ libc = "0.2"
 # The runtime's plugin connections on Unix: a non-blocking connect, so a
 # cancelled one ends at once.
 socket2 = "0.6"
+# The runtime's plugin children on Windows: a job object for each, ended
+# whole (the version already in the lock files).
+windows-sys = "0.61"
 # The host's triple, for compiling programs ahead of time without its CPU's
 # own features (the code then runs on any machine of the same platform)
 target-lexicon = "0.13"

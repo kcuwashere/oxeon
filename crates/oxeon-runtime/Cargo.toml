@@ -31,6 +31,17 @@ libc = { workspace = true, optional = true }
 # the wait can be cancelled.
 socket2 = { workspace = true, optional = true }
 
+[target.'cfg(windows)'.dependencies]
+# An editor plugin's children (`wasi`): each in a job object of its own,
+# killed whole with what it started.
+windows-sys = { workspace = true, optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [features]
 default = ["compiler"]
 # Compiling modules (Cranelift): `Runtime::load`, `load_program` and
@@ -47,7 +58,7 @@ cross = ["compiler", "wasmtime/all-arch"]
 # its call hook gives back (`call-hook`). An editor plugin's calls run on a
 # fiber (`async`), so its waits on the machine don't hold the editor's frame;
 # its file operations run on a Tokio runtime of its own (`tokio`).
-wasi = ["dep:wasmtime-wasi", "dep:tokio", "dep:crossterm", "dep:libc", "dep:socket2", "wasmtime/threads", "wasmtime/call-hook", "wasmtime/async"]
+wasi = ["dep:wasmtime-wasi", "dep:tokio", "dep:crossterm", "dep:libc", "dep:socket2", "dep:windows-sys", "wasmtime/threads", "wasmtime/call-hook", "wasmtime/async"]
 # TLS over programs' connections (`native_tls`), done by the host with
 # rustls (aws-lc-rs, which builds C: it needs a C compiler and CMake) and
 # Mozilla's roots. Without it, a program's `connect` is an error that says so.
