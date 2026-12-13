@@ -2406,11 +2406,12 @@ fn a_stalled_tls_handshake_times_out_at_its_bound() {
         std::time::Duration::from_secs(30),
     );
     let all = format!("{:?} {:?}", w.reports, w.logs);
-    // (`Connection timed out (os error 110)` on Linux: the message is the
-    // system's, as rustc's build gives it.)
+    // (`Connection timed out (os error 110)` on Linux, WSAETIMEDOUT's "did
+    // not properly respond after a period of time" on Windows: the message
+    // is the system's, as rustc's build gives it.)
     assert!(
         w.logs.iter().any(|(_, t)| t.starts_with("tls 3 failed: ")
-            && t.to_lowercase().contains("timed out")),
+            && (t.to_lowercase().contains("timed out") || t.contains("after a period of time"))),
         "{all}"
     );
     let took = started.elapsed();
