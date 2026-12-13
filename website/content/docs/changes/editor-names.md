@@ -1,0 +1,1 @@
+- `oxeon check` and the language server know the editor's own names in an editor plugin (`[editor]`): `editor::Theme` and its events (`On<editor::EditApplied>`), checked against the editor app's bindings, Bevy UI's types included.

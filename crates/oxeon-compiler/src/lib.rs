@@ -358,6 +358,18 @@ pub fn game_prelude() -> String {
     format!("{}{}", bevy_prelude(), bevy_builtins::DECLARATIONS)
 }
 
+/// The host prelude an editor plugin (a package with `[editor]`) is built
+/// and checked with: Bevy's types and the editor app's bindings (Bevy UI's
+/// built-ins, `Theme` and the editor's events), as the app gives them
+/// (`library/editor/bindings.gen.ox`, kept current by `editor/app`'s tests).
+pub fn editor_prelude() -> String {
+    format!(
+        "{}{}",
+        bevy_prelude(),
+        oxeon_types::prelude::EDITOR_BINDINGS
+    )
+}
+
 /// A game's entry: its root module's `plugin(app: &mut App)`, as Bevy's
 /// `App::add_plugins` takes a function. The error when it has none, or
 /// one that takes something else, as rustc's when a program has no

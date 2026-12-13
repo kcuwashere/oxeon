@@ -622,7 +622,7 @@ pub fn build(
         .collect::<Vec<_>>();
     // The `editor` library, a crate of its own the plugin may use.
     let mut crates = crates;
-    oxeon_compiler::sources::add_editor_library(&mut crates, true);
+    oxeon_compiler::sources::add_editor_library(&mut crates);
     let files = Confined(
         project
             .packages

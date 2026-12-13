@@ -1545,14 +1545,15 @@ mod tests {
     }
 
     /// An editor plugin (`[editor]`) is analyzed with the `editor`
-    /// library, as `oxeon check` checks it: `editor::` resolves. Without
+    /// library and the app's bindings, as `oxeon check` checks it:
+    /// `editor::` resolves, `editor::Theme` and the events too. Without
     /// `[editor]` it stays an unresolved path.
     #[test]
     fn an_editor_plugin_knows_the_editor_library() {
         let dir = std::env::temp_dir().join(format!("oxeon-lsp-editor-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
-        let text = "pub fn plugin(_app: &mut App) {}\n\npub fn sessions() -> usize {\n    match editor::session::list() {\n        Ok(v) => v.len(),\n        Err(e) => e.code.len(),\n    }\n}\n";
+        let text = "pub fn plugin(app: &mut App) {\n    app.add_systems(Update, paint);\n    app.add_observer(on_theme);\n}\n\npub fn sessions() -> usize {\n    match editor::session::list() {\n        Ok(v) => v.len(),\n        Err(e) => e.code.len(),\n    }\n}\n\nfn paint(theme: Res<editor::Theme>, mut q: Query<&mut BackgroundColor>) {\n    for mut b in &mut q {\n        b.0 = theme.accent;\n    }\n}\n\nfn on_theme(_e: On<editor::ThemeChanged>) {}\n";
         std::fs::write(dir.join("src/lib.ox"), text).unwrap();
         let dir = oxeon_package::canonical(&dir).unwrap();
         let lib = program::file_uri(&dir.join("src/lib.ox"))

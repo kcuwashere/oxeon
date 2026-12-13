@@ -384,21 +384,27 @@ fn a_mod_package_is_refused_the_operating_system() {
 }
 
 /// An editor plugin (a mod package with `[editor]`) is checked with the
-/// `editor` library, as the editor's app builds it: `editor::` resolves and
-/// every function compiles. Without `[editor]` it's an unresolved path, as
+/// `editor` library and the editor app's bindings, as the app builds it:
+/// `editor::` resolves, `editor::Theme` and the events too, and every
+/// function compiles. Without `[editor]` it's an unresolved path, as
 /// `rustc` says of a crate that isn't a dependency.
 #[test]
 fn an_editor_plugin_is_checked_with_the_editor_library() {
     let d = fresh("editor-library");
     write(
         &d.join("src/lib.ox"),
-        "pub fn plugin(_app: &mut App) {}\n\n\
-         pub fn entities(session: u32) -> usize {\n    \
+        "pub fn entities(session: u32) -> usize {\n    \
          match editor::world::entities(session) {\n        \
          Ok(v) => v.len(),\n        \
          Err(e) => e.code.len(),\n    }\n}\n\n\
          pub fn ping() -> Result<editor::Json, editor::Error> {\n    \
-         editor::call_text(\"{\\\"call\\\": \\\"log.list\\\"}\")\n}\n",
+         editor::call_text(\"{\\\"call\\\": \\\"log.list\\\"}\")\n}\n\n\
+         fn paint(theme: Res<editor::Theme>, mut q: Query<&mut BackgroundColor>) {\n    \
+         for mut b in &mut q {\n        b.0 = theme.surface;\n    }\n    \
+         info!(\"{} {}\", theme.name, theme.space.len());\n}\n\n\
+         fn on_edit(e: On<editor::EditApplied>) {\n    info!(\"{}\", e.n);\n}\n\n\
+         pub fn plugin(app: &mut App) {\n    \
+         app.add_systems(Update, paint);\n    app.add_observer(on_edit);\n}\n",
     );
     write(
         &d.join("Oxeon.toml"),
@@ -415,6 +421,29 @@ fn an_editor_plugin_is_checked_with_the_editor_library() {
     assert!(!ok);
     assert!(err.contains("error[E0433]"), "{err}");
     assert!(err.contains("`editor`"), "{err}");
+}
+
+/// The editor's example plugins (`editor/examples/`, which observe its
+/// events by their bare names and read its `Theme`) check clean, with
+/// nothing left out, against the editor app's bindings.
+#[test]
+fn the_editor_examples_check_clean() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../editor/examples");
+    let mut n = 0;
+    for entry in std::fs::read_dir(&examples).unwrap().flatten() {
+        if !entry.path().join("Oxeon.toml").exists() {
+            continue;
+        }
+        let (ok, _, err) = oxeon(&entry.path(), &["check"]);
+        assert!(ok, "{}: {err}", entry.path().display());
+        assert!(
+            !err.contains("note: `"),
+            "{}: {err}",
+            entry.path().display()
+        );
+        n += 1;
+    }
+    assert!(n >= 4, "{n} examples");
 }
 
 /// A mod package is a game's mod, as a Bevy plugin crate is a library: its
