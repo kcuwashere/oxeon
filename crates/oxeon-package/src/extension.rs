@@ -301,17 +301,42 @@ pub fn content_hash(dir: &Path) -> Result<String, String> {
 /// then its contents' length and bytes, in order of path. What
 /// [`content_hash`] gives for a folder's files, and the editor for a
 /// plugin's.
-pub fn files_hash(mut files: Vec<(String, PathBuf)>) -> Result<String, String> {
+pub fn files_hash(files: Vec<(String, PathBuf)>) -> Result<String, String> {
+    files_hash_within(files, u64::MAX, u64::MAX)
+}
+
+/// [`files_hash`], reading at most `max_file` bytes of any one file and
+/// `max_total` of them all: a file past either is an error, found while
+/// reading (a file growing after it was listed counts), so a large file
+/// is never read whole. For a list of paths whoever gives them checks
+/// are regular files: opening a FIFO waits for a writer.
+pub fn files_hash_within(
+    mut files: Vec<(String, PathBuf)>,
+    max_file: u64,
+    max_total: u64,
+) -> Result<String, String> {
     use sha2::{Digest, Sha256};
+    use std::io::Read;
     files.sort();
     let mut hash = Sha256::new();
+    let mut total: u64 = 0;
     for (rel, path) in files {
-        let bytes = std::fs::read(&path).map_err(|e| {
-            format!(
-                "could not read `{}`: {e}",
-                plain(&path.display().to_string())
-            )
-        })?;
+        let shown = || plain(&path.display().to_string());
+        let file =
+            std::fs::File::open(&path).map_err(|e| format!("could not read `{}`: {e}", shown()))?;
+        let room = max_file.min(max_total - total);
+        let mut bytes = Vec::new();
+        file.take(room.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("could not read `{}`: {e}", shown()))?;
+        if bytes.len() as u64 > room {
+            return Err(if bytes.len() as u64 > max_file {
+                format!("`{}` is larger than {max_file} bytes", shown())
+            } else {
+                format!("the files are larger than {max_total} bytes in all")
+            });
+        }
+        total += bytes.len() as u64;
         hash.update((rel.len() as u64).to_le_bytes());
         hash.update(rel.as_bytes());
         hash.update((bytes.len() as u64).to_le_bytes());
@@ -400,6 +425,35 @@ mod tests {
         assert!(check_extension_name("Sqlite").is_err());
         assert!(check_extension_name("3d").is_err());
         assert!(check_extension_name("").is_err());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn content_hash_is_unchanged() {
+        // Pinned: approvals in users' `Oxeon.lock`s hold this value.
+        let tmp = std::env::temp_dir().join(format!("oxeon-hash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("sub")).unwrap();
+        std::fs::create_dir_all(tmp.join("target")).unwrap();
+        std::fs::write(tmp.join("a.txt"), "one\n").unwrap();
+        std::fs::write(tmp.join("sub/b.ox"), "fn main() {}\n").unwrap();
+        std::fs::write(tmp.join("target/x"), "skipped").unwrap();
+        assert_eq!(
+            content_hash(&tmp).unwrap(),
+            "84c621dfc39afbb5bbde3159c921d34937bb64a23a308b89a6bdc33e722528c2"
+        );
+        let files = vec![
+            ("a.txt".to_string(), tmp.join("a.txt")),
+            ("sub/b.ox".to_string(), tmp.join("sub/b.ox")),
+        ];
+        let err = files_hash_within(files.clone(), 4, 100).unwrap_err();
+        assert!(err.contains("larger than 4 bytes"), "{err}");
+        let err = files_hash_within(files.clone(), 100, 10).unwrap_err();
+        assert!(err.contains("10 bytes in all"), "{err}");
+        assert_eq!(
+            files_hash_within(files, 13, 17).unwrap(),
+            content_hash(&tmp).unwrap()
+        );
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

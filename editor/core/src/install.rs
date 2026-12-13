@@ -32,6 +32,13 @@ pub const MAX_PLUGIN_ENTRIES: usize = 4096;
 /// How many folders deep in a plugin's folder its files are read.
 pub const MAX_PLUGIN_DEPTH: usize = 8;
 
+/// The largest file a plugin's digest reads (a `.ox` file, `Oxeon.toml`
+/// or `Oxeon.lock`): past it, the plugin is refused.
+pub const MAX_PLUGIN_FILE_BYTES: u64 = 4 << 20;
+
+/// The most bytes a plugin's digest reads in all.
+pub const MAX_PLUGIN_BYTES: u64 = 32 << 20;
+
 /// What a folder plugin's digest starts with.
 const DIGEST_PREFIX: &str = "sha256:";
 
@@ -471,9 +478,12 @@ fn check(config: &Path, name: &str) -> Result<Checked, ApiError> {
 /// files it's built from (oxeon-package's `files_hash`), the files the app
 /// watches to reload it: its `.ox` files, `Oxeon.toml`s and `Oxeon.lock`s,
 /// outside hidden folders and `target` (links to files followed, links to
-/// folders not), at most [`MAX_PLUGIN_DEPTH`] folders deep. A folder of
-/// more than [`MAX_PLUGIN_ENTRIES`] entries is refused, `bad_plugin`: its
-/// files couldn't all be read, nor watched.
+/// folders not), at most [`MAX_PLUGIN_DEPTH`] folders deep. Refused,
+/// `bad_plugin`: a folder of more than [`MAX_PLUGIN_ENTRIES`] entries read
+/// (its files couldn't all be read, nor watched), a source that isn't a
+/// regular file once links are followed (a FIFO, a device: reading it could
+/// wait forever or never end), one past [`MAX_PLUGIN_FILE_BYTES`], or
+/// sources past [`MAX_PLUGIN_BYTES`] in all.
 pub fn digest(dir: &Path) -> Result<String, ApiError> {
     let bad = |message: String| ApiError::new("bad_plugin", message);
     let mut files = Vec::new();
@@ -507,11 +517,34 @@ pub fn digest(dir: &Path) -> Result<String, ApiError> {
                     folders.push((path, rel, depth + 1));
                 }
             } else if name.ends_with(".ox") || name == MANIFEST || name == LOCK {
+                // Links followed: what the build reads.
+                let meta = std::fs::metadata(&path)
+                    .map_err(|e| bad(format!("could not read `{}`: {e}", path.display())))?;
+                if meta.is_dir() {
+                    // A link to a folder: not followed, as the build doesn't.
+                    continue;
+                }
+                if !meta.is_file() {
+                    return Err(bad(format!(
+                        "`{}` is neither a file nor a folder: a plugin's sources are files",
+                        path.display()
+                    )));
+                }
+                if meta.len() > MAX_PLUGIN_FILE_BYTES {
+                    return Err(bad(format!(
+                        "`{}` is larger than {MAX_PLUGIN_FILE_BYTES} bytes",
+                        path.display()
+                    )));
+                }
                 files.push((rel, path));
             }
         }
     }
-    let hash = oxeon_package::extension::files_hash(files).map_err(bad)?;
+    // The sizes are checked again while reading: a file can grow, or be
+    // replaced, after it was listed.
+    let hash =
+        oxeon_package::extension::files_hash_within(files, MAX_PLUGIN_FILE_BYTES, MAX_PLUGIN_BYTES)
+            .map_err(bad)?;
     Ok(format!("{DIGEST_PREFIX}{hash}"))
 }
 

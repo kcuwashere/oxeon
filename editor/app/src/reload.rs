@@ -61,6 +61,10 @@ pub(crate) struct Watched {
     stamping: Option<Mutex<Receiver<Round>>>,
     /// The plugins changed, waiting for a build, oldest change first.
     queued: VecDeque<String>,
+    /// Builds of plugins no longer watched (uninstalled), under way: what
+    /// they give is dropped, but they count towards [`MAX_BUILDS`] until
+    /// they end.
+    dropped: Vec<Mutex<Receiver<Built>>>,
 }
 
 struct Watch {
@@ -107,10 +111,13 @@ pub(crate) fn watch(world: &mut World, name: &str, source: &str) {
 }
 
 /// Stops watching the plugin `name` (uninstalled): a build under way is
-/// dropped as it finishes, and a change queued isn't built.
+/// dropped as it finishes (counted towards [`MAX_BUILDS`] until then), and
+/// a change queued isn't built.
 pub(crate) fn forget(world: &mut World, name: &str) {
     let mut watched = world.resource_mut::<Watched>();
-    watched.plugins.remove(name);
+    if let Some(building) = watched.plugins.remove(name).and_then(|w| w.building) {
+        watched.dropped.push(building);
+    }
     watched.queued.retain(|n| n != name);
 }
 
@@ -138,7 +145,17 @@ pub(crate) fn loaded(world: &mut World, name: &str, handle: Handle<OxeonSource>)
 /// starts a round.
 fn look(world: &mut World) {
     let mut finished = Vec::new();
-    for (name, watch) in &mut world.resource_mut::<Watched>().plugins {
+    let mut watched = world.resource_mut::<Watched>();
+    watched.dropped.retain(|building| {
+        matches!(
+            building
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .try_recv(),
+            Err(TryRecvError::Empty)
+        )
+    });
+    for (name, watch) in &mut watched.plugins {
         let Some(building) = &watch.building else {
             continue;
         };
@@ -157,7 +174,10 @@ fn look(world: &mut World) {
         watch.building = None;
     }
     for (name, (package, built)) in finished {
-        built_plugin(world, name, package.plugin, built);
+        // Uninstalled this frame: taken out of the world at its end.
+        if !world.resource::<Core>().editor.uninstalling(&name) {
+            built_plugin(world, name, package.plugin, built);
+        }
     }
 
     take_round(world.resource_mut::<Watched>().into_inner());
@@ -270,13 +290,19 @@ fn start_builds(world: &mut World) {
             .plugins
             .values()
             .filter(|w| w.building.is_some())
-            .count();
+            .count()
+            + watched.dropped.len();
         if building >= MAX_BUILDS {
             break;
         }
         let Some(name) = watched.queued.pop_front() else {
             break;
         };
+        if world.resource::<Core>().editor.uninstalling(&name) {
+            // Uninstalled, not forgotten yet (it is at the frame's end).
+            continue;
+        }
+        let watched = world.resource::<Watched>();
         match watched.plugins.get(&name) {
             // Installed from git or removed since.
             None => continue,

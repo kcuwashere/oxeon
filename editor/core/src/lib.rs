@@ -31,8 +31,8 @@ use brp::{BrpFailure, Client};
 pub use events::Event;
 pub use grants::{EditorGrant, Plugin};
 pub use install::{
-    Asks, GrantAsked, Installed, MAX_PLUGIN_DEPTH, MAX_PLUGIN_ENTRIES, MIN_API_LEVEL, PLUGINS_LOCK,
-    PluginPackage, digest,
+    Asks, GrantAsked, Installed, MAX_PLUGIN_BYTES, MAX_PLUGIN_DEPTH, MAX_PLUGIN_ENTRIES,
+    MAX_PLUGIN_FILE_BYTES, MIN_API_LEVEL, PLUGINS_LOCK, PluginPackage, digest,
 };
 /// `session.timing`'s answer.
 pub use oxeon_editor_protocol::Timing;
@@ -1900,6 +1900,14 @@ impl Editor {
                 self.0.callers.pop();
             }
         }
+        if self.uninstalling(plugin.name()) {
+            // Uninstalled, its module still in the app's world until the
+            // frame ends: nothing it does takes effect.
+            return Err(ApiError::new(
+                "not_granted",
+                format!("plugin `{}` was uninstalled", plugin.name()),
+            ));
+        }
         self.callers.push(plugin.clone());
         let editor = As(self);
         editor.0.call(call)
@@ -1974,8 +1982,15 @@ impl Editor {
         Ok(entry)
     }
 
+    /// Whether the plugin `name` was uninstalled since the app last took
+    /// the plugins uninstalled ([`Editor::take_uninstalled`]): its calls
+    /// are refused.
+    pub fn uninstalling(&self, name: &str) -> bool {
+        self.uninstalled.iter().any(|n| n == name)
+    }
+
     /// The plugins uninstalled since the last time, for the app to stop
-    /// running and watching.
+    /// running and watching. Until it takes them, their calls are refused.
     pub fn take_uninstalled(&mut self) -> Vec<String> {
         std::mem::take(&mut self.uninstalled)
     }

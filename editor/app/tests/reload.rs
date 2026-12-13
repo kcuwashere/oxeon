@@ -524,3 +524,83 @@ fn an_uninstalled_plugin_stops_running() {
     assert_eq!(run.logged("started v2"), 0, "{:?}", run.seen);
     assert!(run.seen.refused.is_empty(), "{:?}", run.seen);
 }
+
+/// A plugin that opens its panel and registers its command every tick.
+const PERSISTENT: &str = r#"use bevy::prelude::*;
+use editor::Json;
+use editor::command;
+
+fn tick() {
+    match editor::ui::panel("main", "Main", "left") {
+        Ok(_) => info!("panel ok"),
+        Err(e) => info!("panel {}", e.code),
+    }
+    match command::register("again", "Again.", Vec::new(), "again") {
+        Ok(_) => info!("command ok"),
+        Err(e) => info!("command {}", e.code),
+    }
+}
+
+pub fn again() {
+    command::reply(Json::Str("again".to_string())).unwrap();
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, tick);
+}
+"#;
+
+/// Uninstalled between frames, a plugin whose systems open a panel and
+/// register a command every tick is refused from the uninstall on, in the
+/// frame before it's taken out of the world: its panel stays closed and
+/// its command gone. Installed again before then, it's still taken out,
+/// and loads at the next start, as any install does.
+#[test]
+fn an_uninstalled_plugin_is_refused_before_it_is_taken_out() {
+    let root = folder("uninstall-refused");
+    let mut editor = Editor::with_config(root.join("config"));
+    let dir = install(&mut editor, &root, "persistent", PERSISTENT);
+    let mut run = Run::start(editor);
+    run.until("ticking", |run| run.logged("panel ok") > 0);
+    assert_eq!(run.panels().len(), 1);
+    assert_eq!(run.line(":again"), Ok(json!("again")));
+
+    let refused = run.logged("panel not_granted");
+    run.line(":uninstall persistent").unwrap();
+    assert!(run.panels().is_empty());
+    // Installed again before the frame's end.
+    run.line(&format!(":install \"{}\" read", dir.display()))
+        .unwrap();
+    run.frame();
+    assert!(
+        run.logged("panel not_granted") > refused,
+        "its system ran, refused: {:?}",
+        run.seen
+    );
+    assert!(run.panels().is_empty(), "{:?}", run.panels());
+    assert_eq!(run.line(":again").unwrap_err().code, "unknown_command");
+    let core = run.app.world().resource::<Core>();
+    assert!(core.running("persistent").is_none());
+    assert!(!core.editor.uninstalling("persistent"));
+    // Its systems go as the next frame starts its update, at most one
+    // tick of theirs (refused) on the way.
+    run.frame();
+    assert!(run.panels().is_empty());
+    let ticks = |run: &Run| run.logged("panel ok") + run.logged("panel not_granted");
+    let before = ticks(&run);
+    run.frames(5);
+    assert_eq!(ticks(&run), before, "{:?}", run.seen);
+    assert!(run.panels().is_empty());
+    // Still installed: it loads at the next start.
+    let names: Vec<String> = run
+        .app
+        .world()
+        .resource::<Core>()
+        .editor
+        .installed()
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
+    assert_eq!(names, ["persistent"]);
+}

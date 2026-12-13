@@ -317,8 +317,9 @@ fn load_plugins(world: &mut World) {
 }
 
 /// Takes the plugins uninstalled (`:uninstall`) out of the world: their
-/// calls are refused from now on (the core closed their panels and
-/// removed their commands already), they're no longer watched, and their
+/// calls are refused from now on (the core refused them since the
+/// uninstall, and closed their panels and removed their commands then and
+/// again here), they're no longer watched, and their
 /// modules are removed, which the mods' plugin answers by taking their
 /// systems and observers out (`EditorHost::unloaded` follows, with nothing
 /// left to do).
@@ -352,6 +353,13 @@ fn unload_uninstalled(world: &mut World) {
     for (entity, id) in gone {
         world.despawn(entity);
         world.resource_mut::<Assets<OxeonSource>>().remove(id);
+    }
+    // Again, now that nothing of theirs runs: their calls since the
+    // uninstall were refused, so this finds nothing unless a path around
+    // that refusal appears; then it still leaves nothing of theirs.
+    let mut core = world.resource_mut::<Core>();
+    for name in &names {
+        core.editor.plugin_unloaded(name);
     }
 }
 

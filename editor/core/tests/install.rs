@@ -266,6 +266,7 @@ fn plugins_cannot_install() {
         format!(":inspect {}", quoted(&plugin)),
         ":plugins".to_owned(),
         ":uninstall inspector".to_owned(),
+        ":core.uninstall inspector".to_owned(),
     ] {
         let error = editor
             .call_json_as(&full, json!({ "call": "command.run", "line": line }))
@@ -571,6 +572,33 @@ fn uninstall_removes_the_entry() {
     let error = editor.run_line(":uninstall inspector").unwrap_err();
     assert_eq!(error.code, "not_installed");
     assert!(error.message.contains(":plugins"), "{error}");
+
+    // Until the app takes it, an uninstalled plugin's calls are refused,
+    // even installed again; the others' aren't.
+    let hierarchy = editor.plugin("hierarchy").unwrap();
+    editor.run_line(":uninstall hierarchy").unwrap();
+    assert!(editor.uninstalling("hierarchy"));
+    editor
+        .run_line(&format!(
+            ":install {} read",
+            quoted(&root.join("hierarchy"))
+        ))
+        .unwrap();
+    let error = editor
+        .call_json_as(&hierarchy, json!({ "call": "ui.panels" }))
+        .unwrap_err();
+    assert_eq!(error.code, "not_granted");
+    assert!(error.message.contains("was uninstalled"), "{error}");
+    assert_eq!(editor.take_uninstalled(), ["hierarchy"]);
+    assert!(!editor.uninstalling("hierarchy"));
+    assert!(
+        editor
+            .call_json_as(&hierarchy, json!({ "call": "ui.panels" }))
+            .is_ok()
+    );
+    let error = editor.run_line(":uninstall inspector").unwrap_err();
+    assert_eq!(error.code, "not_installed");
+    assert!(error.message.contains(":plugins"), "{error}");
     assert!(editor.take_uninstalled().is_empty());
     // A new editor reads the lockfile without it; installing it again works.
     assert_eq!(Editor::with_config(&config).installed().unwrap().len(), 1);
@@ -699,4 +727,64 @@ fn a_folder_too_big_for_a_digest_is_refused() {
         .unwrap_err();
     assert_eq!(error.code, "bad_plugin");
     assert!(error.message.contains("more than"), "{error}");
+}
+
+/// A plugin's digest reads only regular files of a bounded size: a FIFO
+/// or a link to a device named as a source is refused (reading it would
+/// wait forever or never end), as is a file too large; a link to a file
+/// counts as the file, a link to a folder isn't followed.
+#[cfg(unix)]
+#[test]
+fn a_digest_reads_only_bounded_regular_files() {
+    use std::os::unix::fs::symlink;
+    let root = folder("digest-special");
+    let plugin = root.join("inspector");
+    named_plugin(&plugin, "inspector");
+    let refused = |what: &str| {
+        let error = oxeon_editor::digest(&plugin).unwrap_err();
+        assert_eq!(error.code, "bad_plugin", "{what}");
+        error.message
+    };
+    let plain = oxeon_editor::digest(&plugin).unwrap();
+
+    let fifo = plugin.join("pipe.ox");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert!(refused("fifo").contains("neither a file nor a folder"));
+    std::fs::remove_file(&fifo).unwrap();
+
+    symlink("/dev/zero", plugin.join("zero.ox")).unwrap();
+    assert!(refused("device").contains("neither a file nor a folder"));
+    std::fs::remove_file(plugin.join("zero.ox")).unwrap();
+
+    let big = plugin.join("big.ox");
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len(oxeon_editor::MAX_PLUGIN_FILE_BYTES + 1)
+        .unwrap();
+    assert!(refused("large").contains("larger than"));
+    std::fs::remove_file(&big).unwrap();
+
+    // Many files each within the limit, too much in all.
+    let each = oxeon_editor::MAX_PLUGIN_FILE_BYTES;
+    for i in 0..=(oxeon_editor::MAX_PLUGIN_BYTES / each) {
+        let file = std::fs::File::create(plugin.join(format!("part{i}.ox"))).unwrap();
+        file.set_len(each).unwrap();
+    }
+    assert!(refused("total").contains("in all"));
+    for i in 0..=(oxeon_editor::MAX_PLUGIN_BYTES / each) {
+        std::fs::remove_file(plugin.join(format!("part{i}.ox"))).unwrap();
+    }
+    assert_eq!(oxeon_editor::digest(&plugin).unwrap(), plain);
+
+    // A link to a folder isn't followed; a link to a file is read.
+    let outside = root.join("outside.ox");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("x.ox"), "fn x() {}").unwrap();
+    symlink(&outside, plugin.join("linked.ox")).unwrap();
+    assert_eq!(oxeon_editor::digest(&plugin).unwrap(), plain);
+    symlink(outside.join("x.ox"), plugin.join("x.ox")).unwrap();
+    assert_ne!(oxeon_editor::digest(&plugin).unwrap(), plain);
 }
