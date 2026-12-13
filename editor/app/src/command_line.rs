@@ -15,6 +15,9 @@
 //! does the clipboard: only a paste here reads it.
 
 use std::collections::VecDeque;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardFocusLost, KeyboardInput};
@@ -52,8 +55,9 @@ pub struct CommandLine {
     /// What's typed after the `:`, while a line is.
     pub typing: Option<String>,
     /// Where the cursor is in `typing`, in characters (so never inside
-    /// one): typing inserts there.
-    pub cursor: usize,
+    /// one): typing inserts there. Private: `press` keeps it within
+    /// `typing` (and clamps it first, as `typing` is public).
+    cursor: usize,
     /// The lines run, oldest first, without repeats in a row.
     pub history: Vec<String>,
     /// Which line of `history` Up and Down show, and what was typed before
@@ -87,31 +91,127 @@ pub trait Clipboard: Send + Sync {
 #[derive(Resource)]
 pub struct Pasting(pub Box<dyn Clipboard>);
 
-/// The system's clipboard through `arboard`, opened at the first paste
-/// (so never headless unless pasted to). A failure is logged once; a
+/// How long a paste waits for the clipboard: past it, the paste inserts
+/// nothing and the frame goes on.
+pub const CLIPBOARD_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// One read of a clipboard: its text, `None` when it holds none, or the
+/// error.
+pub type ClipboardRead = Box<dyn FnMut() -> Result<Option<String>, String>>;
+
+/// What one read answers.
+type Answer = Result<Option<String>, String>;
+
+/// Opens a clipboard on its own thread (so it needn't be `Send`).
+pub type OpenClipboard = Box<dyn FnOnce() -> ClipboardRead + Send>;
+
+/// The system's clipboard through `arboard`, read on a thread of its own
+/// (arboard's reads are unbounded: Wayland reads to the end, X11 waits up
+/// to 4 s), started at the first paste (so never headless unless pasted
+/// to). A paste waits [`CLIPBOARD_TIMEOUT`] for the answer; past it, one
+/// warning, and pastes are ignored until the read answers (that late
+/// answer is dropped, never inserted). A failure is logged once; a
 /// clipboard holding no text isn't one.
-#[derive(Default)]
-pub struct SystemClipboard {
-    clipboard: Option<arboard::Clipboard>,
+pub struct SystemClipboard(Mutex<Reader>);
+
+struct Reader {
+    /// Opens the clipboard, until the thread starts.
+    open: Option<OpenClipboard>,
+    thread: Option<(Sender<()>, Receiver<Answer>)>,
+    /// A read timed out and hasn't answered yet.
+    busy: bool,
     warned: bool,
+    /// Warnings logged (for tests).
+    warnings: usize,
+}
+
+impl Default for SystemClipboard {
+    fn default() -> Self {
+        Self::new(Box::new(|| {
+            let mut clipboard = arboard::Clipboard::new();
+            Box::new(move || {
+                let clipboard = clipboard.as_mut().map_err(|error| error.to_string())?;
+                match clipboard.get_text() {
+                    Ok(text) => Ok(Some(text)),
+                    Err(arboard::Error::ContentNotAvailable) => Ok(None),
+                    Err(error) => Err(error.to_string()),
+                }
+            })
+        }))
+    }
+}
+
+impl SystemClipboard {
+    /// A clipboard read through `open`'s reader on a thread of its own.
+    pub fn new(open: OpenClipboard) -> Self {
+        Self(Mutex::new(Reader {
+            open: Some(open),
+            thread: None,
+            busy: false,
+            warned: false,
+            warnings: 0,
+        }))
+    }
+
+    fn reader(&mut self) -> &mut Reader {
+        self.0.get_mut().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Reader {
+    fn warn(&mut self, message: String) {
+        bevy_log::warn!("{message}");
+        self.warnings += 1;
+    }
 }
 
 impl Clipboard for SystemClipboard {
     fn text(&mut self) -> Option<String> {
-        let read = match &mut self.clipboard {
-            Some(clipboard) => clipboard.get_text(),
-            None => arboard::Clipboard::new()
-                .and_then(|clipboard| self.clipboard.insert(clipboard).get_text()),
-        };
-        match read {
-            Ok(text) => Some(text),
-            Err(arboard::Error::ContentNotAvailable) => None,
-            Err(error) => {
-                if !std::mem::replace(&mut self.warned, true) {
-                    bevy_log::warn!("can't read the clipboard: {error}");
+        let reader = self.reader();
+        if let Some(open) = reader.open.take() {
+            let (ask, asked) = mpsc::channel::<()>();
+            let (answer, answers) = mpsc::channel();
+            let started = std::thread::Builder::new()
+                .name("clipboard".into())
+                .spawn(move || {
+                    let mut read = open();
+                    while asked.recv().is_ok() {
+                        if answer.send(read()).is_err() {
+                            break;
+                        }
+                    }
+                });
+            match started {
+                Ok(_) => reader.thread = Some((ask, answers)),
+                Err(error) => reader.warn(format!("can't read the clipboard: {error}")),
+            }
+        }
+        let (ask, answers) = reader.thread.as_ref()?;
+        if reader.busy {
+            match answers.try_recv() {
+                // The late answer: dropped.
+                Ok(_) => reader.busy = false,
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => return None,
+            }
+        }
+        ask.send(()).ok()?;
+        match answers.recv_timeout(CLIPBOARD_TIMEOUT) {
+            Ok(Ok(text)) => text,
+            Ok(Err(error)) => {
+                if !std::mem::replace(&mut reader.warned, true) {
+                    reader.warn(format!("can't read the clipboard: {error}"));
                 }
                 None
             }
+            Err(RecvTimeoutError::Timeout) => {
+                reader.busy = true;
+                reader.warn(format!(
+                    "the clipboard didn't answer within {} ms: pastes are ignored until it does",
+                    CLIPBOARD_TIMEOUT.as_millis()
+                ));
+                None
+            }
+            Err(RecvTimeoutError::Disconnected) => None,
         }
     }
 }
@@ -138,6 +238,10 @@ impl CommandLine {
     }
 
     fn press(&mut self, key: &KeyboardInput, clipboard: &mut dyn Clipboard) -> Pressed {
+        // `typing` is public: keep the cursor within it.
+        if let Some(typing) = &self.typing {
+            self.cursor = self.cursor.min(typing.chars().count());
+        }
         let down = key.state == ButtonState::Pressed;
         match &key.logical_key {
             Key::Control => self.held.control = down,
@@ -299,8 +403,25 @@ fn byte(text: &str, at: usize) -> usize {
     text.char_indices().nth(at).map_or(text.len(), |(at, _)| at)
 }
 
+/// Characters a line drops: control characters, and the format characters
+/// that would make the line shown differ from the line run (zero-width
+/// ones, bidirectional overrides and isolates, invisible operators, the
+/// byte order mark).
+fn dropped(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
 /// A paste's `text` as typed: each line break a space (`\r\n` one), other
-/// control characters dropped, cut at a character within `room` bytes.
+/// control and format characters ([`dropped`]) dropped, cut at a character
+/// within `room` bytes.
 fn pasted(text: &str, room: usize) -> String {
     let mut out = String::new();
     let mut chars = text.chars().peekable();
@@ -308,7 +429,7 @@ fn pasted(text: &str, room: usize) -> String {
         let c = match c {
             '\r' if chars.peek() == Some(&'\n') => continue,
             '\r' | '\n' => ' ',
-            c if c.is_control() => continue,
+            c if dropped(c) => continue,
             c => c,
         };
         if out.len() + c.len_utf8() > room {
@@ -320,11 +441,11 @@ fn pasted(text: &str, room: usize) -> String {
 }
 
 /// The text a key types, if any: none for keys typing control characters
-/// (Ctrl with a letter, Tab, Delete).
+/// (Ctrl with a letter, Tab, Delete) or format characters ([`dropped`]).
 fn typed(key: &KeyboardInput) -> Option<&str> {
     key.text
         .as_deref()
-        .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+        .filter(|text| !text.is_empty() && !text.chars().any(dropped))
 }
 
 pub(crate) fn build(app: &mut App) {
@@ -708,5 +829,87 @@ mod tests {
         assert_eq!(line.typing.as_deref(), Some(""));
         typing(&mut line, &"x".repeat(MAX_LINE + 1));
         assert_eq!(line.typing.as_ref().map(String::len), Some(MAX_LINE));
+    }
+
+    #[test]
+    fn format_characters_arent_typed_or_pasted() {
+        let mut line = CommandLine::default();
+        typing(&mut line, ":a");
+        for c in ["\u{202E}", "\u{200B}"] {
+            assert_eq!(
+                line.press_key(&key(Key::Character(c.into()), Some(c))),
+                Pressed::Nothing
+            );
+        }
+        let mut clipboard = Given(Some("b\u{202E}c\u{200B}d".into()));
+        control(&mut line, "v", &mut clipboard);
+        assert_eq!(shown(&line), "abcd|");
+    }
+
+    #[test]
+    fn a_cursor_past_the_line_is_clamped() {
+        let mut line = CommandLine::default();
+        typing(&mut line, ":abc");
+        line.typing = Some("x".into());
+        assert_eq!(line.press_key(&key(Key::Backspace, None)), Pressed::Changed);
+        assert_eq!(shown(&line), "|");
+    }
+
+    /// A clipboard on its thread whose first read waits for `release`,
+    /// then reads `late`; later reads `next`.
+    fn blocking(release: mpsc::Receiver<()>) -> SystemClipboard {
+        SystemClipboard::new(Box::new(move || {
+            let mut reads = 0;
+            Box::new(move || {
+                reads += 1;
+                if reads == 1 {
+                    release.recv().ok();
+                    return Ok(Some("late".into()));
+                }
+                Ok(Some("next".into()))
+            })
+        }))
+    }
+
+    #[test]
+    fn a_slow_clipboard_doesnt_hold_the_frame() {
+        let (release, released) = mpsc::channel();
+        let mut clipboard = blocking(released);
+        let mut line = CommandLine::default();
+        typing(&mut line, ":a");
+        let start = std::time::Instant::now();
+        assert_eq!(control(&mut line, "v", &mut clipboard), Pressed::Nothing);
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(clipboard.reader().warnings, 1);
+        // Busy: ignored at once, no second warning.
+        let start = std::time::Instant::now();
+        assert_eq!(control(&mut line, "v", &mut clipboard), Pressed::Nothing);
+        assert!(start.elapsed() < CLIPBOARD_TIMEOUT);
+        assert_eq!(clipboard.reader().warnings, 1);
+        release.send(()).unwrap();
+        // Once it answers, the late text is dropped and a paste works.
+        let mut pasted = false;
+        for _ in 0..100 {
+            if control(&mut line, "v", &mut clipboard) == Pressed::Changed {
+                pasted = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(pasted);
+        assert_eq!(shown(&line), "anext|");
+    }
+
+    #[test]
+    fn a_failing_clipboard_warns_once() {
+        let mut clipboard =
+            SystemClipboard::new(Box::new(|| Box::new(|| Err("no clipboard".into()))));
+        assert_eq!(clipboard.text(), None);
+        assert_eq!(clipboard.text(), None);
+        assert_eq!(clipboard.reader().warnings, 1);
     }
 }
