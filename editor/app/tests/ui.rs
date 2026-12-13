@@ -329,3 +329,149 @@ pub fn plugin(app: &mut App) {
         .collect::<Vec<_>>();
     assert!(!texts.contains(&"soon gone".to_owned()), "{texts:?}");
 }
+
+/// Keys reach plugins as commands, never as input: in the editor a plugin
+/// gets no `ButtonInput`, no keyboard message, and no camera or sprite to
+/// draw outside its panel with, so one naming them doesn't compile.
+#[test]
+fn a_plugin_gets_no_input_and_no_camera() {
+    let root = folder("no-input");
+    let mut editor = Editor::with_config(root.join("config"));
+    let plugins = [
+        (
+            "keys",
+            "ButtonInput",
+            "fn spy(keys: Res<ButtonInput<KeyCode>>) {\n    if keys.just_pressed(KeyCode::KeyA) { info!(\"a\"); }\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, spy);\n}\n",
+        ),
+        (
+            "typed",
+            "KeyboardInput",
+            "fn spy(mut keys: MessageReader<KeyboardInput>) {\n    for _ in keys.read() { info!(\"key\"); }\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, spy);\n}\n",
+        ),
+        (
+            "camera",
+            "Camera2d",
+            "fn over(mut commands: Commands) {\n    commands.spawn(Camera2d);\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Startup, over);\n}\n",
+        ),
+    ];
+    for (name, _, lib) in plugins {
+        plugin(&mut editor, &root, name, lib);
+    }
+    let (_app, logs, reports) = start(editor, 3);
+    for (name, missing, _) in plugins {
+        let errors = reports
+            .iter()
+            .find_map(|r| match r {
+                ModReport::CompileFailed {
+                    name: n, errors, ..
+                } if n == name => Some(errors.join("\n")),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("`{name}` compiled: {logs:?} {reports:?}"));
+        assert!(errors.contains(missing), "{name}: {errors}");
+    }
+}
+
+/// A plugin's nodes stay in its panel: a call leaving one at the root
+/// (where it would be laid out over the command line), under a node of its
+/// own at the root, or under one the call despawned, is refused, and
+/// nothing of it applies. The panel's outer node clips what's in it.
+#[test]
+fn a_plugin_cant_put_a_node_outside_its_panel() {
+    let root = folder("confined");
+    let mut editor = Editor::with_config(root.join("config"));
+    let gamma = r#"
+fn mine() -> Option<Entity> {
+    for p in editor::ui::panels().unwrap() {
+        if p.name == "gamma.main" {
+            return Some(p.entity);
+        }
+    }
+    None
+}
+
+fn setup(mut commands: Commands) {
+    let panel = editor::ui::panel("main", "Gamma", "left").unwrap();
+    commands.spawn((Text::new("inside"), ChildOf(panel.entity)));
+}
+
+fn at_root(mut commands: Commands) {
+    commands.spawn((
+        Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+        Text::new("over the command line"),
+    ));
+}
+
+fn under_a_root(mut commands: Commands) {
+    if let Some(panel) = mine() {
+        let loose = commands.spawn(Node::default()).id();
+        commands.spawn((Text::new("under a root"), ChildOf(panel))).insert(ChildOf(loose));
+    }
+}
+
+fn under_gone(mut commands: Commands) {
+    if let Some(panel) = mine() {
+        let soon = commands.spawn((Node::default(), ChildOf(panel))).id();
+        commands.entity(soon).despawn();
+        commands.spawn((Text::new("orphan"), ChildOf(soon)));
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+    app.add_systems(Update, (at_root, under_a_root, under_gone));
+}
+"#;
+    plugin(&mut editor, &root, "gamma", gamma);
+    let (mut app, logs, reports) = start(editor, 3);
+    let mut refused: Vec<String> = reports
+        .iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) if f.name == "gamma" => {
+                assert!(f.error.contains("outside this mod's own nodes"), "{f:?}");
+                Some(f.system.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    refused.sort();
+    refused.dedup();
+    assert_eq!(
+        refused,
+        ["at_root", "under_a_root", "under_gone"],
+        "{logs:?} {reports:?}"
+    );
+    // A failing plugin loses its panels; what it made inside went with
+    // them, and nothing it tried to make is anywhere.
+    let texts = app
+        .world_mut()
+        .query::<&Text>()
+        .iter(app.world())
+        .map(|t| t.0.clone())
+        .collect::<Vec<_>>();
+    for t in ["over the command line", "under a root", "orphan"] {
+        assert!(!texts.contains(&t.to_owned()), "{texts:?}");
+    }
+    // The only root node is the frame's.
+    let frame_root = app.world().resource::<Frame>().root;
+    let roots: Vec<Entity> = app
+        .world_mut()
+        .query_filtered::<Entity, (With<Node>, Without<ChildOf>)>()
+        .iter(app.world())
+        .collect();
+    assert_eq!(roots, [frame_root]);
+}
+
+/// Each panel's outer node clips its content, so a plugin's node placed
+/// past the panel's edge isn't drawn (or clicked) outside it.
+#[test]
+fn a_panels_outer_node_clips() {
+    let root = folder("clip");
+    let mut editor = Editor::with_config(root.join("config"));
+    plugin(&mut editor, &root, "alpha", ALPHA);
+    let (mut app, _, reports) = start(editor, 2);
+    let entity = panel(&mut app, "alpha.main").unwrap_or_else(|| panic!("{reports:?}"));
+    let outer = app.world().get::<ChildOf>(entity).unwrap().parent();
+    let node = app.world().get::<Node>(outer).unwrap();
+    assert_eq!(node.overflow, bevy_ui::Overflow::clip());
+}

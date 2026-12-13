@@ -39,6 +39,10 @@ pub const MAX_HISTORY: usize = 100;
 /// The longest line the command line takes, in bytes.
 pub const MAX_LINE: usize = 4096;
 
+/// The longest line the centre shows, in bytes: a longer one (an answer's
+/// long string, a report) is cut there, ending in `…`.
+pub const MAX_LINE_WIDTH: usize = 1024;
+
 /// The command line's state, a resource.
 #[derive(Resource, Debug, Default)]
 pub struct CommandLine {
@@ -234,6 +238,7 @@ pub(crate) fn run(world: &mut World, line: &str) {
 pub(crate) fn push(world: &mut World, lines: Vec<(String, Styled)>) {
     let centre = world.resource::<Frame>().centre;
     for (text, role) in lines {
+        let text = cut(text);
         let entity = world
             .spawn((
                 Node {
@@ -257,9 +262,33 @@ pub(crate) fn push(world: &mut World, lines: Vec<(String, Styled)>) {
     }
 }
 
+/// `text` within [`MAX_LINE_WIDTH`] bytes: cut at a character's start,
+/// ending in `…` (counted), when longer.
+fn cut(mut text: String) -> String {
+    if text.len() > MAX_LINE_WIDTH {
+        let mut end = MAX_LINE_WIDTH - '…'.len_utf8();
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push('…');
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_lines_are_cut_at_a_character() {
+        assert_eq!(cut("short".to_owned()), "short");
+        let exact = "x".repeat(MAX_LINE_WIDTH);
+        assert_eq!(cut(exact.clone()), exact);
+        let long = cut("é".repeat(MAX_LINE_WIDTH));
+        assert!(long.len() <= MAX_LINE_WIDTH, "{}", long.len());
+        assert!(long.ends_with("é…"), "{long}");
+    }
     use bevy::input::keyboard::KeyCode;
 
     fn key(logical_key: Key, text: Option<&str>) -> KeyboardInput {

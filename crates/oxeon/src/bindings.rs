@@ -861,15 +861,34 @@ pub(crate) const BEVY_COMPONENTS: &[&str] = &[
     "bevy_ui_widgets::button::Button",
 ];
 
-/// Set by [`crate::OxeonAppExt::expose_bevy_to_mods`].
+/// Of [`BEVY_COMPONENTS`], those that aren't Bevy UI's:
+/// `expose_bevy_ui_to_mods` leaves them out.
+const BEVY_WORLD_COMPONENTS: &[&str] = &[
+    "bevy_transform::components::transform::Transform",
+    "bevy_sprite::sprite::Sprite",
+    "bevy_camera::components::Camera2d",
+    "bevy_sprite::text2d::Text2d",
+];
+
+/// Set by [`crate::OxeonAppExt::expose_bevy_to_mods`] (`world`) and
+/// [`crate::OxeonAppExt::expose_bevy_ui_to_mods`] (not `world`: Bevy UI's
+/// components alone, see [`BEVY_WORLD_COMPONENTS`]).
 #[derive(Resource)]
-pub(crate) struct ExposeBevy;
+pub(crate) struct ExposeBevy {
+    pub(crate) world: bool,
+}
 
 /// `exposed` with Bevy's components the registry has put first (each
-/// once), as `expose_bevy_to_mods` exposes them.
-pub(crate) fn with_bevy_components(registry: &TypeRegistry, exposed: Vec<TypeId>) -> Vec<TypeId> {
+/// once), as `expose_bevy_to_mods` exposes them (`world`), or
+/// `expose_bevy_ui_to_mods`.
+pub(crate) fn with_bevy_components(
+    registry: &TypeRegistry,
+    exposed: Vec<TypeId>,
+    world: bool,
+) -> Vec<TypeId> {
     let mut out: Vec<TypeId> = BEVY_COMPONENTS
         .iter()
+        .filter(|path| world || !BEVY_WORLD_COMPONENTS.contains(path))
         .filter_map(|path| registry.get_with_type_path(path))
         .map(|r| r.type_id())
         .collect();

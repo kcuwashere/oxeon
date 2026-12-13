@@ -15,7 +15,7 @@
 //! ([`owner_inserted`], [`follow_moves`]).
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy_ecs::component::{ComponentCloneBehavior, ComponentDescriptor, ComponentId, StorageType};
 use bevy_ecs::event::EntityEvent;
@@ -275,11 +275,19 @@ pub(crate) fn refuse_out_of_reach(
     mem: &mut dyn Memory,
 ) -> Result<(), String> {
     let child_of = |component: u32| is_child_of(m, component);
+    let confined = world.contains_resource::<Confined>();
     // The parent each entity is given by the call (the last one).
     let mut moves: HashMap<u64, u64> = HashMap::new();
+    // For `confined`: what the call spawns and despawns, in order, and an
+    // entity it puts under one already despawned (Bevy then drops the
+    // `ChildOf`, leaving it at the root).
+    let mut spawned: Vec<u64> = Vec::new();
+    let mut gone: HashSet<u64> = HashSet::new();
+    let mut loose: Option<u64> = None;
     for call in calls {
         let mut touches = Vec::new();
         match call {
+            HostCall::Spawn(entity) => spawned.push(*entity),
             HostCall::Insert {
                 entity,
                 component,
@@ -297,6 +305,9 @@ pub(crate) fn refuse_out_of_reach(
                         let parent = u64::from_le_bytes(parent.try_into().expect("8 bytes"));
                         touches.push((parent, Touch::Parent));
                         moves.insert(*entity, parent);
+                        if gone.contains(&parent) && !gone.contains(entity) {
+                            loose.get_or_insert(*entity);
+                        }
                     }
                 } else {
                     touches.extend(
@@ -313,13 +324,22 @@ pub(crate) fn refuse_out_of_reach(
                         .map(|e| (e, Touch::Name)),
                 );
             }
-            HostCall::Despawn(entity) => touches.push((*entity, Touch::Despawn)),
+            HostCall::Despawn(entity) => {
+                gone.insert(*entity);
+                touches.push((*entity, Touch::Despawn));
+            }
             HostCall::Observe { entity, .. } => touches.push((*entity, Touch::Observe)),
             _ => {}
         }
         for (bits, touch) in touches {
             let allowed = match reach(world, engine, bits) {
-                Reach::Free => true,
+                // Confined, a mod's entities are all under its own nodes:
+                // one of nobody's that existed before the call isn't its.
+                Reach::Free => {
+                    !confined
+                        || bits & PROVISIONAL != 0
+                        || matches!(touch, Touch::Parent | Touch::Name)
+                }
                 // Skipped when applied, as a despawned entity is (so a
                 // mod can't tell Bevy's entities from gone ones by what
                 // its commands on them do); one in a value, or a parent,
@@ -354,6 +374,7 @@ pub(crate) fn refuse_out_of_reach(
                         "its children would leave this mod's nodes".to_owned()
                     }
                     Reach::Mod { .. } => "the host keeps it in place for this mod".to_owned(),
+                    Reach::Free => "it isn't under this mod's own nodes".to_owned(),
                     _ => "it's the host's own".to_owned(),
                 };
                 return Err(format!(
@@ -363,7 +384,63 @@ pub(crate) fn refuse_out_of_reach(
             }
         }
     }
+    if confined {
+        let outside = loose.or_else(|| {
+            spawned
+                .iter()
+                .chain(moves.keys())
+                .copied()
+                .find(|e| !gone.contains(e) && !under_own(world, m, &moves, &gone, *e))
+        });
+        if let Some(e) = outside {
+            return Err(format!(
+                "a command would leave entity {} outside this mod's own nodes: the host keeps a mod's entities under the nodes it gives it (its panels)",
+                show(e)
+            ));
+        }
+    }
     refuse_hiding(world, m, &moves, engine)
+}
+
+/// Set by [`OwnedByMod::confine`].
+#[derive(Resource)]
+pub(crate) struct Confined;
+
+/// Whether `e` ends the call at or under an [`OwnedByMod`] of `m`'s own,
+/// its parents taken from the call's `moves`, then from the world; an
+/// ancestor the call despawns takes `e` with it (`loose` caught a
+/// `ChildOf` given after the despawn). A cycle, or a parent that isn't
+/// there, is outside.
+fn under_own(
+    world: &World,
+    m: &LoadedMod,
+    moves: &HashMap<u64, u64>,
+    gone: &HashSet<u64>,
+    e: u64,
+) -> bool {
+    let mut at = e;
+    for _ in 0..4096 {
+        if at != e && gone.contains(&at) {
+            return true;
+        }
+        let mut world_parent = None;
+        if at & PROVISIONAL == 0 {
+            let Some(entity) = Entity::try_from_bits(at).and_then(|a| world.get_entity(a).ok())
+            else {
+                return false;
+            };
+            // (The host places an `OwnedByMod` entity: a mod can't move it.)
+            if let Some(OwnedByMod(owner)) = entity.get::<OwnedByMod>() {
+                return *owner == m.path;
+            }
+            world_parent = entity.get::<ChildOf>().map(|c| c.parent().to_bits());
+        }
+        match moves.get(&at).copied().or(world_parent) {
+            Some(parent) => at = parent,
+            None => return false,
+        }
+    }
+    false
 }
 
 fn show(bits: u64) -> String {
@@ -604,6 +681,20 @@ impl OwnedByMod {
     pub fn isolate_queries(world: &mut World) {
         world.register_component::<Owned>();
         follow_moves(world);
+    }
+
+    /// Keeps every mod's entities under the `OwnedByMod` entities the host
+    /// gives it, from now on: a mod's call whose commands would leave an
+    /// entity it spawns or moves anywhere else (at the root, under an
+    /// entity of nobody's, or under one gone), or would insert on, despawn
+    /// or observe an entity of nobody's that existed before the call, is
+    /// refused before any of them applies (a failure, as
+    /// [`crate::ModReport::Failed`] reports). For a host whose mods draw
+    /// only in the nodes it gives them, as the editor's plugins in their
+    /// panels: a root node of a mod's would be laid out over the host's.
+    /// A game that never calls it is unchanged.
+    pub fn confine(world: &mut World) {
+        world.insert_resource(Confined);
     }
 }
 

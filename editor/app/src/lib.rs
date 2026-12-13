@@ -245,14 +245,18 @@ pub fn window_app(editor: Editor) -> App {
 /// What [`app`] and [`window_app`] share, on `app`'s Bevy plugins.
 fn editor_app(mut app: App, mut editor: Editor) -> App {
     app.add_plugins(oxeon_plugin())
-        // Bevy UI for plugins (their panels' nodes), as a game gives mods.
+        // Bevy UI for plugins (their panels' nodes), as a game gives mods,
+        // but nothing else of Bevy's: no input (keys reach plugins as
+        // commands, never as `ButtonInput`: what the user types on the
+        // command line is theirs), and no sprites or cameras (plugins draw
+        // in their panels alone).
         .register_type::<bevy_ui::Node>()
         .register_type::<bevy_ui::widget::Text>()
         .register_type::<bevy_text::TextColor>()
         .register_type::<bevy_text::TextFont>()
         .register_type::<bevy_ui::BackgroundColor>()
         .register_type::<bevy_ui::BorderColor>()
-        .expose_bevy_to_mods()
+        .expose_bevy_ui_to_mods()
         // The current theme, `Res<editor::Theme>`.
         .expose_to_mods::<Theme>()
         .init_resource::<LoadedPlugins>()
@@ -262,6 +266,9 @@ fn editor_app(mut app: App, mut editor: Editor) -> App {
     events::add(&mut app);
     // Plugins' queries skip each other's panels, opened once they run.
     oxeon::OwnedByMod::isolate_queries(app.world_mut());
+    // And their entities stay in their panels: a root node, or one under
+    // a node of nobody's, would be laid out over the command line.
+    oxeon::OwnedByMod::confine(app.world_mut());
     let plugins = oxeon::editor::serve::<Core>(&mut app);
     editor.set_plugin_code(Arc::new(Handlers(plugins)));
     app.insert_resource(Core {

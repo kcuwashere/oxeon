@@ -168,11 +168,14 @@ pub(crate) fn apply(world: &mut World) {
                     continue;
                 };
                 let dock = world.resource::<Frame>().dock(panel.dock);
+                // Clipped: nothing of the plugin's (an absolute node, a
+                // negative margin) is drawn or clicked outside the panel.
                 let outer = world
                     .spawn((
                         Node {
                             flex_direction: FlexDirection::Column,
                             flex_grow: 1.0,
+                            overflow: Overflow::clip(),
                             ..Node::default()
                         },
                         HiddenFromMods,

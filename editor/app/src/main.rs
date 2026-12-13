@@ -4,14 +4,18 @@
 //! answers, and the command line taking keys. It stops when the window
 //! closes.
 //!
-//! Headless (`--headless`, or without a display: neither `WAYLAND_DISPLAY`
-//! nor `DISPLAY` set on Linux and the BSDs), its command line is standard
-//! input: one command per line, each answer as JSON on standard output (an
-//! error on standard error, and the run goes on). It stops when standard
-//! input ends.
+//! Headless (`--headless`; without a display: neither `WAYLAND_DISPLAY`
+//! nor `DISPLAY` set on Linux and the BSDs; or when the window can't
+//! open), its command line is standard input: one command per line, each
+//! answer as JSON on standard output (an error on standard error, and the
+//! run goes on). It stops when standard input ends. Over SSH and in CI,
+//! pass `--headless`: on macOS and Windows the editor can't tell there's
+//! no display before trying to open the window.
 
 use std::io::{BufRead, Write};
+use std::panic::AssertUnwindSafe;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -68,16 +72,27 @@ fn main() {
             .ok()
             .map(|home| home.join("editor"))
     });
-    let editor = match config {
+    let editor = || match &config {
         Some(config) => oxeon_editor::Editor::with_config(config),
         None => oxeon_editor::Editor::new(),
     };
     if !headless && has_display() {
-        oxeon_editor_app::window_app(editor)
-            .insert_resource(build)
-            .add_systems(Update, report)
-            .run();
-        return;
+        // Bevy panics when the window or the renderer can't start (no
+        // display, as over SSH; no GPU): then the editor runs headless.
+        // A panic once the window opened is a panic.
+        let window = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            oxeon_editor_app::window_app(editor())
+                .insert_resource(build.clone())
+                .add_systems(Update, (report, window_opened))
+                .run();
+        }));
+        match window {
+            Ok(()) => return,
+            Err(panic) if WINDOW_OPENED.load(Ordering::Relaxed) => std::panic::resume_unwind(panic),
+            Err(_) => eprintln!(
+                "note: the window couldn't open, so the editor runs headless, its command line standard input (`--headless` skips the window)"
+            ),
+        }
     }
     let (send, lines) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -88,7 +103,7 @@ fn main() {
             }
         }
     });
-    oxeon_editor_app::app(editor)
+    oxeon_editor_app::app(editor())
         .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_millis(16)))
         .insert_resource(Lines(Mutex::new(lines)))
         .insert_resource(build)
@@ -96,8 +111,18 @@ fn main() {
         .run();
 }
 
-/// Whether a window can open: always on Windows and macOS; elsewhere, when
-/// a Wayland or X11 display is named.
+/// Set once Bevy has made the window (`WindowCreated`).
+static WINDOW_OPENED: AtomicBool = AtomicBool::new(false);
+
+fn window_opened(mut created: MessageReader<bevy::window::WindowCreated>) {
+    if created.read().count() > 0 {
+        WINDOW_OPENED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Whether a window may open: on Windows and macOS, always (main falls
+/// back to headless when it doesn't); elsewhere, when a Wayland or X11
+/// display is named.
 fn has_display() -> bool {
     cfg!(any(windows, target_os = "macos"))
         || ["WAYLAND_DISPLAY", "DISPLAY"]
