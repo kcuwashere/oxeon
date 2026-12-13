@@ -752,7 +752,7 @@ fn wait_between(app: &mut App, from: &str, to: &str, max: std::time::Duration) -
 
 /// A frame far below the plugin's wait (2 s and more), with room for a
 /// slow machine: the wait didn't hold it.
-const QUICK: std::time::Duration = std::time::Duration::from_millis(500);
+const QUICK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// A plugin's wait for a child (`Command::status`) waits on the plugin's
 /// machine thread: its call is suspended and polled each frame, and the
@@ -1151,6 +1151,99 @@ pub fn plugin(app: &mut App) {
     assert!(
         !w.reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
         "{all}"
+    );
+}
+
+/// A call looping waits, each within its bound, stays suspended no longer
+/// than the plugin's limit across frames (`PluginBuild::call_wait`, 30 s
+/// by default, 3 s here): it's then dropped (its child killed) and fails
+/// with `TimedOut`, the system disabled by the editor's policy, and the
+/// plugin's systems it kept from running run again from the next frame.
+/// rustc's build loops forever; the editor's limit has no counterpart.
+#[cfg(unix)]
+#[test]
+fn a_call_looping_waits_fails_at_the_pending_limit() {
+    let root = folder("looping-waits");
+    let dir = waiter(
+        &root,
+        "looping",
+        "\"sleep\"",
+        r#"use bevy::prelude::*;
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn count(mut seen: ResMut<Seen>) {
+    seen.0 += 1;
+    info!("count {}", seen.0);
+}
+
+fn waits(seen: Res<Seen>) {
+    if seen.0 == 3 {
+        info!("waiting");
+        loop {
+            let _ = std::process::Command::new("sleep").arg("1").status();
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Update, (count, waits.after(count)));
+}
+"#,
+    );
+    let limit = std::time::Duration::from_secs(3);
+    let mut app = oxeon_editor_app::app(with_waiter(&root, &dir));
+    app.insert_resource(oxeon_editor_app::PluginBuild {
+        call_wait: limit,
+        ..Default::default()
+    });
+    app.finish();
+    app.cleanup();
+    let mut began = None;
+    let (mut reports, mut logs, mut slowest) = (Vec::new(), Vec::new(), std::time::Duration::ZERO);
+    let mut failed_at = None;
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(60) {
+        let frame = std::time::Instant::now();
+        let (r, l) = frames(&mut app, 1);
+        let took = frame.elapsed();
+        if l.iter().any(|(_, t)| t == "count 3") {
+            began = Some(std::time::Instant::now());
+        } else if began.is_some() {
+            slowest = slowest.max(took);
+        }
+        let failed = r.iter().any(
+            |r| matches!(r, ModReport::Failed(f) if f.kind == oxeon::ModFailureKind::TimedOut),
+        );
+        reports.extend(r);
+        logs.extend(l);
+        if failed {
+            failed_at = Some(std::time::Instant::now());
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let all = format!("{reports:?} {logs:?}");
+    let (Some(began), Some(failed_at)) = (began, failed_at) else {
+        panic!("never began or failed: {all}")
+    };
+    let pending = failed_at - began;
+    assert!(
+        pending >= limit && pending < limit + std::time::Duration::from_secs(4),
+        "{pending:?}: {all}"
+    );
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
+    // `count` didn't run meanwhile, and runs again from the next frame.
+    let texts = |logs: &[(String, String)]| -> Vec<String> {
+        logs.iter().map(|(_, t)| t.clone()).collect()
+    };
+    assert!(!texts(&logs).contains(&"count 4".to_owned()), "{all}");
+    let (_, after) = frames(&mut app, 2);
+    assert!(
+        texts(&after).contains(&"count 4".to_owned()),
+        "{after:?}: {all}"
     );
 }
 

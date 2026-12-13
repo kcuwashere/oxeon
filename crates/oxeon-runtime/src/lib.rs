@@ -367,6 +367,13 @@ pub struct PluginBounds {
     /// socket's read or write, as Rust's timeouts give), and a child
     /// waited for is killed. Work that takes longer polls (`try_wait`).
     pub wait: std::time::Duration,
+    /// How long one call may stay suspended across frames, its waits
+    /// together (a call polled each frame, `ModInstance::into_call`):
+    /// past it, the mods' plugin drops the call (its wait cancelled, a
+    /// child killed) and it fails with `TimedOut`, so a plugin looping
+    /// waits never keeps its other systems, and the systems of other mods
+    /// writing what it writes, from running.
+    pub call_wait: std::time::Duration,
     /// Where a child runs when the plugin names no `current_dir`: its own
     /// folder, not the editor's. Its children's input is also never the
     /// editor's (null unless piped), and git never asks for a password
@@ -2170,6 +2177,55 @@ mod tests {
             panic!()
         };
         assert!(n > 20, "{n}");
+    }
+
+    /// An editor plugin's sleep in a call run to its end on the frame (an
+    /// observer's, a nested one: it can't suspend) ends with what's left
+    /// of the call's time limit, not its bound of 10 s, and the call fails
+    /// as one running too long does.
+    #[cfg(all(feature = "wasi", not(target_arch = "wasm32")))]
+    #[test]
+    fn a_plugins_sleep_on_the_frame_ends_with_its_call() {
+        let limit = std::time::Duration::from_millis(250);
+        let rt = Runtime::new(RuntimeConfig {
+            call_time_limit: Some(limit),
+            ..Default::default()
+        })
+        .unwrap();
+        // One subscription at 0: the monotonic clock (1), 10 s from now.
+        let wat = r#"(module
+            (import "wasi_snapshot_preview1" "poll_oneoff"
+              (func $poll (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1 1)
+            (global (export "oxeon_fuel") (mut i64) (i64.const 1000000))
+            (func (export "sleep")
+              (i32.store (i32.const 16) (i32.const 1))
+              (i64.store (i32.const 24) (i64.const 10000000000))
+              (drop (call $poll (i32.const 0) (i32.const 64) (i32.const 1) (i32.const 128)))))"#;
+        let grants = OsGrants {
+            clock: true,
+            plugin: Some(PluginBounds {
+                wait: std::time::Duration::from_secs(10),
+                call_wait: std::time::Duration::from_secs(30),
+                dir: std::env::temp_dir(),
+                reserved_ports: Vec::new(),
+                ports: None,
+            }),
+            ..Default::default()
+        };
+        let module = rt
+            .load_program(&wat::parse_str(wat).unwrap(), &grants)
+            .unwrap();
+        let mut instance = rt.instantiate_program(&module, &grants).unwrap();
+        assert!(instance.is_async());
+        let start = std::time::Instant::now();
+        let result = instance.call("sleep", &[]);
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+        assert!(
+            matches!(result, Err(RuntimeError::TimedOut(l)) if l == limit),
+            "{result:?}"
+        );
     }
 
     /// A module importing the editor's calls is refused where they aren't

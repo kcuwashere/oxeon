@@ -733,6 +733,16 @@ struct Pending {
     door: oxeon_runtime::EditorDoor,
     /// What it writes, shown to other mods' systems until it ends.
     _writes: PendingWrite,
+    /// When it may wait until, all frames together (`PluginBounds::
+    /// call_wait`): dropped then, it fails with `TimedOut`.
+    ends: Option<std::time::Instant>,
+}
+
+/// How long a call of `m`'s may stay suspended across frames, its waits
+/// together ([`oxeon_runtime::PluginBounds::call_wait`]): `None` for a mod
+/// that isn't an editor plugin with the machine's grants.
+fn call_wait(m: &LoadedMod) -> Option<std::time::Duration> {
+    m.os.as_ref()?.plugin.as_ref().map(|b| b.call_wait)
 }
 
 /// The components calls waiting on the machine write back when they
@@ -1898,6 +1908,25 @@ impl Runner {
             report(m, &system.name, ran, commands, given.policy, frame, depth)
         };
         if let Some(p) = pending {
+            // Disabled meanwhile by the failure policy (a plugin's unload
+            // or reload drops it too): the call goes, its child killed.
+            if !m.may_run(&system.name, frame) {
+                *pending = None;
+                return;
+            }
+            // Waiting past its bound across frames: it goes too, failing
+            // as a call running too long does.
+            if let Some(ends) = p.ends
+                && std::time::Instant::now() >= ends
+            {
+                *pending = None;
+                let limit = call_wait(m).unwrap_or_default();
+                let e = crate::failures::CallFailure {
+                    kind: crate::ModFailureKind::TimedOut,
+                    message: format!("the call waited on the machine longer than {limit:?}"),
+                };
+                return done(Err((e, Vec::new())), commands);
+            }
             // (An observer's call never waits across frames.)
             let future = p.call.future();
             let std::task::Poll::Ready((mut instance, result)) = call.poll(future, &p.door) else {
@@ -1951,6 +1980,7 @@ impl Runner {
                 ran
             }
             Ok(future) => {
+                let started_at = std::time::Instant::now();
                 m.suspended();
                 let mut suspended = Suspended(m.clone(), Some(std::sync::Mutex::new(future)));
                 match call.poll(suspended.future(), &door) {
@@ -1966,6 +1996,7 @@ impl Runner {
                             prepared,
                             door,
                             _writes: pending_writes.add(&m.path, writes.clone()),
+                            ends: call_wait(m).map(|w| started_at + w),
                         });
                         return;
                     }

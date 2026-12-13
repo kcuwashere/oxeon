@@ -592,9 +592,15 @@ fn poll_oneoff_async<'a>(
         let soonest = due.iter().map(|d| d.1).min().expect("a subscription");
         let now = std::time::Instant::now();
         if soonest > now {
-            let bound = caller.data().net.plugin.as_ref().map(|p| p.bounds.wait);
-            let wait = bound.map_or(soonest - now, |b| (soonest - now).min(b));
-            if on_machine(&mut caller, move || std::thread::sleep(wait), || ())
+            let wait = sleep_within(caller.data().net.plugin.as_deref(), soonest - now);
+            // The sleep is a wait on a channel the cancel closes: a call
+            // dropped meanwhile (the plugin unloaded or reloaded) frees
+            // the machine thread at once.
+            let (cancel, slept) = std::sync::mpsc::channel::<()>();
+            let sleep = move || {
+                let _ = slept.recv_timeout(wait);
+            };
+            if on_machine(&mut caller, sleep, move || drop(cancel))
                 .await
                 .is_none()
             {
@@ -603,6 +609,22 @@ fn poll_oneoff_async<'a>(
         }
         poll_written(&mut caller, &due, events, written)
     })
+}
+
+/// How long an editor plugin's sleep that wants `wanted` lasts: no longer
+/// than its bound ([`crate::PluginBounds::wait`]), and, in a call that
+/// can't suspend (an observer's, a nested one: it holds the frame), no
+/// longer than what's left of the call ([`crate::PluginWaits::wait`]).
+#[cfg(feature = "wasi")]
+fn sleep_within(
+    plugin: Option<&crate::PluginWaits>,
+    wanted: std::time::Duration,
+) -> std::time::Duration {
+    match plugin {
+        None => wanted,
+        Some(p) if p.may_suspend() => wanted.min(p.bounds.wait),
+        Some(p) => p.within(wanted.min(p.bounds.wait)),
+    }
 }
 
 /// Runs `job` on an editor plugin's machine thread, its call suspended

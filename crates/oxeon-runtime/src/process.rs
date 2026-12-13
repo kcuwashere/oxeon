@@ -1764,6 +1764,7 @@ mod tests {
         let mut g = grants(&[], &[]);
         g.plugin = Some(crate::PluginBounds {
             wait,
+            call_wait: Duration::from_secs(30),
             dir: dir.to_path_buf(),
             reserved_ports: Vec::new(),
             ports: None,

@@ -67,6 +67,14 @@ pub const CALL_TIME_LIMIT: Duration = Duration::from_millis(250);
 /// one running too long does, at once.
 pub const MACHINE_WAIT: Duration = Duration::from_secs(5);
 
+/// The longest one call of a plugin's may stay suspended across frames,
+/// its waits on the machine together (each one bound by [`MACHINE_WAIT`],
+/// a call looping them isn't): past it the call is dropped (its child
+/// killed) and fails with `TimedOut`, counted as any failure, so its
+/// other systems, and other plugins' writing what it writes, run again
+/// (`oxeon_runtime::PluginBounds::call_wait`, [`PluginBuild::call_wait`]).
+pub const PENDING_CALL_LIMIT: Duration = Duration::from_secs(30);
+
 /// How long the editor's start waits for one plugin's build, by default
 /// ([`PluginBuild::deadline`]).
 pub const BUILD_DEADLINE: Duration = Duration::from_secs(30);
@@ -90,6 +98,10 @@ pub struct PluginBuild {
     /// run or watched; `:plugins`, `:inspect`, `:install` and `:uninstall`
     /// still work, and what they change loads at the next start.
     pub no_plugins: bool,
+    /// How long one call of a plugin's may stay suspended across frames
+    /// ([`PENDING_CALL_LIMIT`]); tests shorten it.
+    #[doc(hidden)]
+    pub call_wait: Duration,
 }
 
 impl Default for PluginBuild {
@@ -98,6 +110,7 @@ impl Default for PluginBuild {
             deadline: BUILD_DEADLINE,
             slow_down: Vec::new(),
             no_plugins: false,
+            call_wait: PENDING_CALL_LIMIT,
         }
     }
 }
@@ -443,6 +456,7 @@ fn built_plugin(
         None => loaded.0.push(plugin),
     }
     let ports = world.resource::<Core>().editor.ports();
+    let call_wait = world.resource::<PluginBuild>().call_wait;
     // A new version replaces the module of the source loaded: the mods'
     // plugin reloads it (`EditorHost::unloaded` first), with the machine's
     // grants of this version.
@@ -452,7 +466,11 @@ fn built_plugin(
             .get(&handle)
             .is_some()
     {
-        oxeon::set_mod_os(world, handle.id(), os_grants(&name, access, dir, ports));
+        oxeon::set_mod_os(
+            world,
+            handle.id(),
+            os_grants(&name, access, dir, ports, call_wait),
+        );
         if let Some(mut source) = world.resource_mut::<Assets<OxeonSource>>().get_mut(&handle) {
             source.module = Some(module);
             source.shared = shared;
@@ -467,7 +485,11 @@ fn built_plugin(
             name: Some(name.clone()),
             shared,
         });
-    oxeon::set_mod_os(world, handle.id(), os_grants(&name, access, dir, ports));
+    oxeon::set_mod_os(
+        world,
+        handle.id(),
+        os_grants(&name, access, dir, ports, call_wait),
+    );
     world.spawn(OxeonMod(handle.clone()));
     reload::loaded(world, &name, handle);
 }
@@ -484,6 +506,7 @@ fn os_grants(
     access: &Access,
     dir: &Path,
     ports: Arc<oxeon_editor::Ports>,
+    call_wait: Duration,
 ) -> Option<oxeon_runtime::OsGrants> {
     if access.is_empty() {
         return None;
@@ -497,6 +520,7 @@ fn os_grants(
     Some(oxeon_runtime::OsGrants {
         plugin: Some(oxeon_runtime::PluginBounds {
             wait: MACHINE_WAIT,
+            call_wait,
             dir: std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()),
             reserved_ports: oxeon_editor::machine::reserved_ports(),
             ports: Some(oxeon_runtime::SharedPorts(Arc::new(ListenerPorts(ports)))),
