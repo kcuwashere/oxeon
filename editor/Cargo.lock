@@ -4538,6 +4538,7 @@ dependencies = [
  "oxeon-package",
  "oxeon-runtime",
  "serde_json",
+ "socket2",
  "toml",
 ]
 
@@ -4618,6 +4619,7 @@ dependencies = [
  "libc",
  "oxeon-host",
  "oxeon-syntax",
+ "socket2",
  "target-lexicon",
  "thiserror 2.0.21",
  "wasm-bindgen",

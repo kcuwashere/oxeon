@@ -28,6 +28,8 @@ oxeon-compiler = { path = "../crates/oxeon-compiler" }
 oxeon-runtime = { path = "../crates/oxeon-runtime", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The app's tests: a listener whose backlog is full, so a connect waits.
+socket2 = "0.6"
 # Plugins.lock, the installed plugins and their approved grants.
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 # Pasting on the command line: text only (no `image-data`); Wayland's
