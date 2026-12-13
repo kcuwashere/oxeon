@@ -4,12 +4,14 @@
 //! input messages (`CursorMoved`, `MouseWheel`, `MouseButtonInput`) and the
 //! nodes' last layout (`ComputedNode`, `UiGlobalTransform`), so a headless
 //! test writes the messages and sets the layout itself. Plugins still get
-//! no input: these messages aren't exposed to mods.
+//! no input: these messages aren't exposed to mods. A drag ends when the
+//! left button is let go, the cursor leaves the window, the window loses
+//! focus, or the dragged dock is hidden.
 
-use bevy::input::ButtonState;
 use bevy::input::mouse::{MouseButton, MouseButtonInput, MouseScrollUnit, MouseWheel};
+use bevy::input::{ButtonInput, ButtonState};
 use bevy::math::Vec2;
-use bevy::window::CursorMoved;
+use bevy::window::{CursorLeft, CursorMoved, WindowFocused};
 use bevy_app::{App, Update};
 use bevy_ecs::prelude::*;
 use bevy_ui::{ComputedNode, Display, Node, ScrollPosition, UiGlobalTransform, Val};
@@ -43,6 +45,9 @@ pub struct KeepsEnd;
 /// the bottom one's height); `None` while a dock keeps its first size (the
 /// side ones a fifth of the width, the bottom one at most two fifths of
 /// the height). Not saved yet: each start begins with the first sizes.
+/// These are the sizes wanted: a dock is shown at its wanted size fitted to
+/// the window ([`fitted`]), so a window made smaller and then larger again
+/// gives it back.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
 pub struct DockSizes {
     pub left: Option<f32>,
@@ -121,9 +126,35 @@ pub fn resized(start: f32, moved: f32, shared: f32) -> f32 {
     (start + moved).clamp(MIN_DOCK, most)
 }
 
+/// The sizes docks wanted at `wanted` get in `room` (the length they and
+/// the centre share): each at least [`MIN_DOCK`], together leaving the
+/// centre [`MIN_CENTRE`]; past their minimums they give up room in
+/// proportion to what they have past them. Where `room` can't give each
+/// its minimum and the centre its own, the docks share what's left
+/// equally (none below 0).
+pub fn fitted(wanted: &[f32], room: f32) -> Vec<f32> {
+    let free = (room - MIN_CENTRE).max(0.0);
+    let floor = wanted.len() as f32 * MIN_DOCK;
+    let sizes: Vec<f32> = wanted.iter().map(|w| w.max(MIN_DOCK)).collect();
+    let total: f32 = sizes.iter().sum();
+    if total <= free {
+        sizes
+    } else if free <= floor {
+        sizes.iter().map(|_| free / wanted.len() as f32).collect()
+    } else {
+        let scale = (free - floor) / (total - floor);
+        sizes
+            .iter()
+            .map(|s| MIN_DOCK + (s - MIN_DOCK) * scale)
+            .collect()
+    }
+}
+
 pub(crate) fn build(app: &mut App) {
     // (Bevy's input and window add them too, in a window.)
     app.add_message::<CursorMoved>()
+        .add_message::<CursorLeft>()
+        .add_message::<WindowFocused>()
         .add_message::<MouseWheel>()
         .add_message::<MouseButtonInput>()
         .init_resource::<Mouse>()
@@ -155,9 +186,13 @@ fn size(entity: Entity, nodes: &Query<(&Node, &ComputedNode, &UiGlobalTransform)
 
 /// The cursor's moves and the left button: starts, moves and ends a drag
 /// of a splitter.
+#[allow(clippy::too_many_arguments)]
 fn pointer(
     mut moved: MessageReader<CursorMoved>,
+    mut left: MessageReader<CursorLeft>,
+    mut focused: MessageReader<WindowFocused>,
     mut buttons: MessageReader<MouseButtonInput>,
+    held: Option<Res<ButtonInput<MouseButton>>>,
     mut mouse: ResMut<Mouse>,
     mut sizes: ResMut<DockSizes>,
     frame: Res<Frame>,
@@ -177,6 +212,16 @@ fn pointer(
                 sizes.set(drag.dock, size);
             }
         }
+    }
+    // Out of the window: no position for the wheel or a splitter, and no
+    // release to come (read after the moves: a cursor that left and came
+    // back has a position again at its next move).
+    if left.read().count() > 0 {
+        mouse.position = None;
+        mouse.drag = None;
+    }
+    if focused.read().any(|f| !f.focused) {
+        mouse.drag = None;
     }
     let hovered = mouse.position.and_then(|point| {
         [Dock::Left, Dock::Right, Dock::Bottom]
@@ -202,6 +247,17 @@ fn pointer(
                 }
             }
             ButtonState::Released => mouse.drag = None,
+        }
+    }
+    // A release the window never saw (Bevy's own button state, in a
+    // window), or the dock hidden under the drag.
+    if let Some(drag) = mouse.drag {
+        let released = held.is_some_and(|held| !held.pressed(MouseButton::Left));
+        let hidden = nodes
+            .get(frame.dock(drag.dock))
+            .is_ok_and(|(node, _, _)| node.display == Display::None);
+        if released || hidden {
+            mouse.drag = None;
         }
     }
     let splitter = mouse.drag.map(|d| d.dock).or(hovered);
@@ -243,21 +299,78 @@ fn wheel(
     }
 }
 
-/// Gives the docks the sizes they were dragged to.
-fn size_docks(sizes: Res<DockSizes>, frame: Res<Frame>, mut nodes: Query<&mut Node>) {
-    if !sizes.is_changed() {
-        return;
+/// Gives the docks the sizes they were dragged to, fitted to the frame's
+/// last layout each frame ([`fitted`]): the side docks across the middle
+/// row, the bottom one down the middle row and itself. `DockSizes` keeps
+/// what was wanted.
+fn size_docks(
+    sizes: Res<DockSizes>,
+    frame: Res<Frame>,
+    laid_out: Query<&ComputedNode>,
+    mut nodes: Query<&mut Node>,
+) {
+    let length = |entity: Entity, down: bool| {
+        laid_out.get(entity).map_or(0.0, |c| {
+            let size = c.size() * c.inverse_scale_factor();
+            if down { size.y } else { size.x }
+        })
+    };
+    let shown = |nodes: &Query<&mut Node>, entity: Entity| {
+        nodes
+            .get(entity)
+            .is_ok_and(|node| node.display != Display::None)
+    };
+    // The side docks: the row less its shown splitters and the docks at
+    // their first sizes.
+    let mut room = length(frame.middle, false);
+    let laid = room > 0.0;
+    let mut wanted = Vec::new();
+    for dock in [Dock::Left, Dock::Right] {
+        if !shown(&nodes, frame.dock(dock)) {
+            continue;
+        }
+        room -= SPLITTER;
+        match sizes.get(dock) {
+            Some(size) => wanted.push((dock, size)),
+            None => room -= length(frame.dock(dock), false),
+        }
     }
-    for dock in [Dock::Left, Dock::Right, Dock::Bottom] {
-        let (Some(size), Ok(mut node)) = (sizes.get(dock), nodes.get_mut(frame.dock(dock))) else {
+    let mut given: Vec<(Dock, f32)> = if laid {
+        let fit = fitted(&wanted.iter().map(|w| w.1).collect::<Vec<_>>(), room);
+        wanted.iter().map(|w| w.0).zip(fit).collect()
+    } else {
+        wanted
+    };
+    if let Some(size) = sizes.bottom {
+        let room = length(frame.middle, true) + length(frame.bottom, true);
+        let fit = if room > 0.0 && shown(&nodes, frame.bottom) {
+            fitted(&[size], room)[0]
+        } else {
+            size
+        };
+        given.push((Dock::Bottom, fit));
+    }
+    // Hidden side docks keep what they wanted, fitted once shown.
+    for dock in [Dock::Left, Dock::Right] {
+        if let Some(size) = sizes.get(dock)
+            && !given.iter().any(|g| g.0 == dock)
+        {
+            given.push((dock, size));
+        }
+    }
+    for (dock, size) in given {
+        let Ok(mut node) = nodes.get_mut(frame.dock(dock)) else {
             continue;
         };
         if dock == Dock::Bottom {
-            node.height = Val::Px(size);
-            node.max_height = Val::Auto;
-        } else {
+            if node.height != Val::Px(size) || node.max_height != Val::Auto {
+                node.height = Val::Px(size);
+                node.max_height = Val::Auto;
+            }
+        } else if node.width != Val::Px(size) || node.min_width != Val::Px(0.0) {
+            // The first layout's minimum gives way to the fitted size.
             node.width = Val::Px(size);
-            node.min_width = Val::Px(MIN_DOCK);
+            node.min_width = Val::Px(0.0);
         }
     }
 }
@@ -292,5 +405,19 @@ mod tests {
         assert_eq!(resized(300.0, 900.0, 1000.0), 1000.0 - MIN_CENTRE);
         // No room for both: the dock keeps its minimum.
         assert_eq!(resized(150.0, 100.0, 250.0), MIN_DOCK);
+    }
+
+    #[test]
+    fn docks_fit_the_window_they_are_in() {
+        // Room for what they want.
+        assert_eq!(fitted(&[300.0, 200.0], 1000.0), vec![300.0, 200.0]);
+        assert_eq!(fitted(&[50.0], 1000.0), vec![MIN_DOCK]);
+        // A smaller window: each keeps half of what it had past its minimum.
+        assert_eq!(fitted(&[600.0, 360.0], 800.0), vec![360.0, 240.0]);
+        assert_eq!(fitted(&[600.0], 500.0), vec![300.0]);
+        // Too small for both minimums and the centre: equal shares.
+        assert_eq!(fitted(&[600.0, 300.0], 400.0), vec![100.0, 100.0]);
+        assert_eq!(fitted(&[600.0, 300.0], 100.0), vec![0.0, 0.0]);
+        assert_eq!(fitted(&[], 100.0), Vec::<f32>::new());
     }
 }

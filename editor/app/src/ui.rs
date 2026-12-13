@@ -25,6 +25,8 @@ pub struct Frame {
     /// The window's whole: the docks, the centre and the command line
     /// under it.
     pub root: Entity,
+    /// The row of the side docks, their splitters and the centre.
+    pub middle: Entity,
     pub left: Entity,
     pub right: Entity,
     pub bottom: Entity,
@@ -117,7 +119,8 @@ pub(crate) fn build(app: &mut App) {
     // fifths of the height, until a splitter is dragged.
     let side = || Node {
         width: Val::Percent(20.0),
-        min_width: Val::Px(crate::mouse::MIN_DOCK),
+        // Dragging takes it to `MIN_DOCK`.
+        min_width: Val::Px(200.0),
         overflow: Overflow::clip(),
         ..column(0.0)
     };
@@ -206,6 +209,7 @@ pub(crate) fn build(app: &mut App) {
     let allocator = world.entity_allocator().build_remote_allocator();
     app.insert_resource(Frame {
         root,
+        middle,
         left,
         right,
         bottom,
