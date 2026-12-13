@@ -4,20 +4,15 @@
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::process::ChildExt;
 use std::process::Child;
 
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject,
 };
-use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
-};
+use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, ResumeThread};
 
 /// The creation flag a plugin's child starts with: suspended, so it runs
 /// nothing (and starts nothing) before it's in its job ([`confine`]).
@@ -51,7 +46,7 @@ pub(super) fn confine(c: &Child) -> io::Result<Job> {
     if unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), c.as_raw_handle()) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    resume(c.id())?;
+    resume(c)?;
     Ok(job)
 }
 
@@ -86,47 +81,13 @@ fn new_job() -> io::Result<Job> {
     Ok(job)
 }
 
-/// Resumes the threads of the process `pid` (a child started suspended,
-/// not reaped, so the id is still its: it has one thread, its main one),
-/// found in a snapshot of the system's threads: std keeps no handle to it.
-fn resume(pid: u32) -> io::Result<()> {
-    // SAFETY: no pointers; the handle is checked before it's used.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    if snapshot == INVALID_HANDLE_VALUE {
+/// Resumes the child `c`'s main thread, its only one: it was started
+/// suspended, so it has run nothing yet.
+fn resume(c: &Child) -> io::Result<()> {
+    // SAFETY: the thread's handle is open while `c` lives (std keeps it
+    // with the child), with the access `CreateProcessW` gives (all).
+    if unsafe { ResumeThread(c.main_thread_handle().as_raw_handle()) } == u32::MAX {
         return Err(io::Error::last_os_error());
-    }
-    // SAFETY: a snapshot's handle just opened, owned by nothing else.
-    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
-    // SAFETY: the struct is plain data, for which all zeroes is valid.
-    let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
-    entry.dwSize = size_of::<THREADENTRY32>() as u32;
-    let mut resumed = false;
-    // SAFETY: the snapshot's handle is open; `entry` has its size set and
-    // outlives the call.
-    let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } != 0;
-    while more {
-        if entry.th32OwnerProcessID == pid {
-            // SAFETY: no pointers; the handle is checked before it's used.
-            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
-            if thread.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: a thread's handle just opened, owned by nothing else.
-            let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
-            // SAFETY: the thread's handle is open, with the access asked.
-            if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
-                return Err(io::Error::last_os_error());
-            }
-            resumed = true;
-        }
-        // SAFETY: as for `Thread32First`.
-        more = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) } != 0;
-    }
-    if !resumed {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "the child's thread wasn't found",
-        ));
     }
     Ok(())
 }

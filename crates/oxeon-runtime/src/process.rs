@@ -660,11 +660,13 @@ fn spawn(state: &ProcessState, request: Request) -> Result<[u32; 4], i32> {
     let job = match state.plugin {
         Some(_) => match job::confine(&child) {
             Ok(job) => Some(job),
-            // Never run unconfined: killed while still suspended.
-            Err(e) => {
+            // Never run unconfined: killed while still suspended. The
+            // error is the job's, not the program's (a `NotFound` here
+            // isn't ENOENT, "no such program").
+            Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(errno(&e));
+                return Err(EIO);
             }
         },
         None => None,
