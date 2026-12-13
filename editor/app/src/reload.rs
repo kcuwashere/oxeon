@@ -176,7 +176,14 @@ fn look(world: &mut World) {
     for (name, (package, built)) in finished {
         // Uninstalled this frame: taken out of the world at its end.
         if !world.resource::<Core>().editor.uninstalling(&name) {
-            built_plugin(world, name, package.plugin, &package.access, built);
+            built_plugin(
+                world,
+                name,
+                package.plugin,
+                &package.access,
+                &package.dir,
+                built,
+            );
         }
     }
 

@@ -124,7 +124,11 @@ impl NetState {
             .into_iter()
             .filter(|a| crate::plugin_may_reach(text, &self.connect, *a))
             .collect();
-        if kept.is_empty() { Err(EACCES) } else { Ok(kept) }
+        if kept.is_empty() {
+            Err(EACCES)
+        } else {
+            Ok(kept)
+        }
     }
 
     /// Whether a plugin is refused listening at one of `addrs`: the
@@ -278,18 +282,42 @@ fn read_text(caller: &mut Caller<'_, HostState>, at: i32, len: i32) -> Result<St
 
 /// Where `host:port` (`text`) is, if the grants list it, as Rust's
 /// `ToSocketAddrs` gives it: the first address it looks up.
-fn lookup(text: &str, grants: &[String]) -> Result<Vec<SocketAddr>, i32> {
+fn lookup(
+    text: &str,
+    grants: &[String],
+    plugin: Option<&crate::PluginBounds>,
+) -> Result<Vec<SocketAddr>, i32> {
     if !crate::connect_allowed(text, grants) {
         return Err(EACCES);
     }
-    let addrs: Vec<SocketAddr> = std::net::ToSocketAddrs::to_socket_addrs(text)
-        .map_err(|_| ELOOKUP)?
-        .collect();
-    if addrs.is_empty() {
-        Err(ELOOKUP)
-    } else {
-        Ok(addrs)
-    }
+    to_addrs(text, plugin)
+}
+
+/// What `text` (`host:port`) is looked up as: for a plugin, within its
+/// bound (a lookup can wait on a slow resolver), ETIMEDOUT past it.
+fn to_addrs(text: &str, plugin: Option<&crate::PluginBounds>) -> Result<Vec<SocketAddr>, i32> {
+    let look = |text: String| -> Result<Vec<SocketAddr>, i32> {
+        let addrs: Vec<SocketAddr> = std::net::ToSocketAddrs::to_socket_addrs(text.as_str())
+            .map_err(|_| ELOOKUP)?
+            .collect();
+        if addrs.is_empty() {
+            Err(ELOOKUP)
+        } else {
+            Ok(addrs)
+        }
+    };
+    let Some(p) = plugin else {
+        return look(text.to_owned());
+    };
+    let (send, recv) = std::sync::mpsc::channel();
+    let text = text.to_owned();
+    std::thread::Builder::new()
+        .name("oxeon-plugin-lookup".to_owned())
+        .spawn(move || {
+            let _ = send.send(look(text));
+        })
+        .map_err(|_| EAGAIN)?;
+    recv.recv_timeout(p.wait).unwrap_or(Err(ETIMEDOUT))
 }
 
 /// Where a UDP socket may send to `text`: an address its grants' `connect`
@@ -302,7 +330,7 @@ fn send_target(text: &str, net: &NetState, heard: &Mutex<Heard>) -> Result<Socke
             return Ok(addr);
         }
     }
-    let addrs = lookup(text, &net.connect)?;
+    let addrs = lookup(text, &net.connect, net.plugin.as_deref())?;
     net.reachable(text, addrs).map(|a| a[0])
 }
 
@@ -399,7 +427,6 @@ pub(crate) fn tcp_copy(caller: &Caller<'_, HostState>, handle: i32) -> Result<Tc
     s.tcp().try_clone().map_err(|e| errno(&e))
 }
 
-/// The functions, added to a program's linker.
 /// Connects to the first of `addrs` that answers, as `TcpStream::connect`
 /// does, but waiting no longer than `wait` in all.
 fn connect_within(addrs: &[SocketAddr], wait: Duration) -> std::io::Result<TcpStream> {
@@ -437,6 +464,7 @@ fn accept_within(l: &TcpListener, wait: Duration) -> std::io::Result<(TcpStream,
     }
 }
 
+/// The functions, added to a program's linker.
 pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     let m = crate::NET_MODULE;
     // `tcp_connect(addr, len, out)`: connects to `host:port` (the text at
@@ -455,11 +483,10 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             if !crate::connect_allowed(&text, &caller.data().net.connect) {
                 return EACCES;
             }
-            let addrs: Vec<std::net::SocketAddr> =
-                match std::net::ToSocketAddrs::to_socket_addrs(text.as_str()) {
-                    Ok(a) => a.collect(),
-                    Err(_) => return ELOOKUP,
-                };
+            let addrs = match to_addrs(&text, caller.data().net.plugin.as_deref()) {
+                Ok(a) => a,
+                Err(e) => return e,
+            };
             let net = &caller.data().net;
             let addrs = match net.reachable(&text, addrs) {
                 Ok(a) => a,
@@ -557,11 +584,10 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             if !crate::connect_allowed(&text, &caller.data().net.listen) {
                 return EACCES;
             }
-            let addrs: Vec<std::net::SocketAddr> =
-                match std::net::ToSocketAddrs::to_socket_addrs(text.as_str()) {
-                    Ok(a) => a.collect(),
-                    Err(_) => return ELOOKUP,
-                };
+            let addrs = match to_addrs(&text, caller.data().net.plugin.as_deref()) {
+                Ok(a) => a,
+                Err(e) => return e,
+            };
             let net = &caller.data().net;
             if net.reserved(&addrs) {
                 return EACCES;
@@ -758,7 +784,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 Err(e) => return e,
             };
             let net = &caller.data().net;
-            let addrs = match lookup(&text, &net.listen) {
+            let addrs = match lookup(&text, &net.listen, net.plugin.as_deref()) {
                 Ok(a) => a,
                 Err(e) => return e,
             };
@@ -959,4 +985,135 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
         },
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plugin_net(connect: &[&str], wait: Duration) -> NetState {
+        let mut net = NetState::new(
+            connect.iter().map(|c| c.to_string()).collect(),
+            vec!["127.0.0.1:*".to_owned()],
+            Default::default(),
+        );
+        net.plugin = Some(Arc::new(crate::PluginBounds {
+            wait,
+            dir: std::env::temp_dir(),
+            reserved_ports: vec![15702, 4000],
+        }));
+        net
+    }
+
+    /// The addresses a name granted resolves to are checked: one of this
+    /// machine or the local network only when the grant names it.
+    #[test]
+    fn a_plugins_name_never_resolves_to_this_machine() {
+        let net = plugin_net(
+            &[
+                "example.com:*",
+                "127.0.0.1:80",
+                "localhost:8080",
+                "192.168.1.5:22",
+            ],
+            Duration::from_secs(1),
+        );
+        let at = |s: &str| s.parse::<SocketAddr>().unwrap();
+        for (text, to) in [
+            ("example.com:80", "127.0.0.1:80"),
+            ("example.com:80", "10.0.0.1:80"),
+            ("example.com:80", "192.168.1.5:80"),
+            ("example.com:80", "169.254.169.254:80"),
+            ("example.com:80", "0.0.0.0:80"),
+            ("example.com:80", "[::1]:80"),
+            ("example.com:80", "[::ffff:127.0.0.1]:80"),
+            ("example.com:80", "[fd00::1]:80"),
+            ("example.com:80", "[fe80::1]:80"),
+            ("localhost:8080", "192.168.1.5:8080"),
+        ] {
+            assert_eq!(
+                net.reachable(text, vec![at(to)]),
+                Err(EACCES),
+                "{text} {to}"
+            );
+        }
+        for (text, to) in [
+            ("example.com:80", "93.184.216.34:80"),
+            ("example.com:80", "[2606:2800:220:1::1]:80"),
+            ("127.0.0.1:80", "127.0.0.1:80"),
+            ("localhost:8080", "127.0.0.1:8080"),
+            ("localhost:8080", "[::1]:8080"),
+            ("192.168.1.5:22", "192.168.1.5:22"),
+        ] {
+            assert_eq!(
+                net.reachable(text, vec![at(to)]),
+                Ok(vec![at(to)]),
+                "{text} {to}"
+            );
+        }
+        // Of several, only the public ones.
+        assert_eq!(
+            net.reachable(
+                "example.com:80",
+                vec![at("127.0.0.1:80"), at("93.184.216.34:80")]
+            ),
+            Ok(vec![at("93.184.216.34:80")])
+        );
+        // A program's grants aren't checked so.
+        let program = NetState::new(
+            vec!["example.com:*".to_owned()],
+            Vec::new(),
+            Default::default(),
+        );
+        assert!(
+            program
+                .reachable("example.com:80", vec![at("127.0.0.1:80")])
+                .is_ok()
+        );
+    }
+
+    /// The editor's ports are refused to a plugin, whatever it may listen on.
+    #[test]
+    fn a_plugin_never_listens_on_the_editors_ports() {
+        let net = plugin_net(&[], Duration::from_secs(1));
+        let at = |s: &str| s.parse::<SocketAddr>().unwrap();
+        assert!(net.reserved(&[at("127.0.0.1:15702")]));
+        assert!(net.reserved(&[at("0.0.0.0:4000")]));
+        assert!(!net.reserved(&[at("127.0.0.1:15703")]));
+        let program = NetState::new(Vec::new(), Vec::new(), Default::default());
+        assert!(!program.reserved(&[at("127.0.0.1:15702")]));
+    }
+
+    /// Accepting and connecting wait no longer than the bound; a socket's
+    /// timeout is never longer, nor none.
+    #[test]
+    fn a_plugins_network_waits_are_bounded() {
+        let wait = Duration::from_millis(200);
+        let net = plugin_net(&[], wait);
+        assert_eq!(net.timeout(None), Some(wait));
+        assert_eq!(net.timeout(Some(Duration::from_secs(60))), Some(wait));
+        assert_eq!(
+            net.timeout(Some(Duration::from_millis(5))),
+            Some(Duration::from_millis(5))
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let began = std::time::Instant::now();
+        let err = accept_within(&listener, wait).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::TimedOut);
+        assert!(began.elapsed() < Duration::from_secs(5));
+        // A connection made is accepted, and reads within the bound.
+        let at = listener.local_addr().unwrap();
+        let _client = connect_within(&[at], wait).unwrap();
+        let (s, _) = accept_within(&listener, wait).unwrap();
+        s.set_nonblocking(false).unwrap();
+        net.bound_stream(&s).unwrap();
+        let began = std::time::Instant::now();
+        let err = (&s).read(&mut [0u8; 4]).unwrap_err();
+        assert!(
+            matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+            "{err}"
+        );
+        assert!(began.elapsed() < Duration::from_secs(5));
+    }
 }

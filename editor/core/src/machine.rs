@@ -60,7 +60,7 @@ impl MachineGrant {
                 "connect to the addresses listed in `net`'s `connect`, and listen on those in its `listen`"
             }
             MachineGrant::Process => {
-                "run the programs listed in `process`, found on the PATH, with whatever those programs can do"
+                "run the programs listed in `process`, found on the PATH: a program run can run any code as you, so this is as much as installing a program"
             }
         }
     }
@@ -301,6 +301,7 @@ pub(crate) fn resolve(
                 )));
             }
             if write {
+                refuse_code_folder(&root, &host, d).map_err(refused)?;
                 for other in others {
                     if let Some(theirs) = &other.dir
                         && overlaps(&host, theirs)
@@ -334,12 +335,97 @@ pub(crate) fn resolve(
             )));
         }
     }
+    let reserved = reserved_ports();
+    for l in &granted.listen {
+        if let Some(port) = l.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok())
+            && reserved.contains(&port)
+        {
+            return Err(refused(format!(
+                "`{l}` in `net`'s `listen`: port {port} is the editor's (BRP and the companion), which a plugin never listens on"
+            )));
+        }
+    }
     Ok(Access {
         dirs,
         connect: granted.connect.clone(),
         listen: granted.listen.clone(),
         process: granted.process.clone(),
     })
+}
+
+/// What a folder to write must not be: the plugin's own folder, a folder
+/// holding a package or its code (`Oxeon.toml`, `Oxeon.lock`, `src`) or a
+/// git repository's (`.git`), or one inside a `.git` (its hooks are code
+/// git runs): writing there, the plugin could change code the editor
+/// builds or git runs as the user. `host` and `root` are canonical, so
+/// links are followed.
+fn refuse_code_folder(root: &Path, host: &Path, named: &str) -> Result<(), String> {
+    if host == root {
+        return Err(format!(
+            "`{named}` in `fs`'s `write` is the plugin's own folder: it could change its own code and manifest, so name a folder in it"
+        ));
+    }
+    if let Ok(inside) = host.strip_prefix(root)
+        && inside.components().any(|c| c.as_os_str() == ".git")
+    {
+        return Err(format!(
+            "`{named}` in `fs`'s `write` is in a `.git` folder: its hooks are code git runs"
+        ));
+    }
+    for held in CODE_ENTRIES {
+        if std::fs::symlink_metadata(host.join(held)).is_ok() {
+            return Err(format!(
+                "`{named}` in `fs`'s `write` holds `{held}`: a folder with a package's code or a git repository is never writable to a plugin"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// What a folder a plugin writes never holds ([`refuse_code_folder`]).
+const CODE_ENTRIES: [&str; 4] = ["Oxeon.toml", "Oxeon.lock", "src", ".git"];
+
+/// The ports a plugin never listens on: the editor's, which the
+/// companion serves BRP on (`OXEON_EDITOR_PORT`, and its default, BRP's).
+pub fn reserved_ports() -> Vec<u16> {
+    let mut ports = vec![oxeon_editor_protocol::DEFAULT_PORT];
+    if let Some(port) = std::env::var(oxeon_editor_protocol::PORT_ENV)
+        .ok()
+        .and_then(|p| p.trim().parse::<u16>().ok())
+        .filter(|p| *p != 0 && !ports.contains(p))
+    {
+        ports.push(port);
+    }
+    ports
+}
+
+/// What `core.inspect` warns of in what `machine` lists: listening on
+/// this machine's own address, which any program on it (and a web page
+/// in its browser) can reach.
+pub fn warnings(machine: &Machine) -> Vec<String> {
+    machine
+        .listen
+        .iter()
+        .filter(|l| {
+            l.rsplit_once(':')
+                .is_some_and(|(host, _)| is_loopback(host))
+        })
+        .map(|l| {
+            format!(
+                "`listen` `{l}`: every program on this machine, and web pages in its browser, can connect to what the plugin serves there"
+            )
+        })
+        .collect()
+}
+
+/// Whether `host` names this machine (`localhost`, a loopback address,
+/// or every address, `0.0.0.0`).
+fn is_loopback(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
 /// The folders a plugin in `dir` was approved to write, canonical (those

@@ -88,6 +88,10 @@ pub struct MachineAsked {
     /// `fs`'s: `read data`, `write out`; `net`'s: `connect host:port`,
     /// `listen ..`; `process`'s: the programs' names.
     pub lists: Vec<String>,
+    /// What the user should know before approving it: `net` listening on
+    /// this machine's own address ([`machine::warnings`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// An installed plugin: one entry of `Plugins.lock`.
@@ -434,6 +438,9 @@ pub(crate) fn load(config: &Path, name: &str) -> Result<Plugin, ApiError> {
 /// folder and its project as checked, to build.
 pub(crate) fn package(config: &Path, name: &str) -> Result<PluginPackage, ApiError> {
     let checked = check(config, name)?;
+    // Built from its own files only: a link out, even one made since it was
+    // installed, is refused before every build.
+    sources(&checked.dir)?;
     // Its git dependencies as cached: loading a plugin fetches nothing.
     let project = Project::load(&checked.dir, checked.manifest)
         .map_err(|e| ApiError::new("bad_dependency", format!("plugin `{name}`: {e}")))?;
@@ -565,13 +572,31 @@ fn check(config: &Path, name: &str) -> Result<Checked, ApiError> {
 /// watches to reload it: its `.ox` files, `Oxeon.toml`s and `Oxeon.lock`s,
 /// outside hidden folders and `target` (links to files followed, links to
 /// folders not), at most [`MAX_PLUGIN_DEPTH`] folders deep. Refused,
-/// `bad_plugin`: a folder of more than [`MAX_PLUGIN_ENTRIES`] entries read
+/// `bad_plugin`: a link leading out of `dir`, a folder of more than [`MAX_PLUGIN_ENTRIES`] entries read
 /// (its files couldn't all be read, nor watched), a source that isn't a
 /// regular file once links are followed (a FIFO, a device: reading it could
 /// wait forever or never end), one past [`MAX_PLUGIN_FILE_BYTES`], or
 /// sources past [`MAX_PLUGIN_BYTES`] in all.
 pub fn digest(dir: &Path) -> Result<String, ApiError> {
     let bad = |message: String| ApiError::new("bad_plugin", message);
+    let files = sources(dir)?;
+    // The sizes are checked again while reading: a file can grow, or be
+    // replaced, after it was listed.
+    let hash =
+        oxeon_package::extension::files_hash_within(files, MAX_PLUGIN_FILE_BYTES, MAX_PLUGIN_BYTES)
+            .map_err(bad)?;
+    Ok(format!("{DIGEST_PREFIX}{hash}"))
+}
+
+/// The files of the plugin in `dir` that [`digest`] hashes, each with its
+/// path from `dir`, checked as it says. A link leading out of `dir` is
+/// refused, `bad_plugin`, wherever it is in the folders read (a link to
+/// nothing reaches nothing): the plugin builds from its own files, and a
+/// link out could make it build the user's.
+fn sources(dir: &Path) -> Result<Vec<(String, PathBuf)>, ApiError> {
+    let bad = |message: String| ApiError::new("bad_plugin", message);
+    let root = std::fs::canonicalize(dir)
+        .map_err(|e| bad(format!("could not read `{}`: {e}", dir.display())))?;
     let mut files = Vec::new();
     let mut folders = vec![(dir.to_path_buf(), String::new(), 0)];
     let mut entries_seen = 0;
@@ -598,6 +623,16 @@ pub fn digest(dir: &Path) -> Result<String, ApiError> {
             let kind = entry
                 .file_type()
                 .map_err(|e| bad(format!("could not read `{}`: {e}", path.display())))?;
+            if kind.is_symlink()
+                && let Ok(target) = std::fs::canonicalize(&path)
+                && !target.starts_with(&root)
+            {
+                return Err(bad(format!(
+                    "`{}` is a link to `{}`, outside the plugin's folder: a plugin builds from its own files only",
+                    path.display(),
+                    target.display()
+                )));
+            }
             if kind.is_dir() {
                 if depth < MAX_PLUGIN_DEPTH && !name.starts_with('.') && name != "target" {
                     folders.push((path, rel, depth + 1));
@@ -626,12 +661,7 @@ pub fn digest(dir: &Path) -> Result<String, ApiError> {
             }
         }
     }
-    // The sizes are checked again while reading: a file can grow, or be
-    // replaced, after it was listed.
-    let hash =
-        oxeon_package::extension::files_hash_within(files, MAX_PLUGIN_FILE_BYTES, MAX_PLUGIN_BYTES)
-            .map_err(bad)?;
-    Ok(format!("{DIGEST_PREFIX}{hash}"))
+    Ok(files)
 }
 
 fn is_digest(text: &str) -> bool {
@@ -881,6 +911,10 @@ fn asked_machine(machine: &Machine) -> Vec<MachineAsked> {
                     lines(&[("connect ", &machine.connect), ("listen ", &machine.listen)])
                 }
                 MachineGrant::Process => machine.process.clone(),
+            },
+            warnings: match grant {
+                MachineGrant::Net => machine::warnings(machine),
+                _ => Vec::new(),
             },
         })
         .collect()

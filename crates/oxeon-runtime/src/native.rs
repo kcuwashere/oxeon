@@ -273,7 +273,7 @@ impl Runtime {
             crate::process::ProcessState::new(grants, process, self.config.max_memory_bytes);
         let mut net =
             crate::net::NetState::new(grants.connect.clone(), grants.listen.clone(), processes);
-        net.plugin = grants.plugin.clone().map(Arc::new);
+        net.plugin = grants.plugin.clone().map(std::sync::Arc::new);
         net.terminal = crate::term::TermState::new(grants);
         // The host extensions it uses, which it must be granted (checked
         // when it loaded) and this runtime must have.

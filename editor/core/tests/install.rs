@@ -730,9 +730,10 @@ fn a_folder_too_big_for_a_digest_is_refused() {
 }
 
 /// A plugin's digest reads only regular files of a bounded size: a FIFO
-/// or a link to a device named as a source is refused (reading it would
-/// wait forever or never end), as is a file too large; a link to a file
-/// counts as the file, a link to a folder isn't followed.
+/// named as a source is refused (reading it would wait forever or never
+/// end), as is a file too large; a link to a file in the plugin's folder
+/// counts as the file, a link to a folder isn't followed, and a link out
+/// of it (to a device, a file, a folder) is refused.
 #[cfg(unix)]
 #[test]
 fn a_digest_reads_only_bounded_regular_files() {
@@ -756,8 +757,9 @@ fn a_digest_reads_only_bounded_regular_files() {
     assert!(refused("fifo").contains("neither a file nor a folder"));
     std::fs::remove_file(&fifo).unwrap();
 
+    // (A link out of the plugin's folder is refused before it's read.)
     symlink("/dev/zero", plugin.join("zero.ox")).unwrap();
-    assert!(refused("device").contains("neither a file nor a folder"));
+    assert!(refused("device").contains("outside the plugin's folder"));
     std::fs::remove_file(plugin.join("zero.ox")).unwrap();
 
     let big = plugin.join("big.ox");
@@ -779,12 +781,21 @@ fn a_digest_reads_only_bounded_regular_files() {
     }
     assert_eq!(oxeon_editor::digest(&plugin).unwrap(), plain);
 
-    // A link to a folder isn't followed; a link to a file is read.
+    // Inside its folder, a link to a folder isn't followed; a link to a
+    // file is read. Out of it, either is refused.
+    let inside = plugin.join("target");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::write(inside.join("x.ox"), "fn x() {}").unwrap();
+    symlink(&inside, plugin.join("linked.ox")).unwrap();
+    assert_eq!(oxeon_editor::digest(&plugin).unwrap(), plain);
+    symlink(inside.join("x.ox"), plugin.join("x.ox")).unwrap();
+    assert_ne!(oxeon_editor::digest(&plugin).unwrap(), plain);
     let outside = root.join("outside.ox");
     std::fs::create_dir_all(&outside).unwrap();
-    std::fs::write(outside.join("x.ox"), "fn x() {}").unwrap();
-    symlink(&outside, plugin.join("linked.ox")).unwrap();
-    assert_eq!(oxeon_editor::digest(&plugin).unwrap(), plain);
-    symlink(outside.join("x.ox"), plugin.join("x.ox")).unwrap();
-    assert_ne!(oxeon_editor::digest(&plugin).unwrap(), plain);
+    std::fs::write(outside.join("y.ox"), "fn y() {}").unwrap();
+    symlink(&outside, plugin.join("out.ox")).unwrap();
+    assert!(refused("folder out").contains("outside the plugin's folder"));
+    std::fs::remove_file(plugin.join("out.ox")).unwrap();
+    symlink(outside.join("y.ox"), plugin.join("y.ox")).unwrap();
+    assert!(refused("file out").contains("outside the plugin's folder"));
 }

@@ -16,6 +16,13 @@
 //! through, a folder it may write) is refused before it runs
 //! ([`resolve_grants`]).
 //!
+//! An editor plugin's children ([`crate::PluginBounds`]) are bounded: each
+//! wait for one (`wait`, `wait_output`, reading its output, writing its
+//! input) lasts at most the bound, past which the call fails with
+//! `TimedOut` and the child is killed; a child starts in the plugin's
+//! folder unless told otherwise, with no input of the editor's, and git
+//! never prompts (`GIT_TERMINAL_PROMPT=0`).
+//!
 //! Each function returns a WASI error number (0 for none), or one of
 //! Oxeon's own (`DENIED_*`) that the library explains.
 
@@ -23,7 +30,8 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use wasmtime::{Caller, Linker};
 
@@ -51,6 +59,11 @@ pub(crate) struct ProcessState {
     /// Children the program let go of that may still be running: they
     /// count against [`MAX_CHILDREN`] until they end.
     detached: Arc<Mutex<Vec<Child>>>,
+    /// An editor plugin's bounds (`None` for a program).
+    plugin: Option<Arc<crate::PluginBounds>>,
+    /// For a plugin, the child each pipe's handle came from: killed when
+    /// a wait on the pipe outlasts the bound.
+    owners: Arc<Mutex<std::collections::HashMap<u32, Weak<Entry>>>>,
 }
 
 /// How many children a program may have at once, running or not yet
@@ -123,6 +136,23 @@ impl ProcessState {
             room_held: Arc::new(AtomicUsize::new(max_bytes)),
             table: Arc::default(),
             detached: Arc::default(),
+            plugin: grants.plugin.clone().map(Arc::new),
+            owners: Arc::default(),
+        }
+    }
+
+    /// Kills the child the pipe `pipe` came from, if it still has it.
+    fn kill_owner(&self, pipe: i32) {
+        let owner = self
+            .owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(pipe as u32))
+            .and_then(Weak::upgrade);
+        if let Some(entry) = owner
+            && let Entry::Child(c) = &*entry
+        {
+            let _ = c.lock().unwrap_or_else(|e| e.into_inner()).kill();
         }
     }
 
@@ -197,6 +227,7 @@ const EIO: i32 = 29;
 const ENOENT: i32 = 44;
 const ENOMEM: i32 = 48;
 const EPIPE: i32 = 64;
+const ETIMEDOUT: i32 = 73;
 /// Not WASI's: the grants don't list the program.
 const DENIED_PROGRAM: i32 = 1001;
 /// Not WASI's: a variable that would load code into what it runs.
@@ -495,12 +526,28 @@ fn spawn(state: &ProcessState, request: Request) -> Result<[u32; 4], i32> {
     // Windows `SystemRoot`.
     command.envs(oxeon_host::child::child_base_env());
     command.env("PATH", oxeon_host::child::child_path());
-    if let Some(dir) = &request.dir {
-        command.current_dir(host_dir(state, dir)?);
+    // A plugin's child never waits on a terminal for a password: the
+    // editor's frame would wait with it.
+    if state.plugin.is_some() {
+        command.env("GIT_TERMINAL_PROMPT", "0");
+    }
+    match (&request.dir, &state.plugin) {
+        (Some(dir), _) => {
+            command.current_dir(host_dir(state, dir)?);
+        }
+        // A plugin's child starts in the plugin's folder, not the
+        // editor's.
+        (None, Some(p)) => {
+            command.current_dir(&p.dir);
+        }
+        (None, None) => {}
     }
     let code = request.stdio;
     let [p_in, p_out, p_err] = request.pipes;
-    command.stdin(stdio(state, code & 3, state.stdin, p_in)?);
+    // (A plugin has no input of its own to share: its child's is null,
+    // unless piped.)
+    let stdin_granted = state.stdin && state.plugin.is_none();
+    command.stdin(stdio(state, code & 3, stdin_granted, p_in)?);
     command.stdout(stdio(state, (code >> 2) & 3, true, p_out)?);
     command.stderr(stdio(state, (code >> 4) & 3, true, p_err)?);
     let mut child = command.spawn().map_err(|e| errno(&e))?;
@@ -517,6 +564,15 @@ fn spawn(state: &ProcessState, request: Request) -> Result<[u32; 4], i32> {
         .take()
         .map(|p| state.add(Entry::Stderr(Mutex::new(p))));
     let handle = state.add(Entry::Child(Mutex::new(child)));
+    if state.plugin.is_some()
+        && let Some(entry) = state.get(handle as i32)
+    {
+        let mut owners = state.owners.lock().unwrap_or_else(|e| e.into_inner());
+        owners.retain(|_, o| o.strong_count() > 0);
+        for pipe in [stdin, stdout, stderr].into_iter().flatten() {
+            owners.insert(pipe, Arc::downgrade(&entry));
+        }
+    }
     Ok([
         handle,
         stdin.unwrap_or(0),
@@ -592,6 +648,86 @@ fn wait_output(
         }
     };
     let (out_pipe, err_pipe) = (pipe(out)?, pipe(err)?);
+    let ((out_bytes, out_fits), (err_bytes, err_fits)) = match &state.plugin {
+        None => read_pipes(state, out_pipe, err_pipe),
+        Some(p) => {
+            let deadline = Instant::now() + p.wait;
+            let reading = state.clone();
+            match within(p.wait, move || read_pipes(&reading, out_pipe, err_pipe)) {
+                Ok(read) => {
+                    let entry = state.get(child).ok_or(EBADF)?;
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    let status = wait_within(&entry, left)?;
+                    return finish_output(state, out, err, status, read);
+                }
+                Err(e) => {
+                    // The child outlasted the bound: stopped, and reaped.
+                    if let Some(entry) = state.get(child)
+                        && let Entry::Child(c) = &*entry
+                    {
+                        let mut c = c.lock().unwrap_or_else(|e| e.into_inner());
+                        let _ = c.kill();
+                        let _ = c.wait();
+                    }
+                    return Err(e);
+                }
+            }
+        }
+    };
+    let entry = state.get(child).ok_or(EBADF)?;
+    let Entry::Child(c) = &*entry else {
+        return Err(EBADF);
+    };
+    let mut c = c.lock().unwrap_or_else(|e| e.into_inner());
+    if !(out_fits && err_fits) {
+        // More than the program's memory: Rust's program would run out of
+        // it; this one is told, and the child stopped.
+        let _ = c.kill();
+        let _ = c.wait();
+        return Err(ENOMEM);
+    }
+    let status = c.wait().map_err(|e| errno(&e))?;
+    drop(c);
+    finish_output(
+        state,
+        out,
+        err,
+        status,
+        ((out_bytes, out_fits), (err_bytes, err_fits)),
+    )
+}
+
+/// What `wait_output` read, given to the program: held under the pipes'
+/// handles for `take`. ENOMEM if it was more than the program's memory.
+#[allow(clippy::type_complexity)]
+fn finish_output(
+    state: &ProcessState,
+    out: i32,
+    err: i32,
+    status: std::process::ExitStatus,
+    ((out_bytes, out_fits), (err_bytes, err_fits)): ((Held, bool), (Held, bool)),
+) -> Result<([u32; 2], usize, usize), i32> {
+    if !(out_fits && err_fits) {
+        return Err(ENOMEM);
+    }
+    let (out_len, err_len) = (out_bytes.bytes.len(), err_bytes.bytes.len());
+    if out != 0 {
+        state.put(out, Entry::Read(out_bytes));
+    }
+    if err != 0 {
+        state.put(err, Entry::Read(err_bytes));
+    }
+    Ok((status_words(status), out_len, err_len))
+}
+
+/// Reads the pipes `out_pipe` and `err_pipe` to their ends, both at once
+/// (so a child that fills one while the other is read doesn't wait
+/// forever): what each held, and whether it fit in the program's memory.
+fn read_pipes(
+    state: &ProcessState,
+    out_pipe: Option<Arc<Entry>>,
+    err_pipe: Option<Arc<Entry>>,
+) -> ((Held, bool), (Held, bool)) {
     let read = |entry: Option<Arc<Entry>>| -> (Held, bool) {
         let mut bytes = Held {
             bytes: Vec::new(),
@@ -610,7 +746,7 @@ fn wait_output(
         };
         (bytes, fits)
     };
-    let ((out_bytes, out_fits), (err_bytes, err_fits)) = std::thread::scope(|s| {
+    std::thread::scope(|s| {
         let other = s.spawn(|| read(err_pipe));
         let mine = read(out_pipe);
         let other = other.join().unwrap_or_else(|_| {
@@ -621,28 +757,106 @@ fn wait_output(
             (none, false)
         });
         (mine, other)
-    });
-    let entry = state.get(child).ok_or(EBADF)?;
-    let Entry::Child(c) = &*entry else {
+    })
+}
+
+/// Runs `f` on a thread of its own, waiting for it at most `wait`: its
+/// value, or ETIMEDOUT (the thread is left to end on its own). For a
+/// plugin's calls that would block (on a child's pipe), which the host
+/// can't otherwise stop.
+fn within<T: Send + 'static>(
+    wait: Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, i32> {
+    let (send, recv) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("oxeon-plugin-wait".to_owned())
+        .spawn(move || {
+            let _ = send.send(f());
+        })
+        .map_err(|_| EAGAIN)?;
+    recv.recv_timeout(wait).map_err(|_| ETIMEDOUT)
+}
+
+/// Waits for the child `entry` at most `wait` (asking whether it ended,
+/// never holding its lock while it runs): how it ended, or ETIMEDOUT, the
+/// child killed and reaped.
+fn wait_within(entry: &Entry, wait: Duration) -> Result<std::process::ExitStatus, i32> {
+    let Entry::Child(c) = entry else {
         return Err(EBADF);
     };
-    let mut c = c.lock().unwrap_or_else(|e| e.into_inner());
-    if !(out_fits && err_fits) {
-        // More than the program's memory: Rust's program would run out of
-        // it; this one is told, and the child stopped.
-        let _ = c.kill();
-        let _ = c.wait();
-        return Err(ENOMEM);
+    let deadline = Instant::now() + wait;
+    let mut pause = Duration::from_millis(1);
+    loop {
+        {
+            let mut c = c.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(status) = c.try_wait().map_err(|e| errno(&e))? {
+                return Ok(status);
+            }
+            if Instant::now() >= deadline {
+                let _ = c.kill();
+                let _ = c.wait();
+                return Err(ETIMEDOUT);
+            }
+        }
+        std::thread::sleep(pause.min(deadline.saturating_duration_since(Instant::now())));
+        pause = (pause * 2).min(Duration::from_millis(20));
     }
-    let status = c.wait().map_err(|e| errno(&e))?;
-    let (out_len, err_len) = (out_bytes.bytes.len(), err_bytes.bytes.len());
-    if out != 0 {
-        state.put(out, Entry::Read(out_bytes));
+}
+
+/// Reads at most `size` bytes of the child's output or error `pipe`,
+/// waiting for some: for a plugin, no longer than its bound, past which
+/// the child is killed (which ends the read) and ETIMEDOUT returned.
+fn pipe_read(state: &ProcessState, pipe: i32, size: usize) -> Result<Vec<u8>, i32> {
+    let entry = state.get(pipe).ok_or(EBADF)?;
+    if !matches!(&*entry, Entry::Stdout(_) | Entry::Stderr(_)) {
+        return Err(EBADF);
     }
-    if err != 0 {
-        state.put(err, Entry::Read(err_bytes));
+    let read_from = move |entry: &Entry| {
+        let mut bytes = vec![0u8; size];
+        let read = match entry {
+            Entry::Stdout(p) => p.lock().unwrap_or_else(|e| e.into_inner()).read(&mut bytes),
+            Entry::Stderr(p) => p.lock().unwrap_or_else(|e| e.into_inner()).read(&mut bytes),
+            _ => Err(ErrorKind::InvalidInput.into()),
+        };
+        read.map(|n| {
+            bytes.truncate(n);
+            bytes
+        })
+        .map_err(|e| errno(&e))
+    };
+    match &state.plugin {
+        None => read_from(&entry),
+        Some(p) => within(p.wait, move || read_from(&entry)).unwrap_or_else(|e| {
+            state.kill_owner(pipe);
+            Err(e)
+        }),
     }
-    Ok((status_words(status), out_len, err_len))
+}
+
+/// Writes `bytes` to the child's input `pipe`: how much it took. For a
+/// plugin, a child that takes none within its bound is killed (which
+/// ends the write) and ETIMEDOUT returned.
+fn pipe_write(state: &ProcessState, pipe: i32, bytes: Vec<u8>) -> Result<usize, i32> {
+    let entry = state.get(pipe).ok_or(EBADF)?;
+    if !matches!(&*entry, Entry::Stdin(_)) {
+        return Err(EBADF);
+    }
+    let write_to = move |entry: &Entry| match entry {
+        Entry::Stdin(p) => p
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .write(&bytes)
+            .map_err(|e| errno(&e)),
+        _ => Err(EBADF),
+    };
+    match &state.plugin {
+        None => write_to(&entry),
+        Some(p) => within(p.wait, move || write_to(&entry)).unwrap_or_else(|e| {
+            state.kill_owner(pipe);
+            Err(e)
+        }),
+    }
 }
 
 /// The functions, added to a program's linker.
@@ -727,7 +941,15 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
         m,
         "wait",
         |mut caller: Caller<'_, HostState>, child: i32, out: i32| -> i32 {
-            match with_child(&caller, child, |c| c.wait()) {
+            let state = &caller.data().net.processes;
+            let waited = match &state.plugin {
+                None => with_child(&caller, child, |c| c.wait()),
+                Some(p) => match state.get(child) {
+                    Some(entry) => wait_within(&entry, p.wait),
+                    None => Err(EBADF),
+                },
+            };
+            match waited {
                 Ok(s) if write_u32s(&mut caller, out, &status_words(s)) => 0,
                 Ok(_) => EFAULT,
                 Err(e) => e,
@@ -793,24 +1015,17 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
         m,
         "read",
         |mut caller: Caller<'_, HostState>, pipe: i32, buf: i32, len: i32, out: i32| -> i32 {
-            let Some(entry) = caller.data().net.processes.get(pipe) else {
-                return EBADF;
-            };
-            let mut bytes = vec![0u8; (len as u32 as usize).min(64 << 10)];
-            let read = match &*entry {
-                Entry::Stdout(p) => p.lock().unwrap_or_else(|e| e.into_inner()).read(&mut bytes),
-                Entry::Stderr(p) => p.lock().unwrap_or_else(|e| e.into_inner()).read(&mut bytes),
-                _ => return EBADF,
-            };
+            let state = caller.data().net.processes.clone();
+            let read = pipe_read(&state, pipe, (len as u32 as usize).min(64 << 10));
             match read {
-                Ok(n)
-                    if write_bytes(&mut caller, buf, &bytes[..n])
-                        && write_u32s(&mut caller, out, &[n as u32]) =>
+                Ok(bytes)
+                    if write_bytes(&mut caller, buf, &bytes)
+                        && write_u32s(&mut caller, out, &[bytes.len() as u32]) =>
                 {
                     0
                 }
                 Ok(_) => EFAULT,
-                Err(e) => errno(&e),
+                Err(e) => e,
             }
         },
     )?;
@@ -820,20 +1035,14 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
         m,
         "write",
         |mut caller: Caller<'_, HostState>, pipe: i32, buf: i32, len: i32, out: i32| -> i32 {
-            let Some(entry) = caller.data().net.processes.get(pipe) else {
-                return EBADF;
-            };
-            let Entry::Stdin(p) = &*entry else {
-                return EBADF;
-            };
             let Some(bytes) = read_bytes(&mut caller, buf, len) else {
                 return EFAULT;
             };
-            let written = p.lock().unwrap_or_else(|e| e.into_inner()).write(&bytes);
-            match written {
+            let state = caller.data().net.processes.clone();
+            match pipe_write(&state, pipe, bytes) {
                 Ok(n) if write_u32s(&mut caller, out, &[n as u32]) => 0,
                 Ok(_) => EFAULT,
-                Err(e) => errno(&e),
+                Err(e) => e,
             }
         },
     )?;
@@ -1086,5 +1295,124 @@ mod tests {
         assert_eq!(room.load(Ordering::Relaxed), 6);
         drop(b);
         assert_eq!(room.load(Ordering::Relaxed), 10);
+    }
+
+    /// A plugin's grants for `dir`, running `sh` and `sleep`, waiting at
+    /// most `wait`.
+    #[cfg(unix)]
+    fn plugin_state(dir: &Path, wait: Duration) -> ProcessState {
+        let mut g = grants(&[], &[]);
+        g.plugin = Some(crate::PluginBounds {
+            wait,
+            dir: dir.to_path_buf(),
+            reserved_ports: Vec::new(),
+        });
+        let found = ["sh", "sleep"]
+            .iter()
+            .map(|n| ProcessGrant {
+                name: n.to_string(),
+                path: on_path(n),
+            })
+            .collect();
+        ProcessState::new(&g, found, 1 << 20)
+    }
+
+    #[cfg(unix)]
+    fn start(state: &ProcessState, program: &str, args: &[&str], stdio: i32) -> [u32; 4] {
+        spawn(
+            state,
+            Request {
+                program: program.to_owned(),
+                args: args.iter().map(|a| a.to_string()).collect(),
+                env: Vec::new(),
+                dir: None,
+                stdio,
+                pipes: [0; 3],
+            },
+        )
+        .unwrap()
+    }
+
+    /// A plugin's child starts in the plugin's folder, with no input of
+    /// the editor's (even asked to inherit it) and `GIT_TERMINAL_PROMPT=0`.
+    #[cfg(unix)]
+    #[test]
+    fn a_plugins_child_starts_in_its_folder_without_input() {
+        let dir = std::fs::canonicalize(temp("plugin-child")).unwrap();
+        let state = plugin_state(&dir, Duration::from_secs(20));
+        // Input inherited (1), output piped (2 << 2).
+        let [child, _, out, _] = start(
+            &state,
+            "sh",
+            &["-c", "pwd; echo \"$GIT_TERMINAL_PROMPT\"; cat; echo end"],
+            1 | (2 << 2),
+        );
+        let (status, len, _) = wait_output(&state, child as i32, out as i32, 0).unwrap();
+        assert_eq!(status, [0, 0]);
+        let Some(entry) = state.get(out as i32) else {
+            panic!("no output held")
+        };
+        let Entry::Read(held) = &*entry else {
+            panic!("not read")
+        };
+        let text = String::from_utf8_lossy(&held.bytes[..len]).into_owned();
+        assert_eq!(text, format!("{}\n0\nend\n", dir.display()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A plugin's wait for a child, its output or its input lasts no
+    /// longer than its bound: TimedOut, and the child killed.
+    #[cfg(unix)]
+    #[test]
+    fn a_plugins_waits_for_a_child_are_bounded() {
+        let dir = temp("plugin-wait");
+        let wait = Duration::from_millis(300);
+        let state = plugin_state(&dir, wait);
+        let killed = |child: u32| {
+            let entry = state.get(child as i32).unwrap();
+            let Entry::Child(c) = &*entry else { panic!() };
+            let ended = c.lock().unwrap().try_wait().unwrap();
+            assert!(ended.is_some(), "the child still runs");
+        };
+        // `wait`.
+        let began = Instant::now();
+        let [child, ..] = start(&state, "sleep", &["30"], 0);
+        let entry = state.get(child as i32).unwrap();
+        assert_eq!(wait_within(&entry, wait), Err(ETIMEDOUT));
+        killed(child);
+        // `wait_output`.
+        let [child, _, out, _] = start(&state, "sleep", &["30"], 2 << 2);
+        assert_eq!(
+            wait_output(&state, child as i32, out as i32, 0),
+            Err(ETIMEDOUT)
+        );
+        killed(child);
+        // Reading its output.
+        let [child, _, out, _] = start(&state, "sleep", &["30"], 2 << 2);
+        assert_eq!(pipe_read(&state, out as i32, 16), Err(ETIMEDOUT));
+        std::thread::sleep(Duration::from_millis(100));
+        killed(child);
+        // Writing its input, which it never reads: the pipe fills.
+        let [child, input, ..] = start(&state, "sleep", &["30"], 2);
+        let mut timed_out = false;
+        for _ in 0..64 {
+            match pipe_write(&state, input as i32, vec![0; 64 << 10]) {
+                Ok(_) => {}
+                Err(e) => {
+                    assert_eq!(e, ETIMEDOUT);
+                    timed_out = true;
+                    break;
+                }
+            }
+        }
+        assert!(timed_out);
+        std::thread::sleep(Duration::from_millis(100));
+        killed(child);
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            began.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

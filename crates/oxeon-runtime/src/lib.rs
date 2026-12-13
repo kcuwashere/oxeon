@@ -359,12 +359,15 @@ pub struct OsGrants {
 pub struct PluginBounds {
     /// How long one call may wait: connecting, accepting a connection,
     /// reading or writing one (a timeout set longer is cut to this),
-    /// reading a child's output, or waiting for a child, which is killed
-    /// then. Past it, the call fails with `TimedOut` (`WouldBlock` for a
-    /// socket's read or write, as Rust's timeouts give).
+    /// reading a child's output, writing its input, or waiting for it.
+    /// Past it, the call fails with `TimedOut` (`WouldBlock` for a
+    /// socket's read or write, as Rust's timeouts give), and a child
+    /// waited for is killed. Work that takes longer polls (`try_wait`).
     pub wait: std::time::Duration,
     /// Where a child runs when the plugin names no `current_dir`: its own
-    /// folder, not the editor's.
+    /// folder, not the editor's. Its children's input is also never the
+    /// editor's (null unless piped), and git never asks for a password
+    /// (`GIT_TERMINAL_PROMPT=0`), which would wait on a terminal.
     pub dir: std::path::PathBuf,
     /// Ports it may never listen on, whatever its `listen` grants: the
     /// editor's own (its BRP and companion ports).
@@ -372,36 +375,82 @@ pub struct PluginBounds {
 }
 
 /// Whether `host` (of a `host:port` grant) names this machine itself: a
-/// loopback address, or `localhost`.
+/// loopback or unspecified address, or `localhost`.
 pub fn is_loopback_host(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     host.eq_ignore_ascii_case("localhost")
-        || host
-            .to_ascii_lowercase()
-            .ends_with(".localhost")
+        || host.to_ascii_lowercase().ends_with(".localhost")
         || host
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
+/// Whether `ip` is an address of the internet at large: not this machine
+/// (loopback, unspecified), not a private or local network's (`10/8`,
+/// `172.16/12`, `192.168/16`, `100.64/10`, link-local, IPv6's unique local
+/// and link-local), nor multicast or broadcast. An IPv4 address written as
+/// IPv6 (`::ffff:a.b.c.d`, `64:ff9b::a.b.c.d`) is judged as IPv4.
+pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_unspecified()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b)))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            let s = v6.segments();
+            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                let [_, _, _, _, _, _, hi, lo] = s;
+                let v4 = std::net::Ipv4Addr::from(((hi as u32) << 16) | lo as u32);
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || s[..6] == [0, 0, 0, 0, 0, 0])
+        }
+    }
+}
+
 /// For a plugin's `connect` to `addr` (allowed by `grants`): whether it may
-/// reach `to`, one of the addresses `addr` was looked up as. A loopback
-/// address only through a grant naming this machine itself (`localhost`,
-/// `127.0.0.1`): a name granted (`example.com:*`) that a lookup turns into
-/// this machine reaches no program on it, the editor's and the game's among
-/// them.
+/// reach `to`, one of the addresses `addr` was looked up as. An address
+/// that isn't public ([`is_public_ip`]) only when the grant names it: `addr`
+/// is that address written out (`192.168.1.5:80`), or, for this machine,
+/// `localhost`. A name granted (`example.com:*`) that a lookup turns into
+/// this machine or the local network (DNS rebinding) reaches no program
+/// there, the editor's and the game's among them.
 pub fn plugin_may_reach(addr: &str, grants: &[String], to: std::net::SocketAddr) -> bool {
-    if !(to.ip().is_loopback() || to.ip().is_unspecified()) {
+    if !connect_allowed(addr, grants) {
+        return false;
+    }
+    if is_public_ip(to.ip()) {
         return true;
     }
-    let Some((host, port)) = split_host_port(addr) else {
+    let Some((host, _)) = split_host_port(addr) else {
         return false;
     };
-    grants.iter().any(|g| {
-        split_host_port(g).is_some_and(|(h, p)| {
-            h.eq_ignore_ascii_case(host) && (p == "*" || p == port) && is_loopback_host(h)
-        })
-    })
+    let plain = |ip: std::net::IpAddr| match ip {
+        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, std::net::IpAddr::V4),
+        v4 => v4,
+    };
+    match host.parse::<std::net::IpAddr>() {
+        Ok(named) => plain(named) == plain(to.ip()),
+        Err(_) => {
+            is_loopback_host(host) && (plain(to.ip()).is_loopback() || to.ip().is_unspecified())
+        }
+    }
 }
 
 /// A program a program may run: the name it runs it by

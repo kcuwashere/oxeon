@@ -234,3 +234,254 @@ pub fn plugin(app: &mut App) {{
     std::io::Read::read_exact(&mut stream, &mut got).unwrap();
     assert_eq!(&got, b"hi");
 }
+
+/// The app around `editor`, its first frames run: the caller runs more
+/// with [`frames`].
+fn started(editor: Editor) -> App {
+    let mut app = oxeon_editor_app::app(editor);
+    app.finish();
+    app.cleanup();
+    app
+}
+
+/// Runs `n` more frames: what was reported and logged (with the mod's
+/// name).
+fn frames(app: &mut App, n: usize) -> (Vec<ModReport>, Vec<(String, String)>) {
+    let (mut reports, mut logs) = (Vec::new(), Vec::new());
+    for _ in 0..n {
+        app.update();
+        reports.extend(drain::<ModReport>(app));
+        logs.extend(drain::<ModLog>(app).into_iter().map(|l| (l.name, l.text)));
+    }
+    (reports, logs)
+}
+
+/// A link the plugin's folder gets while it runs, in a folder it may
+/// write, leading out of the plugin's folder, reaches nothing: the
+/// runtime's folders don't follow links out of them.
+#[cfg(unix)]
+#[test]
+fn a_link_made_at_runtime_in_a_writable_folder_leads_nowhere() {
+    let root = folder("runtime-link");
+    let dir = root.join("linked");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+    std::fs::write(
+        dir.join("Oxeon.toml"),
+        "[package]\nname = \"linked\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\nfs = { write = [\"out\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.ox"),
+        r#"use bevy::prelude::*;
+
+fn said<T>(what: &str, result: std::io::Result<T>) {
+    match result {
+        Ok(_) => info!("{what}: ok"),
+        Err(_) => info!("{what}: refused"),
+    }
+}
+
+fn tick() {
+    said("own", std::fs::write("out/own.txt", "x"));
+    said("folder read", std::fs::read_to_string("out/escape/secret.txt"));
+    said("folder write", std::fs::write("out/escape/new.txt", "x"));
+    said("file read", std::fs::read_to_string("out/secret"));
+    said("file write", std::fs::write("out/secret", "changed"));
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, tick);
+}
+"#,
+    )
+    .unwrap();
+    let mut editor = Editor::with_config(root.join("config"));
+    editor
+        .run_line(&format!(":install \"{}\" fs", dir.display()))
+        .unwrap();
+    let mut app = started(editor);
+    let (reports, logs) = frames(&mut app, 2);
+    assert!(
+        reports
+            .iter()
+            .any(|r| matches!(r, ModReport::Loaded { name, .. } if name == "linked")),
+        "{reports:?}"
+    );
+    assert!(logs.iter().any(|(_, l)| l == "own: ok"), "{logs:?}");
+    // Made while it runs (`out/secret` was a file of the plugin's).
+    std::fs::remove_file(dir.join("out/secret")).unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("out/escape")).unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.txt"), dir.join("out/secret")).unwrap();
+    let (_, logs) = frames(&mut app, 2);
+    for line in [
+        "folder read: refused",
+        "folder write: refused",
+        "file read: refused",
+        "file write: refused",
+    ] {
+        assert!(logs.iter().any(|(_, l)| l == line), "{line}: {logs:?}");
+        assert!(
+            !logs
+                .iter()
+                .any(|(_, l)| *l == line.replace("refused", "ok")),
+            "{line}: {logs:?}"
+        );
+    }
+    assert!(!outside.join("new.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(outside.join("secret.txt")).unwrap(),
+        "secret"
+    );
+}
+
+/// A plugin listening on this machine never gets the editor's port, and a
+/// program it runs starts in the plugin's folder, its input not the
+/// editor's.
+#[cfg(unix)]
+#[test]
+fn a_plugin_is_kept_off_the_editors_port_and_its_children_in_its_folder() {
+    let root = folder("bounds");
+    let dir = root.join("bounded");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Oxeon.toml"),
+        "[package]\nname = \"bounded\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\nnet = { listen = [\"127.0.0.1:*\"] }\nprocess = [\"sh\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.ox"),
+        r#"use bevy::prelude::*;
+
+fn tick() {
+    match std::net::TcpListener::bind("127.0.0.1:15702") {
+        Ok(_) => info!("editor port: ok"),
+        Err(e) => info!("editor port: {:?}", e.kind()),
+    }
+    match std::net::TcpListener::bind("127.0.0.1:0") {
+        Ok(_) => info!("any port: ok"),
+        Err(e) => info!("any port: {:?}", e.kind()),
+    }
+    match std::process::Command::new("sh").arg("-c").arg("pwd; cat; echo done").output() {
+        Ok(out) => info!("child: {}", String::from_utf8_lossy(&out.stdout).trim()),
+        Err(e) => info!("child: {}", e),
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, tick);
+}
+"#,
+    )
+    .unwrap();
+    let mut editor = Editor::with_config(root.join("config"));
+    editor
+        .run_line(&format!(":install \"{}\" net process", dir.display()))
+        .unwrap();
+    let mut app = started(editor);
+    let (reports, logs) = frames(&mut app, 2);
+    let real = std::fs::canonicalize(&dir).unwrap();
+    for line in [
+        "editor port: PermissionDenied".to_owned(),
+        "any port: ok".to_owned(),
+        format!("child: {}\ndone", real.display()),
+    ] {
+        assert!(
+            logs.iter().any(|(_, l)| *l == line),
+            "{line}: {reports:?} {logs:?}"
+        );
+    }
+}
+
+/// The machine's grants go to the plugin's own source only: the same
+/// module loaded as any other mod (as a game's mods are) reaches none of
+/// the machine, and is refused.
+#[test]
+fn machine_grants_never_reach_another_mod() {
+    let root = folder("only-plugin");
+    let dir = write_plugin(&root);
+    let mut editor = Editor::with_config(root.join("config"));
+    editor
+        .run_line(&format!(":install \"{}\" read fs", dir.display()))
+        .unwrap();
+    let mut app = started(editor);
+    let (reports, logs) = frames(&mut app, 2);
+    assert!(
+        reports
+            .iter()
+            .any(|r| matches!(r, ModReport::Loaded { name, .. } if name == "files")),
+        "{reports:?}"
+    );
+    assert!(logs.iter().any(|(_, l)| l == "write out: ok"), "{logs:?}");
+    let world = app.world_mut();
+    let module = world
+        .resource::<bevy_asset::Assets<oxeon::OxeonSource>>()
+        .iter()
+        .find(|(_, s)| s.name.as_deref() == Some("files"))
+        .and_then(|(_, s)| s.module.clone())
+        .expect("the plugin's module");
+    let handle = world
+        .resource_mut::<bevy_asset::Assets<oxeon::OxeonSource>>()
+        .add(oxeon::OxeonSource {
+            source: String::new(),
+            module: Some(module),
+            name: Some("game-mod".to_owned()),
+        });
+    world.spawn(oxeon::OxeonMod(handle));
+    std::fs::remove_file(dir.join("out/seen.txt")).unwrap();
+    let (reports, logs) = frames(&mut app, 3);
+    assert!(
+        !reports
+            .iter()
+            .any(|r| matches!(r, ModReport::Loaded { name, .. } if name == "game-mod")),
+        "{reports:?}"
+    );
+    let refused = reports.iter().find_map(|r| match r {
+        ModReport::CompileFailed { name, errors, .. } if name == "game-mod" => Some(errors),
+        _ => None,
+    });
+    assert!(
+        refused.is_some_and(|e| e[0].contains("reaches the operating system")),
+        "{reports:?}"
+    );
+    assert!(!logs.iter().any(|(name, _)| name == "game-mod"), "{logs:?}");
+    // The plugin itself goes on.
+    assert!(
+        logs.iter()
+            .any(|(name, l)| name == "files" && l == "write out: ok"),
+        "{logs:?}"
+    );
+}
+
+/// With `no_plugins` (`oxeon-editor --no-plugins`), no plugin is built or
+/// run, and the command line works.
+#[test]
+fn no_plugins_starts_without_any() {
+    let root = folder("no-plugins");
+    let dir = write_plugin(&root);
+    let mut editor = Editor::with_config(root.join("config"));
+    editor
+        .run_line(&format!(":install \"{}\" read fs", dir.display()))
+        .unwrap();
+    let mut app = oxeon_editor_app::app(editor);
+    app.insert_resource(oxeon_editor_app::PluginBuild {
+        no_plugins: true,
+        ..Default::default()
+    });
+    app.finish();
+    app.cleanup();
+    let (reports, logs) = frames(&mut app, 3);
+    assert!(reports.is_empty(), "{reports:?}");
+    assert!(logs.is_empty(), "{logs:?}");
+    assert!(!dir.join("out/seen.txt").exists());
+    let plugins = app
+        .world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor
+        .run_line(":plugins")
+        .unwrap();
+    assert!(plugins.to_string().contains("\"files\""), "{plugins}");
+}

@@ -56,6 +56,12 @@ pub const MEMORY_PER_PLUGIN: usize = 32 << 20;
 /// The longest one call of a plugin's may run, however it spends its fuel.
 pub const CALL_TIME_LIMIT: Duration = Duration::from_millis(250);
 
+/// The longest a plugin's call waits on the machine: a connection, a
+/// lookup, a read or write, accepting, or a child it runs (killed then).
+/// Past it the call fails with `TimedOut`, so a plugin never holds the
+/// editor's frame for longer (`oxeon_runtime::PluginBounds`).
+pub const MACHINE_WAIT: Duration = Duration::from_secs(5);
+
 /// How long the editor's start waits for one plugin's build, by default
 /// ([`PluginBuild::deadline`]).
 pub const BUILD_DEADLINE: Duration = Duration::from_secs(30);
@@ -74,6 +80,11 @@ pub struct PluginBuild {
     /// test can have one outlast the deadline.
     #[doc(hidden)]
     pub slow_down: Vec<(String, Duration)>,
+    /// Start without loading any plugin (`oxeon-editor --no-plugins`): the
+    /// way back into an editor a plugin holds up or breaks. None is built,
+    /// run or watched; `:plugins`, `:inspect`, `:install` and `:uninstall`
+    /// still work, and what they change loads at the next start.
+    pub no_plugins: bool,
 }
 
 impl Default for PluginBuild {
@@ -81,6 +92,7 @@ impl Default for PluginBuild {
         PluginBuild {
             deadline: BUILD_DEADLINE,
             slow_down: Vec::new(),
+            no_plugins: false,
         }
     }
 }
@@ -289,6 +301,9 @@ fn editor_app(mut app: App, mut editor: Editor) -> App {
 /// (Without a configuration folder there are none.) A plugin in a folder
 /// is watched from then on, loaded or not ([`reload`]).
 fn load_plugins(world: &mut World) {
+    if world.resource::<PluginBuild>().no_plugins {
+        return;
+    }
     let installed = match world.resource::<Core>().editor.installed() {
         Ok(installed) => installed,
         Err(error) if error.code == "no_config" => return,
@@ -312,7 +327,14 @@ fn load_plugins(world: &mut World) {
             }
         };
         let built = build(&package, &prelude, &how);
-        built_plugin(world, name, package.plugin, &package.access, built);
+        built_plugin(
+            world,
+            name,
+            package.plugin,
+            &package.access,
+            &package.dir,
+            built,
+        );
     }
 }
 
@@ -372,6 +394,7 @@ fn built_plugin(
     name: String,
     plugin: Plugin,
     access: &Access,
+    dir: &Path,
     built: Result<Vec<u8>, BuildFailed>,
 ) {
     let module = match built {
@@ -418,7 +441,7 @@ fn built_plugin(
             .get(&handle)
             .is_some()
     {
-        oxeon::set_mod_os(world, handle.id(), os_grants(&name, access));
+        oxeon::set_mod_os(world, handle.id(), os_grants(&name, access, dir));
         if let Some(mut source) = world.resource_mut::<Assets<OxeonSource>>().get_mut(&handle) {
             source.module = Some(module);
         }
@@ -431,21 +454,34 @@ fn built_plugin(
             module: Some(module),
             name: Some(name.clone()),
         });
-    oxeon::set_mod_os(world, handle.id(), os_grants(&name, access));
+    oxeon::set_mod_os(world, handle.id(), os_grants(&name, access, dir));
     world.spawn(OxeonMod(handle.clone()));
     reload::loaded(world, &name, handle);
 }
 
-/// What a plugin reaching `access` of the machine is given, as a program's
-/// grants: its folders, addresses and programs, and nothing else (no
-/// arguments but its name, no environment, input, clock, terminal,
-/// threads or host extensions). `None` for a plugin reaching nothing: it
-/// loads as every mod does.
-fn os_grants(name: &str, access: &Access) -> Option<oxeon_runtime::OsGrants> {
+/// What the plugin `name` in `dir` reaching `access` of the machine is
+/// given, as a program's grants: its folders, addresses and programs, and
+/// nothing else (no arguments but its name, no environment, input, clock,
+/// terminal, threads or host extensions), bounded so it never holds the
+/// editor ([`MACHINE_WAIT`], children in its folder, never the editor's
+/// ports). `None` for a plugin reaching nothing: it loads as every mod
+/// does.
+fn os_grants(name: &str, access: &Access, dir: &Path) -> Option<oxeon_runtime::OsGrants> {
     if access.is_empty() {
         return None;
     }
+    for warning in oxeon_editor::machine::warnings(&oxeon_editor::Machine {
+        listen: access.listen.clone(),
+        ..Default::default()
+    }) {
+        bevy_log::warn!("plugin `{name}`: {warning}");
+    }
     Some(oxeon_runtime::OsGrants {
+        plugin: Some(oxeon_runtime::PluginBounds {
+            wait: MACHINE_WAIT,
+            dir: std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()),
+            reserved_ports: oxeon_editor::machine::reserved_ports(),
+        }),
         args: vec![name.to_owned()],
         dirs: access
             .dirs

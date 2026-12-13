@@ -72,6 +72,24 @@ fn approved_machine_grants_are_what_a_plugin_reaches() {
         serde_json::json!(["connect example.com:443", "listen 127.0.0.1:*"])
     );
     assert_eq!(machine[2]["lists"], serde_json::json!(["git"]));
+    // Listening on this machine's own address is warned of; running a
+    // program is said to be running anything.
+    let warnings = machine[1]["warnings"].as_array().unwrap();
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .contains("`listen` `127.0.0.1:*`: every program on this machine"),
+        "{warnings:?}"
+    );
+    assert!(machine[0].get("warnings").is_none(), "{asks}");
+    assert!(
+        machine[2]["allows"]
+            .as_str()
+            .unwrap()
+            .contains("can run any code as you"),
+        "{asks}"
+    );
 
     // Without a machine grant approved, it reaches none of the machine.
     editor
@@ -202,7 +220,6 @@ fn what_plugins_are_never_granted() {
     for sandbox in [
         "fs = { write = [\"out\"], read = [\"out/data\"] }",
         "fs = { write = [\"out\", \"out/data\"] }",
-        "fs = { write = [\".\"], read = [\"data\"] }",
     ] {
         write_plugin(&plugin, "tool", sandbox);
         std::fs::create_dir_all(plugin.join("data")).unwrap();
@@ -219,6 +236,20 @@ fn what_plugins_are_never_granted() {
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, plugin.join("link")).unwrap();
         write_plugin(&plugin, "tool", "fs = { read = [\"link\"] }");
+        // (A link out of its folder is refused whatever it's for.)
+        let error = editor
+            .run_line(&format!(":install {} fs", quoted(&plugin)))
+            .unwrap_err();
+        assert_eq!(error.code, "bad_plugin", "{error}");
+        assert!(
+            error.message.contains("outside the plugin's folder"),
+            "{error}"
+        );
+        std::fs::remove_file(plugin.join("link")).unwrap();
+        // In `target`, which isn't built from, it's refused as a folder.
+        std::fs::create_dir_all(plugin.join("target")).unwrap();
+        std::os::unix::fs::symlink(&outside, plugin.join("target/link")).unwrap();
+        write_plugin(&plugin, "tool", "fs = { read = [\"target/link\"] }");
         let error = editor
             .run_line(&format!(":install {} fs", quoted(&plugin)))
             .unwrap_err();
@@ -315,4 +346,153 @@ fn plugins_lock_and_other_plugins_are_out_of_reach() {
         "grant_refused"
     );
     let _ = MachineGrant::ALL;
+}
+
+/// A folder to write is never the plugin's own, one holding a package's
+/// code or a git repository, nor one in a `.git`: links followed, at
+/// install and at every load.
+#[test]
+fn folders_with_code_are_never_writable() {
+    let (plugin, config) = setup("code", "");
+    let mut editor = Editor::with_config(&config);
+    let out = plugin.join("out");
+    let refused = |editor: &mut Editor, sandbox: &str, says: &str| {
+        write_plugin(&plugin, "tool", sandbox);
+        let error = editor
+            .run_line(&format!(":install {} fs", quoted(&plugin)))
+            .unwrap_err();
+        assert_eq!(error.code, "grant_refused", "{sandbox}: {error}");
+        assert!(error.message.contains(says), "{sandbox}: {error}");
+    };
+    refused(
+        &mut editor,
+        "fs = { write = [\".\"] }",
+        "is the plugin's own folder",
+    );
+    refused(
+        &mut editor,
+        "fs = { write = [\"./\"] }",
+        "is the plugin's own folder",
+    );
+    for held in ["Oxeon.toml", "Oxeon.lock", "src", ".git"] {
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        if held == "src" || held == ".git" {
+            std::fs::create_dir_all(out.join(held)).unwrap();
+        } else {
+            std::fs::write(out.join(held), "").unwrap();
+        }
+        refused(
+            &mut editor,
+            "fs = { write = [\"out\"] }",
+            &format!("holds `{held}`"),
+        );
+    }
+    std::fs::create_dir_all(plugin.join(".git/hooks")).unwrap();
+    refused(
+        &mut editor,
+        "fs = { write = [\".git/hooks\"] }",
+        "in a `.git` folder",
+    );
+    // Through a link: `out` leads to a package's folder.
+    #[cfg(unix)]
+    {
+        let _ = std::fs::remove_dir_all(&out);
+        write_plugin(&plugin.join("pkg"), "pkg", "");
+        std::os::unix::fs::symlink(plugin.join("pkg"), &out).unwrap();
+        refused(
+            &mut editor,
+            "fs = { write = [\"out\"] }",
+            "holds `Oxeon.toml`",
+        );
+        std::fs::remove_file(&out).unwrap();
+    }
+    // Reading those folders is fine.
+    std::fs::create_dir_all(out.join("src")).unwrap();
+    write_plugin(&plugin, "tool", "fs = { read = [\".\", \"out\"] }");
+    editor
+        .run_line(&format!(":install {} fs", quoted(&plugin)))
+        .unwrap();
+    // A folder that was fine when installed, given a `.git` since: the
+    // next load is refused.
+    std::fs::remove_dir_all(out.join("src")).unwrap();
+    write_plugin(&plugin, "tool", "fs = { write = [\"out\"] }");
+    editor
+        .run_line(&format!(":install {} fs", quoted(&plugin)))
+        .unwrap();
+    assert!(editor.plugin_package("tool").is_ok());
+    std::fs::create_dir_all(out.join(".git")).unwrap();
+    let error = editor.plugin_package("tool").unwrap_err();
+    assert_eq!(error.code, "grant_refused", "{error}");
+    assert!(error.message.contains("holds `.git`"), "{error}");
+    let _ = config;
+}
+
+/// A plugin never listens on the editor's port (the companion's, BRP's).
+#[test]
+fn the_editors_port_is_never_a_plugins() {
+    let (plugin, config) = setup("port", "net = { listen = [\"127.0.0.1:15702\"] }");
+    let mut editor = Editor::with_config(&config);
+    let error = editor
+        .run_line(&format!(":inspect {}", quoted(&plugin)))
+        .unwrap_err();
+    assert_eq!(error.code, "grant_refused", "{error}");
+    assert!(
+        error.message.contains("port 15702 is the editor's"),
+        "{error}"
+    );
+    // Another port is listed, and warned of.
+    write_plugin(&plugin, "tool", "net = { listen = [\"localhost:8080\"] }");
+    let asks = editor
+        .run_line(&format!(":inspect {}", quoted(&plugin)))
+        .unwrap();
+    assert!(
+        asks["machine"][0]["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("`localhost:8080`"),
+        "{asks}"
+    );
+    // One on another machine's address isn't.
+    write_plugin(&plugin, "tool", "net = { listen = [\"192.168.1.5:8080\"] }");
+    let asks = editor
+        .run_line(&format!(":inspect {}", quoted(&plugin)))
+        .unwrap();
+    assert!(asks["machine"][0].get("warnings").is_none(), "{asks}");
+}
+
+/// A link out of the plugin's folder is refused when it's installed, and
+/// before every build: one made since it was installed too.
+#[cfg(unix)]
+#[test]
+fn links_out_of_a_plugin_are_refused() {
+    let (plugin, config) = setup("links", "");
+    let outside = plugin.parent().unwrap().join("elsewhere");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.ox"), "pub fn x() {}").unwrap();
+    let mut editor = Editor::with_config(&config);
+    editor
+        .run_line(&format!(":install {}", quoted(&plugin)))
+        .unwrap();
+    // A link inside is fine.
+    std::os::unix::fs::symlink(plugin.join("src/lib.ox"), plugin.join("src/same.ox")).unwrap();
+    assert!(editor.plugin_package("tool").is_ok());
+    for (link, to) in [
+        ("src/secret.ox", outside.join("secret.ox")),
+        ("src/more", outside.clone()),
+    ] {
+        std::os::unix::fs::symlink(&to, plugin.join(link)).unwrap();
+        let error = editor.plugin_package("tool").unwrap_err();
+        assert_eq!(error.code, "bad_plugin", "{error}");
+        assert!(
+            error.message.contains("outside the plugin's folder"),
+            "{error}"
+        );
+        let error = editor
+            .run_line(&format!(":install {}", quoted(&plugin)))
+            .unwrap_err();
+        assert_eq!(error.code, "bad_plugin", "{error}");
+        std::fs::remove_file(plugin.join(link)).unwrap();
+    }
+    assert!(editor.plugin_package("tool").is_ok());
 }
