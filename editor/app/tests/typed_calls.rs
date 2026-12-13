@@ -211,7 +211,10 @@ fn every_level_0_call_has_a_typed_function() {
     app.finish();
     app.cleanup();
     let (mut logs, mut reports) = (Vec::new(), Vec::new());
-    for _ in 0..2000 {
+    // Bounded by time, not frames: a call that times out is retried on the
+    // next frame, so a slow machine needs more frames.
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while std::time::Instant::now() < deadline {
         app.update();
         logs.extend(drain::<ModLog>(&mut app).into_iter().map(|l| l.text));
         reports.extend(drain::<ModReport>(&mut app));
