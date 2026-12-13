@@ -475,7 +475,7 @@ Access is full by default. The game restricts it, and the companion enforces the
 
 ## UI
 
-Status: built (`editor/app`): the frame's nodes in a window (`oxeon-editor`; headless with `--headless`, without a display, or when the window can't open), plugins' nodes confined to their panels, each panel clipped, the docks and `ui.panel`, `ui.close`, `ui.panels`, `:panels`, `:hide`, `:show`, the centre's lines and answers, keys on the command line, the wheel scrolling the centre and the panels, and the docks resized by dragging their splitters. Not yet: the docks' sizes kept from one start to the next.
+Status: built (`editor/app`): the frame's nodes in a window (`oxeon-editor`; headless with `--headless`, without a display, or when the window can't open), plugins' nodes confined to their panels, each panel clipped, the docks and `ui.panel`, `ui.close`, `ui.panels`, `:panels`, `:hide`, `:show`, the centre's lines and answers, keys on the command line, the wheel scrolling the centre and the panels, and the docks resized by dragging their splitters, their sizes kept from one start to the next (`docks.toml` in the configuration folder).
 
 The editor's UI is Bevy UI in the editor's own world. The core draws the frame: a window split into docks, and the command line. A plugin draws inside panels, with the Bevy UI components mods already have (`Node`, `Text`, `BackgroundColor`, `BorderColor`, `ChildOf`).
 

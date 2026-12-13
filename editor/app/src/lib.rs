@@ -33,6 +33,7 @@ use oxeon_editor::{Access, ApiError, Editor, Plugin, PluginCode, PluginPackage};
 use oxeon_runtime::{Capabilities, RuntimeConfig};
 
 pub mod command_line;
+pub mod docks;
 pub mod events;
 mod mouse;
 mod reload;
@@ -285,6 +286,7 @@ fn editor_app(mut app: App, mut editor: Editor) -> App {
     // And their entities stay in their panels: a root node, or one under
     // a node of nobody's, would be laid out over the command line.
     oxeon::OwnedByMod::confine(app.world_mut());
+    let config = editor.config_folder().map(Path::to_path_buf);
     let plugins = oxeon::editor::serve::<Core>(&mut app);
     editor.set_plugin_code(Arc::new(Handlers(plugins)));
     app.insert_resource(Core {
@@ -296,6 +298,8 @@ fn editor_app(mut app: App, mut editor: Editor) -> App {
     ui::build(&mut app);
     command_line::build(&mut app);
     mouse::build(&mut app);
+    // After `mouse`: the saved sizes replace the first ones.
+    docks::build(&mut app, config.as_deref());
     reload::add(&mut app);
     app
 }

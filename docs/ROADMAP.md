@@ -526,7 +526,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The editor's UI in a window: the docks and panels drawn with the theme, the centre's lines and answers, keys on the command line (`:`, Enter, Escape, Backspace, Up and Down), clicks on plugins' buttons through picking; `--headless` or without a display as before
 - [x] The command line's cursor (Left, Right, Home, End, Delete, editing where it is) and pasting (Ctrl+V, Cmd+V, Shift+Insert)
 - [x] The editor's UI, the rest: the wheel scrolls the centre and each panel under the cursor (the centre keeping its newest line in view until scrolled back), and dragging the splitter between a dock and the centre resizes the dock (at least 120 px, the centre at least 200 px); tested headless
-- [ ] The docks' sizes saved with the editor's configuration, so the next start keeps them
+- [x] The docks' sizes saved with the editor's configuration (`docks.toml`, written when a drag ends), so the next start keeps them
 - [x] The theme: `editor::Theme` as a resource, `core.default`, `theme.define` with its contrast check (`low_contrast`), `theme.set`, `:theme` ([editor/API.md](editor/API.md), "Theme")
 - [x] `core.theme_changed`, through the events' queue, for plugins' observers to restyle
 - [x] The first panel, the edit log, as an example plugin (`editor/examples/edit_log`): made with `ui.panel`, styled from the theme, refreshed on `core.edit_applied` and `core.edit_reverted`; tested headless against dodge
