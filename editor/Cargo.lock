@@ -4520,6 +4520,7 @@ dependencies = [
 name = "oxeon-editor-app"
 version = "0.0.0"
 dependencies = [
+ "arboard",
  "bevy",
  "bevy_app",
  "bevy_asset",

@@ -1,0 +1,1 @@
+- The editor's command line has a cursor: Left and Right move it, Home and End (Ctrl+A, Ctrl+E) go to either end, Delete removes the character at it, and typing and Backspace work where it is. Ctrl+V (Cmd+V on macOS, Shift+Insert) pastes the clipboard's text there as one line.

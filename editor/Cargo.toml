@@ -30,6 +30,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Plugins.lock, the installed plugins and their approved grants.
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
+# Pasting on the command line: text only (no `image-data`); Wayland's
+# data-control protocol beside X11, as Bevy's window has both.
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 # The game side: one Bevy version per companion.
 bevy_app = { version = "0.20", default-features = false, features = ["std", "bevy_reflect"] }
 bevy_ecs = { version = "0.20", default-features = false, features = ["std", "bevy_reflect"] }

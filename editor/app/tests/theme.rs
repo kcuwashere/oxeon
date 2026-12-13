@@ -264,7 +264,12 @@ fn only_the_cores_nodes_are_styled_by_the_core() {
     let mut app = start(Editor::new());
     run(&mut app, 1);
     let frame = app.world().resource::<Frame>();
-    let (root, command_line, cursor) = (frame.root, frame.command_line, frame.cursor);
+    let (root, command_line, cursor, after) = (
+        frame.root,
+        frame.command_line,
+        frame.cursor,
+        frame.after_cursor,
+    );
     let mut styled: Vec<(Entity, Styled)> = app
         .world_mut()
         .query::<(Entity, &Styled)>()
@@ -276,6 +281,7 @@ fn only_the_cores_nodes_are_styled_by_the_core() {
         (root, Styled::Surface),
         (command_line, Styled::Raised),
         (cursor, Styled::Cursor),
+        (after, Styled::AfterCursor),
     ];
     want.sort_by_key(|(e, _)| *e);
     assert_eq!(styled, want);

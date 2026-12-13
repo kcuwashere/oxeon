@@ -31,9 +31,13 @@ pub struct Frame {
     pub centre: Entity,
     /// What's typed, after its `:` (empty while nothing is).
     pub command_line: Entity,
-    /// The command line's cursor: a span of its text, a space while a
-    /// line is typed, empty otherwise.
+    /// The command line's cursor: a span of its text, the character at
+    /// the cursor (a space at the line's end) while a line is typed, empty
+    /// otherwise.
     pub cursor: Entity,
+    /// The command line's text after the cursor: the span after
+    /// `cursor`.
+    pub after_cursor: Entity,
     /// Each panel's outer node (with its title row), by the panel's own.
     pub panels: HashMap<Entity, Entity>,
 }
@@ -112,6 +116,9 @@ pub(crate) fn build(app: &mut App) {
     let cursor = world
         .spawn((TextSpan::new(""), HiddenFromMods, ChildOf(command_line)))
         .id();
+    let after_cursor = world
+        .spawn((TextSpan::new(""), HiddenFromMods, ChildOf(command_line)))
+        .id();
     for (child, parent) in [
         (middle, root),
         (left, middle),
@@ -125,6 +132,7 @@ pub(crate) fn build(app: &mut App) {
     theme::style(world, root, Styled::Surface);
     theme::style(world, command_line, Styled::Raised);
     theme::style(world, cursor, Styled::Cursor);
+    theme::style(world, after_cursor, Styled::AfterCursor);
     let allocator = world.entity_allocator().build_remote_allocator();
     app.insert_resource(Frame {
         root,
@@ -134,6 +142,7 @@ pub(crate) fn build(app: &mut App) {
         centre,
         command_line,
         cursor,
+        after_cursor,
         panels: HashMap::new(),
     });
     app.world_mut()

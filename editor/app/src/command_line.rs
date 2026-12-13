@@ -1,20 +1,23 @@
 //! The command line taking keys (docs/editor/API.md, "The command line"),
 //! and the centre showing its lines and answers. `:` starts a line, typing
-//! adds to it, Backspace takes the last character back (and the line, once
-//! it's empty), Escape drops it, Up and Down go through the lines run
-//! before, Enter runs it with [`oxeon_editor::Editor::run_line`] as the
-//! user. The centre then gets the line as typed, and the answer: its JSON a
+//! inserts at the cursor, Left and Right move it a character, Home and End
+//! (Ctrl+A, Ctrl+E) to either end, Backspace takes the character before it
+//! back (and the line, once it's empty), Delete the one at it, Ctrl+V
+//! (Cmd+V on macOS, Shift+Insert) pastes the clipboard's text at it, Escape
+//! drops the line, Up and Down go through the lines run before, Enter runs
+//! it with [`oxeon_editor::Editor::run_line`] as the user. The centre then gets the line as typed, and the answer: its JSON a
 //! line at a time, or the error with its code, as `oxeon-editor` prints
 //! them on its standard output and error without a window.
 //!
 //! Keys are Bevy's [`KeyboardInput`] messages: a window's from Bevy's
 //! input, a test's written by hand. Plugins never see them (API.md,
-//! "Input"); a key reaches a plugin only as a command it registered.
+//! "Input"); a key reaches a plugin only as a command it registered. Nor
+//! does the clipboard: only a paste here reads it.
 
 use std::collections::VecDeque;
 
 use bevy::input::ButtonState;
-use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::keyboard::{Key, KeyboardFocusLost, KeyboardInput};
 use bevy_app::{App, Update};
 use bevy_ecs::message::{MessageCursor, Messages};
 use bevy_ecs::prelude::*;
@@ -48,6 +51,9 @@ pub const MAX_LINE_WIDTH: usize = 1024;
 pub struct CommandLine {
     /// What's typed after the `:`, while a line is.
     pub typing: Option<String>,
+    /// Where the cursor is in `typing`, in characters (so never inside
+    /// one): typing inserts there.
+    pub cursor: usize,
     /// The lines run, oldest first, without repeats in a row.
     pub history: Vec<String>,
     /// Which line of `history` Up and Down show, and what was typed before
@@ -55,6 +61,59 @@ pub struct CommandLine {
     browsing: Option<(usize, String)>,
     /// The centre's lines, oldest first.
     lines: VecDeque<Entity>,
+    /// The modifiers held, from the keys' own messages (headless tests
+    /// write no `ButtonInput`), all let go when the window loses focus.
+    held: Held,
+}
+
+/// Modifier keys held down.
+#[derive(Debug, Default, Clone, Copy)]
+struct Held {
+    control: bool,
+    alt: bool,
+    shift: bool,
+    command: bool,
+}
+
+/// Where a paste's text comes from: the system's clipboard in the app
+/// ([`SystemClipboard`]), text given by hand in tests.
+pub trait Clipboard: Send + Sync {
+    /// The clipboard's text, or `None` (an error, no text, an image).
+    fn text(&mut self) -> Option<String>;
+}
+
+/// The clipboard [`CommandLine`] pastes from, a resource; tests may
+/// replace it.
+#[derive(Resource)]
+pub struct Pasting(pub Box<dyn Clipboard>);
+
+/// The system's clipboard through `arboard`, opened at the first paste
+/// (so never headless unless pasted to). A failure is logged once; a
+/// clipboard holding no text isn't one.
+#[derive(Default)]
+pub struct SystemClipboard {
+    clipboard: Option<arboard::Clipboard>,
+    warned: bool,
+}
+
+impl Clipboard for SystemClipboard {
+    fn text(&mut self) -> Option<String> {
+        let read = match &mut self.clipboard {
+            Some(clipboard) => clipboard.get_text(),
+            None => arboard::Clipboard::new()
+                .and_then(|clipboard| self.clipboard.insert(clipboard).get_text()),
+        };
+        match read {
+            Ok(text) => Some(text),
+            Err(arboard::Error::ContentNotAvailable) => None,
+            Err(error) => {
+                if !std::mem::replace(&mut self.warned, true) {
+                    bevy_log::warn!("can't read the clipboard: {error}");
+                }
+                None
+            }
+        }
+    }
 }
 
 /// What a key did.
@@ -72,21 +131,68 @@ impl CommandLine {
         self.lines.iter().copied()
     }
 
-    fn press(&mut self, key: &KeyboardInput) -> Pressed {
-        if key.state != ButtonState::Pressed {
+    /// Lets go of every modifier: the window lost focus, so their
+    /// releases won't come.
+    fn let_go(&mut self) {
+        self.held = Held::default();
+    }
+
+    fn press(&mut self, key: &KeyboardInput, clipboard: &mut dyn Clipboard) -> Pressed {
+        let down = key.state == ButtonState::Pressed;
+        match &key.logical_key {
+            Key::Control => self.held.control = down,
+            Key::Alt | Key::AltGraph => self.held.alt = down,
+            Key::Shift => self.held.shift = down,
+            Key::Super | Key::Meta => self.held.command = down,
+            _ => {}
+        }
+        if !down {
             return Pressed::Nothing;
         }
+        // Ctrl with Alt is AltGr on Windows, which types.
+        let control = self.held.control && !self.held.alt;
+        let shortcut = |letter: &str| {
+            let Key::Character(c) = &key.logical_key else {
+                return false;
+            };
+            let paste_key = cfg!(target_os = "macos") && self.held.command && letter == "v";
+            (control || paste_key) && c.eq_ignore_ascii_case(letter)
+        };
         let Some(typing) = self.typing.as_mut() else {
-            if typed(key) == Some(":") {
+            if !control && !self.held.command && typed(key) == Some(":") {
                 self.typing = Some(String::new());
+                self.cursor = 0;
                 self.browsing = None;
                 return Pressed::Changed;
             }
             return Pressed::Nothing;
         };
+        let at = byte(typing, self.cursor);
+        let length = typing.chars().count();
+        if shortcut("v") || (key.logical_key == Key::Insert && self.held.shift) {
+            let Some(text) = clipboard.text() else {
+                return Pressed::Nothing;
+            };
+            let text = pasted(&text, MAX_LINE.saturating_sub(typing.len()));
+            if text.is_empty() {
+                return Pressed::Nothing;
+            }
+            typing.insert_str(at, &text);
+            self.cursor += text.chars().count();
+            return Pressed::Changed;
+        }
+        if shortcut("a") {
+            self.cursor = 0;
+            return Pressed::Changed;
+        }
+        if shortcut("e") {
+            self.cursor = length;
+            return Pressed::Changed;
+        }
         match &key.logical_key {
             Key::Enter => {
                 let line = self.typing.take().unwrap_or_default();
+                self.cursor = 0;
                 self.browsing = None;
                 if line.trim().is_empty() {
                     return Pressed::Changed;
@@ -101,14 +207,41 @@ impl CommandLine {
             }
             Key::Escape => {
                 self.typing = None;
+                self.cursor = 0;
                 self.browsing = None;
                 Pressed::Changed
             }
             Key::Backspace => {
-                if typing.pop().is_none() {
+                if typing.is_empty() {
                     self.typing = None;
+                    self.cursor = 0;
                     self.browsing = None;
+                } else if self.cursor > 0 {
+                    self.cursor -= 1;
+                    typing.remove(byte(typing, self.cursor));
+                } else {
+                    return Pressed::Nothing;
                 }
+                Pressed::Changed
+            }
+            Key::Delete if self.cursor < length => {
+                typing.remove(at);
+                Pressed::Changed
+            }
+            Key::ArrowLeft if self.cursor > 0 => {
+                self.cursor -= 1;
+                Pressed::Changed
+            }
+            Key::ArrowRight if self.cursor < length => {
+                self.cursor += 1;
+                Pressed::Changed
+            }
+            Key::Home if self.cursor > 0 => {
+                self.cursor = 0;
+                Pressed::Changed
+            }
+            Key::End if self.cursor < length => {
+                self.cursor = length;
                 Pressed::Changed
             }
             Key::ArrowUp => {
@@ -125,7 +258,9 @@ impl CommandLine {
                 if let Some((browsing, _)) = &mut self.browsing {
                     *browsing = at;
                 }
-                self.typing = Some(self.history[at].clone());
+                let line = self.history[at].clone();
+                self.cursor = line.chars().count();
+                self.typing = Some(line);
                 Pressed::Changed
             }
             Key::ArrowDown => {
@@ -133,25 +268,55 @@ impl CommandLine {
                     return Pressed::Nothing;
                 };
                 *at += 1;
-                self.typing = Some(match self.history.get(*at) {
+                let line = match self.history.get(*at) {
                     Some(line) => line.clone(),
                     None => {
                         let draft = std::mem::take(draft);
                         self.browsing = None;
                         draft
                     }
-                });
+                };
+                self.cursor = line.chars().count();
+                self.typing = Some(line);
                 Pressed::Changed
             }
+            _ if control || self.held.command => Pressed::Nothing,
             _ => match typed(key) {
                 Some(text) if typing.len() + text.len() <= MAX_LINE => {
-                    typing.push_str(text);
+                    typing.insert_str(at, text);
+                    self.cursor += text.chars().count();
                     Pressed::Changed
                 }
                 _ => Pressed::Nothing,
             },
         }
     }
+}
+
+/// The byte where character `at` of `text` starts (its length past the
+/// last).
+fn byte(text: &str, at: usize) -> usize {
+    text.char_indices().nth(at).map_or(text.len(), |(at, _)| at)
+}
+
+/// A paste's `text` as typed: each line break a space (`\r\n` one), other
+/// control characters dropped, cut at a character within `room` bytes.
+fn pasted(text: &str, room: usize) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let c = match c {
+            '\r' if chars.peek() == Some(&'\n') => continue,
+            '\r' | '\n' => ' ',
+            c if c.is_control() => continue,
+            c => c,
+        };
+        if out.len() + c.len_utf8() > room {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The text a key types, if any: none for keys typing control characters
@@ -166,18 +331,36 @@ pub(crate) fn build(app: &mut App) {
     app.init_resource::<CommandLine>()
         // (Bevy's input adds it too, in a window.)
         .add_message::<KeyboardInput>()
+        .add_message::<KeyboardFocusLost>()
+        .insert_resource(Pasting(Box::new(SystemClipboard::default())))
         .add_systems(Update, keys);
 }
 
 /// Takes the keys pressed since the last frame, and runs a line on Enter.
-fn keys(world: &mut World, mut cursor: Local<MessageCursor<KeyboardInput>>) {
+fn keys(
+    world: &mut World,
+    mut cursor: Local<MessageCursor<KeyboardInput>>,
+    mut focus: Local<MessageCursor<KeyboardFocusLost>>,
+) {
+    if focus
+        .read(world.resource::<Messages<KeyboardFocusLost>>())
+        .count()
+        > 0
+    {
+        world.resource_mut::<CommandLine>().let_go();
+    }
     let keys: Vec<KeyboardInput> = cursor
         .read(world.resource::<Messages<KeyboardInput>>())
         .cloned()
         .collect();
     let mut changed = false;
     for key in &keys {
-        match world.resource_mut::<CommandLine>().press(key) {
+        let pressed = world.resource_scope(|world, mut pasting: Mut<Pasting>| {
+            world
+                .resource_mut::<CommandLine>()
+                .press(key, &mut *pasting.0)
+        });
+        match pressed {
             Pressed::Nothing => {}
             Pressed::Changed => changed = true,
             Pressed::Run(line) => {
@@ -191,20 +374,30 @@ fn keys(world: &mut World, mut cursor: Local<MessageCursor<KeyboardInput>>) {
     }
 }
 
-/// Writes the command line's text and cursor as its state is.
+/// Writes the command line's text and cursor as its state is: the text
+/// before the cursor, the character at it (a space at the end), inverted,
+/// and the rest.
 fn show(world: &mut World) {
-    let typing = world.resource::<CommandLine>().typing.clone();
-    let frame = world.resource::<Frame>();
-    let (line, cursor) = (frame.command_line, frame.cursor);
-    let (text, block) = match typing {
-        Some(typing) => (format!(":{typing}"), " "),
-        None => (String::new(), ""),
+    let command_line = world.resource::<CommandLine>();
+    let (text, block, rest) = match &command_line.typing {
+        Some(typing) => {
+            let at = byte(typing, command_line.cursor);
+            let (before, after) = typing.split_at(at);
+            let mut after = after.chars();
+            let block = after.next().map_or(" ".to_owned(), String::from);
+            (format!(":{before}"), block, after.as_str().to_owned())
+        }
+        None => (String::new(), String::new(), String::new()),
     };
+    let frame = world.resource::<Frame>();
+    let (line, cursor, after) = (frame.command_line, frame.cursor, frame.after_cursor);
     if let Some(mut node) = world.get_mut::<Text>(line) {
         node.0 = text;
     }
-    if let Some(mut span) = world.get_mut::<TextSpan>(cursor) {
-        span.0 = block.to_owned();
+    for (span, text) in [(cursor, block), (after, rest)] {
+        if let Some(mut span) = world.get_mut::<TextSpan>(span) {
+            span.0 = text;
+        }
     }
 }
 
@@ -302,11 +495,178 @@ mod tests {
         }
     }
 
+    /// A clipboard holding `Some` text, or failing.
+    struct Given(Option<String>);
+
+    impl Clipboard for Given {
+        fn text(&mut self) -> Option<String> {
+            self.0.clone()
+        }
+    }
+
+    trait Press {
+        fn press_key(&mut self, key: &KeyboardInput) -> Pressed;
+    }
+
+    impl Press for CommandLine {
+        fn press_key(&mut self, key: &KeyboardInput) -> Pressed {
+            self.press(key, &mut Given(None))
+        }
+    }
+
     fn typing(line: &mut CommandLine, text: &str) {
         for c in text.chars() {
             let s = c.to_string();
-            line.press(&key(Key::Character(s.as_str().into()), Some(&s)));
+            line.press_key(&key(Key::Character(s.as_str().into()), Some(&s)));
         }
+    }
+
+    fn up(logical_key: Key) -> KeyboardInput {
+        KeyboardInput {
+            state: ButtonState::Released,
+            ..key(logical_key, None)
+        }
+    }
+
+    /// Ctrl with `letter`, as a window sends it: the control character as
+    /// text.
+    fn control(line: &mut CommandLine, letter: &str, clipboard: &mut dyn Clipboard) -> Pressed {
+        line.press(&key(Key::Control, None), clipboard);
+        let text = char::from(letter.as_bytes()[0] - b'a' + 1).to_string();
+        let pressed = line.press(&key(Key::Character(letter.into()), Some(&text)), clipboard);
+        line.press(&up(Key::Control), clipboard);
+        pressed
+    }
+
+    /// The line with `|` where the cursor is.
+    fn shown(line: &CommandLine) -> String {
+        let mut text = line.typing.clone().unwrap_or_default();
+        text.insert(byte(&text, line.cursor), '|');
+        text
+    }
+
+    #[test]
+    fn the_cursor_moves_by_characters_and_edits_where_it_is() {
+        let mut line = CommandLine::default();
+        typing(&mut line, ":aé😀b");
+        assert_eq!(shown(&line), "aé😀b|");
+        line.press_key(&key(Key::ArrowLeft, None));
+        line.press_key(&key(Key::ArrowLeft, None));
+        assert_eq!(shown(&line), "aé|😀b");
+        typing(&mut line, "ü");
+        assert_eq!(shown(&line), "aéü|😀b");
+        line.press_key(&key(Key::Delete, Some("\u{7f}")));
+        assert_eq!(shown(&line), "aéü|b");
+        line.press_key(&key(Key::Backspace, Some("\u{8}")));
+        assert_eq!(shown(&line), "aé|b");
+        line.press_key(&key(Key::Home, None));
+        assert_eq!(shown(&line), "|aéb");
+        assert_eq!(line.press_key(&key(Key::ArrowLeft, None)), Pressed::Nothing);
+        // Backspace at the start of a line that isn't empty keeps it.
+        assert_eq!(line.press_key(&key(Key::Backspace, None)), Pressed::Nothing);
+        assert_eq!(shown(&line), "|aéb");
+        line.press_key(&key(Key::ArrowRight, None));
+        assert_eq!(shown(&line), "a|éb");
+        line.press_key(&key(Key::End, None));
+        assert_eq!(shown(&line), "aéb|");
+        assert_eq!(
+            line.press_key(&key(Key::ArrowRight, None)),
+            Pressed::Nothing
+        );
+        assert_eq!(line.press_key(&key(Key::Delete, None)), Pressed::Nothing);
+        // Ctrl+A and Ctrl+E as Home and End; Ctrl with other letters types
+        // nothing.
+        let mut none = Given(None);
+        control(&mut line, "a", &mut none);
+        assert_eq!(shown(&line), "|aéb");
+        control(&mut line, "e", &mut none);
+        assert_eq!(shown(&line), "aéb|");
+        assert_eq!(control(&mut line, "x", &mut none), Pressed::Nothing);
+        assert_eq!(shown(&line), "aéb|");
+        // Released, Ctrl no longer makes `a` a shortcut.
+        typing(&mut line, "a");
+        assert_eq!(shown(&line), "aéba|");
+        // Ctrl with Alt is AltGr (Windows), which types.
+        line.press_key(&key(Key::Control, None));
+        line.press_key(&key(Key::AltGraph, None));
+        typing(&mut line, "@");
+        assert_eq!(shown(&line), "aéba@|");
+        // Focus lost, the releases never come.
+        line.let_go();
+        typing(&mut line, "e");
+        assert_eq!(shown(&line), "aéba@e|");
+        // Enter runs the whole line wherever the cursor is.
+        line.press_key(&key(Key::Home, None));
+        assert_eq!(
+            line.press_key(&key(Key::Enter, None)),
+            Pressed::Run("aéba@e".into())
+        );
+        typing(&mut line, ":");
+        assert_eq!(shown(&line), "|");
+    }
+
+    #[test]
+    fn the_history_puts_the_cursor_at_the_end() {
+        let mut line = CommandLine::default();
+        typing(&mut line, ":get #score");
+        line.press_key(&key(Key::Enter, None));
+        typing(&mut line, ":dräft");
+        line.press_key(&key(Key::Home, None));
+        line.press_key(&key(Key::ArrowUp, None));
+        assert_eq!(shown(&line), "get #score|");
+        line.press_key(&key(Key::Home, None));
+        line.press_key(&key(Key::ArrowDown, None));
+        assert_eq!(shown(&line), "dräft|");
+        line.press_key(&key(Key::Escape, None));
+        typing(&mut line, ":");
+        assert_eq!(shown(&line), "|");
+    }
+
+    #[test]
+    fn pasting_inserts_the_clipboards_text_as_one_line() {
+        let mut line = CommandLine::default();
+        typing(&mut line, ":get ");
+        typing(&mut line, "!");
+        line.press_key(&key(Key::ArrowLeft, None));
+        let mut clipboard = Given(Some("#sc\r\nö\nre\t\u{1b}[2J".into()));
+        assert_eq!(control(&mut line, "v", &mut clipboard), Pressed::Changed);
+        assert_eq!(shown(&line), "get #sc ö re[2J|!");
+        // Shift+Insert too.
+        let mut clipboard = Given(Some("x".into()));
+        line.press(&key(Key::Shift, None), &mut clipboard);
+        line.press(&key(Key::Insert, None), &mut clipboard);
+        line.press(&up(Key::Shift), &mut clipboard);
+        assert_eq!(shown(&line), "get #sc ö re[2Jx|!");
+        // Within the line's cap, cut at a character.
+        let used = line.typing.as_ref().map_or(0, String::len);
+        let mut clipboard = Given(Some("é".repeat(MAX_LINE)));
+        control(&mut line, "v", &mut clipboard);
+        let typed = line.typing.clone().unwrap_or_default();
+        assert_eq!(typed.len(), MAX_LINE - (MAX_LINE - used) % 2);
+        assert!(typed.ends_with("é!"), "{typed}");
+        // Full: nothing more goes in.
+        let mut clipboard = Given(Some("abc".into()));
+        assert_eq!(control(&mut line, "v", &mut clipboard), Pressed::Nothing);
+    }
+
+    #[test]
+    fn a_clipboard_without_text_pastes_nothing() {
+        let mut line = CommandLine::default();
+        typing(&mut line, ":ab");
+        for text in [None, Some(String::new()), Some("\n".into())] {
+            let changed = control(&mut line, "v", &mut Given(text.clone()));
+            let want = if text.as_deref() == Some("\n") {
+                Pressed::Changed
+            } else {
+                Pressed::Nothing
+            };
+            assert_eq!(changed, want, "{text:?}");
+        }
+        assert_eq!(shown(&line), "ab |");
+        // Not typing, a paste doesn't start a line.
+        line.press_key(&key(Key::Escape, None));
+        control(&mut line, "v", &mut Given(Some("x".into())));
+        assert_eq!(line.typing, None);
     }
 
     #[test]
@@ -315,24 +675,27 @@ mod tests {
         for run in ["one", "two"] {
             typing(&mut line, ":");
             typing(&mut line, run);
-            assert_eq!(line.press(&key(Key::Enter, None)), Pressed::Run(run.into()));
+            assert_eq!(
+                line.press_key(&key(Key::Enter, None)),
+                Pressed::Run(run.into())
+            );
         }
         typing(&mut line, ":dr");
         let up = || key(Key::ArrowUp, None);
         let down = || key(Key::ArrowDown, None);
-        line.press(&up());
+        line.press_key(&up());
         assert_eq!(line.typing.as_deref(), Some("two"));
-        line.press(&up());
+        line.press_key(&up());
         assert_eq!(line.typing.as_deref(), Some("one"));
-        assert_eq!(line.press(&up()), Pressed::Nothing);
-        line.press(&down());
+        assert_eq!(line.press_key(&up()), Pressed::Nothing);
+        line.press_key(&down());
         assert_eq!(line.typing.as_deref(), Some("two"));
-        line.press(&down());
+        line.press_key(&down());
         assert_eq!(line.typing.as_deref(), Some("dr"));
-        assert_eq!(line.press(&down()), Pressed::Nothing);
+        assert_eq!(line.press_key(&down()), Pressed::Nothing);
         // A line run again in a row is remembered once.
         line.typing = Some("two".into());
-        line.press(&key(Key::Enter, None));
+        line.press_key(&key(Key::Enter, None));
         assert_eq!(line.history, ["one", "two"]);
     }
 
@@ -340,8 +703,8 @@ mod tests {
     fn control_characters_and_long_lines_arent_typed() {
         let mut line = CommandLine::default();
         typing(&mut line, ":");
-        line.press(&key(Key::Character("c".into()), Some("\u{3}")));
-        line.press(&key(Key::Tab, Some("\t")));
+        line.press_key(&key(Key::Character("c".into()), Some("\u{3}")));
+        line.press_key(&key(Key::Tab, Some("\t")));
         assert_eq!(line.typing.as_deref(), Some(""));
         typing(&mut line, &"x".repeat(MAX_LINE + 1));
         assert_eq!(line.typing.as_ref().map(String::len), Some(MAX_LINE));
