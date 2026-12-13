@@ -1,1 +1,1 @@
-- On Unix, a program an editor plugin started ends with everything it started (its process group) when the plugin drops its `Child` before waiting for it, is unloaded, reloaded or uninstalled, or the editor ends; on Windows it still runs on.
+- On Unix, a program an editor plugin started is killed with its process group, unless the plugin already waited for it, when the plugin drops its `Child` before waiting for it, is unloaded, reloaded or uninstalled, or the editor ends; a process that leaves the group (`setsid`) escapes, and on Windows the program still runs on.
