@@ -263,3 +263,99 @@ fn a_bad_build_deadline_is_refused() {
         );
     }
 }
+
+/// A program a plugin started and kept ends with what it started when the
+/// editor ends (its standard input ended).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plugins_children_end_with_the_editor() {
+    let root = folder("children");
+    let plugin = root.join("keeper");
+    std::fs::create_dir_all(plugin.join("src")).unwrap();
+    std::fs::write(
+        plugin.join("Oxeon.toml"),
+        "[package]\nname = \"keeper\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\nprocess = [\"sh\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("src/lib.ox"),
+        r#"use bevy::prelude::*;
+
+fn start() {
+    let script = "echo $$ > child; sleep 30 & echo $! > grandchild; exec sleep 30";
+    if let Ok(child) = std::process::Command::new("sh").arg("-c").arg(script).spawn() {
+        std::mem::forget(child);
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, start);
+}
+"#,
+    )
+    .unwrap();
+    let config = root.join("config");
+    let mut editor = oxeon_editor::Editor::with_config(&config);
+    editor
+        .run_line(&format!(":install \"{}\" process", plugin.display()))
+        .unwrap();
+
+    /// Kills the editor if the test ends before it does.
+    struct Killed(std::process::Child);
+    impl Drop for Killed {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut child = Killed(
+        headless()
+            .arg("--config")
+            .arg(&config)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let pids = ["child", "grandchild"].map(|file| {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(plugin.join(file))
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                break pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "no {file}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+    drop(child.0.stdin.take());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the editor didn't end"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert!(status.success(), "{status}");
+    // Gone, or ended and not yet reaped by whoever adopted it.
+    let runs = |pid: u32| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            !stat
+                .rsplit_once(") ")
+                .is_some_and(|(_, s)| s.starts_with('Z'))
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for pid in pids {
+        while runs(pid) {
+            assert!(std::time::Instant::now() < deadline, "{pid} still runs");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+}
