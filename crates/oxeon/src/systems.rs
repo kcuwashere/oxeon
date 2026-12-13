@@ -1160,9 +1160,8 @@ impl Call<'_, '_, '_, '_, '_> {
                     });
                 }
             }
-            for (name, room) in rooms {
-                m.kept_bytes.set(&name, room, cap)?;
-            }
+            // (Counted last, below, once every other check passed: a
+            // call failing after this keeps the old copies.)
             for wb in write_backs {
                 let range = wb.offset..wb.offset + wb.layout.size();
                 let bytes = &after[range.clone()];
@@ -1268,11 +1267,20 @@ impl Call<'_, '_, '_, '_, '_> {
                     crate::events::MAX_TRIGGER_DEPTH
                 ));
             }
-            // Last, as it takes room: the captures as the call left them,
-            // within the mod's room for them.
+            // Last, as they take room: the resources owning memory, as
+            // the call left them, within the room the mod's resources
+            // have, and the captures, within the mod's room for them.
+            let counted = match m.kept_bytes.set(&rooms, cap) {
+                Ok(counted) => counted,
+                Err(e) => {
+                    bridge::release_observers(m, &calls);
+                    return Err(e);
+                }
+            };
             if let (Some(image), Some(kept)) = (&captures, state.captures.as_mut())
                 && let Err(e) = kept.resize(image.room())
             {
+                m.kept_bytes.restore(counted);
                 bridge::release_observers(m, &calls);
                 return Err(e);
             }

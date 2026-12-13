@@ -527,6 +527,24 @@ pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFai
             }
         }
     }
+    // (Counted again after, also when one fails to be added.)
+    let added = add_resources(world, m, calls, &mut kept, result.is_ok());
+    // What its resources own, as they were added (an `init_resource` of
+    // one whose type changed starts empty).
+    m.kept_bytes.count(world, &m.path);
+    added?;
+    result.map(|_| ())
+}
+
+/// Adds the resources `plugin`'s `calls` add, if it `ran` well, and
+/// writes its logs.
+fn add_resources(
+    world: &mut World,
+    m: &LoadedMod,
+    calls: Vec<HostCall>,
+    kept: &mut HashMap<usize, crate::captures::Image>,
+    ran: bool,
+) -> Result<(), String> {
     for (i, call) in calls.into_iter().enumerate() {
         let resource = |ty: u32| -> Result<(String, LayoutRef<'_>), String> {
             let name = m
@@ -536,11 +554,11 @@ pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFai
             Ok((name.clone(), m.layout(name)?))
         };
         match call {
-            HostCall::InitResource { ty } if result.is_ok() => {
+            HostCall::InitResource { ty } if ran => {
                 let (name, layout) = resource(ty)?;
                 set_mod_resource(world, &m.path, &name, layout, None)?;
             }
-            HostCall::InsertResource { ty, bytes } if result.is_ok() => {
+            HostCall::InsertResource { ty, bytes } if ran => {
                 let (name, layout) = resource(ty)?;
                 check_size(&name, layout, &bytes)?;
                 let value = match kept.remove(&i) {
@@ -557,12 +575,12 @@ pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFai
             _ => {}
         }
     }
-    result.map(|_| ())
+    Ok(())
 }
 
 /// Copies whole the resources owning memory (a `String`, a `Vec`) that
 /// `plugin`'s `calls` insert, into `kept` by the call's index, and
-/// counts what they take ([`KeptBytes`](crate::components::KeptBytes)).
+/// checks what they take against the cap ([`KeptBytes`](crate::components::KeptBytes)).
 fn keep_inserted(
     world: &World,
     m: &LoadedMod,
@@ -597,12 +615,13 @@ fn keep_inserted(
         rooms.insert(name.clone(), image.room());
         kept.insert(i, image);
     }
-    // (The last insert of each is the one kept.)
-    for (name, room) in rooms {
-        let qualified = crate::components::resource_name(&m.path, &name);
-        m.kept_bytes.set(&qualified, room, cap)?;
-    }
-    Ok(())
+    // (The last insert of each is the one kept. Counted once they're
+    // added: `run_plugin` counts the world's again.)
+    let rooms: Vec<(String, usize)> = rooms
+        .into_iter()
+        .map(|(name, room)| (crate::components::resource_name(&m.path, &name), room))
+        .collect();
+    m.kept_bytes.check(&rooms, cap)
 }
 
 /// Why a call failed: its panic's message (`panicked at mods/x.ox:3:5:

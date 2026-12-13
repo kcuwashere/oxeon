@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use bevy_app::{App, TaskPoolPlugin, Update};
+use bevy_app::{App, PostUpdate, TaskPoolPlugin, Update};
 use bevy_asset::AssetPlugin;
 use bevy_ecs::message::Messages;
 use bevy_ecs::prelude::*;
@@ -454,4 +454,213 @@ fn a_reload_from_owning_to_plain_with_the_same_layout_starts_afresh() {
     load(&mut app, NESTED).unwrap();
     let said = run(&mut app, 1);
     assert_eq!(said, ["4", "8"], "{:?}", reports(&mut app));
+}
+
+/// The cap counts what the kept copies own: a call that shrinks one
+/// resource and then fails (here its commands don't check) leaves the
+/// old copy, and its room stays counted, so another resource can't grow
+/// past the cap into it.
+#[test]
+fn a_failed_call_keeps_its_resources_counted_against_the_cap() {
+    let mut app = game();
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    load(
+        &mut app,
+        r#"
+#[derive(Resource)]
+struct A { v: Vec<u8> }
+
+#[derive(Resource, Default)]
+struct B { v: Vec<u8> }
+
+#[derive(Component)]
+struct M { n: u32 }
+
+fn shrink(mut a: ResMut<A>, mut commands: Commands) {
+    a.v = Vec::new();
+    commands.spawn((M { n: 1 }, M { n: 2 }));
+}
+
+fn grow(mut b: ResMut<B>) {
+    if b.v.is_empty() {
+        b.v = vec![7u8; 11 << 20];
+    }
+}
+
+fn show(a: Res<A>, b: Res<B>) { println!("{} {}", a.v.len(), b.v.len()); }
+
+pub fn plugin(app: &mut App) {
+    app.insert_resource(A { v: vec![1u8; 6 << 20] });
+    app.init_resource::<B>();
+    app.add_systems(Startup, shrink);
+    app.add_systems(Update, grow);
+    app.add_systems(PostUpdate, show);
+}
+"#,
+    )
+    .unwrap();
+    let mut said = logs(&mut app);
+    let mut failed: Vec<String> = Vec::new();
+    for _ in 0..3 {
+        app.update();
+        said.extend(logs(&mut app));
+        failed.extend(reports(&mut app).into_iter().filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f.error),
+            _ => None,
+        }));
+    }
+    // `shrink` failed, so `A` still owns its 6 MiB; 11 MiB more is over
+    // the 16 MiB cap, so `grow` fails too and `B` stays empty.
+    assert!(
+        failed.iter().any(|e| e.contains("16 MiB")),
+        "{failed:?} {said:?}"
+    );
+    assert!(said.iter().all(|l| l == "6291456 0"), "{said:?}");
+}
+
+const ITEMS: &str = r#"
+#[derive(Clone, Copy, Debug)]
+struct Item { a: u32, b: u32, c: u32 }
+
+#[derive(Resource, Default)]
+struct S { v: Vec<Item> }
+
+fn grow(mut s: ResMut<S>) {
+    let n = s.v.len() as u32;
+    s.v.push(Item { a: n, b: n, c: n });
+    println!("{}", s.v.len());
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<S>();
+    app.add_systems(Update, grow);
+}
+"#;
+
+/// A `Vec`'s element type changing what it holds (three `u32`s to a
+/// `String`, both 12 bytes, so the outer layout, which names `Item` only,
+/// is the same) gets a new resource from `Default`, as a Bevy app built
+/// again would: the kept bytes are laid out for the old type.
+#[test]
+fn a_reload_changing_what_a_vec_holds_starts_afresh() {
+    let mut app = game();
+    load(&mut app, ITEMS).unwrap();
+    assert_eq!(run(&mut app, 2).last().map(String::as_str), Some("3"));
+    load(
+        &mut app,
+        &ITEMS
+            .replace("#[derive(Clone, Copy, Debug)]", "#[derive(Clone, Debug)]")
+            .replace(
+                "struct Item { a: u32, b: u32, c: u32 }",
+                "struct Item { s: String }",
+            )
+            .replace("Item { a: n, b: n, c: n }", "Item { s: format!(\"i{n}\") }")
+            .replace("println!(\"{}\", s.v.len());", "println!(\"{:?}\", s.v);"),
+    )
+    .unwrap();
+    let said = run(&mut app, 1);
+    assert_eq!(
+        said,
+        [
+            "[Item { s: \"i0\" }]",
+            "[Item { s: \"i0\" }, Item { s: \"i1\" }]"
+        ],
+        "{:?}",
+        reports(&mut app)
+    );
+}
+
+static RUST_CHANGED: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
+/// Change detection as Rust and Bevy do it, for the mods below.
+mod rust_changes {
+    use super::*;
+
+    #[derive(Resource, Default)]
+    pub struct Notes {
+        pub lines: Vec<String>,
+    }
+
+    pub fn look(n: ResMut<Notes>) {
+        let _ = n.lines.len();
+    }
+
+    pub fn add(mut n: ResMut<Notes>) {
+        n.lines.push(String::from("x"));
+    }
+
+    pub fn read(n: Res<Notes>) {
+        RUST_CHANGED.lock().unwrap().push(n.is_changed());
+    }
+}
+
+/// Whether the game's one kept resource changed since `since`, its last
+/// change. (Component names are hidden without Bevy's `debug` feature: a
+/// kept resource is the dynamic component with a drop function.)
+fn resource_changed(app: &mut App, since: &mut Option<bevy_ecs::change_detection::Tick>) -> bool {
+    let world = app.world_mut();
+    let id = world
+        .components()
+        .iter_registered()
+        .find(|(_, c)| c.type_id().is_none() && c.drop().is_some())
+        .map(|(id, _)| id)
+        .expect("the resource's component");
+    let mut q = world.query::<EntityRef>();
+    let changed = q
+        .iter(world)
+        .find_map(|e| e.get_change_ticks_by_id(id))
+        .expect("the resource")
+        .changed;
+    let was = since.replace(changed);
+    was != Some(changed)
+}
+
+const NOTES: &str = r#"
+#[derive(Resource, Default)]
+struct Notes { lines: Vec<String> }
+
+fn look(n: ResMut<Notes>) { let _ = n.lines.len(); }
+
+fn add(mut n: ResMut<Notes>) { n.lines.push(String::from("x")); }
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Notes>();
+    app.add_systems(Update, SYSTEM);
+}
+"#;
+
+/// A kept resource is marked changed when a system changes it, and not
+/// when a system taking `ResMut` only reads it, as in Bevy.
+#[test]
+fn a_kept_resource_is_changed_only_when_written_as_in_bevy() {
+    for (system, rust) in [
+        (
+            "look",
+            rust_changes::look as fn(ResMut<rust_changes::Notes>),
+        ),
+        ("add", rust_changes::add),
+    ] {
+        RUST_CHANGED.lock().unwrap().clear();
+        let mut bevy = App::new();
+        bevy.init_resource::<rust_changes::Notes>()
+            .add_systems(Update, rust)
+            .add_systems(PostUpdate, rust_changes::read);
+        for _ in 0..4 {
+            bevy.update();
+        }
+        // (The first frame sees it added.)
+        let expected = RUST_CHANGED.lock().unwrap()[1..].to_vec();
+        assert_eq!(expected, [system == "add"; 3], "{system}");
+
+        let mut app = game();
+        load(&mut app, &NOTES.replace("SYSTEM", system)).unwrap();
+        let mut since = None;
+        resource_changed(&mut app, &mut since);
+        let mut changed = Vec::new();
+        for _ in 0..3 {
+            app.update();
+            changed.push(resource_changed(&mut app, &mut since));
+        }
+        assert_eq!(changed, expected, "{system}: {:?}", reports(&mut app));
+    }
 }

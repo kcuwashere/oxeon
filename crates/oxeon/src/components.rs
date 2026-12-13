@@ -30,15 +30,24 @@ use crate::captures::Image;
 
 /// Dynamic components registered for mods, by name, whether it's shared
 /// (kept apart, so no mod's path can make a name of its own match a shared
-/// one) and layout.
+/// one) and layout; then those kept as an [`Image`], with the whole
+/// shape of what they own.
 #[derive(Resource, Default)]
-pub(crate) struct ModComponents(Vec<(String, bool, Layout, ComponentId)>, Vec<ComponentId>);
+pub(crate) struct ModComponents(
+    Vec<(String, bool, Layout, ComponentId)>,
+    Vec<(ComponentId, oxeon_compiler::HeapShape)>,
+);
 
 impl ModComponents {
     /// Whether `id` is a resource of a mod's that owns memory, kept as an
     /// [`Image`] ([`mod_resource_component`]), not as its bytes.
     pub fn is_kept(&self, id: ComponentId) -> bool {
-        self.1.contains(&id)
+        self.kept_shape(id).is_some()
+    }
+
+    /// The shape of what the kept resource `id` owns.
+    fn kept_shape(&self, id: ComponentId) -> Option<&oxeon_compiler::HeapShape> {
+        self.1.iter().find(|(k, _)| *k == id).map(|(_, s)| s)
     }
 }
 
@@ -56,20 +65,58 @@ impl KeptBytes {
         MAX_KEPT_RESOURCE_BYTES.min(memory)
     }
 
-    /// Counts the resource `name` as taking `room`: `Err` (counting what
-    /// it did) if the mod's would take more than `cap` together.
-    pub fn set(&self, name: &str, room: usize, cap: usize) -> Result<(), String> {
-        let mut rooms = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let others: usize = rooms
+    /// `Err` if the mod's resources would own more than `cap` together
+    /// with `rooms` (by qualified name) replacing what those take now.
+    pub fn check(&self, rooms: &[(String, usize)], cap: usize) -> Result<(), String> {
+        let counted = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        Self::check_in(&counted, rooms, cap)
+    }
+
+    fn check_in(
+        counted: &std::collections::HashMap<String, usize>,
+        rooms: &[(String, usize)],
+        cap: usize,
+    ) -> Result<(), String> {
+        let others = counted
             .iter()
-            .filter(|(n, _)| *n != name)
+            .filter(|(n, _)| !rooms.iter().any(|(r, _)| r == *n))
+            .map(|(_, r)| *r);
+        let total = rooms
+            .iter()
             .map(|(_, r)| *r)
+            .chain(others)
             .fold(0, usize::saturating_add);
-        if others.saturating_add(room) > cap {
+        if total > cap {
             return Err(Self::too_much(cap));
         }
-        rooms.insert(name.to_owned(), room);
         Ok(())
+    }
+
+    /// Counts the resources `rooms` names as taking those rooms, all or
+    /// none: `Err` if they'd take more than `cap` with the others. What
+    /// they took before is returned, for [`KeptBytes::restore`] if the
+    /// copies aren't kept after all. (Checked and counted at once, as
+    /// systems of one mod run at the same time.)
+    pub fn set(&self, rooms: &[(String, usize)], cap: usize) -> Result<Counted, String> {
+        let mut counted = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        Self::check_in(&counted, rooms, cap)?;
+        Ok(Counted(
+            rooms
+                .iter()
+                .map(|(name, room)| (name.clone(), counted.insert(name.clone(), *room)))
+                .collect(),
+        ))
+    }
+
+    /// Counts again what [`KeptBytes::set`] replaced.
+    pub fn restore(&self, before: Counted) {
+        let mut counted = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for (name, room) in before.0 {
+            match room {
+                Some(room) => counted.insert(name, room),
+                None => counted.remove(&name),
+            };
+        }
     }
 
     /// Why a resource can't keep what it owns.
@@ -84,14 +131,15 @@ impl KeptBytes {
         )
     }
 
-    /// Counts what the resources of `mod_path` the world holds own (after
-    /// a reload, which kept them).
+    /// Counts again what the resources of `mod_path` the world holds own
+    /// (after a reload, which kept them, or a plugin call adding them).
     pub fn count(&self, world: &World, mod_path: &str) {
+        let mut rooms = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        rooms.clear();
         let Some(resources) = world.get_resource::<ModResources>() else {
             return;
         };
         let prefix = format!("{mod_path}::");
-        let mut rooms = self.0.lock().unwrap_or_else(|e| e.into_inner());
         for r in &resources.0 {
             if !r.shared
                 && r.name.starts_with(&prefix)
@@ -102,6 +150,10 @@ impl KeptBytes {
         }
     }
 }
+
+/// What resources took before [`KeptBytes::set`] counted them anew.
+#[must_use]
+pub(crate) struct Counted(Vec<(String, Option<usize>)>);
 
 /// What a resource's component name ends with, apart from a component of
 /// the same struct, which queries see.
@@ -245,15 +297,18 @@ fn register(
     layout: LayoutRef<'_>,
     kept: bool,
 ) -> Result<ComponentId, String> {
+    // `kept` and, for a kept one, the whole shape of what it owns are
+    // part of the key: the top-level layout names nested types only, so
+    // one holding an `Image` and one of plain bytes can share it (a nested
+    // struct that stopped or started owning memory), as can two whose
+    // nested types own different things (`Vec<Item>`, `Item` changed),
+    // and the old copy must never be read as the new type.
+    let shape = kept.then(|| crate::captures::layout_shape(layout));
     let layout = layout.layout();
     world.init_resource::<ModComponents>();
-    // `kept` is part of the key: the top-level layout names nested types
-    // only, so one holding an `Image` and one of plain bytes can share it
-    // (a nested struct that stopped or started owning memory), and they
-    // must never share a component.
     let components = world.resource::<ModComponents>();
     if let Some((.., id)) = components.0.iter().find(|(n, s, l, id)| {
-        n == name && *s == shared && l == layout && components.is_kept(*id) == kept
+        n == name && *s == shared && l == layout && components.kept_shape(*id) == shape.as_ref()
     }) {
         return Ok(*id);
     }
@@ -278,7 +333,7 @@ fn register(
         components
             .0
             .push((name.to_owned(), shared, layout.clone(), id));
-        components.1.push(id);
+        components.1.push((id, shape.unwrap_or_default()));
         return Ok(id);
     }
     let memory = MemoryLayout::from_size_align(layout.size as usize, layout.align.max(1) as usize)
