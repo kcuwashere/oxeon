@@ -71,8 +71,11 @@ pub enum Styled {
     /// A title row or the command line: `surface_raised`, and its text in
     /// `text` at `font_size`.
     Raised,
-    /// The command line's cursor: a block of `text`.
+    /// The command line's cursor: the character at it inverted, in
+    /// `surface_raised` on `text`.
     Cursor,
+    /// The command line's text after the cursor: `text` at `font_size`.
+    AfterCursor,
     /// A line of the centre as it was typed: `text_muted` at `font_size`.
     Typed,
     /// A line of a command's answer in the centre: `text` at `font_size`.
@@ -132,6 +135,7 @@ pub(crate) fn style(world: &mut World, entity: Entity, role: Styled) {
             node.insert((
                 role,
                 TextBackgroundColor(theme.text),
+                TextColor(theme.surface_raised),
                 TextFont {
                     font_size: FontSize::Px(theme.font_size),
                     ..TextFont::default()
@@ -139,7 +143,7 @@ pub(crate) fn style(world: &mut World, entity: Entity, role: Styled) {
                 LineHeight::RelativeToFont(theme.line_height),
             ));
         }
-        Styled::Typed | Styled::Answer | Styled::Error => {
+        Styled::Typed | Styled::Answer | Styled::Error | Styled::AfterCursor => {
             let color = match role {
                 Styled::Typed => theme.text_muted,
                 Styled::Error => theme.error,

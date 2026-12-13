@@ -30,6 +30,8 @@ bevy_color.workspace = true
 serde_json.workspace = true
 # The window (`window_app`), and the keys typed on the command line.
 bevy.workspace = true
+# Pasting on the command line: the system's clipboard, text only.
+arboard.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

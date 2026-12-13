@@ -12,7 +12,7 @@ use bevy_text::{TextColor, TextSpan};
 use bevy_ui::widget::Text;
 use oxeon::HiddenFromMods;
 use oxeon_editor::Editor;
-use oxeon_editor_app::command_line::{MAX_ANSWER_LINES, MAX_CENTRE_LINES};
+use oxeon_editor_app::command_line::{Clipboard, MAX_ANSWER_LINES, MAX_CENTRE_LINES, Pasting};
 use oxeon_editor_app::{CommandLine, Core, Frame, Styled, Theme};
 use serde_json::json;
 
@@ -36,7 +36,7 @@ fn key(logical_key: Key, text: Option<&str>) -> KeyboardInput {
 }
 
 /// Presses `keys` in one frame: each character typed, `\n` Enter, `\x1b`
-/// Escape, `\x08` Backspace, `↑` and `↓` the arrows.
+/// Escape, `\x08` Backspace, `↑`, `↓` and `←` the arrows.
 fn press(app: &mut App, keys: &str) {
     for c in keys.chars() {
         let text = c.to_string();
@@ -46,6 +46,7 @@ fn press(app: &mut App, keys: &str) {
             '\x08' => key(Key::Backspace, Some("\x08")),
             '↑' => key(Key::ArrowUp, None),
             '↓' => key(Key::ArrowDown, None),
+            '←' => key(Key::ArrowLeft, None),
             _ => key(Key::Character(text.as_str().into()), Some(&text)),
         };
         app.world_mut().write_message(key);
@@ -87,6 +88,42 @@ fn centre(app: &App) -> Vec<(String, Styled)> {
 
 fn owned(lines: &[(&str, Styled)]) -> Vec<(String, Styled)> {
     lines.iter().map(|(t, s)| ((*t).to_owned(), *s)).collect()
+}
+
+/// The command line shows its cursor as the character at it, inverted,
+/// between the text before it and the rest; Ctrl+V pastes there from the
+/// app's clipboard, as one line.
+#[test]
+fn the_cursor_shows_where_it_is_and_a_paste_goes_there() {
+    struct Fixed;
+    impl Clipboard for Fixed {
+        fn text(&mut self) -> Option<String> {
+            Some("ne\nl".into())
+        }
+    }
+    let mut app = start();
+    app.insert_resource(Pasting(Box::new(Fixed)));
+    let spans = |app: &App| {
+        let frame = app.world().resource::<Frame>();
+        let after = app.world().get::<TextSpan>(frame.after_cursor).unwrap();
+        (command_line(app), after.0.clone())
+    };
+    press(&mut app, ":pas←←");
+    assert_eq!(spans(&app), ((":p".into(), "a".into()), "s".into()));
+    for message in [
+        key(Key::Control, None),
+        key(Key::Character("v".into()), Some("\u{16}")),
+        KeyboardInput {
+            state: ButtonState::Released,
+            ..key(Key::Control, None)
+        },
+    ] {
+        app.world_mut().write_message(message);
+    }
+    app.update();
+    assert_eq!(spans(&app), ((":pne l".into(), "a".into()), "s".into()));
+    press(&mut app, "\x1b");
+    assert_eq!(spans(&app), ((String::new(), String::new()), String::new()));
 }
 
 /// `:` starts a line, typed keys add to it, Enter runs it: the centre
