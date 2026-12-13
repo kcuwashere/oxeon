@@ -1199,7 +1199,12 @@ mod tests {
                 Err(RuntimeError::TimedOut(l)) if l == limit
             ));
             let took = start.elapsed();
-            assert!(took >= limit && took < limit * 20, "{took:?}");
+            // The upper bound only shows it stopped: a busy CI machine (Windows)
+            // can take over a second to deliver the epoch tick.
+            assert!(
+                took >= limit && took < std::time::Duration::from_secs(10),
+                "{took:?}"
+            );
         }
         assert_eq!(instance.call_i32("answer").unwrap(), 42);
     }
