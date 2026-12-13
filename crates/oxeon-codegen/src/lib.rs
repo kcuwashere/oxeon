@@ -1609,17 +1609,6 @@ fn generate_once(
             },
         })
         .collect();
-    // Plugins `plugin` reaches only when it runs: what they add won't.
-    for (what, span) in plan.iter().flat_map(|p| &p.not_followed) {
-        notes.push(
-            Diagnostic::warning(
-                format!("{what} can't be followed before the mod runs, so the systems it adds won't run"),
-                *span,
-            )
-            .with_code("plugin_not_followed")
-            .with_help("add the plugin by its name (`app.add_plugins(MyPlugin)`) or call the function that adds it (`setup(app)`)"),
-        );
-    }
     // How `add_systems` orders them: sorted so (with no cycle) a system
     // comes after those it runs after, and each knows which those are.
     match plan.as_ref().map(|p| (p, p.order())) {

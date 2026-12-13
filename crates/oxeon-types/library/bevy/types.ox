@@ -207,6 +207,11 @@ impl App {
 pub trait Plugin {
     /// Adds the plugin's systems, observers, resources and messages.
     fn build(&self, app: &mut App);
+    /// Whether the plugin can be added only once (Bevy's default). A
+    /// plugin returning the constant `false` can be added again.
+    fn is_unique(&self) -> bool {
+        true
+    }
 }
 
 impl<T: Fn(&mut App)> Plugin for T {

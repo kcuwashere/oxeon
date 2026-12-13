@@ -2585,9 +2585,10 @@ fn a_plugins_build_runs_when_added() {
     assert_eq!(health(&app, e), before + 2.0);
 }
 
-/// Plugins chosen when `plugin` runs can't be followed: each gets a
-/// warning naming it (its systems won't run), instead of being skipped in
-/// silence.
+/// Plugins chosen when `plugin` runs can't be followed: each is refused,
+/// naming it, so a mod never compiles while its systems are lost in
+/// silence. The `App`'s own methods called by path add nothing of the
+/// mod's and are fine.
 #[test]
 fn plugins_that_cant_be_followed_are_named() {
     let source = r#"
@@ -2614,30 +2615,44 @@ pub fn plugin(app: &mut App) {
     generic(app, Spawning);
     let f: fn(&mut App) = |app: &mut App| {};
     app.add_plugins(f);
+    let g = |app: &mut App| {};
+    g(app);
+    App::add_observer(app, a);
 }
 "#;
-    let compiled = compile_mod(source)
-        .unwrap_or_else(|e| panic!("{:?}", e.iter().map(|e| &e.message).collect::<Vec<_>>()));
-    let notes: Vec<String> = compiled
-        .warnings
+    let errors = compile_mod(source).err().expect("refused");
+    let errors: Vec<String> = errors
         .iter()
-        .filter(|w| w.code == Some("plugin_not_followed"))
-        .map(|w| w.render_plain("m.ox", source))
+        .map(|e| e.render_plain("m.ox", source))
         .collect();
-    assert_eq!(notes.len(), 3, "{notes:#?}");
-    for (note, what) in notes.iter().zip([
+    assert_eq!(errors.len(), 5, "{errors:#?}");
+    for (error, what) in errors.iter().zip([
         "`build` on a `&dyn Plugin`, given the `App`,",
         "`add_plugins` with a `P`",
         "`add_plugins` with a `fn(&mut App)`",
+        "`g`, given the `App`,",
+        "`add_observer`, given the `App`,",
     ]) {
-        assert!(note.contains(what), "{what} in {note}");
-        assert!(note.contains("won't run"), "{note}");
+        assert!(error.contains(what), "{what} in {error}");
+        assert!(error.contains("can't be followed"), "{error}");
     }
+    let ok = r#"
+#[derive(Resource)]
+struct Points(u32);
+pub fn plugin(app: &mut App) {
+    App::insert_resource(app, Points(0));
+}
+"#;
+    let compiled = compile_mod(ok)
+        .unwrap_or_else(|e| panic!("{:?}", e.iter().map(|e| &e.message).collect::<Vec<_>>()));
+    assert!(compiled.warnings.is_empty(), "{:?}", compiled.warnings);
 }
 
 /// A plugin added twice is refused, as Bevy panics ("plugin was already
-/// added in application"); a function `plugin` calls twice isn't a plugin
-/// added and is fine.
+/// added in application"), keyed as Bevy keys it, by the whole type:
+/// `Wrapper<u32>` and `Wrapper<bool>` are two plugins. A plugin whose
+/// `is_unique` returns `false` can be added again; one whose `is_unique`
+/// isn't a constant `false` is taken as unique, and the error says so.
 #[test]
 fn a_plugin_added_twice_is_refused() {
     let source = r#"
@@ -2660,6 +2675,73 @@ pub fn plugin(app: &mut App) {
         "{:?}",
         errors.iter().map(|e| &e.message).collect::<Vec<_>>()
     );
+
+    let fine = r#"
+fn a(q: Query<&Health>) {}
+fn b(q: Query<&Health>) {}
+struct Wrapper<T>(T);
+impl<T> Plugin for Wrapper<T> {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, a);
+    }
+}
+struct Again;
+impl Plugin for Again {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, b);
+    }
+    fn is_unique(&self) -> bool {
+        false
+    }
+}
+pub fn plugin(app: &mut App) {
+    app.add_plugins((Wrapper(1u32), Wrapper(true)));
+    app.add_plugins(Again);
+    app.add_plugins(Again);
+}
+"#;
+    let compiled = compile_mod(fine)
+        .unwrap_or_else(|e| panic!("{:?}", e.iter().map(|e| &e.message).collect::<Vec<_>>()));
+    let names: Vec<&str> = compiled
+        .systems
+        .iter()
+        .filter(|s| s.schedule.is_some())
+        .map(|s| s.name.rsplit("::").next().unwrap())
+        .collect();
+    assert_eq!(names, ["a", "b"]);
+    // Each is built twice, but the plan registers what `build` adds once.
+    let once = compiled
+        .warnings
+        .iter()
+        .filter(|w| w.code == Some("plugin_registered_once"))
+        .count();
+    assert_eq!(once, 2, "{:?}", compiled.warnings);
+
+    let unclear = r#"
+fn a(q: Query<&Health>) {}
+struct Maybe(bool);
+impl Plugin for Maybe {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, a);
+    }
+    fn is_unique(&self) -> bool {
+        self.0
+    }
+}
+pub fn plugin(app: &mut App) {
+    app.add_plugins(Maybe(false));
+    app.add_plugins(Maybe(false));
+}
+"#;
+    let errors = compile_mod(unclear).err().expect("refused");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.starts_with("`Maybe` is added twice")
+                && e.message.contains("`is_unique` isn't a constant `false`")),
+        "{:?}",
+        errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+    );
 }
 
 /// `add_plugins` takes plugins only: anything else is refused as rustc
@@ -2676,4 +2758,102 @@ fn add_plugins_takes_only_plugins() {
             .map(|e| (&e.code, &e.message))
             .collect::<Vec<_>>()
     );
+}
+
+/// `plugin` is read before the mod runs, so a registration under `if`,
+/// `match` or a loop, or in a helper called twice, is made once whatever
+/// happens when it runs (Bevy would make it each time): each such call
+/// gets a warning. Those made unconditionally, once, get none.
+#[test]
+fn registrations_under_conditions_are_made_once_and_named() {
+    let source = r#"
+fn a(q: Query<&Health>) {}
+fn b(q: Query<&Health>) {}
+fn c(q: Query<&Health>) {}
+fn d(q: Query<&Health>) {}
+fn on_hit(added: On<Add<Health>>) {}
+struct P;
+impl Plugin for P {
+    fn build(&self, app: &mut App) {}
+}
+fn helper(app: &mut App) {
+    app.add_systems(Update, d);
+}
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, a);
+    let fast = true;
+    if fast {
+        app.add_systems(Update, b);
+    }
+    for _ in 0..2 {
+        app.add_observer(on_hit);
+    }
+    match 3 {
+        3 => { app.add_plugins(P); }
+        _ => {}
+    }
+    while false {
+        app.add_systems(Update, c);
+    }
+    helper(app);
+    helper(app);
+}
+"#;
+    let compiled = compile_mod(source)
+        .unwrap_or_else(|e| panic!("{:?}", e.iter().map(|e| &e.message).collect::<Vec<_>>()));
+    let notes: Vec<String> = compiled
+        .warnings
+        .iter()
+        .filter(|w| w.code == Some("plugin_registered_once"))
+        .map(|w| w.message.clone())
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "`add_systems` under `if` is registered once, whatever the condition",
+            "`add_observer` under `for` is registered once, however often the loop runs",
+            "`add_plugins` under `match` is registered once, whatever the condition",
+            "`add_systems` under `while` is registered once, however often the loop runs",
+            "`helper` is called again, but what it adds is registered once",
+        ],
+    );
+}
+
+/// A trait's default method calling another on `self` that the impl
+/// overrides: the impl's method is followed, as Rust calls it (the
+/// checker resolves `self.more(app)` in the default to the trait's).
+#[test]
+fn an_overriding_method_is_followed() {
+    let source = r#"
+fn a(q: Query<&Health>) {}
+fn b(q: Query<&Health>) {}
+fn c(q: Query<&Health>) {}
+trait Setup {
+    fn setup(&self, app: &mut App) {
+        app.add_systems(Update, c);
+        self.more(app);
+    }
+    fn more(&self, app: &mut App) {
+        app.add_systems(Update, a);
+    }
+}
+struct Mine;
+impl Setup for Mine {
+    fn more(&self, app: &mut App) {
+        app.add_systems(Update, b);
+    }
+}
+pub fn plugin(app: &mut App) {
+    Mine.setup(app);
+}
+"#;
+    let compiled = compile_mod(source)
+        .unwrap_or_else(|e| panic!("{:?}", e.iter().map(|e| &e.message).collect::<Vec<_>>()));
+    let names: Vec<&str> = compiled
+        .systems
+        .iter()
+        .filter(|s| s.schedule.is_some())
+        .map(|s| s.name.rsplit("::").next().unwrap())
+        .collect();
+    assert_eq!(names, ["c", "b"]);
 }

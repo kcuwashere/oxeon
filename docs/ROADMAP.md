@@ -192,6 +192,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources, assets), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `Oxeon.toml`
 - [x] `oxeon run` streams what a program prints (`ModInstance::set_log_sink`); `--frames` and `--fps` call a function frame after frame, each with fresh fuel and heap
 - [ ] Per-mod capabilities (a fuel budget per mod per frame is done, M7)
+- [ ] `plugin`'s registrations under `if`, `match` and loops, and in helpers called more than once, made as Bevy makes them (each time the call runs), not once as read before the mod runs (each warns, `plugin_registered_once`, today)
 
 ## M5: Mod features
 

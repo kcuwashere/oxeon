@@ -25,13 +25,19 @@ pub(crate) struct Plan {
     /// call.
     pub(crate) doubles: Vec<(String, Span)>,
     /// Plugins `add_plugins` adds a second time (Bevy panics: "plugin was
-    /// already added in application"), each with its name and the call.
-    pub(crate) twice: Vec<(String, Span)>,
+    /// already added in application"), each with its type, the call, and
+    /// whether its `is_unique` is declared but isn't a constant `false`
+    /// (so it's taken as unique).
+    pub(crate) twice: Vec<(String, Span, bool)>,
     /// Plugins and calls given the `App` that can't be followed before the
     /// mod runs (a `dyn Plugin`'s or a type parameter's `build`, a
-    /// function pointer), each described, with where: what they add won't
-    /// run.
+    /// function pointer, a closure in a variable), each described, with
+    /// where: what they add isn't known, so they're refused.
     pub(crate) not_followed: Vec<(String, Span)>,
+    /// Registrations made once although Bevy could make them several
+    /// times or none (under `if`, `match` or a loop; a helper called
+    /// again): each message, with where.
+    pub(crate) once: Vec<(String, Span)>,
     /// The root's `plugin` function's name.
     pub(crate) plugin: Span,
 }
@@ -93,6 +99,7 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
         plugin_trait: Option<DefId>,
         out: &mut HashMap<DefId, &'a ast::FnItem>,
         builds: &mut HashMap<DefId, DefId>,
+        impls: &mut Impls,
     ) {
         let last_def = |p: &ast::Path| {
             p.segments
@@ -100,7 +107,7 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                 .and_then(|s| res.use_at(s.ident.span.start))
         };
         for item in items {
-            let (assoc, plugin_of) = match &item.kind {
+            let (assoc, of) = match &item.kind {
                 ast::ItemKind::Fn(f) => {
                     if f.body.is_some()
                         && let Some(def) = res.def_named(&f.sig.name.name, f.sig.name.span)
@@ -111,42 +118,70 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                 }
                 ast::ItemKind::Mod(m) => {
                     if let Some(items) = &m.items {
-                        collect(items, res, plugin_trait, out, builds);
+                        collect(items, res, plugin_trait, out, builds, impls);
                     }
                     continue;
                 }
                 ast::ItemKind::Impl(imp) => {
-                    let plugin_of = match (&imp.trait_ref, &imp.self_ty.kind) {
-                        (Some(t), ast::TyKind::Path(ty))
-                            if plugin_trait.is_some() && last_def(t) == plugin_trait =>
-                        {
-                            last_def(ty)
-                        }
+                    let of = match (&imp.trait_ref, &imp.self_ty.kind) {
+                        (Some(t), ast::TyKind::Path(ty)) => last_def(t).zip(last_def(ty)),
                         _ => None,
                     };
-                    (&imp.items, plugin_of)
+                    (&imp.items, of)
                 }
                 ast::ItemKind::Trait(t) => (&t.items, None),
                 _ => continue,
             };
+            // (trait, type) of a trait impl for a named type.
+            let plugin_of = of.filter(|(t, _)| Some(*t) == plugin_trait);
             for a in assoc {
                 if let ast::AssocItemKind::Fn(f) = &a.kind
                     && f.body.is_some()
                     && let Some(def) = res.def_named(&f.sig.name.name, f.sig.name.span)
                 {
                     out.insert(def, f);
-                    if let Some(ty) = plugin_of
-                        && f.sig.name.name == "build"
-                    {
-                        builds.insert(ty, def);
+                    if let Some((tr, ty)) = of {
+                        impls.methods.insert((tr, ty, f.sig.name.name.clone()), def);
+                    }
+                    if let Some((_, ty)) = plugin_of {
+                        match f.sig.name.name.as_str() {
+                            "build" => {
+                                builds.insert(ty, def);
+                            }
+                            // `false` when the body is the constant
+                            // `false`: Bevy lets such a plugin be added
+                            // again.
+                            "is_unique" => {
+                                let constant_false = f.body.as_ref().is_some_and(|b| {
+                                    b.stmts.len() == 1
+                                        && b.tail().is_some_and(|e| {
+                                            matches!(&e.kind, ExprKind::Lit(l) if l.text == "false")
+                                        })
+                                });
+                                impls.unique.insert(ty, !constant_false);
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
         }
     }
+    /// Trait impls' methods, and plugins' `is_unique`.
+    #[derive(Default)]
+    struct Impls {
+        /// (trait, type, name): the impl's method, so a call the checker
+        /// resolved to a trait's default method reaches the impl's own.
+        methods: HashMap<(DefId, DefId, String), DefId>,
+        /// The plugin types declaring `is_unique`: `false` where it's the
+        /// constant `false` (can be added again), `true` otherwise (taken
+        /// as unique).
+        unique: HashMap<DefId, bool>,
+    }
     let mut fns = HashMap::default();
     let mut builds = HashMap::default();
-    collect(items, res, plugin_trait, &mut fns, &mut builds);
+    let mut impls = Impls::default();
+    collect(items, res, plugin_trait, &mut fns, &mut builds, &mut impls);
 
     struct Walk<'a> {
         res: &'a Resolution,
@@ -154,14 +189,27 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
         fns: HashMap<DefId, &'a ast::FnItem>,
         /// Each plugin type's `build` (by the type's definition).
         builds: HashMap<DefId, DefId>,
+        impls: Impls,
         /// The methods calls resolved to, by the method name's start.
         methods: HashMap<u32, DefId>,
         app: Option<DefId>,
         /// The functions followed so far (each once, so recursion ends).
         seen: std::collections::HashSet<DefId>,
-        /// The plugins `add_plugins` added (a struct's or a function's
-        /// definition): Bevy refuses one added again.
-        plugins: std::collections::HashSet<DefId>,
+        /// The plugins `add_plugins` added, by their whole type as Bevy
+        /// names them (`Wrapper<u32>` and `Wrapper<bool>` are two): Bevy
+        /// refuses a unique one added again.
+        plugins: std::collections::HashSet<Ty>,
+        /// The functions being followed, innermost last.
+        stack: Vec<DefId>,
+        /// The functions that register something (directly or through
+        /// what they call): following one again would register it again.
+        registers: std::collections::HashSet<DefId>,
+        /// The `if`, `match` and loops the walk is in, innermost last.
+        under: Vec<&'static str>,
+        /// The type `Self` is in the method being followed (`Mine` in
+        /// `Mine.setup(app)`), for the calls on `self` in a trait's
+        /// default method.
+        self_ty: Option<DefId>,
         plan: Plan,
     }
     impl Walk<'_> {
@@ -208,20 +256,56 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
         }
 
         /// Follows `def` if it's a function with a body taking the `App`:
-        /// what it adds is added. `false` when it isn't one.
-        fn follow(&mut self, def: DefId) -> bool {
+        /// what it adds is added. `false` when it isn't one. Each function
+        /// is followed once (so recursion ends): one called again (`at`)
+        /// that registers something gets a warning.
+        fn follow(&mut self, def: DefId, at: Span) -> bool {
+            self.follow_on(def, None, at)
+        }
+
+        /// [`Self::follow`], with `Self` as `self_ty` in a method.
+        fn follow_on(&mut self, def: DefId, self_ty: Option<DefId>, at: Span) -> bool {
             let Some(&f) = self.fns.get(&def) else {
                 return false;
             };
             if !self.takes_app(f) {
                 return false;
             }
-            if self.seen.insert(def)
-                && let Some(body) = &f.body
-            {
-                self.visit_block(body);
+            if self.seen.insert(def) {
+                if let Some(body) = &f.body {
+                    self.stack.push(def);
+                    let outer = std::mem::replace(&mut self.self_ty, self_ty);
+                    self.visit_block(body);
+                    self.self_ty = outer;
+                    self.stack.pop();
+                }
+            } else if self.registers.contains(&def) {
+                // Its registrations happen again: mark the callers.
+                self.registers.extend(self.stack.iter().copied());
+                let name = self.res.def(def).name.clone();
+                self.plan.once.push((
+                    format!("`{name}` is called again, but what it adds is registered once"),
+                    at,
+                ));
             }
             true
+        }
+
+        /// `app.add_systems`, `add_observer` or `add_plugins` (`method`)
+        /// at `at`: the functions being followed register something, and
+        /// under `if`, `match` or a loop it's registered once anyway.
+        fn registered(&mut self, method: &str, at: Span) {
+            self.registers.extend(self.stack.iter().copied());
+            if let Some(&under) = self.under.last() {
+                let how = match under {
+                    "if" | "match" => "whatever the condition",
+                    _ => "however often the loop runs",
+                };
+                self.plan.once.push((
+                    format!("`{method}` under `{under}` is registered once, {how}"),
+                    at,
+                ));
+            }
         }
 
         /// `app.add_plugins(..)`: each plugin `ty` holds, in order, by its
@@ -237,11 +321,18 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                         Ty::Adt(..) => self.builds.get(def).copied(),
                         _ => Some(*def),
                     };
-                    if !self.plugins.insert(*def) {
-                        let name = self.res.def(*def).name.clone();
-                        self.plan.twice.push((name, at));
+                    // Bevy's `is_unique` is `true` unless the impl says
+                    // `false`; a function plugin is unique.
+                    let unique = match ty {
+                        Ty::Adt(..) => self.impls.unique.get(def).copied(),
+                        _ => None,
+                    };
+                    if !self.plugins.insert(ty.clone()) && unique != Some(false) {
+                        self.plan
+                            .twice
+                            .push((ty.display(self.res), at, unique == Some(true)));
                     }
-                    if !build.is_some_and(|b| self.follow(b)) {
+                    if !build.is_some_and(|b| self.follow(b, at)) {
                         self.not_followed(
                             format!("`add_plugins` with a `{}`", ty.display(self.res)),
                             at,
@@ -330,8 +421,37 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
     }
     impl Visitor for Walk<'_> {
         fn visit_expr(&mut self, e: &ast::Expr) {
-            // What a call's receiver and arguments add comes first.
+            // What a call's receiver and arguments add comes first; what
+            // an `if`, `match` or loop holds is registered once whatever
+            // the condition.
+            let under = match &e.kind {
+                ExprKind::If { .. } => Some("if"),
+                ExprKind::Match { .. } => Some("match"),
+                ExprKind::While { .. } => Some("while"),
+                ExprKind::For { .. } => Some("for"),
+                ExprKind::Loop { .. } => Some("loop"),
+                _ => None,
+            };
+            self.under.extend(under);
             visit::walk_expr(self, e);
+            if under.is_some() {
+                self.under.pop();
+            }
+            if let ExprKind::MethodCall {
+                receiver, method, ..
+            } = &e.kind
+                && matches!(
+                    method.name.as_str(),
+                    "add_systems" | "add_observer" | "add_plugins"
+                )
+                && self
+                    .types
+                    .expr_types
+                    .get(&receiver.span)
+                    .is_some_and(|t| self.is_app(t))
+            {
+                self.registered(&method.name, e.span);
+            }
             if let ExprKind::MethodCall { method, args, .. } = &e.kind
                 && method.name == "add_systems"
                 && let [schedule, systems] = args.as_slice()
@@ -391,24 +511,79 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
             // it adds is added. Wherever the call is (under `if`, `match`
             // or in a loop: it's followed as if it always ran), and each
             // function once.
-            let (callee, args): (Option<DefId>, Vec<&ast::Expr>) = match &e.kind {
-                ExprKind::Call { func, args } => {
-                    let def = match self.types.expr_types.get(&func.span) {
-                        Some(Ty::FnDef(def, _)) => Some(*def),
-                        _ => match &func.kind {
-                            ExprKind::Path(p) => self.def(p).map(|(d, _)| d),
-                            _ => None,
-                        },
-                    };
-                    (def, args.iter().collect())
-                }
-                ExprKind::MethodCall { method, args, .. } => (
-                    self.methods.get(&method.span.start).copied(),
-                    args.iter().collect(),
-                ),
-                _ => return,
+            let (callee, args, this): (Option<DefId>, Vec<&ast::Expr>, Option<&ast::Expr>) =
+                match &e.kind {
+                    ExprKind::Call { func, args } => {
+                        let def = match self.types.expr_types.get(&func.span) {
+                            Some(Ty::FnDef(def, _)) => Some(*def),
+                            _ => match &func.kind {
+                                ExprKind::Path(p) => self.def(p).map(|(d, _)| d),
+                                _ => None,
+                            },
+                        };
+                        (def, args.iter().collect(), args.first())
+                    }
+                    ExprKind::MethodCall {
+                        receiver,
+                        method,
+                        args,
+                        ..
+                    } => (
+                        self.methods.get(&method.span.start).copied(),
+                        args.iter().collect(),
+                        Some(&**receiver),
+                    ),
+                    _ => return,
+                };
+            // The receiver's type (or the first argument's), with `Self`
+            // in a default method as the type it's followed for.
+            let mut this_ty = this.and_then(|t| self.types.expr_types.get(&t.span));
+            while let Some(Ty::Ref(_, t)) = this_ty {
+                this_ty = Some(t);
+            }
+            let this_ty = match this_ty {
+                Some(Ty::Adt(ty, _)) => Some(*ty),
+                Some(Ty::Param(_)) => self.self_ty,
+                _ => None,
             };
-            if callee.is_some_and(|def| self.follow(def)) {
+            // A trait's method the impl overrides (`self.more(app)` in a
+            // default method, resolved to the trait's `more`): the impl's,
+            // as Rust calls it.
+            let callee = callee.map(|def| {
+                let d = self.res.def(def);
+                match (d.parent, this_ty) {
+                    (Some(tr), Some(ty)) => self
+                        .impls
+                        .methods
+                        .get(&(tr, ty, d.name.clone()))
+                        .copied()
+                        .unwrap_or(def),
+                    _ => def,
+                }
+            });
+            // `Self` is the receiver's type only in a trait's own (default)
+            // method.
+            let in_trait = |def: DefId| {
+                self.res
+                    .def(def)
+                    .parent
+                    .is_some_and(|p| self.res.def(p).kind == DefKind::Trait)
+            };
+            let self_ty = this_ty.filter(|_| callee.is_some_and(in_trait));
+            if callee.is_some_and(|def| self.follow_on(def, self_ty, e.span)) {
+                return;
+            }
+            // The `App`'s own methods called by path
+            // (`App::insert_resource(app, ..)`) add none of the mod's
+            // systems; those that would are refused below.
+            if let Some(def) = callee
+                && self.res.def(def).parent.is_some()
+                && self.res.def(def).parent == self.app
+                && !matches!(
+                    self.res.def(def).name.as_str(),
+                    "add_systems" | "add_observer" | "add_plugins"
+                )
+            {
                 return;
             }
             // The `App` given to something not followed: a `dyn Plugin`'s
@@ -463,10 +638,15 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
         types,
         fns,
         builds,
+        impls,
         methods,
         app: res.lang(oxeon_types::LangItem::App),
         seen: plugin_def.into_iter().collect(),
         plugins: Default::default(),
+        stack: Vec::new(),
+        registers: Default::default(),
+        under: Vec::new(),
+        self_ty: None,
         plan: Plan {
             schedules: HashMap::default(),
             added: Vec::new(),
@@ -474,6 +654,7 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
             doubles: Vec::new(),
             twice: Vec::new(),
             not_followed: Vec::new(),
+            once: Vec::new(),
             plugin: plugin.sig.name.span,
         },
     };
@@ -518,8 +699,10 @@ pub(crate) fn observed(items: &[ast::Item], res: &Resolution) -> HashSet<DefId> 
 }
 
 /// What the compiler refuses in what `plugin` adds: functions added both
-/// as an observer and to a schedule (see [`Plan::doubles`]), and plugins
-/// added twice ([`Plan::twice`]).
+/// as an observer and to a schedule (see [`Plan::doubles`]), plugins added
+/// twice ([`Plan::twice`]), and the `App` given to what can't be followed
+/// ([`Plan::not_followed`]); and warnings for registrations made once
+/// where Bevy could make them several times ([`Plan::once`]).
 pub fn plan_errors(
     items: &[ast::Item],
     res: &Resolution,
@@ -535,14 +718,35 @@ pub fn plan_errors(
         )
         .with_help("an observer takes `On<E>` and runs when its event is triggered; a system runs in a schedule: write another function for one of them")
     });
-    let twice = plan.twice.into_iter().map(|(name, span)| {
+    let twice = plan.twice.into_iter().map(|(name, span, unclear)| {
+        let why = if unclear {
+            " (its `is_unique` isn't a constant `false`, so it's taken as unique)"
+        } else {
+            ""
+        };
         Diagnostic::error(
-            format!("`{name}` is added twice: Bevy refuses a plugin already added (`plugin was already added in application`)"),
+            format!("`{name}` is added twice: Bevy refuses a plugin already added (`plugin was already added in application`){why}"),
             span,
         )
-        .with_help("add each plugin once")
+        .with_help("add each plugin once, or return `false` from its `is_unique`")
     });
-    doubles.chain(twice).collect()
+    let not_followed = plan.not_followed.into_iter().map(|(what, span)| {
+        Diagnostic::error(
+            format!("{what} can't be followed before the mod runs, so what it adds isn't known"),
+            span,
+        )
+        .with_help("add the plugin by its name (`app.add_plugins(MyPlugin)`) or call the function that adds it (`setup(app)`)")
+    });
+    let once = plan.once.into_iter().map(|(message, span)| {
+        Diagnostic::warning(message, span)
+            .with_code("plugin_registered_once")
+            .with_help("what `plugin` adds is read before the mod runs, so each registration is made once; Bevy would make it each time the call runs")
+    });
+    doubles
+        .chain(twice)
+        .chain(not_followed)
+        .chain(once)
+        .collect()
 }
 
 /// The functions in a dependency (in the module of the program's
