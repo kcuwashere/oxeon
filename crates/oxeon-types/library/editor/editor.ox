@@ -1,6 +1,6 @@
 //! The editor's API for its plugins ([docs/editor/API.md]): every call is
-//! a JSON message, made with `editor::call`, and the calls written so far
-//! have typed functions (`editor::log::list()`, `editor::world::get(..)`).
+//! a JSON message, made with `editor::call`, and every level-0 call has a
+//! typed function (`editor::log::list()`, `editor::world::get(..)`).
 //! A call is made as the plugin, with the grants the user approved; one
 //! that needs a grant the plugin hasn't is refused with `not_granted`.
 //! Calls are made from a plugin's systems and observers; elsewhere (its
@@ -75,13 +75,67 @@ fn message(name: &str, mut fields: Vec<(String, Json)>) -> Json {
     Json::Object(fields)
 }
 
-/// The edit log (API.md, "Editing the world: the edit log").
+/// The edit log (API.md, "Editing the world: the edit log", "Replaying
+/// the log, one edit at a time", "Keeping edits: the scene file").
 pub mod log {
     use super::{Error, Json};
 
     /// `log.list`: every entry of the edit log, oldest first. Needs `read`.
     pub fn list() -> Result<Json, Error> {
         super::call(&super::message("log.list", Vec::new()))
+    }
+
+    /// `log.revert`: writes entry `n`'s old value back; the entry, now
+    /// `reverted`. Needs `edit`.
+    pub fn revert(n: u32) -> Result<Json, Error> {
+        super::call(&super::message("log.revert", vec![number("n", n)]))
+    }
+
+    /// `log.revert_all`: reverts every `applied` entry, newest first; the
+    /// entries it changed. Needs `edit`.
+    pub fn revert_all() -> Result<Json, Error> {
+        super::call(&super::message("log.revert_all", Vec::new()))
+    }
+
+    /// `log.keep`: writes entry `n` into its session's scene file; the
+    /// entry, with `kept: true`. Needs `read` and `scene`.
+    pub fn keep(n: u32) -> Result<Json, Error> {
+        super::call(&super::message("log.keep", vec![number("n", n)]))
+    }
+
+    /// `log.replay`: starts replaying the log's live entries into the game
+    /// attached as `session`, all reverted first: the `Replay`, at 0.
+    /// Needs `edit`.
+    pub fn replay(session: u32) -> Result<Json, Error> {
+        super::call(&super::message("log.replay", vec![number("session", session)]))
+    }
+
+    /// `log.step`: the replay applies its next edit; the `Replay`. Needs
+    /// `edit`.
+    pub fn step() -> Result<Json, Error> {
+        super::call(&super::message("log.step", Vec::new()))
+    }
+
+    /// `log.back`: the replay reverts its current edit; the `Replay`.
+    /// Needs `edit`.
+    pub fn back() -> Result<Json, Error> {
+        super::call(&super::message("log.back", Vec::new()))
+    }
+
+    /// `log.replay_state`: the `Replay` running, or `Json::Null` when none
+    /// runs. Needs `read`.
+    pub fn replay_state() -> Result<Json, Error> {
+        super::call(&super::message("log.replay_state", Vec::new()))
+    }
+
+    /// `log.replay_end`: ends the replay, leaving the game as it is; the
+    /// `Replay` as it ended. Needs `edit`.
+    pub fn replay_end() -> Result<Json, Error> {
+        super::call(&super::message("log.replay_end", Vec::new()))
+    }
+
+    fn number(name: &str, n: u32) -> (String, Json) {
+        (name.to_string(), Json::Number(n.to_string()))
     }
 }
 
@@ -93,6 +147,51 @@ pub mod session {
     /// (`state` is `"attached"` or `"lost"`). Needs `read`.
     pub fn list() -> Result<Json, Error> {
         super::call(&super::message("session.list", Vec::new()))
+    }
+
+    /// `session.attach`: attaches the game whose companion listens on
+    /// `address` (`127.0.0.1:15703`), with its editor `token`: the new
+    /// `Session`. Needs `sessions`.
+    pub fn attach(address: &str, token: &str) -> Result<Json, Error> {
+        super::call(&super::message(
+            "session.attach",
+            vec![
+                ("address".to_string(), Json::Str(address.to_string())),
+                ("token".to_string(), Json::Str(token.to_string())),
+            ],
+        ))
+    }
+
+    /// `session.detach`: detaches the game attached as `session`. Needs
+    /// `sessions`.
+    pub fn detach(session: u32) -> Result<(), Error> {
+        super::call(&super::message(
+            "session.detach",
+            vec![("session".to_string(), Json::Number(session.to_string()))],
+        ))?;
+        Ok(())
+    }
+
+    /// `session.scene`: names `path` (a `.scn.ron` or `.scn` file) the
+    /// scene file of the game attached as `session`, where `log.keep` and
+    /// `scene.move` write: the `Session`. Needs `scene`.
+    pub fn scene(session: u32, path: &str) -> Result<Json, Error> {
+        super::call(&super::message(
+            "session.scene",
+            vec![
+                ("session".to_string(), Json::Number(session.to_string())),
+                ("path".to_string(), Json::Str(path.to_string())),
+            ],
+        ))
+    }
+
+    /// `session.timing`: the game's time per frame, `{ frames, frame_us,
+    /// remote_us, frame_total_us, remote_total_us }`. Needs `read`.
+    pub fn timing(session: u32) -> Result<Json, Error> {
+        super::call(&super::message(
+            "session.timing",
+            vec![("session".to_string(), Json::Number(session.to_string()))],
+        ))
     }
 }
 
@@ -150,6 +249,61 @@ pub mod world {
         }
         fields.push(("value".to_string(), value));
         super::call(&super::message("world.set", fields))
+    }
+
+    /// `world.get_resource`: the resource `resource` (a full type path) of
+    /// the game attached as `session`, `{ resource, value }`. Needs `read`.
+    pub fn get_resource(session: u32, resource: &str) -> Result<Json, Error> {
+        super::call(&super::message(
+            "world.get_resource",
+            vec![
+                ("session".to_string(), Json::Number(session.to_string())),
+                ("resource".to_string(), Json::Str(resource.to_string())),
+            ],
+        ))
+    }
+
+    /// `world.set` of a resource: writes `value` into `resource` (a full
+    /// type path) of the game attached as `session`, the whole value or
+    /// its `field`, and records it in the edit log: the log's entry.
+    /// Needs `edit`.
+    pub fn set_resource(
+        session: u32,
+        resource: &str,
+        field: Option<&str>,
+        value: Json,
+    ) -> Result<Json, Error> {
+        let mut fields = vec![
+            ("session".to_string(), Json::Number(session.to_string())),
+            ("resource".to_string(), Json::Str(resource.to_string())),
+        ];
+        if let Some(field) = field {
+            fields.push(("field".to_string(), Json::Str(field.to_string())));
+        }
+        fields.push(("value".to_string(), value));
+        super::call(&super::message("world.set", fields))
+    }
+}
+
+/// The scene file (API.md, "Moving an entity into the scene file").
+pub mod scene {
+    use super::{Error, Json};
+
+    /// `scene.move`: writes `entity` (`Entity::to_bits`) of the game
+    /// attached as `session` into its scene file, under the stable `id`
+    /// (or the one the game gave it): `{ session, entity, id, number,
+    /// components, left }`. Needs `edit` and `scene`. (`move` is Rust's
+    /// keyword, hence the name.)
+    pub fn move_entity(session: u32, entity: u64, id: Option<&str>) -> Result<Json, Error> {
+        let entity = Json::Object(vec![("entity".to_string(), Json::Number(entity.to_string()))]);
+        let mut fields = vec![
+            ("session".to_string(), Json::Number(session.to_string())),
+            ("entity".to_string(), entity),
+        ];
+        if let Some(id) = id {
+            fields.push(("id".to_string(), Json::Str(id.to_string())));
+        }
+        super::call(&super::message("scene.move", fields))
     }
 }
 
