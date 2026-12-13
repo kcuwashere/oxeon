@@ -264,7 +264,7 @@ fn only_the_cores_nodes_are_styled_by_the_core() {
     let mut app = start(Editor::new());
     run(&mut app, 1);
     let frame = app.world().resource::<Frame>();
-    let (root, command_line) = (frame.root, frame.command_line);
+    let (root, command_line, cursor) = (frame.root, frame.command_line, frame.cursor);
     let mut styled: Vec<(Entity, Styled)> = app
         .world_mut()
         .query::<(Entity, &Styled)>()
@@ -272,7 +272,11 @@ fn only_the_cores_nodes_are_styled_by_the_core() {
         .map(|(e, s)| (e, *s))
         .collect();
     styled.sort_by_key(|(e, _)| *e);
-    let mut want = vec![(root, Styled::Surface), (command_line, Styled::Raised)];
+    let mut want = vec![
+        (root, Styled::Surface),
+        (command_line, Styled::Raised),
+        (cursor, Styled::Cursor),
+    ];
     want.sort_by_key(|(e, _)| *e);
     assert_eq!(styled, want);
     assert!(app.world().get::<ChildOf>(root).is_none());

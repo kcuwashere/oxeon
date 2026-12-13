@@ -8,8 +8,9 @@ use std::collections::HashMap;
 
 use bevy_app::{App, Last};
 use bevy_ecs::prelude::*;
+use bevy_text::TextSpan;
 use bevy_ui::widget::Text;
-use bevy_ui::{Display, FlexDirection, Node, Val};
+use bevy_ui::{Display, FlexDirection, JustifyContent, Node, Overflow, Val};
 use oxeon::{HiddenFromMods, ModReport, OwnedByMod};
 use oxeon_editor::{Dock, UiChange};
 
@@ -25,9 +26,14 @@ pub struct Frame {
     pub left: Entity,
     pub right: Entity,
     pub bottom: Entity,
-    /// Between the side docks: the command line's lines and answers.
+    /// Between the side docks: the command line's lines and answers, a
+    /// node each ([`crate::CommandLine`]), the newest at the bottom.
     pub centre: Entity,
+    /// What's typed, after its `:` (empty while nothing is).
     pub command_line: Entity,
+    /// The command line's cursor: a span of its text, a space while a
+    /// line is typed, empty otherwise.
+    pub cursor: Entity,
     /// Each panel's outer node (with its title row), by the panel's own.
     pub panels: HashMap<Entity, Entity>,
 }
@@ -73,12 +79,38 @@ pub(crate) fn build(app: &mut App) {
             ..Node::default()
         },
     );
-    let left = core(world, hidden(column(0.0)));
-    let centre = core(world, column(1.0));
-    let right = core(world, hidden(column(0.0)));
-    let bottom = core(world, hidden(column(0.0)));
+    // The side docks a fifth of the width each (resizing comes later),
+    // the bottom one at most two fifths of the height.
+    let side = || Node {
+        width: Val::Percent(20.0),
+        min_width: Val::Px(200.0),
+        overflow: Overflow::clip(),
+        ..column(0.0)
+    };
+    let left = core(world, hidden(side()));
+    // The newest line at the bottom; older ones go off the top.
+    let centre = core(
+        world,
+        Node {
+            justify_content: JustifyContent::FlexEnd,
+            overflow: Overflow::clip(),
+            ..column(1.0)
+        },
+    );
+    let right = core(world, hidden(side()));
+    let bottom = core(
+        world,
+        hidden(Node {
+            max_height: Val::Percent(40.0),
+            overflow: Overflow::clip(),
+            ..column(0.0)
+        }),
+    );
     let command_line = world
-        .spawn((Node::default(), Text::new(":"), HiddenFromMods))
+        .spawn((Node::default(), Text::new(""), HiddenFromMods))
+        .id();
+    let cursor = world
+        .spawn((TextSpan::new(""), HiddenFromMods, ChildOf(command_line)))
         .id();
     for (child, parent) in [
         (middle, root),
@@ -92,6 +124,7 @@ pub(crate) fn build(app: &mut App) {
     }
     theme::style(world, root, Styled::Surface);
     theme::style(world, command_line, Styled::Raised);
+    theme::style(world, cursor, Styled::Cursor);
     let allocator = world.entity_allocator().build_remote_allocator();
     app.insert_resource(Frame {
         root,
@@ -100,6 +133,7 @@ pub(crate) fn build(app: &mut App) {
         bottom,
         centre,
         command_line,
+        cursor,
         panels: HashMap::new(),
     });
     app.world_mut()

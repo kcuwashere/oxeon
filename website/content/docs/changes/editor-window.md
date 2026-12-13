@@ -1,0 +1,1 @@
+- `oxeon-editor` opens a window: the panels in their docks, the commands' answers in the centre, and a command line taking keys (`:` starts a line, Enter runs it, Escape drops it, Backspace, Up and Down for the lines run). A click on a plugin's button presses it. `--headless`, or a machine without a display, runs it on standard input as before.

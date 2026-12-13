@@ -263,6 +263,7 @@ ArgSpec     = { name: string, kind: "string" | "integer" | "entity" | "session",
   - `integer`, `string`: as written.
 - In a command that reads or writes components, a component is named by its full type path, or by the last part of it (`Transform`) when only one of the entity's components has that name.
 - An error shows on the line, with its code; the editor never stops on a bad line.
+- **Keys**, in the window: `:` starts a line, typed text adds to it, Backspace takes a character back (and the line once it's empty), Escape drops the line, Up and Down go through the lines run (the last 100), Enter runs it. The centre shows the line as typed, then the answer, its JSON a line at a time (at most 200 lines; a line counts the rest) or `error[code]: message`. Headless (`oxeon-editor --headless`, or without a display), lines come from standard input, answers go to standard output and errors to standard error.
 
 ### Level 0's core commands
 
@@ -451,7 +452,7 @@ Access is full by default. The game restricts it, and the companion enforces the
 
 ## UI
 
-Status: panels built, headless (`editor/app`): the frame's nodes, the docks and `ui.panel`, `ui.close`, `ui.panels`, `:panels`, `:hide`, `:show`. Not yet: a window, the centre's lines, and keys.
+Status: built (`editor/app`): the frame's nodes in a window (`oxeon-editor`; headless with `--headless` or without a display), the docks and `ui.panel`, `ui.close`, `ui.panels`, `:panels`, `:hide`, `:show`, the centre's lines and answers, and keys on the command line. Not yet: scrolling the centre, resizing the docks.
 
 The editor's UI is Bevy UI in the editor's own world. The core draws the frame: a window split into docks, and the command line. A plugin draws inside panels, with the Bevy UI components mods already have (`Node`, `Text`, `BackgroundColor`, `BorderColor`, `ChildOf`).
 
@@ -462,7 +463,7 @@ Panel = { name: string, title: string, dock: Dock, entity: u64, shown: bool }
 
 - **A panel** is a node the core makes for a plugin, in a dock, with a title row the core draws. The plugin fills it: its own nodes, parented to the panel's `entity` with `ChildOf`. The core places, shows and hides the panel; the plugin decides what is in it.
   *Why the core makes the node:* the call says which plugin asks, so the name is checked against its namespace, and the dock's layout stays the core's; the plugin needs only an entity to parent to.
-- **Docks.** `left` and `right` beside the centre, `bottom` above the command line. The centre shows the command line's lines and answers. A dock with no panel shown takes no space; a dock's panels are stacked in the order they were made, each with an equal share. Resizing, tabs and floating panels come later, as the core's.
+- **Docks.** `left` and `right` beside the centre, a fifth of the window's width each, `bottom` above the command line, at most two fifths of its height. The centre shows the command line's lines and answers, the newest at the bottom (the last 500 lines). A dock with no panel shown takes no space; a dock's panels are stacked in the order they were made, each with an equal share. Resizing, tabs and floating panels come later, as the core's.
 - **Names** are `namespace.name`, the namespace the plugin's package, as commands' are (a name alone, `log`, is put in it). One panel per name: a plugin making a panel it has again replaces it, with a new, empty node (as a plugin reloading does). A name takes at most 64 bytes, namespace included (`bad_name` past it), a title at most 256 (`bad_argument`), and a plugin has at most 16 panels at once (`too_many_panels`; replacing one of its own is no new one, and the user's aren't limited).
 - **A panel goes** when its plugin fails (any of its calls, as `ModReport::Failed` reports, or a compile that keeps nothing running), and when its plugin is unloaded or reloaded (a reloaded plugin makes its panels again if it wants them; `Editor::plugin_unloaded`, which the app calls before the new version runs): the plugin may make it again. A plugin refused at start never runs, so has none.
 
@@ -483,7 +484,7 @@ Panel = { name: string, title: string, dock: Dock, entity: u64, shown: bool }
 - **Lists.** A panel that lists many things makes rows only for what shows; a virtualized list for that comes with the first panel that needs it (the hierarchy), with its own spec.
 - **Grants.** None: panels reach neither a game nor the machine.
 - **In the `editor` library**: `editor::ui::panel(name, title, dock)` gives an `editor::ui::Panel` whose `entity` is an `Entity`; `editor::ui::close(name)`, `editor::ui::panels()`.
-- **Tests** run the editor headless: a panel's nodes, their parents and their colours are read from the world, without a window.
+- **Tests** run the editor headless: a panel's nodes, their parents and their colours, and the centre's lines, are read from the world, and keys written as Bevy's `KeyboardInput` messages, without a window.
 - **The first panel** built on these is the edit log, an example plugin (`editor/examples/edit_log`, [EDITOR.md](../EDITOR.md), "Running in the editor"): `ui.panel`, rows remade with one `log.list` when the log's events or `core.theme_changed` come, styled from `editor::Theme`.
 
 ## Theme
@@ -517,7 +518,7 @@ Color  = "#rrggbb"
 - `bad_argument` is a colour that isn't `#rrggbb` (either case; kept lowercase), or a size that isn't positive or is larger than 1000 (logical pixels; `line_height`, a multiple of the font size, at most 10). A token missing, extra or of the wrong type is `bad_call`. A plugin defining a theme again (reloading) replaces it; if it's the current one, `core.theme_changed` follows. A plugin defines at most 16 themes (`too_many_themes`), each name at most 64 bytes. `low_contrast`'s ratio is rounded down (4.48 shows as `4.48:1`, never `4.50:1`).
 - **Who may.** A plugin names its themes in its namespace (a name alone is put in it) and can't take another's or the core's (`bad_name`); the user may name any, but not take a plugin's or `core.default` (`taken`). Any plugin may set the current theme (`theme.set`), as a theme plugin does. Themes stay when their plugin is unloaded: they're data, checked when defined, and a reload replaces them in place, so the editor never flickers back to `core.default` meanwhile.
 - **Grants.** None, as for panels.
-- **The core's nodes** follow the theme: the frame's root and each panel's outer node take `surface`, the title rows and the command line `surface_raised` with `text` at `font_size` and `line_height` (`oxeon_editor_app::Styled`).
+- **The core's nodes** follow the theme: the frame's root and each panel's outer node take `surface`, the title rows and the command line `surface_raised` with `text` at `font_size` and `line_height`, the cursor a block of `text`, and the centre's lines `text_muted` (as typed), `text` (answers) or `error` at `font_size` (`oxeon_editor_app::Styled`).
 - **The resource** `editor::Theme` has the tokens as fields, flat (`theme.surface`, `theme.space[2]`), and `name`; `space` is a `Vec<f32>` of four, as fixed-size arrays don't cross to mods yet.
 - **In the `editor` library**: `editor::Theme`; `editor::theme::define(name, tokens)` (`tokens` a `Json` object), `editor::theme::set(name)`, `editor::theme::get()`, `editor::theme::list()`.
 - **The theme example** is a light theme, an example plugin (`editor/examples/light_theme`, [EDITOR.md](../EDITOR.md), "Running in the editor"): `theme.define` and `theme.set` from a `Startup` system, its tokens at 7:1 for every checked pair.

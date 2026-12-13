@@ -1,8 +1,14 @@
-//! `oxeon-editor`, headless for now: the editor's app, which loads the
-//! installed plugins at start (a refused one is reported on standard error),
-//! and its command line: one command per line on standard input, each
-//! answer as JSON on standard output (an error on standard error, and the
-//! run goes on). It stops when standard input ends.
+//! `oxeon-editor`: the editor's app, which loads the installed plugins at
+//! start (a refused one is reported on standard error), in a window: the
+//! docks and their panels, the centre with the command line's lines and
+//! answers, and the command line taking keys. It stops when the window
+//! closes.
+//!
+//! Headless (`--headless`, or without a display: neither `WAYLAND_DISPLAY`
+//! nor `DISPLAY` set on Linux and the BSDs), its command line is standard
+//! input: one command per line, each answer as JSON on standard output (an
+//! error on standard error, and the run goes on). It stops when standard
+//! input ends.
 
 use std::io::{BufRead, Write};
 use std::sync::Mutex;
@@ -19,15 +25,21 @@ use oxeon_editor_app::{Core, PluginRefused};
 #[derive(Resource)]
 struct Lines(Mutex<Receiver<String>>);
 
-const USAGE: &str = "usage: oxeon-editor [--config <folder>] [--build-deadline <seconds>]";
+const USAGE: &str =
+    "usage: oxeon-editor [--headless] [--config <folder>] [--build-deadline <seconds>]";
 
 fn main() {
     // Plugins are installed in `--config <folder>`, by default
     // `$OXEON_HOME/editor` (`~/.oxeon/editor`).
     let mut config: Option<std::path::PathBuf> = None;
     let mut build = oxeon_editor_app::PluginBuild::default();
+    let mut headless = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if arg == "--headless" {
+            headless = true;
+            continue;
+        }
         match (arg.as_str(), args.next()) {
             ("--config", Some(dir)) if config.is_none() => config = Some(dir.into()),
             ("--build-deadline", Some(seconds)) => match seconds
@@ -60,6 +72,13 @@ fn main() {
         Some(config) => oxeon_editor::Editor::with_config(config),
         None => oxeon_editor::Editor::new(),
     };
+    if !headless && has_display() {
+        oxeon_editor_app::window_app(editor)
+            .insert_resource(build)
+            .add_systems(Update, report)
+            .run();
+        return;
+    }
     let (send, lines) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
@@ -75,6 +94,15 @@ fn main() {
         .insert_resource(build)
         .add_systems(Update, (report, command_line).chain())
         .run();
+}
+
+/// Whether a window can open: always on Windows and macOS; elsewhere, when
+/// a Wayland or X11 display is named.
+fn has_display() -> bool {
+    cfg!(any(windows, target_os = "macos"))
+        || ["WAYLAND_DISPLAY", "DISPLAY"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
 }
 
 /// Refused plugins, and what happens to those loaded: on standard error.

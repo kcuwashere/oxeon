@@ -7,8 +7,8 @@
 use bevy_color::Color;
 use bevy_ecs::prelude::*;
 use bevy_reflect::Reflect;
-use bevy_text::{FontSize, LineHeight, TextColor, TextFont};
-use bevy_ui::BackgroundColor;
+use bevy_text::{FontSize, LineHeight, TextBackgroundColor, TextColor, TextFont};
+use bevy_ui::{BackgroundColor, Node, UiRect, Val};
 
 use crate::Core;
 
@@ -71,6 +71,14 @@ pub enum Styled {
     /// A title row or the command line: `surface_raised`, and its text in
     /// `text` at `font_size`.
     Raised,
+    /// The command line's cursor: a block of `text`.
+    Cursor,
+    /// A line of the centre as it was typed: `text_muted` at `font_size`.
+    Typed,
+    /// A line of a command's answer in the centre: `text` at `font_size`.
+    Answer,
+    /// A command's error in the centre: `error` at `font_size`.
+    Error,
 }
 
 /// The core's theme generation [`Theme`] was last written at.
@@ -92,6 +100,18 @@ pub(crate) fn style(world: &mut World, entity: Entity, role: Styled) {
     let Ok(mut node) = world.get_entity_mut(entity) else {
         return;
     };
+    // A row of text is a line high though empty, with `space[1]` beside
+    // its text.
+    let line = theme.font_size * theme.line_height;
+    let beside = theme.space.get(1).copied().unwrap_or_default();
+    if matches!(
+        role,
+        Styled::Raised | Styled::Typed | Styled::Answer | Styled::Error
+    ) && let Some(mut layout) = node.get_mut::<Node>()
+    {
+        layout.min_height = Val::Px(line);
+        layout.padding = UiRect::horizontal(Val::Px(beside));
+    }
     match role {
         Styled::Surface => {
             node.insert((role, BackgroundColor(theme.surface)));
@@ -101,6 +121,33 @@ pub(crate) fn style(world: &mut World, entity: Entity, role: Styled) {
                 role,
                 BackgroundColor(theme.surface_raised),
                 TextColor(theme.text),
+                TextFont {
+                    font_size: FontSize::Px(theme.font_size),
+                    ..TextFont::default()
+                },
+                LineHeight::RelativeToFont(theme.line_height),
+            ));
+        }
+        Styled::Cursor => {
+            node.insert((
+                role,
+                TextBackgroundColor(theme.text),
+                TextFont {
+                    font_size: FontSize::Px(theme.font_size),
+                    ..TextFont::default()
+                },
+                LineHeight::RelativeToFont(theme.line_height),
+            ));
+        }
+        Styled::Typed | Styled::Answer | Styled::Error => {
+            let color = match role {
+                Styled::Typed => theme.text_muted,
+                Styled::Error => theme.error,
+                _ => theme.text,
+            };
+            node.insert((
+                role,
+                TextColor(color),
                 TextFont {
                     font_size: FontSize::Px(theme.font_size),
                     ..TextFont::default()
