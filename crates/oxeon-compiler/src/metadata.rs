@@ -6,7 +6,8 @@
 //! module only runs with the bindings it was compiled against: the
 //! component layouts it reads and writes come from them), and the
 //! module's functions, systems, layouts, command components, the game's
-//! methods it calls, log sites and types.
+//! methods it calls, log sites, types and the names its dependencies' types are
+//! shared under.
 
 use crate::{
     Compiled, FieldLayout, FunctionInfo, HeapNode, HeapShape, Layout, MethodUse, QueryComponent,
@@ -18,7 +19,7 @@ use oxeon_diagnostics::Span;
 pub const SECTION: &str = "oxeon";
 
 /// The section's format; a module of another one isn't loaded.
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 
 /// `compiled`'s module with its metadata, for `bindings` (the host
 /// prelude it was compiled with), in a custom section at its end.
@@ -129,6 +130,7 @@ pub fn embed(compiled: &Compiled, bindings: &str) -> Vec<u8> {
         }
         w.layout(&t.layout);
     }
+    w.strs(&compiled.shared_crates);
     let mut out = compiled.wasm.clone();
     custom_section(&mut out, SECTION, &w.0);
     out
@@ -276,6 +278,7 @@ pub fn load(wasm: &[u8], bindings: &str) -> Result<Compiled, String> {
                 layout: r.layout()?,
             });
         }
+        let shared_crates = r.strs()?;
         Some(Compiled {
             wasm: wasm.to_vec(),
             warnings: Vec::new(),
@@ -288,6 +291,7 @@ pub fn load(wasm: &[u8], bindings: &str) -> Result<Compiled, String> {
             log_sites,
             types,
             tests: Vec::new(),
+            shared_crates,
         })
     };
     let compiled = decode(&mut r).ok_or_else(bad)?;
@@ -331,6 +335,13 @@ fn validate(c: &Compiled) -> Result<(), String> {
                 t.path
             ));
         }
+    }
+    // A dependency's shared type only from a dependency it lists: a module
+    // claiming another's would read and write the mods' sharing it.
+    if let Some((name, krate)) = crate::undeclared_shared(c) {
+        return wrong(format!(
+            "it names `{name}`, a type shared by mods depending on `{krate}`, which isn't one of its dependencies"
+        ));
     }
     let size_of = |ty: &str| -> Option<u64> {
         match crate::layout::Scalar::from_name(ty) {

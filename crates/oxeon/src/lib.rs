@@ -195,7 +195,6 @@ impl Plugin for OxeonPlugin {
             .init_resource::<OxeonBindings>()
             .init_resource::<LoadedMods>()
             .init_resource::<PendingMods>()
-            .init_resource::<components::SharedTypes>()
             .init_resource::<systems::ModFrame>()
             .init_resource::<messages::ModMessages>()
             .init_resource::<events::ModTriggers>()
@@ -666,6 +665,9 @@ enum Pending {
         methods: Vec<methods::Resolved>,
         /// Its grants, for the game's own module.
         os: Option<Arc<oxeon_runtime::OsGrants>>,
+        /// Its dependencies' shared types, held for it (given back if it's
+        /// dropped uninstalled).
+        shared: components::Reservation,
     },
     /// A mod was removed.
     Remove(AssetId<OxeonSource>),
@@ -923,11 +925,17 @@ fn compile_mods(
     runtime: Res<OxeonRuntime>,
     mods: Res<LoadedMods>,
     mut pending: ResMut<PendingMods>,
-    mut shared: ResMut<components::SharedTypes>,
+    // (Added with the first mod: Bevy keeps resources as entities, so one
+    // more changes the order a game's queries list entities in, which a
+    // game without mods shouldn't see; `examples/ecs.rs --native` lists
+    // its unit first.)
+    shared: Option<Res<components::SharedTypes>>,
+    mut commands: Commands,
     mut reports: MessageWriter<ModReport>,
     #[cfg_attr(not(feature = "compiler"), allow(unused_variables))] overflow: Res<OverflowChecks>,
     mut grants: Option<ResMut<GameGrants>>,
 ) {
+    let mut shared = shared.as_deref().cloned();
     // A change can arrive as several events; handle each mod once.
     let mut changed = Vec::new();
     for event in events.read() {
@@ -1003,6 +1011,19 @@ fn compile_mods(
                 oxeon_compiler::Span::default(),
             )]),
         };
+        // A dependency's shared type only from a dependency it was built
+        // with (the compiler writes them, but a module compiled ahead of
+        // time could claim any).
+        let result = result.and_then(|c| match oxeon_compiler::undeclared_shared(&c) {
+            Some((name, krate)) => Err(vec![oxeon_compiler::Diagnostic::error(
+                format!(
+                    "`{}` is a type shared by the mods depending on `{krate}`, which isn't one of this mod's dependencies",
+                    oxeon_compiler::shown_type_names(&name)
+                ),
+                oxeon_compiler::Span::default(),
+            )]),
+            None => Ok(c),
+        });
         let compiled = match result {
             Ok(compiled) => compiled,
             Err(errors) => {
@@ -1111,6 +1132,31 @@ fn compile_mods(
                 continue;
             }
         };
+        // Its dependencies' types it shares with the other mods: laid out
+        // as theirs, or refused; held for it from here (a failure below
+        // drops the reservation, giving them back).
+        let registry = shared.get_or_insert_with(|| {
+            let registry = components::SharedTypes::default();
+            commands.insert_resource(registry.clone());
+            registry
+        });
+        let reservation = match registry.reserve(&path, &layouts) {
+            Ok(reservation) => reservation,
+            Err(e) => {
+                bevy_log::error!("{path}: {e}");
+                reports.write(ModReport::CompileFailed {
+                    name: path.clone(),
+                    errors: vec![e.clone()],
+                    diagnostics: vec![diagnostics::Diagnostic::error(
+                        e,
+                        diagnostics::Span::default(),
+                    )],
+                    source: source.source.clone(),
+                    kept_previous: mods.0.contains_key(&id),
+                });
+                continue;
+            }
+        };
         // The game's methods it calls: the game's, with the same
         // arguments and result.
         let resolved = match methods::resolve(&bindings.methods, &compiled.methods, &layouts) {
@@ -1130,22 +1176,6 @@ fn compile_mods(
                 continue;
             }
         };
-        // Its dependencies' types it shares with the other mods: laid out
-        // as theirs, or refused.
-        if let Err(e) = shared.take(&path, &layouts) {
-            bevy_log::error!("{path}: {e}");
-            reports.write(ModReport::CompileFailed {
-                name: path.clone(),
-                errors: vec![e.clone()],
-                diagnostics: vec![diagnostics::Diagnostic::error(
-                    e,
-                    diagnostics::Span::default(),
-                )],
-                source: source.source.clone(),
-                kept_previous: mods.0.contains_key(&id),
-            });
-            continue;
-        }
         bevy_log::info!("loaded {path} ({} system(s))", compiled.systems.len());
         reports.write(ModReport::Loaded {
             name: path.clone(),
@@ -1166,6 +1196,11 @@ fn compile_mods(
                 .map(|w| w.render_plain(&path, &source.source))
                 .collect(),
         });
+        // A version compiled earlier and not installed yet is superseded:
+        // dropped, its reservation with it.
+        pending
+            .0
+            .retain(|p| !matches!(p, Pending::Install { id: other, .. } if *other == id));
         pending.0.push(Pending::Install {
             id,
             path,
@@ -1174,6 +1209,7 @@ fn compile_mods(
             module,
             methods: resolved,
             os,
+            shared: reservation,
         });
     }
 }
@@ -1207,14 +1243,16 @@ fn install_mods(world: &mut World) {
                     editor::unloaded(world, &old.m.path);
                     old.m.status.remove(&old.m.path);
                     reflect::unregister(world, &old.m.path);
+                    // (First, so its shared resources go unless another
+                    // mod uses them.)
+                    if let Some(shared) = world.get_resource::<components::SharedTypes>() {
+                        shared.remove(&old.m.path);
+                    }
                     if restart {
                         restart_mod(world, &old.m.path);
                     } else {
                         components::remove_mod_resources(world, &old.m.path);
                     }
-                    world
-                        .resource_mut::<components::SharedTypes>()
-                        .release(&old.m.path);
                 }
             }
             Pending::Install {
@@ -1225,6 +1263,7 @@ fn install_mods(world: &mut World) {
                 module,
                 methods,
                 os,
+                shared,
             } => {
                 // The handles it holds stay good across a reload. A new
                 // mod's table starts with the handles every mod is given.
@@ -1242,6 +1281,10 @@ fn install_mods(world: &mut World) {
                         handles = old.m.handles.clone();
                     }
                 }
+                // Its shared types are the mod's now; a shared resource
+                // the previous version used and no mod does any more goes.
+                let dropped = shared.install();
+                components::remove_unused_shared_resources(world, &dropped);
                 let loaded = Loaded {
                     compiled: *compiled,
                     layouts,

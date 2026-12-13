@@ -19,9 +19,10 @@ pub const OWN_PREFIX: &str = "crate::";
 const SHARED_ATTR: &str = "oxeon_shared";
 
 /// Whether `name` (as the host knows a type) is a dependency's type that
-/// mods share: `common@0.1::Score`, `common@0.1::Pair<u32>`, not one
-/// holding a module's own type (`common@0.1::Pair<crate::Mine>`), which
-/// stays that module's.
+/// mods share: `common@0.1::Score`, `common@0.1::Pair<u32>`, with the
+/// hash of where the package is from after a `#` (`common@0.1#9f..::Score`,
+/// `oxeon_package::PackageInfo::shared_name`), not one holding a module's
+/// own type (`common@0.1::Pair<crate::Mine>`), which stays that module's.
 pub fn is_shared(name: &str) -> bool {
     let Some((head, _)) = name.split_once("::") else {
         return false;
@@ -29,12 +30,17 @@ pub fn is_shared(name: &str) -> bool {
     let Some((krate, version)) = head.split_once('@') else {
         return false;
     };
+    let (version, source) = match version.split_once('#') {
+        Some((version, source)) => (version, Some(source)),
+        None => (version, None),
+    };
     !krate.is_empty()
         && krate.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !version.is_empty()
         && version
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && source.is_none_or(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit()))
         && !contains_own(name)
 }
 
@@ -100,11 +106,11 @@ impl Collect<'_> {
     }
 }
 
-/// `#[oxeon_shared = "common@0.1"]`'s name.
-pub(crate) fn shared_attr(attrs: &[ast::Attribute]) -> Option<String> {
+/// `#[oxeon_shared = "common@0.1"]`'s name (an outer attribute).
+pub fn shared_attr(attrs: &[ast::Attribute]) -> Option<String> {
     attrs.iter().find_map(|a| {
         let name = a.path.segments.last()?;
-        if name.ident.name != SHARED_ATTR {
+        if a.inner || name.ident.name != SHARED_ATTR {
             return None;
         }
         match &a.args {
@@ -153,7 +159,11 @@ impl Visitor for Collect<'_> {
         };
         let is_fn = matches!(item.kind, ast::ItemKind::Fn(_));
         // A dependency whose types mods share: named from its own root.
-        if let Some(shared) = shared_attr(&item.attrs) {
+        // (Only the loader writes the attribute, on a dependency's module:
+        // the compiler refuses it anywhere else.)
+        if let ast::ItemKind::Mod(_) = item.kind
+            && let Some(shared) = shared_attr(&item.attrs)
+        {
             let root = std::mem::replace(&mut self.root, format!("{shared}::"));
             let path = std::mem::take(&mut self.path);
             walk_item(self, item);
@@ -262,7 +272,7 @@ pub fn shown(text: &str) -> String {
     drop_versions(&drop_own(text))
 }
 
-/// `common@0.1::` as `common::`.
+/// `common@0.1::` (and `common@0.1#9f..::`) as `common::`.
 fn drop_versions(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -276,7 +286,16 @@ fn drop_versions(text: &str) -> String {
         let version_len = rest[at + 1..]
             .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-'))
             .unwrap_or(rest.len() - at - 1);
-        let after = at + 1 + version_len;
+        let mut after = at + 1 + version_len;
+        // Where it's from, hashed.
+        if let Some(source) = rest[after..].strip_prefix('#') {
+            let len = source
+                .find(|c: char| !c.is_ascii_hexdigit())
+                .unwrap_or(source.len());
+            if len > 0 && source[len..].starts_with("::") {
+                after += 1 + len;
+            }
+        }
         if krate_start < at && version_len > 0 && rest[after..].starts_with("::") {
             out.push_str(&rest[..at]);
         } else {
@@ -319,6 +338,10 @@ mod tests {
             super::shown("`common@0.1::Score` in `Add<(crate::A, common@1::B)>`, a@b.c"),
             "`common::Score` in `Add<(A, common::B)>`, a@b.c"
         );
+        assert_eq!(
+            super::shown("`common@0.1#00ff12::Score`, `a@1#zz::B`, x@1#ab"),
+            "`common::Score`, `a@1#zz::B`, x@1#ab"
+        );
     }
 
     #[test]
@@ -327,6 +350,9 @@ mod tests {
         assert!(is_shared("common@0.1::Score"));
         assert!(is_shared("my_lib@1::inner::Pair<u32>"));
         assert!(is_shared("common@1.0.0-beta.1::Score"));
+        assert!(is_shared("common@0.1#0123456789abcdef::Score"));
+        assert!(!is_shared("common@0.1#::Score"));
+        assert!(!is_shared("common@0.1#xyz::Score"));
         assert!(!is_shared("common@0.1::Pair<crate::Mine>"));
         assert!(!is_shared("crate::common::Score"));
         assert!(!is_shared("Transform"));

@@ -1014,10 +1014,12 @@ impl PackageInfo {
     }
 
     /// The name mods share this package's types under when they depend on
-    /// it: its crate name and the part of its version Cargo keeps
-    /// compatible (`0.1.4` is `common@0.1`, `1.2.0` is `common@1`, `0.0.3`
-    /// is `common@0.0.3`, a pre-release whole; no version is `0.0.0`), as
-    /// Cargo resolves compatible versions of a dependency to one crate.
+    /// it: its crate name, the part of its version Cargo keeps compatible
+    /// (`0.1.4` is `common@0.1`, `1.2.0` is `common@1`, `0.0.3` is
+    /// `common@0.0.3`, a pre-release whole; no version is `0.0.0`), as
+    /// Cargo resolves compatible versions of a dependency to one crate, and
+    /// where it's from ([`PackageInfo::source_hash`]): `common@0.1#9f3c..`,
+    /// as Cargo keeps packages of one name from two sources apart.
     pub fn shared_name(&self) -> String {
         let version = self
             .manifest
@@ -1040,7 +1042,25 @@ impl PackageInfo {
                 format!("0.0.{}", part(2))
             }
         };
-        format!("{}@{compatible}", self.crate_name())
+        format!("{}@{compatible}#{}", self.crate_name(), self.source_hash())
+    }
+
+    /// Where it's from, hashed (FNV-1a, the same on every machine): a git
+    /// dependency by its repository's URL and commit, any other by its
+    /// folder (canonical, so two mods reaching one folder by two paths
+    /// agree). A registry's would go by the registry's name and version,
+    /// once registries are supported.
+    pub fn source_hash(&self) -> String {
+        let source = match &self.git {
+            Some(git) => format!("git+{}#{}", git.url, git.commit),
+            None => format!("path+{}", self.dir.display()),
+        };
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in source.bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("{h:016x}")
     }
 
     /// Its `[game]`, if it's a game.
@@ -1980,7 +2000,9 @@ mod tests {
                 ),
                 ("src/lib.ox", "pub fn f() {}\n"),
             ]);
-            Project::find(&dir).unwrap().packages[0].shared_name()
+            let name = Project::find(&dir).unwrap().packages[0].shared_name();
+            // (Where it's from comes after the `#`.)
+            name.split('#').next().unwrap().to_owned()
         };
         assert_eq!(shared(Some("0.1.4")), "my_lib@0.1");
         assert_eq!(shared(Some("1.2.0")), "my_lib@1");
@@ -1988,6 +2010,60 @@ mod tests {
         assert_eq!(shared(Some("1.0.0-beta.1")), "my_lib@1.0.0-beta.1");
         assert_eq!(shared(Some("2.0.1+build.5")), "my_lib@2");
         assert_eq!(shared(None), "my_lib@0.0.0");
+    }
+
+    /// Two packages of one name and version from two places are two
+    /// crates, as in Cargo: their types aren't shared. One folder reached
+    /// by two paths is one, and so is one git commit.
+    #[test]
+    fn shared_names_keep_sources_apart() {
+        let lib = "[package]\nname = \"common\"\nversion = \"0.1.2\"\n";
+        let dep = |path: &str| {
+            format!(
+                "[package]\nname = \"m\"\nkind = \"mod\"\n[dependencies]\ncommon = {{ path = \"{path}\" }}\n"
+            )
+        };
+        let (a, b, c) = (
+            dep("../common"),
+            dep("../x/../common/"),
+            dep("../other/common"),
+        );
+        let dir = tree(&[
+            ("common/Oxeon.toml", lib),
+            ("common/src/lib.ox", "pub struct S;\n"),
+            ("other/common/Oxeon.toml", lib),
+            ("other/common/src/lib.ox", "pub struct S;\n"),
+            ("x/.keep", ""),
+            ("a/Oxeon.toml", &a),
+            ("a/src/lib.ox", ""),
+            ("b/Oxeon.toml", &b),
+            ("b/src/lib.ox", ""),
+            ("c/Oxeon.toml", &c),
+            ("c/src/lib.ox", ""),
+        ]);
+        let shared = |m: &str| {
+            let p = Project::find(&dir.join(m)).unwrap();
+            let crates = p.crates(0, Target::Lib).unwrap();
+            crates[1].shared.clone().unwrap()
+        };
+        let (a, b, c) = (shared("a"), shared("b"), shared("c"));
+        assert!(a.starts_with("common@0.1#"), "{a}");
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert!(c.starts_with("common@0.1#"), "{c}");
+        // From git, by the repository and commit.
+        let mut p = Project::find(&dir.join("common")).unwrap().packages[0].clone();
+        let path = p.shared_name();
+        p.git = Some(GitOrigin {
+            url: "https://example.com/common".to_owned(),
+            commit: "a".repeat(40),
+        });
+        let git = p.shared_name();
+        p.dir = dir.join("other/common");
+        assert_eq!(p.shared_name(), git);
+        assert_ne!(git, path);
+        p.git.as_mut().unwrap().commit = "b".repeat(40);
+        assert_ne!(p.shared_name(), git);
     }
 
     #[test]
@@ -2023,7 +2099,10 @@ mod tests {
         );
         assert_eq!(crates[2].deps, [("math".to_owned(), 1)]);
         // Dependencies' types are shared between mods; the root's aren't.
-        let shared: Vec<Option<&str>> = crates.iter().map(|c| c.shared.as_deref()).collect();
+        let shared: Vec<Option<&str>> = crates
+            .iter()
+            .map(|c| c.shared.as_deref()?.split('#').next())
+            .collect();
         assert_eq!(shared, [None, Some("math@0.0.0"), Some("shapes@0.0.0")]);
         assert_eq!(p.target_dir(), dir.join("target"));
     }

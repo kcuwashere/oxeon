@@ -97,31 +97,41 @@ fn as_mod(source: &str) -> String {
 /// (`common`'s text, shared as `shared`), as `oxeon build` does in a mod
 /// package depending on it: `{name}.wasm` in `dir`.
 fn build(app: &App, dir: &Path, name: &str, source: &str, common: &str, shared: &str) {
+    let compiled = compile(app, dir, name, source, Some((common, shared)));
+    write_module(app, dir, name, &compiled);
+}
+
+/// Compiles the mod `name` (its `src/lib.ox`), with its own copy of
+/// `common` (its text, and the name it's shared under) if it has one.
+fn compile(
+    app: &App,
+    dir: &Path,
+    name: &str,
+    source: &str,
+    common: Option<(&str, &str)>,
+) -> oxeon_compiler::Compiled {
     let write = |path: PathBuf, text: &str| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     };
     let root = dir.join(name).join("src/lib.ox");
-    let dep = dir.join(format!("{name}-common")).join("src/lib.ox");
     write(root.clone(), source);
-    write(dep.clone(), common);
-    let mut krate = Crate::new(name, root);
-    krate.deps = vec![("common".to_owned(), 1)];
-    let dep = Crate {
-        shared: Some(shared.to_owned()),
-        ..Crate::new("common", dep)
-    };
-    let prelude = app
-        .world()
-        .resource::<oxeon::OxeonBindings>()
-        .prelude
-        .clone();
-    let program = load_crates(&[krate, dep], &Disk);
+    let mut crates = vec![Crate::new(name, root)];
+    if let Some((common, shared)) = common {
+        let dep = dir.join(format!("{name}-common")).join("src/lib.ox");
+        write(dep.clone(), common);
+        crates[0].deps = vec![("common".to_owned(), 1)];
+        crates.push(Crate {
+            shared: Some(shared.to_owned()),
+            ..Crate::new("common", dep)
+        });
+    }
+    let program = load_crates(&crates, &Disk);
     let options = oxeon_compiler::Options {
         target: oxeon_compiler::Target::Mod,
         ..Default::default()
     };
-    let compiled = oxeon_compiler::compile_program_with(&program, &prelude, &options)
+    let compiled = oxeon_compiler::compile_program_with(&program, &prelude(app), &options)
         .unwrap_or_else(|e| panic!("{e:?}"));
     let notes: Vec<&str> = compiled
         .warnings
@@ -129,9 +139,21 @@ fn build(app: &App, dir: &Path, name: &str, source: &str, common: &str, shared: 
         .map(|w| w.message.as_str())
         .collect();
     assert!(notes.is_empty(), "{name}: {notes:?}");
+    compiled
+}
+
+fn prelude(app: &App) -> String {
+    app.world()
+        .resource::<oxeon::OxeonBindings>()
+        .prelude
+        .clone()
+}
+
+/// Writes `compiled` as `{name}.wasm` in `dir`, as `oxeon build` does.
+fn write_module(app: &App, dir: &Path, name: &str, compiled: &oxeon_compiler::Compiled) {
     std::fs::write(
         dir.join(format!("{name}.wasm")),
-        oxeon_compiler::metadata::embed(&compiled, &prelude),
+        oxeon_compiler::metadata::embed(compiled, &prelude(app)),
     )
     .unwrap();
 }
@@ -394,22 +416,26 @@ fn a_shared_type_laid_out_otherwise_is_refused() {
     build(&app, &dir, "third", &user2, &other, "common@0.2");
     assert!(loaded(&load(&mut app, "first")));
     let reports = load(&mut app, "second");
-    let errors: Vec<&String> = reports
-        .iter()
-        .filter_map(|r| match r {
-            ModReport::CompileFailed { errors, .. } => Some(errors),
-            _ => None,
-        })
-        .flatten()
-        .collect();
     assert_eq!(
-        errors,
+        errors(&reports),
         [
-            "`common::Hp` is laid out differently than in the mod `first.wasm`, which uses it too: mods share `common`'s types only when they're built with the same version of `common` (`common@0.1`)"
+            "`common::Hp` is laid out differently than in the mod `first.wasm`, which uses it too: mods share `common`'s types only when they're built with the same version of `common` (`common@0.1`) from the same place"
         ]
     );
     let reports = load(&mut app, "third");
     assert!(loaded(&reports), "{reports:?}");
+    // Every struct of a dependency counts, used or not: `fourth` uses only
+    // `Points`, but its `common`'s `Hp` is laid out otherwise.
+    let points = "use common::Points;\n\n\
+        pub fn plugin(app: &mut App) {\n    app.init_resource::<Points>();\n}\n";
+    build(&app, &dir, "fourth", points, &other, "common@0.1");
+    let reports = load(&mut app, "fourth");
+    assert!(
+        errors(&reports)
+            .iter()
+            .any(|e| e.starts_with("`common::Hp` is laid out differently")),
+        "{reports:?}"
+    );
     // Once no mod uses `first`'s `Hp`, `second`'s may.
     unload(&mut app, "first");
     let reports = reload(&mut app, "second");
@@ -537,5 +563,184 @@ fn a_shared_value_is_saved_once() {
     let said = frames(&mut app, false, 1);
     // `Points` 11 + 10; four `Hp`s (7 and 2, left and loaded) less 2.
     assert_eq!(said, ["b: points 21 ticks 200 hp 10 in 4"]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The errors in `reports`.
+fn errors(reports: &[ModReport]) -> Vec<String> {
+    reports
+        .iter()
+        .filter_map(|r| match r {
+            ModReport::CompileFailed { errors, .. } => Some(errors.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// Only the loader names a dependency's types as shared: a mod writing
+/// `#[oxeon_shared]` itself is refused, as is a module compiled ahead of
+/// time that names a shared type of a package it doesn't list as a
+/// dependency. Either would otherwise read and write the values of the
+/// mods sharing that package's types.
+#[test]
+fn a_mod_cant_claim_a_shared_name() {
+    let dir = scratch("claim");
+    let mut app = game(&dir, |_| {});
+    // Written in the mod's source: compiled by the game, or by `oxeon`.
+    let forged = "#[oxeon_shared = \"common@0.1\"]\nmod common {\n    #[derive(Resource, Default)]\n    pub struct Points {\n        pub total: u32,\n    }\n}\n\n\
+        fn steal(mut points: ResMut<common::Points>) {\n    points.total = 0;\n}\n\n\
+        pub fn plugin(app: &mut App) {\n    app.init_resource::<common::Points>();\n    app.add_systems(Update, steal);\n}\n";
+    app.world_mut().write_message(LoadModSource {
+        name: "forged.ox".to_owned(),
+        source: forged.to_owned(),
+    });
+    let mut reports = Vec::new();
+    for _ in 0..50 {
+        app.update();
+        reports.extend(
+            app.world_mut()
+                .resource_mut::<Messages<ModReport>>()
+                .drain(),
+        );
+        if !reports.is_empty() {
+            break;
+        }
+    }
+    let refused = "`#[oxeon_shared]` can't be written in source: mods share a dependency's types when they depend on its package (in `Oxeon.toml`)";
+    assert!(
+        errors(&reports).iter().any(|e| e.contains(refused)),
+        "{reports:?}"
+    );
+    let root = dir.join("forged/src/lib.ox");
+    std::fs::create_dir_all(root.parent().unwrap()).unwrap();
+    std::fs::write(&root, forged).unwrap();
+    let program = load_crates(&[Crate::new("forged", root)], &Disk);
+    let options = oxeon_compiler::Options {
+        target: oxeon_compiler::Target::Mod,
+        ..Default::default()
+    };
+    let errors_of = oxeon_compiler::compile_program_with(&program, &prelude(&app), &options)
+        .err()
+        .expect("refused");
+    assert!(
+        errors_of.iter().any(|e| e.message.contains(refused)),
+        "{errors_of:?}"
+    );
+    // A module compiled ahead of time naming `common@0.1`'s types without
+    // the dependency.
+    let mut compiled = compile(
+        &app,
+        &dir,
+        "claim",
+        &as_mod(A),
+        Some((COMMON, "common@0.1")),
+    );
+    assert_eq!(compiled.shared_crates, ["common@0.1"]);
+    compiled.shared_crates.clear();
+    write_module(&app, &dir, "claim", &compiled);
+    let reports = load(&mut app, "claim");
+    assert!(
+        errors(&reports).iter().any(|e| e.contains(
+            "a type shared by mods depending on `common@0.1`, which isn't one of its dependencies"
+        )),
+        "{reports:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A reload whose version no longer depends on `common` gives its types
+/// back: the shared `Points` no mod uses any more goes (the next mod
+/// adding it starts it again), and another mod may lay `common`'s types
+/// out otherwise.
+#[test]
+fn a_reload_dropping_the_dependency_gives_its_shared_types_back() {
+    let dir = scratch("drop-dep");
+    let mut app = game(&dir, |_| {});
+    load_mods(&mut app, &dir, &[("a", A, "common@0.1")]);
+    app.world_mut().resource_mut::<Go>().0 = true;
+    let said = frames(&mut app, false, 2);
+    assert_eq!(
+        said,
+        [
+            "a: points 1 ticks 1 hp 9 in 1",
+            "a: points 2 ticks 2 hp 8 in 1"
+        ]
+    );
+    app.world_mut().resource_mut::<Go>().0 = false;
+    let alone = "fn report(go: Res<Go>) {\n    if go.0 {\n        info!(\"a: alone\");\n    }\n}\n\n\
+        pub fn plugin(app: &mut App) {\n    app.add_systems(PostUpdate, report);\n}\n";
+    let compiled = compile(&app, &dir, "a", alone, None);
+    write_module(&app, &dir, "a", &compiled);
+    assert!(loaded(&reload(&mut app, "a")));
+    // `Hp` laid out otherwise, which `a` held before.
+    let other = COMMON.replace(
+        "pub struct Hp(pub i32);",
+        "pub struct Hp(pub i32, pub i32);",
+    );
+    let user = "use common::Hp;\n\n\
+        fn spawn(mut commands: Commands) {\n    commands.spawn(Hp(1, 2));\n}\n\n\
+        pub fn plugin(app: &mut App) {\n    app.add_systems(Startup, spawn);\n}\n";
+    build(&app, &dir, "other", user, &other, "common@0.1");
+    let reports = load(&mut app, "other");
+    assert!(loaded(&reports), "{reports:?}");
+    unload(&mut app, "other");
+    // `Points` is gone: `b` starts it again.
+    build(&app, &dir, "b", &as_mod(B), COMMON, "common@0.1");
+    assert!(loaded(&load(&mut app, "b")));
+    logs(&mut app);
+    app.world_mut().resource_mut::<Go>().0 = true;
+    let said = frames(&mut app, false, 1);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[0], "a: alone");
+    assert!(said[1].starts_with("b: points 10 ticks 100 "), "{said:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A shared value saved laid out otherwise than the loaded mods lay its
+/// type out is skipped and reported, as a value that doesn't fit is: the
+/// saved layout goes with each shared value (not with a mod's own).
+#[test]
+fn a_shared_value_saved_laid_out_otherwise_is_skipped() {
+    let dir = scratch("save-layout");
+    let mut app = game(&dir, |_| {});
+    load_mods(&mut app, &dir, &[("a", A, "common@0.1")]);
+    app.world_mut().resource_mut::<Go>().0 = true;
+    frames(&mut app, false, 2);
+    let mut saved = oxeon::save::save_mods(app.world_mut());
+    let layouts: Vec<(&str, bool)> = saved
+        .resources
+        .iter()
+        .map(|r| (r.path.as_str(), r.layout.is_some()))
+        .collect();
+    assert_eq!(layouts, [("Ticks", false), ("common@0.1::Points", true)]);
+    // As loaded, it loads.
+    let report = oxeon::save::load_mods(
+        app.world_mut(),
+        &saved,
+        &mut std::collections::HashMap::new(),
+    );
+    assert!(report.mismatched.is_empty(), "{report:?}");
+    // Saved by a game whose `common` laid `Points` out otherwise.
+    for r in &mut saved.resources {
+        if let Some(layout) = &mut r.layout {
+            layout.push_str(" / other");
+            r.value = oxeon::save::SavedValue::Struct(
+                [("total".to_owned(), oxeon::save::SavedValue::UInt(100))].into(),
+            );
+        }
+    }
+    let report = oxeon::save::load_mods(
+        app.world_mut(),
+        &saved,
+        &mut std::collections::HashMap::new(),
+    );
+    assert_eq!(
+        report.mismatched,
+        ["`common::Points` was saved laid out otherwise than the loaded mods lay it out"]
+    );
+    logs(&mut app);
+    let said = frames(&mut app, false, 1);
+    assert!(said[0].starts_with("a: points 3 "), "{said:?}");
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -175,6 +175,16 @@ impl SourceMap {
         Some((s.file, s.file_start + (offset - s.start).min(s.len)))
     }
 
+    /// Whether `offset` in the program's text is in text the loader added
+    /// (no file's): attributes only the loader may write
+    /// ([`SHARED_ATTR`]) are refused anywhere else.
+    pub fn added(&self, offset: u32) -> bool {
+        let i = self.segments.partition_point(|s| s.start <= offset);
+        !i.checked_sub(1)
+            .and_then(|i| self.segments.get(i))
+            .is_some_and(|s| offset < s.start + s.len)
+    }
+
     /// The span in the program's text of `span` in file `file`, if that
     /// part of the file is in the program.
     pub fn program_span(&self, file: usize, span: Span) -> Option<Span> {

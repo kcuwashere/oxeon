@@ -447,57 +447,111 @@ pub(crate) fn set_mod_resource(
 }
 
 /// Removes a mod's resources, when the mod is removed (or restarted): its
-/// own, and the shared ones no other loaded mod uses ([`SharedTypes`]).
+/// own, and the shared ones no other mod uses ([`SharedTypes`]).
 pub(crate) fn remove_mod_resources(world: &mut World, mod_path: &str) {
     let used: Vec<String> = world
         .get_resource::<SharedTypes>()
         .map(|s| s.used_by_others(mod_path))
         .unwrap_or_default();
+    let prefix = format!("{mod_path}::");
+    remove_resources_where(world, |r| {
+        if r.shared {
+            !used.contains(&r.name)
+        } else {
+            r.name.starts_with(&prefix)
+        }
+    });
+}
+
+/// Removes the shared resources among `names` that no mod uses any more
+/// ([`SharedTypes`]): as when a reload drops the dependency.
+pub(crate) fn remove_unused_shared_resources(world: &mut World, names: &[String]) {
+    let used: Vec<String> = world
+        .get_resource::<SharedTypes>()
+        .map(|s| s.used_by_others(""))
+        .unwrap_or_default();
+    remove_resources_where(world, |r| {
+        r.shared && names.contains(&r.name) && !used.contains(&r.name)
+    });
+}
+
+fn remove_resources_where(world: &mut World, gone: impl Fn(&ModResource) -> bool) {
     let Some(mut resources) = world.get_resource_mut::<ModResources>() else {
         return;
     };
-    let prefix = format!("{mod_path}::");
-    let mut gone = Vec::new();
+    let mut entities = Vec::new();
     resources.0.retain(|r| {
-        // (A shared one no mod uses any more, as when a reload drops the
-        // dependency, goes too.)
-        let keep = if r.shared {
-            used.contains(&r.name)
-        } else {
-            !r.name.starts_with(&prefix)
-        };
-        if !keep {
-            gone.push(r.entity);
+        let remove = gone(r);
+        if remove {
+            entities.push(r.entity);
         }
-        keep
+        !remove
     });
-    for entity in gone {
-        if world.get_entity(entity).is_ok() {
-            world.despawn(entity);
+    for e in entities {
+        if world.get_entity(e).is_ok() {
+            world.despawn(e);
         }
     }
 }
 
-/// The dependencies' types the loaded mods share (`common@0.1::Score`):
-/// each one's layout, all the way down, and the mods using it. A mod whose
-/// copy is laid out otherwise is refused while another mod uses it, so
-/// every mod reads and writes one value the same way.
-#[derive(Resource, Default)]
-pub(crate) struct SharedTypes(std::collections::HashMap<String, SharedType>);
+/// The dependencies' types mods share (`common@0.1#..::Score`): what each
+/// installed mod uses, and what each compiled version waiting to be
+/// installed will, each type with its [`ModMessages::key`] (its layout all
+/// the way down). A mod whose copy is laid out otherwise than another
+/// mod's (installed or waiting) is refused, so every mod reads and writes
+/// one value the same way.
+///
+/// It follows what's installed: a version is [`reserve`](Self::reserve)d
+/// when it compiles, and the [`Reservation`] becomes the mod's when it's
+/// installed ([`Reservation::install`]); one dropped first (a failure after
+/// it, an install superseded or never applied) gives its types back.
+///
+/// [`ModMessages::key`]: crate::messages::ModMessages::key
+#[derive(Resource, Default, Clone)]
+pub(crate) struct SharedTypes(std::sync::Arc<std::sync::Mutex<Registry>>);
 
-pub(crate) struct SharedType {
-    /// `ModMessages::key`: the name and every layout under it.
-    key: String,
-    /// The mods (by path) using it, the first first.
-    users: Vec<String>,
+/// Shared type names with their keys.
+type Uses = Vec<(String, String)>;
+
+#[derive(Default)]
+pub(crate) struct Registry {
+    /// By mod path: what its installed version uses.
+    installed: std::collections::HashMap<String, Uses>,
+    /// By reservation: a compiled version's mod path, and what it uses.
+    waiting: std::collections::HashMap<u64, (String, Uses)>,
+    next: u64,
+}
+
+impl Registry {
+    /// Who uses `name` (installed or waiting), with its key: mod paths.
+    fn users<'a>(&'a self, name: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+        let installed = self.installed.iter();
+        let waiting = self.waiting.values().map(|(p, u)| (p, u));
+        installed.chain(waiting).flat_map(move |(path, uses)| {
+            uses.iter()
+                .filter(move |(n, _)| n == name)
+                .map(move |(_, key)| (path.as_str(), key.as_str()))
+        })
+    }
+}
+
+/// A compiled version's shared types, held for it until it's installed
+/// ([`Reservation::install`]) or dropped.
+pub(crate) struct Reservation {
+    registry: std::sync::Arc<std::sync::Mutex<Registry>>,
+    ticket: Option<u64>,
 }
 
 impl SharedTypes {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Registry> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Checks the shared types in `layouts` (a module of the mod at
-    /// `mod_path`) against those the other loaded mods use, then makes
-    /// them the mod's (in place of an earlier version's).
-    pub fn take(&mut self, mod_path: &str, layouts: &Layouts) -> Result<(), String> {
-        let mine: Vec<(String, String)> = layouts
+    /// `mod_path`) against those the other mods use or will, then holds
+    /// them for this version until it's installed.
+    pub fn reserve(&self, mod_path: &str, layouts: &Layouts) -> Result<Reservation, String> {
+        let mine: Uses = layouts
             .iter()
             .filter(|l| oxeon_compiler::is_shared_type(l.name()))
             .map(|l| {
@@ -507,46 +561,77 @@ impl SharedTypes {
                 )
             })
             .collect();
+        let mut registry = self.lock();
         for (name, key) in &mine {
-            if let Some(t) = self.0.get(name)
-                && t.key != *key
-                && let Some(other) = t.users.iter().find(|u| *u != mod_path)
+            if let Some((other, _)) = registry
+                .users(name)
+                .find(|(path, k)| *path != mod_path && k != key)
             {
                 let shown = oxeon_compiler::shown_type_names(name);
-                let krate = name.split('@').next().unwrap_or(name);
+                let krate = shown.split("::").next().unwrap_or(&shown);
+                let shared = name.split("::").next().unwrap_or(name);
+                let version = shared.split('#').next().unwrap_or(shared);
                 return Err(format!(
-                    "`{shown}` is laid out differently than in the mod `{other}`, which uses it too: mods share `{krate}`'s types only when they're built with the same version of `{krate}` (`{}`)",
-                    name.split("::").next().unwrap_or(name)
+                    "`{shown}` is laid out differently than in the mod `{other}`, which uses it too: mods share `{krate}`'s types only when they're built with the same version of `{krate}` (`{version}`) from the same place"
                 ));
             }
         }
-        self.release(mod_path);
-        for (name, key) in mine {
-            let t = self.0.entry(name).or_insert_with(|| SharedType {
-                key: key.clone(),
-                users: Vec::new(),
-            });
-            t.key = key;
-            t.users.push(mod_path.to_owned());
-        }
-        Ok(())
+        let ticket = registry.next;
+        registry.next += 1;
+        registry.waiting.insert(ticket, (mod_path.to_owned(), mine));
+        Ok(Reservation {
+            registry: self.0.clone(),
+            ticket: Some(ticket),
+        })
     }
 
-    /// The mod at `mod_path` no longer uses its shared types.
-    pub fn release(&mut self, mod_path: &str) {
-        self.0.retain(|_, t| {
-            t.users.retain(|u| u != mod_path);
-            !t.users.is_empty()
-        });
+    /// The installed mod at `mod_path` is gone.
+    pub fn remove(&self, mod_path: &str) {
+        self.lock().installed.remove(mod_path);
     }
 
-    /// The shared types a mod other than `mod_path` uses.
+    /// The shared types a mod other than `mod_path` uses, installed or
+    /// waiting.
     fn used_by_others(&self, mod_path: &str) -> Vec<String> {
-        self.0
-            .iter()
-            .filter(|(_, t)| t.users.iter().any(|u| u != mod_path))
-            .map(|(n, _)| n.clone())
+        let registry = self.lock();
+        let installed = registry.installed.iter();
+        let waiting = registry.waiting.values().map(|(p, u)| (p, u));
+        let mut names: Vec<String> = installed
+            .chain(waiting)
+            .filter(|(p, _)| *p != mod_path)
+            .flat_map(|(_, uses)| uses.iter().map(|(n, _)| n.clone()))
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+}
+
+impl Reservation {
+    /// Its version is installed: its types become the mod's, in place of
+    /// the previous version's. The shared types that version used and
+    /// this one doesn't.
+    pub fn install(mut self) -> Vec<String> {
+        let ticket = self.ticket.take().expect("installed once");
+        let mut registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((path, uses)) = registry.waiting.remove(&ticket) else {
+            return Vec::new();
+        };
+        let old = registry.installed.insert(path, uses.clone());
+        old.unwrap_or_default()
+            .into_iter()
+            .filter(|(n, _)| !uses.iter().any(|(m, _)| m == n))
+            .map(|(n, _)| n)
             .collect()
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket {
+            let mut registry = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+            registry.waiting.remove(&ticket);
+        }
     }
 }
 
@@ -574,6 +659,63 @@ mod tests {
         let layouts = Layouts::new([layout]).expect("valid");
         let layout = layouts.get("T").expect("there");
         mod_component(world, &format!("test::T{size}x{align}"), false, layout).expect("registers")
+    }
+
+    /// A module's layouts with the shared `common@0.1::P`, its one field
+    /// named `field`; none with `None`.
+    fn shared(field: Option<&str>) -> Layouts {
+        Layouts::new(field.map(|f| Layout {
+            name: "common@0.1::P".to_owned(),
+            size: 4,
+            align: 4,
+            fields: vec![FieldLayout {
+                name: f.to_owned(),
+                ty: "u32".to_owned(),
+                offset: 0,
+            }],
+            ..Layout::default()
+        }))
+        .expect("valid")
+    }
+
+    /// The registry follows what's installed: a version that compiled and
+    /// was dropped before it was installed (a failure after its check, or
+    /// an install superseded by a newer version or never applied) holds
+    /// nothing; one installed holds its types until its mod is removed or
+    /// a version without them is installed.
+    #[test]
+    fn shared_types_follow_what_is_installed() {
+        let types = SharedTypes::default();
+        // Compiled, then a failure: given back.
+        let a = types.reserve("a", &shared(Some("x"))).expect("first");
+        assert!(types.reserve("b", &shared(Some("y"))).is_err());
+        drop(a);
+        let b = types.reserve("b", &shared(Some("y"))).expect("given back");
+        drop(b);
+        // Installed: held, also against a waiting version of another mod.
+        let a = types.reserve("a", &shared(Some("x"))).expect("first");
+        assert_eq!(a.install(), Vec::<String>::new());
+        let e = types.reserve("b", &shared(Some("y"))).err().expect("held");
+        assert!(e.contains("in the mod `a`"), "{e}");
+        // `a`'s own next version may change it.
+        let a2 = types.reserve("a", &shared(Some("y"))).expect("its own");
+        // Superseded before it's installed: `a`'s installed one holds.
+        let a3 = types.reserve("a", &shared(None)).expect("without it");
+        drop(a2);
+        assert!(types.reserve("b", &shared(Some("y"))).is_err());
+        // The version without it installed: given back, and named so its
+        // resource can go.
+        assert_eq!(a3.install(), ["common@0.1::P"]);
+        let b = types.reserve("b", &shared(Some("y"))).expect("given back");
+        // Waiting, it holds too.
+        assert!(types.reserve("c", &shared(Some("x"))).is_err());
+        assert_eq!(types.used_by_others("a"), ["common@0.1::P"]);
+        b.install();
+        types.remove("b");
+        assert!(types.used_by_others("").is_empty());
+        types
+            .reserve("c", &shared(Some("x")))
+            .expect("gone with `b`");
     }
 
     #[test]
