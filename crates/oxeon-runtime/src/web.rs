@@ -578,6 +578,17 @@ impl ModInstance {
         (f(self), editor)
     }
 
+    /// A door no call reaches: the browser refuses a module importing the
+    /// editor's calls (the native runtime's lends what answers them).
+    pub fn editor_door(&self) -> crate::EditorDoor {
+        crate::EditorDoor::default()
+    }
+
+    /// Never: the browser has no machine to wait on.
+    pub fn is_async(&self) -> bool {
+        false
+    }
+
     /// Sets an exported mutable `i32` global; false if the module has none.
     pub fn set_global_i32(&mut self, name: &str, value: i32) -> bool {
         match self.global(name) {

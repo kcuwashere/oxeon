@@ -202,12 +202,28 @@ fn conflicting(specs: &[QuerySpec]) -> Option<(usize, usize)> {
 /// system changed it.
 /// Unchanged values aren't written back, so they aren't marked as changed:
 /// the call's data before it ran is still in the buffer it was copied from.
-struct WriteBack<'a> {
+struct WriteBack {
     query: usize,
     entity: Entity,
-    component: &'a ComponentRef,
+    /// Its parameter (`Param::Rows`), and its column there.
+    param: usize,
+    column: usize,
     offset: usize,
-    layout: LayoutRef<'a>,
+}
+
+impl WriteBack {
+    /// Its component and layout, from the system's parameters.
+    fn column<'p>(&self, params: &'p [Param]) -> (&'p ComponentRef, LayoutRef<'p>) {
+        match &params[self.param] {
+            Param::Rows { columns, .. } => match &columns[self.column] {
+                Column::Component {
+                    component, layout, ..
+                } => (component, layout.get()),
+                Column::Entity { .. } => unreachable!("a write-back's column is a component"),
+            },
+            _ => unreachable!("a write-back's parameter is a query"),
+        }
+    }
 }
 
 /// A checked write, ready to apply.
@@ -663,38 +679,153 @@ fn mod_bytes(entity: &FilteredEntityRef, id: ComponentId, size: usize) -> Option
     Some(unsafe { std::slice::from_raw_parts(ptr.as_ptr(), size) }.to_vec())
 }
 
-impl Call<'_, '_, '_, '_, '_> {
-    /// Runs the call. `Ok` with its commands and log lines, checked; `Err`
-    /// with why it failed and what it logged.
-    fn run(self) -> Result<(Vec<HostCall>, Snapshot), (CallFailure, Vec<HostCall>)> {
-        let m = self.m;
-        let mut instance = m.take_instance().map_err(|e| (e.into(), Vec::new()))?;
-        let result = self.run_on(&mut instance);
-        m.give_back(instance);
-        result
+/// Why a call failed, and what it logged before.
+type Failed = (CallFailure, Vec<HostCall>);
+
+/// What a call ran into: its commands and log lines, checked.
+type Ran = Result<(Vec<HostCall>, Snapshot), Failed>;
+
+/// The future of an editor plugin's call that waits on the machine
+/// (`ModInstance::into_call`): polled once a frame, in its system's own
+/// slot, until it gives the instance back with the call's result.
+type CallFuture = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = (
+                    oxeon_runtime::ModInstance,
+                    Result<Vec<Value>, oxeon_runtime::RuntimeError>,
+                ),
+            > + Send,
+    >,
+>;
+
+/// A call made ready: its data in the instance, and what its end needs
+/// to check and copy back. Owned, so a call waiting on the machine keeps
+/// it from one frame to another.
+struct Prepared {
+    base: usize,
+    /// The call's data, as it was before it ran.
+    buf: Vec<u8>,
+    args: Vec<Value>,
+    write_backs: Vec<WriteBack>,
+    /// Where a closure observer's captures are in the call's data, and
+    /// their parameter.
+    captures_at: Option<(usize, usize)>,
+    /// The resources owning memory it takes `ResMut`, as placed: where,
+    /// their parameter, and their entity.
+    kept_at: Vec<(usize, usize, Entity)>,
+    fuel: u64,
+    budget: u64,
+    limit: usize,
+    /// The frame and the tick it started in: what it copies back must
+    /// not have changed since.
+    frame: u64,
+    started: Tick,
+}
+
+/// A call waiting on the machine between frames, and what its end
+/// needs. Dropped before then (the plugin unloaded, the system gone),
+/// the call goes with it (`Suspended`).
+struct Pending {
+    call: Suspended,
+    prepared: Prepared,
+    /// Where the editor's core is lent to it for each poll.
+    door: oxeon_runtime::EditorDoor,
+    /// What it writes, shown to other mods' systems until it ends.
+    _writes: PendingWrite,
+    /// When it may wait until, all frames together (`PluginBounds::
+    /// call_wait`): dropped then, it fails with `TimedOut`.
+    ends: Option<std::time::Instant>,
+}
+
+/// How long a call of `m`'s may stay suspended across frames, its waits
+/// together ([`oxeon_runtime::PluginBounds::call_wait`]): `None` for a mod
+/// that isn't an editor plugin with the machine's grants.
+fn call_wait(m: &LoadedMod) -> Option<std::time::Duration> {
+    m.os.as_ref()?.plugin.as_ref().map(|b| b.call_wait)
+}
+
+/// The components calls waiting on the machine write back when they
+/// end, by mod: another mod's system writing one of them doesn't run
+/// meanwhile, so the waiting call's write isn't refused for it (see
+/// [`Call::stale`]).
+#[derive(Resource, Clone, Default)]
+pub(crate) struct PendingWrites(Arc<std::sync::Mutex<Vec<WaitingWrites>>>);
+
+/// The editor's core as lent to a plugin's calls.
+type Lent = Option<Box<dyn oxeon_runtime::EditorCall>>;
+
+/// One waiting call's writes: its id, its mod, the components.
+type WaitingWrites = (u64, String, Vec<ComponentId>);
+
+/// One call's entry in [`PendingWrites`], taken out when dropped.
+struct PendingWrite(PendingWrites, u64);
+
+impl Drop for PendingWrite {
+    fn drop(&mut self) {
+        let mut all = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|(id, ..)| *id != self.1);
+    }
+}
+
+impl PendingWrites {
+    fn add(&self, path: &str, writes: Vec<ComponentId>) -> PendingWrite {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.push((id, path.to_owned(), writes));
+        PendingWrite(self.clone(), id)
     }
 
-    fn run_on(
-        self,
-        instance: &mut oxeon_runtime::ModInstance,
-    ) -> Result<(Vec<HostCall>, Snapshot), (CallFailure, Vec<HostCall>)> {
-        let Call {
-            m,
-            system,
-            params,
-            receivers,
-            state,
-            ticks,
-            queries,
-            time,
-            mod_messages,
-            registry,
-            assets,
-            event,
-            frame,
-            triggers,
-            editor,
-        } = self;
+    /// Another mod's call waiting on the machine writes one of `writes`.
+    fn conflicts(&self, path: &str, writes: &[ComponentId]) -> bool {
+        let all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter()
+            .any(|(_, p, w)| p != path && w.iter().any(|id| writes.contains(id)))
+    }
+}
+
+/// The failure of a call that ran out of the mod's fuel for the frame.
+fn frame_out(m: &LoadedMod, calls: Vec<HostCall>) -> Failed {
+    let per_frame = m.fuel_per_frame.unwrap_or(0);
+    (
+        CallFailure {
+            kind: ModFailureKind::OutOfFuel,
+            message: format!(
+                "the mod used up its fuel for this frame ({per_frame}, `OxeonPlugin::fuel_per_frame`)"
+            ),
+        },
+        calls,
+    )
+}
+
+/// [`EditorCall`](oxeon_runtime::EditorCall) for what the editor lends a
+/// call, boxed.
+struct Boxed(Box<dyn oxeon_runtime::EditorCall>);
+
+impl oxeon_runtime::EditorCall for Boxed {
+    fn call(&mut self, request: &[u8]) -> Vec<u8> {
+        self.0.call(request)
+    }
+}
+
+impl Call<'_, '_, '_, '_, '_> {
+    /// Makes the call ready in `instance`: its data, fuel, heap and
+    /// methods.
+    fn prepare(&mut self, instance: &mut oxeon_runtime::ModInstance) -> Result<Prepared, Failed> {
+        let (m, params, receivers, ticks, time, mod_messages, registry, event, frame) = (
+            self.m,
+            self.params,
+            self.receivers,
+            self.ticks,
+            self.time,
+            self.mod_messages,
+            self.registry,
+            self.event,
+            self.frame,
+        );
+        let state = &mut *self.state;
+        let queries = &mut *self.queries;
         let host = |e: String| (CallFailure::from(e), Vec::new());
         // The data goes where the module says (after its stack); pointers
         // passed to the system are relative to that.
@@ -706,8 +837,7 @@ impl Call<'_, '_, '_, '_, '_> {
         let mut write_backs = Vec::new();
         // Where a closure observer's captures are in the call's data.
         let mut captures_at = None;
-        // The resources owning memory it takes `ResMut`, as placed:
-        // (where, size, shape, query, entity, component, name).
+        // The resources owning memory it takes `ResMut`, as placed.
         let mut kept_at = Vec::new();
         let (last_run, this_run) = (ticks.last_run(), ticks.this_run());
 
@@ -793,16 +923,16 @@ impl Call<'_, '_, '_, '_, '_> {
                     if let Some(image) = image {
                         image.place(&mut buf, base).map_err(host)?;
                     }
-                    captures_at = Some((at, *size, heap));
+                    captures_at = Some((at, index));
                     args.push(Value::I32((base + at) as i32));
                 }
                 Param::Kept {
                     query,
                     id,
                     size,
-                    shape,
                     mutable,
                     ty,
+                    ..
                 } => {
                     let found = queries[*query]
                         .iter()
@@ -827,7 +957,7 @@ impl Call<'_, '_, '_, '_, '_> {
                     }
                     image.place(&mut buf, base).map_err(host)?;
                     if *mutable {
-                        kept_at.push((at, *size, shape, *query, found.id(), *id, ty));
+                        kept_at.push((at, index, found.id()));
                     }
                     args.push(Value::I32((base + at) as i32));
                 }
@@ -916,7 +1046,7 @@ impl Call<'_, '_, '_, '_, '_> {
                     grow(&mut buf, rows, *row_size, found.len(), limit).map_err(host)?;
                     for (i, e) in found.iter().enumerate() {
                         let entity = &e.id();
-                        for column in columns {
+                        for (c, column) in columns.iter().enumerate() {
                             match column {
                                 Column::Entity { offset } => {
                                     let at = rows + i * row_size + offset;
@@ -974,9 +1104,9 @@ impl Call<'_, '_, '_, '_, '_> {
                                         write_backs.push(WriteBack {
                                             query: *query,
                                             entity: *entity,
-                                            component,
+                                            param: index,
+                                            column: c,
                                             offset: at,
-                                            layout,
                                         });
                                     }
                                 }
@@ -999,20 +1129,8 @@ impl Call<'_, '_, '_, '_, '_> {
         // The call's fuel comes out of the mod's fuel for the frame.
         let budget = instance.fuel_budget();
         let fuel = m.draw_fuel(frame, budget);
-        let frame_out = |calls| {
-            let per_frame = m.fuel_per_frame.unwrap_or(0);
-            (
-                CallFailure {
-                    kind: ModFailureKind::OutOfFuel,
-                    message: format!(
-                        "the mod used up its fuel for this frame ({per_frame}, `OxeonPlugin::fuel_per_frame`)"
-                    ),
-                },
-                calls,
-            )
-        };
         if fuel == 0 {
-            return Err(frame_out(Vec::new()));
+            return Err(frame_out(m, Vec::new()));
         }
         instance
             .refuel_with(fuel)
@@ -1049,23 +1167,151 @@ impl Call<'_, '_, '_, '_, '_> {
             }
             instance.set_methods(Some(methods::calls(m.methods.clone(), snapshots, limit)));
         }
-        let result = match editor.and_then(|(q, hook)| Some((queries[q].iter_mut().next()?, hook)))
+        Ok(Prepared {
+            base,
+            buf,
+            args,
+            write_backs,
+            captures_at,
+            kept_at,
+            fuel,
+            budget,
+            limit,
+            frame,
+            started: this_run,
+        })
+    }
+
+    /// Lends the editor's core (for a plugin that makes its calls) to `f`,
+    /// as the plugin: `f` gets it, or `None` (its calls then get
+    /// `unavailable`), and gives it back.
+    fn lend_editor(&mut self, f: &mut dyn FnMut(Lent) -> Lent) {
+        let (m, frame) = (self.m, self.frame);
+        let queries = &mut *self.queries;
+        match self
+            .editor
+            .and_then(|(q, hook)| Some((queries[q].iter_mut().next()?, hook)))
         {
-            // A plugin's calls to the editor, made as the plugin, while
-            // this call runs.
             Some((mut core, hook)) => (hook.run)(
                 &mut core,
-                &mut state.editor_spare,
+                &mut self.state.editor_spare,
                 crate::editor::Plugin {
                     name: &m.path,
                     used: &m.editor_frame,
                     frame,
                 },
-                instance,
-                &mut |i| i.call(&system.name, &args),
+                f,
             ),
-            None => instance.call(&system.name, &args),
-        };
+            None => {
+                f(None);
+            }
+        }
+    }
+
+    /// Runs the prepared call to its end, now.
+    fn call_now(
+        &mut self,
+        instance: &mut oxeon_runtime::ModInstance,
+        prepared: &Prepared,
+    ) -> Result<Vec<Value>, oxeon_runtime::RuntimeError> {
+        let name = &self.system.name;
+        let mut result = None;
+        self.lend_editor(&mut |lent| match lent {
+            // A plugin's calls to the editor, made as the plugin, while
+            // this call runs.
+            Some(editor) => {
+                let (r, back) =
+                    instance.with_editor(Boxed(editor), |i| i.call(name, &prepared.args));
+                result = Some(r);
+                Some(back.0)
+            }
+            None => {
+                result = Some(instance.call(name, &prepared.args));
+                None
+            }
+        });
+        result.expect("`f` was called")
+    }
+
+    /// Polls a call waiting on the machine once, with the editor's core
+    /// lent to it through its door for the poll.
+    fn poll(
+        &mut self,
+        future: &mut CallFuture,
+        door: &oxeon_runtime::EditorDoor,
+    ) -> std::task::Poll<(
+        oxeon_runtime::ModInstance,
+        Result<Vec<Value>, oxeon_runtime::RuntimeError>,
+    )> {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut out = std::task::Poll::Pending;
+        let lock = || door.lock().unwrap_or_else(|e| e.into_inner());
+        self.lend_editor(&mut |lent| {
+            *lock() = lent;
+            out = future.as_mut().poll(&mut cx);
+            lock().take()
+        });
+        out
+    }
+
+    /// Whether what `query`'s `entity` holds as `id` changed since the call
+    /// started (a call that waited on the machine across frames): its
+    /// write over it is refused, and the call changes nothing. `Err` says
+    /// what changed, or that the entity is gone.
+    fn stale(
+        ticks: &SystemChangeTick,
+        queries: &[Query<FilteredEntityMut>],
+        started: Tick,
+        (query, entity, id): (usize, Entity, Option<ComponentId>),
+        name: &str,
+    ) -> Result<(), String> {
+        let now = ticks.this_run();
+        if started == now {
+            return Ok(());
+        }
+        let waited = "while the call waited on the machine";
+        let e = queries[query]
+            .get(entity)
+            .map_err(|_| format!("`{name}`'s entity is gone {waited}: the call changes nothing"))?;
+        let Some(id) = id else { return Ok(()) };
+        match e.get_change_ticks_by_id(id) {
+            Some(t) if !t.is_changed(started, now) => Ok(()),
+            _ => Err(format!(
+                "`{name}` changed {waited}: the call's change to it is refused, and the call changes nothing"
+            )),
+        }
+    }
+
+    /// Checks what the call did and applies it: the call's end.
+    fn finish(
+        &mut self,
+        prepared: Prepared,
+        result: Result<Vec<Value>, oxeon_runtime::RuntimeError>,
+        instance: &mut oxeon_runtime::ModInstance,
+    ) -> Ran {
+        let (m, params, registry, assets, triggers, ticks) = (
+            self.m,
+            self.params,
+            self.registry,
+            self.assets,
+            self.triggers,
+            self.ticks,
+        );
+        let state = &mut *self.state;
+        let queries = &mut *self.queries;
+        let Prepared {
+            base,
+            buf,
+            write_backs,
+            captures_at,
+            kept_at,
+            fuel,
+            budget,
+            limit,
+            frame,
+            started,
+            ..
+        } = prepared;
         instance.set_methods(None);
         // (Never more than it drew.)
         m.return_fuel(frame, instance.remaining_fuel().min(fuel));
@@ -1076,7 +1322,7 @@ impl Call<'_, '_, '_, '_, '_> {
             state.snapshots.clear();
             let calls = instance.take_host_calls();
             if matches!(e, oxeon_runtime::RuntimeError::OutOfFuel) && fuel < budget {
-                return Err(frame_out(calls));
+                return Err(frame_out(m, calls));
             }
             return Err((bridge::failure(m, &e, &calls), calls));
         }
@@ -1127,20 +1373,32 @@ impl Call<'_, '_, '_, '_, '_> {
             };
             // The closure's captures as the call left them, kept for
             // its next call (once the call's commands check).
-            let captures = match captures_at {
-                Some((at, size, heap)) => {
-                    let root = mem.read((base + at) as u32, size)?;
+            let captures = match captures_at.map(|(at, p)| (at, &params[p])) {
+                Some((at, Param::Captures { size, heap })) => {
+                    let root = mem.read((base + at) as u32, *size)?;
                     Some(crate::captures::save(heap, root, &mut mem)?)
                 }
-                None => None,
+                _ => None,
             };
             // The resources owning memory, as the call left them: copied
             // whole, within the room the mod's resources have.
             let memory = m.runtime.config().max_memory_bytes;
             let cap = crate::components::KeptBytes::cap(memory);
             let mut rooms = Vec::new();
-            for &(at, size, shape, query, entity, id, ty) in &kept_at {
-                let root = mem.read((base + at) as u32, size)?;
+            for &(at, p, entity) in &kept_at {
+                let Param::Kept {
+                    query,
+                    id,
+                    size,
+                    shape,
+                    ty,
+                    ..
+                } = &params[p]
+                else {
+                    unreachable!("a kept resource's parameter")
+                };
+                let (query, id) = (*query, *id);
+                let root = mem.read((base + at) as u32, *size)?;
                 let image = crate::captures::save_within(shape, root, &mut mem, cap, &|| {
                     crate::components::KeptBytes::too_much(cap)
                 })?;
@@ -1152,6 +1410,7 @@ impl Call<'_, '_, '_, '_, '_> {
                         .map(|p| unsafe { p.deref::<crate::captures::Image>() } == &image)
                 });
                 if current != Some(true) {
+                    Self::stale(ticks, queries, started, (query, entity, Some(id)), ty)?;
                     writes.push(Write::Kept {
                         query,
                         entity,
@@ -1163,29 +1422,32 @@ impl Call<'_, '_, '_, '_, '_> {
             // (Counted last, below, once every other check passed: a
             // call failing after this keeps the old copies.)
             for wb in write_backs {
-                let range = wb.offset..wb.offset + wb.layout.size();
+                let (component, layout) = wb.column(params);
+                let range = wb.offset..wb.offset + layout.size();
                 let bytes = &after[range.clone()];
                 // (A `String`'s or `Vec`'s contents may have changed in
                 // place: those are compared below. A handle's id is the
                 // handle.)
-                if bytes == &buf[range] && !wb.layout.has_heap() {
+                if bytes == &buf[range] && !layout.has_heap() {
                     continue;
                 }
                 let bytes = bytes.to_vec();
-                match wb.component {
+                match component {
                     ComponentRef::Host {
-                        reflect, type_id, ..
+                        reflect,
+                        type_id,
+                        id,
                     } => {
                         // Its fields were read through this layout when the
                         // call started, so only their values can be wrong.
                         let info = registry
                             .get(*type_id)
-                            .ok_or_else(|| format!("`{}` isn't registered", wb.layout.name()))?
+                            .ok_or_else(|| format!("`{}` isn't registered", layout.name()))?
                             .type_info();
-                        let view = wb.layout.view(&bytes).expect("its size");
+                        let view = layout.view(&bytes).expect("its size");
                         bridge::check_values(info, view)?;
                         let mut patches = Vec::new();
-                        if bridge::takes_patches(wb.layout) {
+                        if bridge::takes_patches(layout) {
                             // The whole value, contents read: unchanged
                             // values aren't written (they'd count as
                             // changed).
@@ -1202,11 +1464,13 @@ impl Call<'_, '_, '_, '_, '_> {
                             }
                             bridge::patches(view, value.as_ref(), registry, &mut patches)?;
                         }
+                        let at = (wb.query, wb.entity, *id);
+                        Self::stale(ticks, queries, started, at, layout.name())?;
                         writes.push(Write::Host {
                             query: wb.query,
                             entity: wb.entity,
                             reflect,
-                            layout: wb.layout,
+                            layout,
                             bytes,
                             patches,
                         });
@@ -1217,10 +1481,12 @@ impl Call<'_, '_, '_, '_, '_> {
                         if bytes.len() > *size {
                             return Err(format!(
                                 "`{}` is {} bytes in the mod but {size} in the game",
-                                wb.layout.name(),
+                                layout.name(),
                                 bytes.len()
                             ));
                         }
+                        let at = (wb.query, wb.entity, Some(*id));
+                        Self::stale(ticks, queries, started, at, layout.name())?;
                         writes.push(Write::Mod {
                             query: wb.query,
                             entity: wb.entity,
@@ -1477,6 +1743,53 @@ struct Runner {
     /// The query reaching what answers the editor's calls, for a plugin
     /// that makes them (`crate::editor`).
     editor: Option<(usize, EditorHook)>,
+    /// Its call waiting on the machine, polled each frame until it ends.
+    pending: Option<Pending>,
+    /// The components it writes (not what answers the editor's calls,
+    /// lent for each poll), and the shared list of those that calls
+    /// waiting on the machine write.
+    writes: Vec<ComponentId>,
+    pending_writes: PendingWrites,
+}
+
+/// An editor plugin's call that waits on the machine, while it does: its
+/// instance is the future's, out of the pool (`LoadedMod::suspended`).
+/// (In a `Mutex` only so the system is `Sync`: it's reached through
+/// `&mut`, never locked.)
+struct Suspended(Arc<LoadedMod>, Option<std::sync::Mutex<CallFuture>>);
+
+impl Suspended {
+    fn future(&mut self) -> &mut CallFuture {
+        let future = self.1.as_mut().expect("polled until it ends");
+        future.get_mut().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Drop for Suspended {
+    fn drop(&mut self) {
+        // Dropped before its end: the call unwinds (its wait cancelled,
+        // the child killed), and its instance goes.
+        if let Some(future) = self.1.take() {
+            drop(future);
+            self.0.resumed(None);
+        }
+    }
+}
+
+/// `instance`'s call of `name` as a future that waits on the machine
+/// without holding the frame (an editor plugin's instance,
+/// `ModInstance::is_async`); otherwise the instance, given back.
+fn into_call(
+    instance: oxeon_runtime::ModInstance,
+    name: &str,
+    args: &[Value],
+) -> Result<CallFuture, oxeon_runtime::ModInstance> {
+    #[cfg(feature = "os")]
+    if instance.is_async() {
+        return Ok(Box::pin(instance.into_call(name.to_owned(), args.to_vec())));
+    }
+    let _ = (name, args);
+    Err(instance)
 }
 
 /// What Bevy gives each call of a mod's system or observer.
@@ -1532,6 +1845,14 @@ impl Runner {
             receivers.clear();
             editor = None;
         }
+        let hook = editor.map(|(_, hook)| hook.id);
+        let mut writes: Vec<ComponentId> = specs
+            .iter()
+            .flat_map(|s| s.writes.iter().copied())
+            .filter(|id| Some(*id) != hook)
+            .collect();
+        writes.sort_unstable();
+        writes.dedup();
         let runner = Runner {
             m: m.clone(),
             system: system.clone(),
@@ -1539,11 +1860,17 @@ impl Runner {
             receivers,
             state: SystemState::default(),
             editor,
+            pending: None,
+            writes,
+            pending_writes: world.get_resource_or_init::<PendingWrites>().clone(),
         };
         (runner, specs)
     }
 
     /// One call: its commands go to `commands`, a failure to the policy.
+    /// An editor plugin's system whose call waits on the machine keeps it
+    /// (`pending`), and polls it here each frame until it ends: its
+    /// commands and changes then apply, and its failure is reported.
     fn call(&mut self, given: Given, commands: &mut Commands, event: Option<Fired>) {
         let Runner {
             m,
@@ -1552,15 +1879,15 @@ impl Runner {
             receivers,
             state,
             editor,
+            pending,
+            writes,
+            pending_writes,
         } = self;
         let frame = given.frame;
-        if !m.may_run(&system.name, frame) {
-            return;
-        }
         let registry = given.registry.read();
         // How deep in mods' triggers it runs.
         let depth = given.triggers.map_or(0, |t| t.depth);
-        let call = Call {
+        let mut call = Call {
             m,
             system,
             params,
@@ -1577,39 +1904,152 @@ impl Runner {
             triggers: given.triggers.map(|t| (t, depth)),
             editor: *editor,
         };
-        match call.run() {
-            Ok((calls, mut snapshot)) => {
-                let m = m.clone();
-                let name = system.name.clone();
+        let done = |ran: Ran, commands: &mut Commands| {
+            report(m, &system.name, ran, commands, given.policy, frame, depth)
+        };
+        if let Some(p) = pending {
+            // Disabled meanwhile by the failure policy (a plugin's unload
+            // or reload drops it too): the call goes, its child killed.
+            if !m.may_run(&system.name, frame) {
+                *pending = None;
+                return;
+            }
+            // Waiting past its bound across frames: it goes too, failing
+            // as a call running too long does.
+            if let Some(ends) = p.ends
+                && std::time::Instant::now() >= ends
+            {
+                *pending = None;
+                let limit = call_wait(m).unwrap_or_default();
+                let e = crate::failures::CallFailure {
+                    kind: crate::ModFailureKind::TimedOut,
+                    message: format!("the call waited on the machine longer than {limit:?}"),
+                };
+                return done(Err((e, Vec::new())), commands);
+            }
+            // (An observer's call never waits across frames.)
+            let future = p.call.future();
+            let std::task::Poll::Ready((mut instance, result)) = call.poll(future, &p.door) else {
+                return;
+            };
+            let Pending {
+                call: mut suspended,
+                prepared,
+                ..
+            } = pending.take().expect("there");
+            suspended.1 = None;
+            let ran = call.finish(prepared, result, &mut instance);
+            m.resumed(Some(instance));
+            return done(ran, commands);
+        }
+        if !m.may_run(&system.name, frame) {
+            return;
+        }
+        // While one of the plugin's calls waits on the machine, its other
+        // systems and observers don't run (their events are missed, and
+        // counted), nor other mods' systems writing what it writes.
+        if m.is_suspended() || pending_writes.conflicts(&m.path, writes) {
+            if event.is_some() {
+                m.missed_event();
+            }
+            return;
+        }
+        let mut instance = match m.take_instance() {
+            Ok(instance) => instance,
+            Err(e) => return done(Err((e.into(), Vec::new())), commands),
+        };
+        let prepared = match call.prepare(&mut instance) {
+            Ok(prepared) => prepared,
+            Err(e) => {
+                m.give_back(instance);
+                return done(Err(e), commands);
+            }
+        };
+        // An observer runs once, when its event comes: its call runs to
+        // its end (its waits hold the frame).
+        let door = instance.editor_door();
+        let started = match event {
+            None => into_call(instance, &system.name, &prepared.args),
+            Some(_) => Err(instance),
+        };
+        let ran = match started {
+            Err(mut instance) => {
+                let result = call.call_now(&mut instance, &prepared);
+                let ran = call.finish(prepared, result, &mut instance);
+                m.give_back(instance);
+                ran
+            }
+            Ok(future) => {
+                let started_at = std::time::Instant::now();
+                m.suspended();
+                let mut suspended = Suspended(m.clone(), Some(std::sync::Mutex::new(future)));
+                match call.poll(suspended.future(), &door) {
+                    std::task::Poll::Ready((mut instance, result)) => {
+                        suspended.1 = None;
+                        let ran = call.finish(prepared, result, &mut instance);
+                        m.resumed(Some(instance));
+                        ran
+                    }
+                    std::task::Poll::Pending => {
+                        *pending = Some(Pending {
+                            call: suspended,
+                            prepared,
+                            door,
+                            _writes: pending_writes.add(&m.path, writes.clone()),
+                            ends: call_wait(m).map(|w| started_at + w),
+                        });
+                        return;
+                    }
+                }
+            }
+        };
+        done(ran, commands);
+    }
+}
+
+/// What a call ran into, as its system's: its commands queued, its
+/// failure to the policy.
+fn report(
+    m: &Arc<LoadedMod>,
+    name: &str,
+    ran: Ran,
+    commands: &mut Commands,
+    policy: &ModFailurePolicy,
+    frame: u64,
+    depth: u32,
+) {
+    match ran {
+        Ok((calls, mut snapshot)) => {
+            let m = m.clone();
+            let name = name.to_owned();
+            commands.queue(move |world: &mut World| {
+                apply(world, &m, &name, calls, &mut snapshot, depth)
+            });
+        }
+        Err((e, calls)) => {
+            // What it logged before failing explains the failure, so
+            // it's still shown; its other commands are dropped.
+            let lines: Vec<_> = calls
+                .iter()
+                .filter_map(|call| match call {
+                    HostCall::Log { site, args } => bridge::log_line(m, *site, args),
+                    _ => None,
+                })
+                .collect();
+            if !lines.is_empty() {
                 commands.queue(move |world: &mut World| {
-                    apply(world, &m, &name, calls, &mut snapshot, depth)
+                    world.write_message_batch(lines);
                 });
             }
-            Err((e, calls)) => {
-                // What it logged before failing explains the failure, so
-                // it's still shown; its other commands are dropped.
-                let lines: Vec<_> = calls
-                    .iter()
-                    .filter_map(|call| match call {
-                        HostCall::Log { site, args } => bridge::log_line(m, *site, args),
-                        _ => None,
-                    })
-                    .collect();
-                if !lines.is_empty() {
+            match decide(m, name, e, policy, frame) {
+                Ok(failure) => {
                     commands.queue(move |world: &mut World| {
-                        world.write_message_batch(lines);
+                        world.write_message(ModReport::Failed(failure));
                     });
                 }
-                match decide(m, &system.name, e, given.policy, frame) {
-                    Ok(failure) => {
-                        commands.queue(move |world: &mut World| {
-                            world.write_message(ModReport::Failed(failure));
-                        });
-                    }
-                    // As a panic in the game's own system would: Bevy
-                    // carries it out of `app.update()`.
-                    Err(panic) => std::panic::panic_any(panic),
-                }
+                // As a panic in the game's own system would: Bevy
+                // carries it out of `app.update()`.
+                Err(panic) => std::panic::panic_any(panic),
             }
         }
     }

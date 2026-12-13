@@ -20,6 +20,8 @@
 mod editor;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
 mod extensions;
+#[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
+mod machine;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
@@ -365,6 +367,13 @@ pub struct PluginBounds {
     /// socket's read or write, as Rust's timeouts give), and a child
     /// waited for is killed. Work that takes longer polls (`try_wait`).
     pub wait: std::time::Duration,
+    /// How long one call may stay suspended across frames, its waits
+    /// together (a call polled each frame, `ModInstance::into_call`):
+    /// past it, the mods' plugin drops the call (its wait cancelled, a
+    /// child killed) and it fails with `TimedOut`, so a plugin looping
+    /// waits never keeps its other systems, and the systems of other mods
+    /// writing what it writes, from running.
+    pub call_wait: std::time::Duration,
     /// Where a child runs when the plugin names no `current_dir`: its own
     /// folder, not the editor's. Its children's input is also never the
     /// editor's (null unless piped), and git never asks for a password
@@ -423,6 +432,14 @@ pub(crate) struct PluginWaits {
     pub(crate) bounds: PluginBounds,
     /// When the running call must end; `None` without a time limit.
     call_ends: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Where its waits on the machine wait, off the editor's frame.
+    pub(crate) machine: crate::machine::Machine,
+    /// The running call is polled across frames (`ModInstance::into_call`),
+    /// so its waits suspend it; and how many blocking calls run nested in
+    /// it (`call_back`). A wait in a call run to its end on the frame
+    /// (`ModInstance::call`) or nested still counts against its time limit.
+    off_frame: std::sync::atomic::AtomicBool,
+    nested: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
@@ -431,7 +448,55 @@ impl PluginWaits {
         PluginWaits {
             bounds,
             call_ends: std::sync::Mutex::new(None),
+            machine: crate::machine::Machine::default(),
+            off_frame: std::sync::atomic::AtomicBool::new(false),
+            nested: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// The call suspends to wait on the machine thread: what's left of its
+    /// time limit, which the wait doesn't count against.
+    ///
+    /// Until it resumes, a wait is bound by [`PluginBounds::wait`] alone:
+    /// it holds no frame.
+    pub(crate) fn suspends(&self) -> Option<std::time::Duration> {
+        let ends = self
+            .call_ends
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        ends.map(|e| e.saturating_duration_since(std::time::Instant::now()))
+    }
+
+    /// The call starting is polled across frames (`true`) or run to its
+    /// end on the frame.
+    pub(crate) fn set_off_frame(&self, off: bool) {
+        self.off_frame
+            .store(off, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A blocking call starts (`true`) or ends inside the running one.
+    pub(crate) fn nest(&self, starts: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if starts {
+            self.nested.fetch_add(1, Relaxed);
+        } else {
+            self.nested.fetch_sub(1, Relaxed);
+        }
+    }
+
+    /// Whether a wait now suspends the call, off the frame: the call is
+    /// polled across frames, and no blocking call runs nested in it.
+    pub(crate) fn may_suspend(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.off_frame.load(Relaxed) && self.nested.load(Relaxed) == 0
+    }
+
+    /// The call resumes with `left` of its time limit (from
+    /// [`PluginWaits::suspends`]).
+    pub(crate) fn resumes(&self, left: Option<std::time::Duration>) {
+        *self.call_ends.lock().unwrap_or_else(|e| e.into_inner()) =
+            left.map(|l| std::time::Instant::now() + l);
     }
 
     /// A call starts, which may run for `limit`.
@@ -827,6 +892,13 @@ pub type MethodCalls =
 pub trait EditorCall: std::any::Any + Send + Sync {
     fn call(&mut self, request: &[u8]) -> Vec<u8>;
 }
+
+/// Where what answers a plugin's editor calls is lent for each poll of a
+/// call that suspends between frames (`ModInstance::call_async`): the
+/// call's future owns the instance, so it can't be given as
+/// [`ModInstance::with_editor`] gives it. Put in before a poll, taken out
+/// after it.
+pub type EditorDoor = std::sync::Arc<std::sync::Mutex<Option<Box<dyn EditorCall>>>>;
 
 impl<F: FnMut(&[u8]) -> Vec<u8> + Send + Sync + 'static> EditorCall for F {
     fn call(&mut self, request: &[u8]) -> Vec<u8> {
@@ -2105,6 +2177,55 @@ mod tests {
             panic!()
         };
         assert!(n > 20, "{n}");
+    }
+
+    /// An editor plugin's sleep in a call run to its end on the frame (an
+    /// observer's, a nested one: it can't suspend) ends with what's left
+    /// of the call's time limit, not its bound of 10 s, and the call fails
+    /// as one running too long does.
+    #[cfg(all(feature = "wasi", not(target_arch = "wasm32")))]
+    #[test]
+    fn a_plugins_sleep_on_the_frame_ends_with_its_call() {
+        let limit = std::time::Duration::from_millis(250);
+        let rt = Runtime::new(RuntimeConfig {
+            call_time_limit: Some(limit),
+            ..Default::default()
+        })
+        .unwrap();
+        // One subscription at 0: the monotonic clock (1), 10 s from now.
+        let wat = r#"(module
+            (import "wasi_snapshot_preview1" "poll_oneoff"
+              (func $poll (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1 1)
+            (global (export "oxeon_fuel") (mut i64) (i64.const 1000000))
+            (func (export "sleep")
+              (i32.store (i32.const 16) (i32.const 1))
+              (i64.store (i32.const 24) (i64.const 10000000000))
+              (drop (call $poll (i32.const 0) (i32.const 64) (i32.const 1) (i32.const 128)))))"#;
+        let grants = OsGrants {
+            clock: true,
+            plugin: Some(PluginBounds {
+                wait: std::time::Duration::from_secs(10),
+                call_wait: std::time::Duration::from_secs(30),
+                dir: std::env::temp_dir(),
+                reserved_ports: Vec::new(),
+                ports: None,
+            }),
+            ..Default::default()
+        };
+        let module = rt
+            .load_program(&wat::parse_str(wat).unwrap(), &grants)
+            .unwrap();
+        let mut instance = rt.instantiate_program(&module, &grants).unwrap();
+        assert!(instance.is_async());
+        let start = std::time::Instant::now();
+        let result = instance.call("sleep", &[]);
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+        assert!(
+            matches!(result, Err(RuntimeError::TimedOut(l)) if l == limit),
+            "{result:?}"
+        );
     }
 
     /// A module importing the editor's calls is refused where they aren't

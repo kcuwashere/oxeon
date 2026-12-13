@@ -1133,6 +1133,7 @@ mod tests {
         );
         net.plugin = Some(Arc::new(crate::PluginWaits::new(crate::PluginBounds {
             wait,
+            call_wait: std::time::Duration::from_secs(30),
             dir: std::env::temp_dir(),
             reserved_ports: vec![15702, 4000],
             ports: None,

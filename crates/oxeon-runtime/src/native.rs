@@ -454,6 +454,17 @@ impl Runtime {
             crate::threads::add_to_linker(&mut linker).map_err(instantiate)?;
             crate::process::add_to_linker(&mut linker).map_err(instantiate)?;
             crate::term::add_to_linker(&mut linker).map_err(instantiate)?;
+            // An editor plugin's waits on the machine suspend its call
+            // instead of holding the editor's frame (`crate::machine`).
+            if shared_memory.is_none() && net.plugin.is_some() {
+                linker.allow_shadowing(true);
+                crate::process::add_async_to_linker(&mut linker).map_err(instantiate)?;
+                linker
+                    .func_wrap_async("wasi_snapshot_preview1", "poll_oneoff", poll_oneoff_async)
+                    .map_err(instantiate)?;
+                linker.allow_shadowing(false);
+                store.data_mut().asynchronous = true;
+            }
             // The host extensions the program was granted, by their index
             // in its state's list.
             for (index, (name, _)) in net.extensions.iter().enumerate() {
@@ -515,9 +526,15 @@ impl Runtime {
         if shared_memory.is_none() && store.data().net.plugin.is_some() {
             plugin_hook(&mut store);
         }
-        let instance = linker
-            .instantiate(&mut store, &module.module)
-            .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
+        #[cfg(feature = "wasi")]
+        let instance = if store.data().asynchronous {
+            crate::machine::block_on(linker.instantiate_async(&mut store, &module.module))
+        } else {
+            linker.instantiate(&mut store, &module.module)
+        };
+        #[cfg(not(feature = "wasi"))]
+        let instance = linker.instantiate(&mut store, &module.module);
+        let instance = instance.map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
         let mut instance = ModInstance {
             store,
             instance,
@@ -547,20 +564,125 @@ fn poll_oneoff(
     count: i32,
     written: i32,
 ) -> i32 {
+    let due = match poll_due(&mut caller, subs, count) {
+        Ok(due) => due,
+        Err(e) => return e,
+    };
+    let soonest = due.iter().map(|d| d.1).min().expect("a subscription");
+    let now = std::time::Instant::now();
+    if soonest > now {
+        std::thread::sleep(soonest - now);
+    }
+    poll_written(&mut caller, &due, events, written)
+}
+
+/// [`poll_oneoff`] for an editor plugin: the sleep is on its machine
+/// thread, no longer than its bound (`PluginBounds::wait`), and its call
+/// suspends meanwhile instead of holding the editor's frame.
+#[cfg(feature = "wasi")]
+fn poll_oneoff_async<'a>(
+    mut caller: Caller<'a, HostState>,
+    (subs, events, count, written): (i32, i32, i32, i32),
+) -> Box<dyn std::future::Future<Output = i32> + Send + 'a> {
+    Box::new(async move {
+        let due = match poll_due(&mut caller, subs, count) {
+            Ok(due) => due,
+            Err(e) => return e,
+        };
+        let soonest = due.iter().map(|d| d.1).min().expect("a subscription");
+        let now = std::time::Instant::now();
+        if soonest > now {
+            let wait = sleep_within(caller.data().net.plugin.as_deref(), soonest - now);
+            // The sleep is a wait on a channel the cancel closes: a call
+            // dropped meanwhile (the plugin unloaded or reloaded) frees
+            // the machine thread at once.
+            let (cancel, slept) = std::sync::mpsc::channel::<()>();
+            let sleep = move || {
+                let _ = slept.recv_timeout(wait);
+            };
+            if on_machine(&mut caller, sleep, move || drop(cancel))
+                .await
+                .is_none()
+            {
+                return 6; // EAGAIN: no thread to sleep on.
+            }
+        }
+        poll_written(&mut caller, &due, events, written)
+    })
+}
+
+/// How long an editor plugin's sleep that wants `wanted` lasts: no longer
+/// than its bound ([`crate::PluginBounds::wait`]), and, in a call that
+/// can't suspend (an observer's, a nested one: it holds the frame), no
+/// longer than what's left of the call ([`crate::PluginWaits::wait`]).
+#[cfg(feature = "wasi")]
+fn sleep_within(
+    plugin: Option<&crate::PluginWaits>,
+    wanted: std::time::Duration,
+) -> std::time::Duration {
+    match plugin {
+        None => wanted,
+        Some(p) if p.may_suspend() => wanted.min(p.bounds.wait),
+        Some(p) => p.within(wanted.min(p.bounds.wait)),
+    }
+}
+
+/// Runs `job` on an editor plugin's machine thread, its call suspended
+/// meanwhile, the wait not counted against its time limit: `None` if no
+/// thread could start. `cancel` ends what it waits for, should the call
+/// be dropped first ([`crate::machine::Machine::run`]).
+#[cfg(feature = "wasi")]
+pub(crate) async fn on_machine<T: Send + 'static>(
+    caller: &mut Caller<'_, HostState>,
+    job: impl FnOnce() -> T + Send + 'static,
+    cancel: impl FnOnce() + Send + 'static,
+) -> Option<T> {
+    let plugin = caller.data().net.plugin.clone()?;
+    // A call run to its end on the frame (an observer's, a nested one)
+    // isn't suspended: its wait still counts against its time limit
+    // (`PluginWaits::wait`, what's left of it), as it holds the frame.
+    if !plugin.may_suspend() {
+        return Some(plugin.machine.run(job, cancel)?.await);
+    }
+    // (First, so the job's bound is the plugin's alone.)
+    let left = plugin.suspends();
+    let Some(done) = plugin.machine.run(job, cancel) else {
+        plugin.resumes(left);
+        return None;
+    };
+    let value = done.await;
+    plugin.resumes(left);
+    if let Some(left) = left {
+        caller
+            .as_context_mut()
+            .set_epoch_deadline(deadline_ticks(left));
+    }
+    Some(value)
+}
+
+/// `poll_oneoff`'s subscriptions at `subs`, `count` of them: each one's
+/// user data and when it's due. Each clock's time is relative, or, for
+/// the wall clock, absolute. Waiting on files isn't supported (`ENOTSUP`).
+#[cfg(feature = "wasi")]
+fn poll_due(
+    caller: &mut Caller<'_, HostState>,
+    subs: i32,
+    count: i32,
+) -> Result<Vec<(u64, std::time::Instant)>, i32> {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     const EFAULT: i32 = 21;
     const EINVAL: i32 = 28;
     const ENOTSUP: i32 = 58;
-    let Some(memory) = GuestMemory::of(&mut caller) else {
-        return EFAULT;
+    let Some(memory) = GuestMemory::of(caller) else {
+        return Err(EFAULT);
     };
     let count = count as u32 as usize;
     if count == 0 || count > 1024 {
-        return EINVAL;
+        return Err(EINVAL);
     }
     let mut table = vec![0u8; count * 48];
-    if !memory.read(&caller, subs as u32 as usize, &mut table) {
-        return EFAULT;
+    if !memory.read(&*caller, subs as u32 as usize, &mut table) {
+        return Err(EFAULT);
     }
     let start = Instant::now();
     let u64_at =
@@ -570,7 +692,7 @@ fn poll_oneoff(
     for sub in table.as_chunks::<48>().0 {
         // Tag 0: a clock. 1 and 2 wait on files.
         if sub[8] != 0 {
-            return ENOTSUP;
+            return Err(ENOTSUP);
         }
         let clock = u32::from_le_bytes(sub[16..20].try_into().expect("4 bytes"));
         let timeout = u64_at(sub, 24);
@@ -584,24 +706,31 @@ fn poll_oneoff(
                     .unwrap_or_default();
                 Duration::from_nanos(timeout).saturating_sub(now)
             }
-            _ => return EINVAL,
+            _ => return Err(EINVAL),
         };
         due.push((u64_at(sub, 0), start + wait));
     }
-    let soonest = due.iter().map(|d| d.1).min().expect("a subscription");
-    let now = Instant::now();
-    if soonest > now {
-        // An editor plugin's sleep ends with its call, which then fails
-        // (see `plugin_hook`): the rest would only hold the editor's frame.
-        let wanted = soonest - now;
-        let plugin = caller.data().net.plugin.clone();
-        std::thread::sleep(plugin.as_ref().map_or(wanted, |p| p.within(wanted)));
-    }
+    Ok(due)
+}
+
+/// Writes an event at `events` for each subscription in `due` that's due
+/// now, and their number at `written`.
+#[cfg(feature = "wasi")]
+fn poll_written(
+    caller: &mut Caller<'_, HostState>,
+    due: &[(u64, std::time::Instant)],
+    events: i32,
+    written: i32,
+) -> i32 {
+    const EFAULT: i32 = 21;
+    let Some(memory) = GuestMemory::of(caller) else {
+        return EFAULT;
+    };
     // An event for each subscription that's due: its user data, no error,
     // and the type 0 (a clock).
-    let now = Instant::now();
+    let now = std::time::Instant::now();
     let mut out = Vec::new();
-    for (data, when) in &due {
+    for (data, when) in due {
         if *when <= now {
             let mut event = [0u8; 32];
             event[..8].copy_from_slice(&data.to_le_bytes());
@@ -609,8 +738,8 @@ fn poll_oneoff(
         }
     }
     let n = (out.len() / 32) as u32;
-    if !memory.write(&mut caller, events as u32 as usize, &out)
-        || !memory.write(&mut caller, written as u32 as usize, &n.to_le_bytes())
+    if !memory.write(&mut *caller, events as u32 as usize, &out)
+        || !memory.write(&mut *caller, written as u32 as usize, &n.to_le_bytes())
     {
         return EFAULT;
     }
@@ -795,8 +924,85 @@ impl ModInstance {
         }
     }
 
-    /// Calls an exported function with numeric arguments.
+    /// Calls an exported function with numeric arguments. An editor
+    /// plugin's instance (whose waits on the machine suspend its call,
+    /// [`ModInstance::call_async`]) runs it to its end here.
     pub fn call(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, RuntimeError> {
+        #[cfg(feature = "wasi")]
+        if self.store.data().asynchronous {
+            if let Some(p) = &self.store.data().net.plugin {
+                p.set_off_frame(false);
+            }
+            return crate::machine::block_on(self.call_async(name, args));
+        }
+        let (func, args, mut results, stack) = self.begin(name, args)?;
+        if let Err(e) = func.call(&mut self.store, &args, &mut results) {
+            let (overflowed, unwind) = self.unwinds(&e, stack);
+            if let Some(unwind) = unwind {
+                let _ = unwind.call(&mut self.store, &[], &mut []);
+            }
+            return Err(self.failed(e, stack, overflowed));
+        }
+        Ok(results.iter().filter_map(from_val).collect())
+    }
+
+    /// Whether its calls run on a fiber, an editor plugin's: its waits on
+    /// the machine suspend them ([`ModInstance::call_async`]).
+    pub fn is_async(&self) -> bool {
+        #[cfg(feature = "wasi")]
+        return self.store.data().asynchronous;
+        #[cfg(not(feature = "wasi"))]
+        false
+    }
+
+    /// [`ModInstance::call`] for an editor plugin's instance: the call
+    /// suspends while it waits on the machine (a child, its pipes, a
+    /// sleep: `crate::machine`), and its time limit counts only its own
+    /// code. Polled once a frame, it never holds the frame.
+    #[cfg(feature = "wasi")]
+    pub async fn call_async(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Vec<Value>, RuntimeError> {
+        let (func, args, mut results, stack) = self.begin(name, args)?;
+        if let Err(e) = func.call_async(&mut self.store, &args, &mut results).await {
+            let (overflowed, unwind) = self.unwinds(&e, stack);
+            if let Some(unwind) = unwind {
+                let _ = unwind.call_async(&mut self.store, &[], &mut []).await;
+            }
+            return Err(self.failed(e, stack, overflowed));
+        }
+        Ok(results.iter().filter_map(from_val).collect())
+    }
+
+    /// [`ModInstance::call_async`] on an instance it owns until the call
+    /// ends, then gives back: a future a system can keep between frames.
+    #[cfg(feature = "wasi")]
+    pub fn into_call(
+        mut self,
+        name: String,
+        args: Vec<Value>,
+    ) -> impl std::future::Future<Output = (ModInstance, Result<Vec<Value>, RuntimeError>)>
+    + Send
+    + 'static {
+        if let Some(p) = &self.store.data().net.plugin {
+            p.set_off_frame(true);
+        }
+        async move {
+            let result = self.call_async(&name, &args).await;
+            (self, result)
+        }
+    }
+
+    /// A call's start: the function, its arguments and results, and where
+    /// the stack was.
+    #[allow(clippy::type_complexity)]
+    fn begin(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<(wasmtime::Func, Vec<Val>, Vec<Val>, Option<i32>), RuntimeError> {
         let func = self
             .instance
             .get_func(&mut self.store, name)
@@ -812,7 +1018,7 @@ impl ModInstance {
             return Err(RuntimeError::MissingExport(name.to_owned()));
         }
         let args: Vec<Val> = args.iter().map(|a| to_val(*a)).collect();
-        let mut results: Vec<Val> = ty.results().map(|_| Val::I32(0)).collect();
+        let results: Vec<Val> = ty.results().map(|_| Val::I32(0)).collect();
         if let Some(limit) = self.time_limit {
             self.store.set_epoch_deadline(deadline_ticks(limit));
         }
@@ -822,79 +1028,91 @@ impl ModInstance {
             p.call_starts(self.time_limit);
         }
         let stack = self.global_i32(crate::STACK_GLOBAL);
-        if let Err(e) = func.call(&mut self.store, &args, &mut results) {
-            // Where a trap Rust panics on (dividing by zero) happened, if
-            // asked (a panic's was recorded when it was called).
-            let state = self.store.data();
-            if state.backtraces
-                && e.downcast_ref::<Trap>().is_some_and(panic_trap)
-                && HostCall::panic_in(&state.calls).is_none()
-                && let Some(trace) = e.downcast_ref::<wasmtime::WasmBacktrace>()
-            {
-                let text = backtrace(&state.panics, trace);
-                self.store.data_mut().calls.push(HostCall::Backtrace(text));
-            }
-            // A trap leaves the stack where it was: back to where the call
-            // started, for the next call.
-            let overflowed = stack.is_some()
-                && self
-                    .global_i32(crate::STACK_GLOBAL)
-                    .is_some_and(|sp| sp < 0);
-            // A panic that nothing caught still runs the drops of the
-            // frames it leaves (a trap Rust panics on, here: a panic ran
-            // them already), as Rust unwinds out of `main`.
-            let unwinding = self.global_i32(crate::UNWINDING_GLOBAL) == Some(1);
-            let out_of_fuel = e.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)
-                || self.global_i64(FUEL_GLOBAL).is_some_and(|f| f < 0);
-            if !overflowed
-                && crate::catchable(
-                    e.downcast_ref::<Trap>().is_some_and(panic_trap),
-                    out_of_fuel,
-                    unwinding,
-                    &self.store.data().calls,
-                )
-                && let Some(unwind) = self
-                    .instance
-                    .get_func(&mut self.store, crate::UNWIND_EXPORT)
-            {
-                let _ = unwind.call(&mut self.store, &[], &mut []);
-            }
-            self.set_global_i32(crate::UNWIND_GLOBAL, 0);
-            self.set_global_i32(crate::UNWINDING_GLOBAL, 0);
-            if let Some(sp) = stack {
-                self.set_global_i32(crate::STACK_GLOBAL, sp);
-            }
-            if let (Some(limit), Some(Trap::Interrupt)) =
-                (self.time_limit, e.downcast_ref::<Trap>())
-            {
-                return Err(RuntimeError::TimedOut(limit));
-            }
-            let out_of_fuel = e.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)
-                || e.downcast_ref::<HostOutOfFuel>().is_some()
-                || self.global_i64(FUEL_GLOBAL).is_some_and(|f| f < 0);
-            let out_of_memory = HostCall::out_of_memory_in(&self.store.data().calls);
-            if let Some(code) = HostCall::exit_in(&self.store.data().calls) {
-                return Err(RuntimeError::Exit(code));
-            }
-            if HostCall::aborted_in(&self.store.data().calls) {
-                return Err(RuntimeError::Aborted);
-            }
-            return Err(if out_of_fuel {
-                RuntimeError::OutOfFuel
-            } else if let Some(bytes) = out_of_memory {
-                RuntimeError::OutOfMemory(bytes)
-            } else if overflowed {
-                RuntimeError::Trap(crate::STACK_OVERFLOW.to_owned())
-            } else {
-                // The trap itself, without Wasmtime's backtrace.
-                let raw = match e.downcast_ref::<Trap>() {
-                    Some(trap) => trap.to_string(),
-                    None => e.root_cause().to_string(),
-                };
-                RuntimeError::Trap(crate::trap_message(&raw))
-            });
+        Ok((func, args, results, stack))
+    }
+
+    /// A call failed with `e`: what runs the drops of the frames it
+    /// leaves, if they're to run.
+    /// (And whether the stack overflowed.)
+    fn unwinds(
+        &mut self,
+        e: &wasmtime::Error,
+        stack: Option<i32>,
+    ) -> (bool, Option<wasmtime::Func>) {
+        // Where a trap Rust panics on (dividing by zero) happened, if
+        // asked (a panic's was recorded when it was called).
+        let state = self.store.data();
+        if state.backtraces
+            && e.downcast_ref::<Trap>().is_some_and(panic_trap)
+            && HostCall::panic_in(&state.calls).is_none()
+            && let Some(trace) = e.downcast_ref::<wasmtime::WasmBacktrace>()
+        {
+            let text = backtrace(&state.panics, trace);
+            self.store.data_mut().calls.push(HostCall::Backtrace(text));
         }
-        Ok(results.iter().filter_map(from_val).collect())
+        // A trap leaves the stack where it was: back to where the call
+        // started, for the next call.
+        let overflowed = stack.is_some()
+            && self
+                .global_i32(crate::STACK_GLOBAL)
+                .is_some_and(|sp| sp < 0);
+        // A panic that nothing caught still runs the drops of the
+        // frames it leaves (a trap Rust panics on, here: a panic ran
+        // them already), as Rust unwinds out of `main`.
+        let unwinding = self.global_i32(crate::UNWINDING_GLOBAL) == Some(1);
+        let out_of_fuel = e.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)
+            || self.global_i64(FUEL_GLOBAL).is_some_and(|f| f < 0);
+        if !overflowed
+            && crate::catchable(
+                e.downcast_ref::<Trap>().is_some_and(panic_trap),
+                out_of_fuel,
+                unwinding,
+                &self.store.data().calls,
+            )
+            && let Some(unwind) = self
+                .instance
+                .get_func(&mut self.store, crate::UNWIND_EXPORT)
+        {
+            return (overflowed, Some(unwind));
+        }
+        (overflowed, None)
+    }
+
+    /// A call failed with `e` (its drops run): the instance made ready for
+    /// the next call, and why it failed.
+    fn failed(&mut self, e: wasmtime::Error, stack: Option<i32>, overflowed: bool) -> RuntimeError {
+        self.set_global_i32(crate::UNWIND_GLOBAL, 0);
+        self.set_global_i32(crate::UNWINDING_GLOBAL, 0);
+        if let Some(sp) = stack {
+            self.set_global_i32(crate::STACK_GLOBAL, sp);
+        }
+        if let (Some(limit), Some(Trap::Interrupt)) = (self.time_limit, e.downcast_ref::<Trap>()) {
+            return RuntimeError::TimedOut(limit);
+        }
+        let out_of_fuel = e.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)
+            || e.downcast_ref::<HostOutOfFuel>().is_some()
+            || self.global_i64(FUEL_GLOBAL).is_some_and(|f| f < 0);
+        let out_of_memory = HostCall::out_of_memory_in(&self.store.data().calls);
+        if let Some(code) = HostCall::exit_in(&self.store.data().calls) {
+            return RuntimeError::Exit(code);
+        }
+        if HostCall::aborted_in(&self.store.data().calls) {
+            return RuntimeError::Aborted;
+        }
+        if out_of_fuel {
+            RuntimeError::OutOfFuel
+        } else if let Some(bytes) = out_of_memory {
+            RuntimeError::OutOfMemory(bytes)
+        } else if overflowed {
+            RuntimeError::Trap(crate::STACK_OVERFLOW.to_owned())
+        } else {
+            // The trap itself, without Wasmtime's backtrace.
+            let raw = match e.downcast_ref::<Trap>() {
+                Some(trap) => trap.to_string(),
+                None => e.root_cause().to_string(),
+            };
+            RuntimeError::Trap(crate::trap_message(&raw))
+        }
     }
 
     /// The parameter kinds of an exported function.
@@ -1027,6 +1245,12 @@ impl ModInstance {
         self.store.data_mut().editor_response = None;
     }
 
+    /// Its [`crate::EditorDoor`]: what's put in answers its editor calls
+    /// (when [`ModInstance::with_editor`] gave none).
+    pub fn editor_door(&self) -> crate::EditorDoor {
+        self.store.data().editor_door.clone()
+    }
+
     pub(crate) fn editor_slot(&mut self) -> &mut Option<Box<dyn crate::EditorCall>> {
         &mut self.store.data_mut().editor
     }
@@ -1110,6 +1334,8 @@ pub struct HostState {
     methods: Option<crate::MethodCalls>,
     /// The editor's calls, while [`ModInstance::with_editor`] runs.
     pub(crate) editor: Option<Box<dyn crate::EditorCall>>,
+    /// Where it's lent to a call between frames (`EditorDoor`).
+    pub(crate) editor_door: crate::EditorDoor,
     /// The response of the last editor call, until `response` copies it.
     pub(crate) editor_response: Option<Vec<u8>>,
     /// Arguments set aside by `log_save` while a message formats a value
@@ -1139,6 +1365,10 @@ pub struct HostState {
     /// A program's connections, and where it may connect.
     #[cfg(feature = "wasi")]
     pub(crate) net: crate::net::NetState,
+    /// An editor plugin's: its calls run on a fiber (`call_async`), and
+    /// so do the host's calls back into it ([`call_back`]).
+    #[cfg(feature = "wasi")]
+    pub(crate) asynchronous: bool,
     /// What the call has recorded so far, against its limits.
     recorded: crate::Recorded,
 }
@@ -1256,6 +1486,35 @@ pub(crate) fn charge(caller: &mut Caller<'_, HostState>, bytes: usize) -> wasmti
 
 /// Puts `bytes` on the calling mod's heap (growing its memory if needed),
 /// as `format!`'s text goes: returns their address.
+/// Calls back into the module from a host function: on an editor plugin's
+/// fiber, where a blocking call is refused, through a nested fiber run to
+/// its end (a wait on the machine in it holds the call, as in a program).
+pub(crate) fn call_back<P, R>(
+    caller: &mut Caller<'_, HostState>,
+    func: &wasmtime::TypedFunc<P, R>,
+    params: P,
+) -> wasmtime::Result<R>
+where
+    P: wasmtime::WasmParams + Send + Sync,
+    R: wasmtime::WasmResults + Send + Sync,
+{
+    #[cfg(feature = "wasi")]
+    if caller.data().asynchronous {
+        // (Blocking: its waits hold the frame, so they count against the
+        // call's time limit, `PluginWaits::may_suspend`.)
+        let plugin = caller.data().net.plugin.clone();
+        if let Some(p) = &plugin {
+            p.nest(true);
+        }
+        let result = crate::machine::block_on(func.call_async(&mut *caller, params));
+        if let Some(p) = &plugin {
+            p.nest(false);
+        }
+        return result;
+    }
+    func.call(&mut *caller, params)
+}
+
 fn write_heap(caller: &mut Caller<'_, HostState>, bytes: &[u8]) -> wasmtime::Result<u32> {
     // A module with the free-list allocator gives the block, so the text
     // can be freed with the rest.
@@ -1264,7 +1523,7 @@ fn write_heap(caller: &mut Caller<'_, HostState>, bytes: &[u8]) -> wasmtime::Res
         .and_then(|e| e.into_func())
     {
         let alloc = alloc.typed::<u32, u32>(&*caller)?;
-        let ptr = alloc.call(&mut *caller, bytes.len() as u32)?;
+        let ptr = call_back(caller, &alloc, bytes.len() as u32)?;
         let memory =
             GuestMemory::of(caller).ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
         if !memory.write(&mut *caller, ptr as usize, bytes) {
@@ -1629,7 +1888,11 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
             };
             let ptr = write_heap(&mut caller, text.as_bytes())?;
             caller.data_mut().in_panic_hook = true;
-            let ran = hook.call(&mut caller, (ptr as u64 | (text.len() as u64) << 32) as i64);
+            let ran = call_back(
+                &mut caller,
+                &hook,
+                (ptr as u64 | (text.len() as u64) << 32) as i64,
+            );
             caller.data_mut().in_panic_hook = false;
             // (Right after the panic: what the hook logged comes after it.)
             if ran? == 1 {
@@ -1654,7 +1917,7 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
                 let state = caller.data();
                 (state.calls.len(), state.saved_log_args.len())
             };
-            let Err(e) = call.call(&mut caller, (slot, env)) else {
+            let Err(e) = call_back(&mut caller, &call, (slot, env)) else {
                 return Ok(1);
             };
             let fuel_left = caller
@@ -1681,7 +1944,8 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
                 .get_export(crate::UNWIND_EXPORT)
                 .and_then(|e| e.into_func())
             {
-                unwind.typed::<(), ()>(&caller)?.call(&mut caller, ())?;
+                let unwind = unwind.typed::<(), ()>(&caller)?;
+                call_back(&mut caller, &unwind, ())?;
             }
             let state = caller.data_mut();
             state.log_args.clear();
