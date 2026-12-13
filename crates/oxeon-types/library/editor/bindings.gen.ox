@@ -1332,6 +1332,12 @@ pub struct Theme {
     pub font_size_large: f32,
     pub line_height: f32,
 }
+/// The game's `TextField`.
+#[derive(Debug)]
+pub struct TextField {
+    pub value: String,
+    pub focused: bool,
+}
 /// The game's `Activate`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Activate {
@@ -1373,6 +1379,11 @@ pub struct ThemeChanged;
 /// The game's `SelectionChanged`.
 #[derive(Debug)]
 pub struct SelectionChanged;
+/// The game's `TextSubmitted`.
+#[derive(Debug)]
+pub struct TextSubmitted {
+    pub entity: Entity,
+}
 impl Default for Node {
     /// Bevy's default.
     fn default() -> Node { Node { display: Display::Flex, box_sizing: BoxSizing::BorderBox, position_type: PositionType::Relative, overflow: Overflow { x: OverflowAxis::Visible, y: OverflowAxis::Visible }, scrollbar_width: 0.0, overflow_clip_margin: OverflowClipMargin { visual_box: VisualBox::PaddingBox, margin: 0.0 }, left: Val::Auto, right: Val::Auto, top: Val::Auto, bottom: Val::Auto, width: Val::Auto, height: Val::Auto, min_width: Val::Auto, min_height: Val::Auto, max_width: Val::Auto, max_height: Val::Auto, aspect_ratio: None, align_items: AlignItems::Default, justify_items: JustifyItems::Default, align_self: AlignSelf::Auto, justify_self: JustifySelf::Auto, align_content: AlignContent::Default, justify_content: JustifyContent::Default, direction: InlineDirection::Ltr, margin: UiRect { left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0) }, padding: UiRect { left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0) }, border: UiRect { left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0) }, border_radius: BorderRadius { top_left: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, top_right: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, bottom_right: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, bottom_left: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) } }, flex_direction: FlexDirection::Row, flex_wrap: FlexWrap::NoWrap, flex_grow: 0.0, flex_shrink: 1.0, flex_basis: Val::Auto, row_gap: Val::Px(0.0), column_gap: Val::Px(0.0), grid_auto_flow: GridAutoFlow::Row } }

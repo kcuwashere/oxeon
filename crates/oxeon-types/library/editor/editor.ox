@@ -1086,3 +1086,21 @@ pub use Theme;
 /// needs `read`, but `ThemeChanged` (read `Res<editor::Theme>`) none.
 /// (They're the editor's, given as a game gives its events.)
 pub use {EditApplied, EditReverted, EventsDropped, SelectionChanged, SessionAttached, SessionDetached, SessionLost, ThemeChanged};
+
+/// A text field, a component for a node of the plugin's panel: the user
+/// clicks it and types, the editor edits it (the keys never reach the
+/// plugin), and Enter writes `value` and triggers `TextSubmitted` for the
+/// field's entity; Escape drops what was typed. `focused` is the editor's
+/// to set: whether the keys go to the field now.
+pub use TextField;
+
+impl TextField {
+    /// A field holding `value`.
+    pub fn new(value: &str) -> TextField {
+        TextField { value: value.to_string(), focused: false }
+    }
+}
+
+/// Enter in a `TextField`: `entity` is the field, whose `value` holds what
+/// was typed (read it with the plugin's own query). Needs no grant.
+pub use TextSubmitted;

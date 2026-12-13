@@ -1,12 +1,17 @@
 //! The inspector panel (`editor/examples/inspector`), an example plugin,
 //! against dodge: installed from its folder as a user installs it, run by
 //! the editor's app headless, its rows read from the app's world as the
-//! user selects entities, edits one (on the command line and with the
-//! panel's buttons) and detaches.
+//! user selects entities, edits one (on the command line, with the
+//! panel's buttons and by typing in its text fields) and detaches.
 
 mod common;
 
+use std::time::{Duration, Instant};
+
+use bevy::input::ButtonState;
+use bevy::input::keyboard::{Key, KeyCode, KeyboardInput};
 use bevy::prelude::*;
+use oxeon_editor_app::text_field::{self, TextField};
 
 use common::{Run, attach, example, first, free_port, start_dodge};
 use serde_json::Value;
@@ -102,7 +107,8 @@ fn the_inspector_shows_the_selected_entity() {
     assert_eq!(named, expected, "{lines:?}");
     // A value alone below its name; a struct's fields one per line, by
     // name (the core's JSON keeps no order), a short list of numbers one
-    // line per number.
+    // line per number. (A string, a number or a bool is in a text field:
+    // a string unquoted.)
     let after = |name: &str| -> Vec<String> {
         let at = lines
             .iter()
@@ -114,8 +120,8 @@ fn the_inspector_shows_the_selected_entity() {
             .map(|(t, _)| t.clone())
             .collect()
     };
-    assert_eq!(after("Name"), ["  \"Score\""]);
-    assert_eq!(after("StableId"), ["  \"score\""]);
+    assert_eq!(after("Name"), ["  Score"]);
+    assert_eq!(after("StableId"), ["  score"]);
     let transform = after("Transform");
     let mut expected = Vec::new();
     for field in ["rotation", "scale", "translation"] {
@@ -147,7 +153,7 @@ fn the_inspector_shows_the_selected_entity() {
     run.line("set #score Name Points");
     let lines = run.lines_once(PANEL, |l| first(l, "Points #score"));
     assert!(
-        lines.contains(&("  \"Points\"".to_owned(), theme.text)),
+        lines.contains(&("  Points".to_owned(), theme.text)),
         "{lines:?}"
     );
 
@@ -207,5 +213,148 @@ fn the_inspectors_buttons_edit_numbers() {
     run.lines_once(PANEL, |l| l.iter().any(|(t, _)| *t == line(&down)));
     assert_eq!(score_y(&mut run), down);
     assert_eq!(run.line(":log").as_array().unwrap().len(), 2);
+    run.assert_ran();
+}
+
+/// The text field on the panel's line `text`.
+fn field(run: &mut Run, text: &str) -> Entity {
+    let row = run.line_entity(PANEL, text);
+    let world = run.app.world();
+    world
+        .get::<Children>(row)
+        .into_iter()
+        .flatten()
+        .copied()
+        .find(|c| world.get::<TextField>(*c).is_some())
+        .unwrap_or_else(|| panic!("{text:?} has no field"))
+}
+
+/// Focuses the field on line `text` (as a click does), takes its text
+/// back with Backspace, types `typed` and presses Enter.
+fn type_in(run: &mut Run, text: &str, typed: &str) {
+    let field = field(run, text);
+    assert!(text_field::focus(run.app.world_mut(), field));
+    run.frames(1);
+    let key = |logical_key: Key, text: Option<&str>| KeyboardInput {
+        key_code: KeyCode::KeyA,
+        logical_key,
+        state: ButtonState::Pressed,
+        text: text.map(Into::into),
+        repeat: false,
+        window: Entity::PLACEHOLDER,
+    };
+    let old = run
+        .app
+        .world()
+        .get::<TextField>(field)
+        .unwrap()
+        .value
+        .clone();
+    let world = run.app.world_mut();
+    for _ in old.chars() {
+        world.write_message(key(Key::Backspace, Some("\x08")));
+    }
+    for c in typed.chars() {
+        let c = c.to_string();
+        world.write_message(key(Key::Character(c.as_str().into()), Some(&c)));
+    }
+    run.frames(1);
+    // The panel isn't made again while the field is typed in.
+    assert_eq!(text_field::focused(run.app.world()), Some(field));
+    run.app
+        .world_mut()
+        .write_message(key(Key::Enter, Some("\r")));
+    run.frames(1);
+}
+
+/// Runs frames until the panel's lines hold `done`, within a few seconds.
+fn shown(run: &mut Run, done: impl Fn(&[(String, Color)]) -> bool) -> Vec<(String, Color)> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let lines = run.lines(PANEL);
+        if done(&lines) {
+            return lines;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "not shown: {lines:?} {:?} {:?}",
+            run.reports,
+            run.logs
+        );
+        run.frames(1);
+    }
+}
+
+/// Runs frames until the edit log has `n` entries, within a few seconds:
+/// the log.
+fn logged(run: &mut Run, n: usize) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let log = run.line(":log");
+        if log.as_array().unwrap().len() == n {
+            return log;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{log} {:?} {:?}",
+            run.reports,
+            run.logs
+        );
+        run.frames(1);
+    }
+}
+
+/// With `edit`, a value typed in its field and Enter writes it through
+/// the edit log (`world.set`): a number, a string and a bool; one that isn't of
+/// the value's kind is shown as an error, and not sent.
+#[test]
+fn typing_in_the_inspectors_fields_edits_values() {
+    let port = free_port();
+    let _game = start_dodge(port);
+    let mut run = Run::start("inspector-type", &[(example("inspector"), "edit")]);
+    attach(&mut run.editor().editor, port);
+    run.line(":select #score");
+    shown(&mut run, |l| first(l, "Score #score"));
+    let y = score_y(&mut run);
+    type_in(&mut run, &format!("  translation.1: {y}"), "7.5");
+    // (The field holds what was typed at once; the edit is the next
+    // refresh's.)
+    let log = logged(&mut run, 1);
+    shown(&mut run, |l| {
+        l.iter().any(|(t, _)| t == "  translation.1: 7.5")
+    });
+    assert_eq!(score_y(&mut run), Value::from(7.5));
+    assert_eq!(log.as_array().unwrap().len(), 1, "{log}");
+    assert_eq!(log[0]["field"], "translation.1", "{log}");
+
+    // Not a number: the panel says so, nothing is written.
+    type_in(&mut run, "  translation.1: 7.5", "high");
+    let lines = shown(&mut run, |l| {
+        l.first().is_some_and(|(t, _)| t.starts_with("bad_value: "))
+    });
+    assert_eq!(lines[0].0, "bad_value: `high` isn't a number", "{lines:?}");
+    assert_eq!(lines[0].1, run.theme().warning);
+    assert_eq!(score_y(&mut run), Value::from(7.5));
+    assert_eq!(run.line(":log").as_array().unwrap().len(), 1);
+
+    // A string, typed unquoted.
+    type_in(&mut run, "  Score", "Points");
+    logged(&mut run, 2);
+    shown(&mut run, |l| first(l, "Points #score"));
+    run.line(":revert 2");
+    shown(&mut run, |l| first(l, "Score #score"));
+
+    // A bool: `true` or `false`, nothing else.
+    run.line(":select #camera");
+    shown(&mut run, |l| first(l, "Camera #camera"));
+    type_in(&mut run, "  is_active: true", "yes");
+    let lines = shown(&mut run, |l| {
+        l.first().is_some_and(|(t, _)| t.starts_with("bad_value: "))
+    });
+    assert_eq!(lines[0].0, "bad_value: `yes` isn't `true` or `false`");
+    type_in(&mut run, "  is_active: true", "true");
+    let log = logged(&mut run, 3);
+    assert_eq!(log[2]["field"], "is_active", "{log}");
+    assert_eq!(log[2]["new"], true, "{log}");
     run.assert_ran();
 }

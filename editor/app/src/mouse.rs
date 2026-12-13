@@ -191,7 +191,7 @@ fn size(entity: Entity, nodes: &Query<(&Node, &ComputedNode, &UiGlobalTransform)
 /// The cursor's moves and the left button: starts, moves and ends a drag
 /// of a splitter.
 #[allow(clippy::too_many_arguments)]
-fn pointer(
+pub(crate) fn pointer(
     mut moved: MessageReader<CursorMoved>,
     mut left: MessageReader<CursorLeft>,
     mut focused: MessageReader<WindowFocused>,
