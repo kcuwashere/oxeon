@@ -1228,6 +1228,7 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
                     entity,
                     observer,
                     captures,
+                    relocs: Vec::new(),
                 });
             }
         })

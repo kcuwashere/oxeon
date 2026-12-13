@@ -953,6 +953,39 @@ fn main() {
     );
 }
 
+/// A closure assigning to (a field of) what it captured drops the old
+/// value first, as Rust does (it was left: a capture's `Option<Box<T>>`
+/// set on each call never dropped the one before). Expected output from
+/// rustc.
+#[test]
+fn closures_drop_a_captures_old_value_on_assignment() {
+    let src = r#"
+struct Noisy(String);
+impl Drop for Noisy {
+    fn drop(&mut self) { println!("drop {}", self.0); }
+}
+struct Kept { last: Option<Box<Noisy>>, n: u32 }
+fn main() {
+    let mut kept = Kept { last: None, n: 0 };
+    let mut whole = Noisy("first".to_string());
+    let mut f = move || {
+        kept.n += 1;
+        kept.last = Some(Box::new(Noisy(format!("last {}", kept.n))));
+        whole = Noisy(format!("whole {}", kept.n));
+        println!("set {}", kept.n);
+    };
+    f();
+    f();
+    drop(f);
+    println!("end");
+}
+"#;
+    assert_eq!(
+        printed(src),
+        "drop first\nset 1\ndrop last 1\ndrop whole 1\nset 2\ndrop last 2\ndrop whole 2\nend\n"
+    );
+}
+
 /// A `for` loop's item and what `while let` binds are each turn's own:
 /// dropped at the turn's end, at `break`, `continue`, `return` and `?`
 /// (they were dropped once, after the loop, so all but the last leaked).

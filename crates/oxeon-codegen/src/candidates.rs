@@ -63,6 +63,10 @@ pub(crate) struct Candidate<'a> {
     /// A function as a `dyn Fn` ([`Callee::FnAsDyn`](crate::instances::Callee::FnAsDyn)):
     /// `params` and `param_tys` start with the data pointer it doesn't read.
     pub(crate) data_param: bool,
+    /// Exported for the host whatever its parameters and wherever it's
+    /// from (a closure observer's captures' drop, an instance of the
+    /// library's `__dyn_drop_in_place`).
+    pub(crate) host_export: bool,
 }
 
 impl Candidate<'_> {
@@ -83,7 +87,7 @@ impl Candidate<'_> {
     pub(crate) fn exported(&self) -> bool {
         // Systems are called by the host however their parameters are
         // passed (`Commands` is a pointer).
-        if self.system.is_some() {
+        if self.system.is_some() || self.host_export {
             return true;
         }
         // Its system is exported under its name.
@@ -482,6 +486,7 @@ pub(crate) fn candidate<'a>(
         fallible_system,
         reports_err: false,
         data_param: false,
+        host_export: false,
     })
 }
 
@@ -618,17 +623,21 @@ pub(crate) fn observer_candidate<'a>(
         _ => 0,
     };
     let info = types.closures.get(&id).ok_or("has an untyped closure")?;
+    let mut heap = HeapShapes::new(res, types, lcx);
     for capture in &info.captures {
         let ty = types.normalize(&capture.stored_ty());
-        if !plain_data(&ty, res, lcx) {
+        if let Err(why) = heap.node(&ty) {
             return Err(format!(
-                "captures `{}`, a `{}`: a closure observing an entity captures plain data only yet (numbers, `bool`, `char`, `Entity`, and arrays, tuples and `Copy` structs and enums of them)",
+                "captures `{}`, a `{}`: a closure observing an entity captures numbers, `bool`, `char`, `Entity`, `String`, `Vec`, `Box`, `Option` and the mod's own structs and enums of them yet{why}",
                 res.def(capture.def).name,
                 ty.display(res)
             ));
         }
     }
-    let mut system = vec![SystemParam::Captures { size }];
+    let drops = heap.drops;
+    let heap = heap.finish(&env)?;
+    let drop = drops.then(|| crate::capture_drop_name(id));
+    let mut system = vec![SystemParam::Captures { size, heap, drop }];
     for (i, p) in closure.params.iter().enumerate() {
         let ast_ty = p.ty.as_ref().ok_or(
             "observes an entity with a closure whose parameters aren't all written with their types (`|ev: On<E>, q: Query<..>|`)",
@@ -672,28 +681,249 @@ fn pat_name(p: &ast::Pat) -> String {
     }
 }
 
-/// Whether values of `ty` are plain data the host can keep as bytes
-/// between calls: `Copy`, and holding no reference or pointer into the
-/// mod's memory (which a call's end frees).
-fn plain_data(ty: &Ty, res: &Resolution, lcx: &LayoutCx) -> bool {
-    match ty {
-        Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
-        Ty::Tuple(ts) => ts.iter().all(|t| plain_data(t, res, lcx)),
-        Ty::Array(t, _) => plain_data(t, res, lcx),
-        Ty::Adt(d, _) if res.copy_types.contains(d) => match lcx.layout(ty) {
-            Ok(layout) => match &layout.shape {
-                crate::layout::Shape::Struct(fields) => {
-                    fields.iter().all(|f| plain_data(&f.ty, res, lcx))
+/// The [`HeapShape`](crate::HeapShape) of a closure observer's
+/// captures, worked out type by type: what the host follows to copy
+/// them whole between calls (each call's heap is freed after it).
+/// Pointers are followed only in the types known to own what they point
+/// to (`String`, `Vec`, `Box`), through `Option`, `Result`, tuples,
+/// arrays and the module's own structs and enums; any other type of the
+/// library's or the game's must be plain data (`Copy`, no references),
+/// as a pointer in it (an `Rc`'s, a map's buckets) would dangle.
+struct HeapShapes<'r, 'l> {
+    res: &'r Resolution,
+    types: &'r TypeckResults,
+    lcx: &'l LayoutCx<'l>,
+    /// Whether a type it holds has an `impl Drop` (of the module's: the
+    /// library's own are `String`'s, `Vec`'s, which only free memory).
+    drops: bool,
+    nodes: Vec<Option<crate::HeapNode>>,
+    /// Each type's node, `None` for plain data.
+    seen: HashMap<Ty, Option<u32>>,
+}
+
+impl<'r, 'l> HeapShapes<'r, 'l> {
+    fn new(res: &'r Resolution, types: &'r TypeckResults, lcx: &'l LayoutCx<'l>) -> Self {
+        HeapShapes {
+            res,
+            types,
+            lcx,
+            drops: false,
+            nodes: Vec::new(),
+            seen: HashMap::default(),
+        }
+    }
+
+    /// The closure value's shape, its node first (the root the host
+    /// starts from); empty for plain data.
+    fn finish(mut self, env: &Ty) -> Result<crate::HeapShape> {
+        let Some(root) = self
+            .node(env)
+            .map_err(|why| format!("captures what it can't keep{why}"))?
+        else {
+            return Ok(crate::HeapShape::default());
+        };
+        // The root goes first: renumber by swapping it with node 0.
+        let mut nodes: Vec<crate::HeapNode> = self
+            .nodes
+            .into_iter()
+            .map(|n| n.expect("every node is filled in"))
+            .collect();
+        if root != 0 {
+            let swap = |i: u32| match i {
+                0 => root,
+                i if i == root => 0,
+                i => i,
+            };
+            nodes.swap(0, root as usize);
+            for n in &mut nodes {
+                match n {
+                    crate::HeapNode::Fields(fs) => fs.iter_mut().for_each(|f| f.1 = swap(f.1)),
+                    crate::HeapNode::Enum(vs) => {
+                        vs.iter_mut().flatten().for_each(|f| f.1 = swap(f.1))
+                    }
+                    crate::HeapNode::Array { elem, .. } => *elem = swap(*elem),
+                    crate::HeapNode::Vec { elem: Some(e), .. } => *e = swap(*e),
+                    crate::HeapNode::Box { inner: Some(e), .. } => *e = swap(*e),
+                    crate::HeapNode::Vec { .. } | crate::HeapNode::Box { .. } => {}
                 }
-                crate::layout::Shape::Enum(variants) => variants
-                    .iter()
-                    .all(|(_, fields)| fields.iter().all(|f| plain_data(&f.ty, res, lcx))),
-                crate::layout::Shape::Array { elem, .. } => plain_data(elem, res, lcx),
-                crate::layout::Shape::Scalar => false,
+            }
+        }
+        Ok(crate::HeapShape { nodes })
+    }
+
+    /// The node of values of `ty`, `None` for plain data; `Err` (a
+    /// sentence's end, saying why) for what can't be kept.
+    fn node(&mut self, ty: &Ty) -> std::result::Result<Option<u32>, String> {
+        if let Some(n) = self.seen.get(ty) {
+            return Ok(*n);
+        }
+        let (res, lcx) = (self.res, self.lcx);
+        let lang = |item| res.lang(item);
+        let layout = |ty: &Ty| lcx.layout(ty).map_err(|e| format!(": it {e}"));
+        let found =
+            match ty {
+                Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => None,
+                Ty::Box(inner) => {
+                    if matches!(inner.as_ref(), Ty::Dyn(..) | Ty::Str | Ty::Slice(_))
+                        || lcx.layout(ty).is_ok_and(|l| l.size != 4)
+                    {
+                        return Err(format!(" (`{}` isn't sized)", inner.display(res)));
+                    }
+                    let l = layout(inner)?;
+                    let me = self.reserve(ty);
+                    let inner = self.node(inner)?;
+                    self.fill(
+                        ty,
+                        me,
+                        Some(crate::HeapNode::Box {
+                            size: l.size,
+                            align: l.align,
+                            inner,
+                        }),
+                    )
+                }
+                Ty::Adt(d, _) if Some(*d) == lang(oxeon_types::LangItem::String) => {
+                    let me = self.reserve(ty);
+                    self.fill(
+                        ty,
+                        me,
+                        Some(crate::HeapNode::Vec {
+                            size: 1,
+                            align: 1,
+                            elem: None,
+                        }),
+                    )
+                }
+                Ty::Adt(d, args) if Some(*d) == lang(oxeon_types::LangItem::Vec) => {
+                    let elem_ty = args.first().ok_or(": a `Vec` without its type")?;
+                    let l = layout(elem_ty)?;
+                    let me = self.reserve(ty);
+                    let elem = self.node(elem_ty)?;
+                    self.fill(
+                        ty,
+                        me,
+                        Some(crate::HeapNode::Vec {
+                            size: l.size,
+                            align: l.align,
+                            elem,
+                        }),
+                    )
+                }
+                Ty::Adt(d, _)
+                    if !(lcx.names.is_own(*d, res)
+                        || [oxeon_types::LangItem::Option, oxeon_types::LangItem::Result]
+                            .iter()
+                            .any(|l| lang(*l) == Some(*d))) =>
+                {
+                    if !(res.copy_types.contains(d) && self.plain(ty)) {
+                        return Err(String::new());
+                    }
+                    None
+                }
+                Ty::Adt(..) | Ty::Tuple(_) | Ty::Array(..) | Ty::Closure(..) => {
+                    if let Ty::Adt(d, _) = ty
+                        && let Some(drop) = res.lang(oxeon_types::LangItem::Drop)
+                        && self.types.trait_impls.iter().any(|i| {
+                            i.trait_ == drop && matches!(&i.self_ty, Ty::Adt(s, _) if s == d)
+                        })
+                    {
+                        self.drops = true;
+                    }
+                    let l = layout(ty)?;
+                    let me = self.reserve(ty);
+                    let node = match &l.shape {
+                        crate::layout::Shape::Struct(fields) => {
+                            let fields = self.fields(fields)?;
+                            (!fields.is_empty()).then_some(crate::HeapNode::Fields(fields))
+                        }
+                        crate::layout::Shape::Enum(variants) => {
+                            let mut vs = Vec::new();
+                            for (_, fields) in variants {
+                                vs.push(self.fields(fields)?);
+                            }
+                            vs.iter()
+                                .any(|v| !v.is_empty())
+                                .then_some(crate::HeapNode::Enum(vs))
+                        }
+                        crate::layout::Shape::Array { elem, stride, len } => {
+                            let len = u32::try_from(*len).map_err(|_| ": an array too long")?;
+                            self.node(elem)?.map(|elem| crate::HeapNode::Array {
+                                stride: *stride,
+                                len,
+                                elem,
+                            })
+                        }
+                        crate::layout::Shape::Scalar => None,
+                    };
+                    self.fill(ty, me, node)
+                }
+                _ => return Err(String::new()),
+            };
+        Ok(found)
+    }
+
+    fn fields(
+        &mut self,
+        fields: &[crate::layout::FieldSlot],
+    ) -> std::result::Result<Vec<(u32, u32)>, String> {
+        let mut out = Vec::new();
+        for f in fields {
+            if let Some(n) = self.node(&f.ty)? {
+                out.push((f.offset, n));
+            }
+        }
+        Ok(out)
+    }
+
+    /// A node for `ty`, filled in by [`Self::fill`] once its parts are
+    /// known (a type may hold itself, through a `Box` or a `Vec`).
+    fn reserve(&mut self, ty: &Ty) -> u32 {
+        self.nodes.push(None);
+        let me = self.nodes.len() as u32 - 1;
+        self.seen.insert(ty.clone(), Some(me));
+        me
+    }
+
+    /// Fills in `me` (reserved for `ty`); plain data needs none, so then
+    /// `ty` has no node. (A node only the plain type used stays a
+    /// placeholder for a plain value: harmless, as nothing names it.)
+    fn fill(&mut self, ty: &Ty, me: u32, node: Option<crate::HeapNode>) -> Option<u32> {
+        match node {
+            Some(node) => {
+                self.nodes[me as usize] = Some(node);
+                Some(me)
+            }
+            None => {
+                self.nodes[me as usize] = Some(crate::HeapNode::Fields(Vec::new()));
+                self.seen.insert(ty.clone(), None);
+                None
+            }
+        }
+    }
+
+    /// Whether values of `ty` are plain data: `Copy`, holding no
+    /// reference or pointer into the mod's memory.
+    fn plain(&self, ty: &Ty) -> bool {
+        let (res, lcx) = (self.res, self.lcx);
+        match ty {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
+            Ty::Tuple(ts) => ts.iter().all(|t| self.plain(t)),
+            Ty::Array(t, _) => self.plain(t),
+            Ty::Adt(d, _) if res.copy_types.contains(d) => match lcx.layout(ty) {
+                Ok(layout) => match &layout.shape {
+                    crate::layout::Shape::Struct(fields) => {
+                        fields.iter().all(|f| self.plain(&f.ty))
+                    }
+                    crate::layout::Shape::Enum(variants) => variants
+                        .iter()
+                        .all(|(_, fields)| fields.iter().all(|f| self.plain(&f.ty))),
+                    crate::layout::Shape::Array { elem, .. } => self.plain(elem),
+                    crate::layout::Shape::Scalar => false,
+                },
+                Err(_) => false,
             },
-            Err(_) => false,
-        },
-        _ => false,
+            _ => false,
+        }
     }
 }
 

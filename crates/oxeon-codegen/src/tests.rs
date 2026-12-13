@@ -929,7 +929,14 @@ fn closure_entity_observers() {
         .collect();
     assert_eq!(observer.len(), 1, "{:?}", out.systems);
     assert_eq!(observer[0].schedule.as_deref(), Some(ENTITY_OBSERVER));
-    assert_eq!(observer[0].params[0], SystemParam::Captures { size: 8 });
+    assert_eq!(
+        observer[0].params[0],
+        SystemParam::Captures {
+            size: 8,
+            heap: crate::HeapShape::default(),
+            drop: None
+        }
+    );
     assert!(matches!(&observer[0].params[1], SystemParam::On { ty, .. } if ty == "crate::Hit"));
     assert!(matches!(&observer[0].params[2], SystemParam::Query { .. }));
 }

@@ -493,7 +493,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Host events and callbacks, one entity: a mod's `commands.entity(e).observe(f)` runs `f` only for the events targeting `e` (the game's `EntityEvent`s, lifecycle events), despawned with it and when the mod unloads or reloads
 - [x] Host events and callbacks, bundles: a tuple a mod spawns or inserts goes in as one bundle (an observer of `Add<(A, B)>` runs once for it, as in Rust)
 - [x] Host events and callbacks, closures: a closure as an entity's observer (`commands.entity(e).observe(move |ev: On<E>, ..| ..)`), each observer keeping its own copy of its captures (plain data), freed with it; a borrowing closure refused (E0373)
-- [ ] Host events and callbacks, the rest: closure observers capturing what owns memory (`String`, `Vec`, `Box`), dropped when the observer goes
+- [x] Host events and callbacks, owned captures: closure observers capturing what owns memory (`String`, `Vec`, `Box`, and `Option`s and the mod's own types of them), kept in the mod's memory for each call and dropped once when the observer goes; an `FnOnce` closure refused (E0525)
+- [ ] Host events and callbacks, the rest: closure observers capturing the library's other types that own memory (`HashMap`, `VecDeque`, `Rc`, `RefCell`, ..)
 - [x] Edit log: every live edit of a component recorded in the editor (`world.set`, `:set`), from what to what; reverting one or all, and edits the game overwrites marked so, never shown as applied
 - [x] Edit log, kept: an edit of an entity of the game's scene file written into it (`log.keep`, `:keep`; the file named with `session.scene`, `:scene`), in Bevy's own `.scn.ron` format, sorted so diffs stay small; entities the game's code spawns refused as live only
 - [x] Bevy UI components for mods, enough to build panels: `Node` and its layout types, `Text`, `BackgroundColor`, `BorderColor`, `ChildOf` for nesting, Bevy's constructors and defaults

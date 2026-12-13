@@ -2029,3 +2029,119 @@ fn disjoint_params_match_bevys() {
     assert_eq!(native, "cold...\nhot666\n");
     assert_eq!(run(false), native);
 }
+
+/// What `tests/mods/captures.ox` says when compiled by rustc (its
+/// `use super::say`), in order.
+static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn say(s: String) {
+    SAID.lock().unwrap_or_else(|e| e.into_inner()).push(s);
+}
+
+/// `tests/mods/captures.ox`, compiled by rustc: the native side of
+/// [`owned_captures_match_bevys`].
+#[cfg(feature = "ui")]
+#[path = "mods/captures.ox"]
+mod captures_mod;
+
+/// Closure observers capturing a `String`, `Vec`s and `Box`es by move:
+/// each press changes them and they're kept for the next; each
+/// observer's are dropped once, when its entity is despawned by the
+/// mod's command or by the game, or (the mod unloaded) its observer
+/// goes, as Bevy drops a Rust closure's with its observer.
+#[test]
+#[cfg(feature = "ui")]
+fn owned_captures_match_bevys() {
+    use bevy_ui_widgets::Activate;
+    let run = |native: bool| {
+        let mut app = game_with(|app| {
+            if native {
+                app.add_plugins(captures_mod::plugin);
+            }
+        });
+        let said = |app: &mut App| {
+            if native {
+                std::mem::take(&mut *SAID.lock().unwrap_or_else(|e| e.into_inner()))
+            } else {
+                logs(app)
+            }
+        };
+        if !native {
+            let source = include_str!("mods/captures.ox")
+                .replace("use super::say;", "fn say(s: String) { info!(\"{s}\"); }");
+            let reports = load_as(&mut app, "captures.ox", &source);
+            assert!(loaded(&reports), "{reports:?}");
+        }
+        app.update();
+        app.update();
+        let mut out = said(&mut app);
+        let button = |app: &mut App, i: u32| {
+            let world = app.world_mut();
+            let mut q = world.query::<(Entity, &Text)>();
+            q.iter(world)
+                .find(|(_, t)| t.0 == format!("button {i}"))
+                .map(|(e, _)| e)
+        };
+        for i in [0, 1, 0, 0, 2] {
+            let e = button(&mut app, i).expect("the button");
+            app.world_mut().trigger(Activate { entity: e });
+            app.update();
+            out.push(format!("-- pressed {i}"));
+            out.extend(said(&mut app));
+        }
+        assert!(button(&mut app, 0).is_none(), "despawned by its observer");
+        let e = button(&mut app, 1).expect("the button");
+        app.world_mut().despawn(e);
+        app.update();
+        out.push("-- the game despawned 1".to_owned());
+        out.extend(said(&mut app));
+        if native {
+            let e = button(&mut app, 2).expect("the button");
+            app.world_mut().despawn(e);
+        } else {
+            app.world_mut().write_message(UnloadMod {
+                name: "captures.ox".to_owned(),
+            });
+        }
+        // (Unloading takes a few frames: the source's asset goes first.)
+        out.push("-- gone".to_owned());
+        for _ in 0..4 {
+            app.update();
+            out.extend(said(&mut app));
+        }
+        out
+    };
+    let native = run(true);
+    assert_eq!(
+        native,
+        [
+            "-- pressed 0",
+            "button 0 pressed: [1]",
+            "-- pressed 1",
+            "button 1 pressed: [11]",
+            "-- pressed 0",
+            "drop button 0 last 0",
+            "button 0 pressed: [1, 3]",
+            "-- pressed 0",
+            "drop button 0 last 1",
+            "button 0 pressed: [1, 3, 5]",
+            "drop button 0 after [1, 3, 5]",
+            "drop button 0 press 0",
+            "drop button 0 press 1",
+            "drop button 0 press 2",
+            "drop button 0 last 2",
+            "-- pressed 2",
+            "button 2 pressed: [21]",
+            "-- the game despawned 1",
+            "drop button 1 after [11]",
+            "drop button 1 press 0",
+            "drop button 1 last 0",
+            "-- gone",
+            "drop button 2 after [21]",
+            "drop button 2 press 0",
+            "drop button 2 last 0",
+        ],
+        "Bevy's own run"
+    );
+    assert_eq!(run(false), native);
+}
