@@ -658,3 +658,93 @@ pub fn plugin(app: &mut App) {
     drop(app);
     gone(second);
 }
+
+/// A plugin's wait that would outlast its call's time limit
+/// (`CALL_TIME_LIMIT`, 250 ms) ends with the call, at the limit: the frame
+/// isn't held for `MACHINE_WAIT` (5 s). The call fails as one running too
+/// long does (`TimedOut`, the system disabled). rustc's build of the same
+/// program waits the 10 s and prints `child: true`; the editor's bound has
+/// no rustc counterpart.
+#[cfg(unix)]
+#[test]
+fn a_wait_past_the_call_limit_fails_within_it() {
+    let root = folder("call-limit");
+    let dir = root.join("waiter");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Oxeon.toml"),
+        "[package]\nname = \"waiter\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\nprocess = [\"sleep\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.ox"),
+        r#"use bevy::prelude::*;
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn count(mut seen: ResMut<Seen>) {
+    seen.0 += 1;
+}
+
+fn child(seen: Res<Seen>) {
+    if seen.0 == 3 {
+        info!("waiting");
+        match std::process::Command::new("sleep").arg("10").status() {
+            Ok(status) => info!("child: {}", status.success()),
+            Err(e) => info!("child: {:?}", e.kind()),
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Update, (count, child.after(count)));
+}
+"#,
+    )
+    .unwrap();
+    let mut editor = Editor::with_config(root.join("config"));
+    editor
+        .run_line(&format!(":install \"{}\" process", dir.display()))
+        .unwrap();
+    let mut app = started(editor);
+    let (mut reports, mut logs) = (Vec::new(), Vec::new());
+    let mut waited = None;
+    for _ in 0..20 {
+        let start = std::time::Instant::now();
+        let (r, l) = frames(&mut app, 1);
+        if l.iter().any(|(_, l)| l == "waiting") {
+            waited = Some(start.elapsed());
+        }
+        reports.extend(r);
+        logs.extend(l);
+        if waited.is_some() {
+            break;
+        }
+    }
+    let waited = waited.unwrap_or_else(|| panic!("never waited: {reports:?} {logs:?}"));
+    // One call of 250 ms, with room for a slow machine; before, 5 s.
+    assert!(
+        waited < std::time::Duration::from_secs(2),
+        "{waited:?}: {reports:?} {logs:?}"
+    );
+    let timed_out: Vec<_> = reports
+        .iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) if f.kind == oxeon::ModFailureKind::TimedOut => {
+                Some(f.system.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        timed_out.iter().any(|s| s.contains("child")),
+        "{reports:?} {logs:?}"
+    );
+    // The call ends there: it never goes on to see the wait's error.
+    assert!(
+        !logs.iter().any(|(_, l)| l.starts_with("child:")),
+        "{logs:?}"
+    );
+}

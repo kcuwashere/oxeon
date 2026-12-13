@@ -354,7 +354,8 @@ pub struct OsGrants {
 
 /// What bounds an editor plugin's reach of the machine (docs/EDITOR.md,
 /// "Grants"): the editor runs it on its frame, and neither fuel nor the
-/// call's time limit stops a host call that waits.
+/// call's time limit stops a host call that waits. A wait also ends with
+/// the call's time limit, if that comes first (`PluginWaits`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginBounds {
     /// How long one call may wait: connecting, accepting a connection,
@@ -409,6 +410,61 @@ impl PartialEq for SharedPorts {
 }
 
 impl Eq for SharedPorts {}
+
+/// An editor plugin's instance's [`PluginBounds`], with when the call it
+/// runs must end (its time limit, from the call's start): one for its
+/// connections, children and sleeps alike. A wait never outlasts the call
+/// ([`PluginWaits::within`]), which fails as running too long does when
+/// the host function returns past its end (the instance's call hook):
+/// waiting longer would only hold the editor's frame.
+#[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
+#[derive(Debug)]
+pub(crate) struct PluginWaits {
+    pub(crate) bounds: PluginBounds,
+    /// When the running call must end; `None` without a time limit.
+    call_ends: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
+impl PluginWaits {
+    pub(crate) fn new(bounds: PluginBounds) -> PluginWaits {
+        PluginWaits {
+            bounds,
+            call_ends: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// A call starts, which may run for `limit`.
+    pub(crate) fn call_starts(&self, limit: Option<std::time::Duration>) {
+        *self.call_ends.lock().unwrap_or_else(|e| e.into_inner()) =
+            limit.map(|l| std::time::Instant::now() + l);
+    }
+
+    /// How long a wait that starts now and wants `wanted` may last: no
+    /// longer than what's left of the call, and never zero (which a
+    /// socket's timeout can't be) unless `wanted` is.
+    pub(crate) fn within(&self, wanted: std::time::Duration) -> std::time::Duration {
+        let ends = *self.call_ends.lock().unwrap_or_else(|e| e.into_inner());
+        let left = ends.map_or(wanted, |e| {
+            e.saturating_duration_since(std::time::Instant::now())
+        });
+        wanted.min(left.max(std::time::Duration::from_millis(1)))
+    }
+
+    /// Whether the running call is past its time limit.
+    pub(crate) fn ended(&self) -> bool {
+        self.call_ends
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|e| std::time::Instant::now() >= e)
+    }
+
+    /// How long a wait on the machine that starts now may last: the bound
+    /// ([`PluginBounds::wait`]), or less, what's left of the call.
+    pub(crate) fn wait(&self) -> std::time::Duration {
+        self.within(self.bounds.wait)
+    }
+}
 
 /// Whether `host` (of a `host:port` grant) names this machine itself: a
 /// loopback or unspecified address, or `localhost`.
