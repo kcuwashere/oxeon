@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use bevy_app::{App, ScheduleRunnerPlugin, TaskPoolPlugin};
-use bevy_ecs::hierarchy::ChildOf;
+use bevy_ecs::entity::Entity;
+use bevy_ecs::hierarchy::{ChildOf, Children};
 use bevy_ecs::message::{Message, Messages};
 use bevy_ecs::name::Name;
 use oxeon::{ModLog, ModReport};
@@ -16,6 +17,8 @@ use oxeon_editor_companion::{CompanionAddress, OxeonEditorCompanion, StableId};
 
 const TOKEN: &str = "paged-lists-test-token";
 const ENTITIES: usize = 1_200;
+/// The index of a child of the first entity, past the first page.
+const LATE_CHILD: usize = 800;
 
 /// A headless game with the companion and `ENTITIES` entities, as a
 /// hierarchy has them: each named, every third with a stable id, four of
@@ -43,6 +46,10 @@ fn start_game() -> (SocketAddr, Vec<u64>) {
                 entity.insert(StableId(format!("ent-{i:05}")));
             }
             match parent {
+                // One child of the very first, past the first page.
+                _ if i == LATE_CHILD => {
+                    entity.insert(ChildOf(Entity::from_bits(spawned[0])));
+                }
                 Some(parent) if i % 5 != 0 => {
                     entity.insert(ChildOf(parent));
                 }
@@ -203,4 +210,72 @@ fn a_plugin_reads_a_long_list_in_pages() {
         "{reports:?}"
     );
     assert!(!reports.iter().any(failed), "{reports:?}");
+}
+
+/// The hierarchy example reads a game of 1,200 entities across frames, a
+/// page each, and shows the count of all of them and a child from past
+/// the first page under its parent, with no call out of fuel.
+#[test]
+fn the_hierarchy_pages_through_a_long_game() {
+    use bevy_ui::widget::Text;
+    let (game, spawned) = start_game();
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("paged-hierarchy");
+    let _ = std::fs::remove_dir_all(&root);
+    let mut editor = Editor::with_config(root.join("config"));
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/hierarchy");
+    editor
+        .run_line(&format!(":install \"{}\" read", folder.display()))
+        .unwrap();
+    let mut app = oxeon_editor_app::app(editor);
+    app.finish();
+    app.cleanup();
+    app.update();
+    app.update();
+    let line = format!("attach {game} {TOKEN}");
+    app.world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor
+        .run_line(&line)
+        .unwrap();
+    let mut reports = Vec::new();
+    let mut lines = Vec::new();
+    for _ in 0..40 {
+        app.update();
+        reports.extend(drain::<ModReport>(&mut app));
+        let panels = app
+            .world_mut()
+            .resource_mut::<oxeon_editor_app::Core>()
+            .editor
+            .run_line(":panels")
+            .unwrap();
+        let panel = panels
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "hierarchy.tree")
+            .map(|p| Entity::from_bits(p["entity"].as_u64().unwrap()));
+        lines.clear();
+        let world = app.world();
+        if let Some(rows) = panel.and_then(|p| world.get::<Children>(p))
+            && let Some(items) = world.get::<Children>(rows[0])
+        {
+            for e in items.iter() {
+                if let Some(t) = world.get::<Text>(*e) {
+                    lines.push(t.0.clone());
+                }
+            }
+        }
+        if lines
+            .first()
+            .is_some_and(|l| l == &format!("{ENTITIES} entities"))
+        {
+            break;
+        }
+    }
+    assert!(!reports.iter().any(failed), "{reports:?}");
+    assert_eq!(lines[0], format!("{} entities", spawned.len()), "{lines:?}");
+    // The child past the first page is under the first entity: after its
+    // four earlier children.
+    assert_eq!(lines[1], "Entity number 0 #ent-00000", "{lines:?}");
+    assert_eq!(lines[6], "  Entity number 800 839v0", "{lines:?}");
 }
