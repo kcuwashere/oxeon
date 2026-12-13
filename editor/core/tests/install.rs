@@ -38,7 +38,10 @@ fn setup(name: &str, grants: &str) -> (PathBuf, PathBuf) {
 }
 
 fn quoted(path: &Path) -> String {
-    format!("\"{}\"", path.display())
+    // As the command line reads it: `\\` and `\"` are escapes (a canonical
+    // Windows path starts with `\\?\`).
+    let text = path.display().to_string();
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 fn set_score() -> Value {

@@ -31,7 +31,10 @@ fn write_plugin(dir: &Path, name: &str, sandbox: &str) {
 }
 
 fn quoted(path: &Path) -> String {
-    format!("\"{}\"", path.display())
+    // As the command line reads it: `\\` and `\"` are escapes (a canonical
+    // Windows path starts with `\\?\`).
+    let text = path.display().to_string();
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 const ALL: &str = "editor = [\"read\"]\nfs = { read = [\"data\"], write = [\"out\"] }\nnet = { connect = [\"example.com:443\"], listen = [\"127.0.0.1:*\"] }\nprocess = [\"git\"]";
