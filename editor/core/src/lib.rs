@@ -15,6 +15,7 @@ pub mod events;
 mod grants;
 mod install;
 mod line;
+pub mod machine;
 mod scene;
 mod selection;
 mod theme;
@@ -32,8 +33,9 @@ pub use events::Event;
 pub use grants::{EditorGrant, Plugin};
 pub use install::{
     Asks, GrantAsked, Installed, MAX_PLUGIN_BYTES, MAX_PLUGIN_DEPTH, MAX_PLUGIN_ENTRIES,
-    MAX_PLUGIN_FILE_BYTES, MIN_API_LEVEL, PLUGINS_LOCK, PluginPackage, digest,
+    MAX_PLUGIN_FILE_BYTES, MIN_API_LEVEL, MachineAsked, PLUGINS_LOCK, PluginPackage, digest,
 };
+pub use machine::{Access, AccessDir, Machine, MachineGrant};
 /// `session.timing`'s answer.
 pub use oxeon_editor_protocol::Timing;
 use oxeon_editor_protocol::{
@@ -1954,15 +1956,17 @@ impl Editor {
     }
 
     /// `core.install`: installs the plugin at `source` with the grants
-    /// `approved`, each one it asks for, recording them in `Plugins.lock`.
-    /// Only the user's.
+    /// `approved` and the machine's grants `machine` (each kind whole),
+    /// each one it asks for, recording them in `Plugins.lock`. Only the
+    /// user's.
     pub fn install(
         &mut self,
         source: &str,
         approved: &[EditorGrant],
+        machine: &[MachineGrant],
     ) -> Result<Installed, ApiError> {
         self.user_only("`core.install`")?;
-        install::install(self.config()?, source, approved)
+        install::install(self.config()?, source, approved, machine)
     }
 
     /// `core.uninstall`: removes the plugin `name` from `Plugins.lock`,
@@ -2756,20 +2760,23 @@ fn core_commands(editor: &mut Editor) {
             ),
             Box::new(|editor, args| {
                 let source = args[0].as_str().unwrap_or_default().to_owned();
-                let grants = args[1..]
-                    .iter()
-                    .map(|g| {
-                        serde_json::from_value::<EditorGrant>(g.clone()).map_err(|_| {
-                            ApiError::new(
-                                "bad_argument",
-                                format!(
-                                    "{g} isn't a grant: `read`, `edit`, `sessions`, `scene` or `full`"
-                                ),
-                            )
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(to_json(editor.install(&source, &grants)?))
+                let mut grants = Vec::new();
+                let mut machine = Vec::new();
+                for g in &args[1..] {
+                    if let Some(m) = g.as_str().and_then(MachineGrant::named) {
+                        machine.push(m);
+                        continue;
+                    }
+                    grants.push(serde_json::from_value::<EditorGrant>(g.clone()).map_err(|_| {
+                        ApiError::new(
+                            "bad_argument",
+                            format!(
+                                "{g} isn't a grant: `read`, `edit`, `sessions`, `scene` or `full`, or the machine's `fs`, `net` or `process`"
+                            ),
+                        )
+                    })?);
+                }
+                Ok(to_json(editor.install(&source, &grants, &machine)?))
             }),
         ),
         (

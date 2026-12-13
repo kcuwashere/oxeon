@@ -197,11 +197,13 @@ impl Runtime {
                 .filter(|i| i.module() == "oxeon")
                 .map(|i| i.name()),
         )?;
-        // The editor's calls, only where the editor gives them (and never
-        // to a program).
+        // The editor's calls, only where the editor gives them: to its
+        // plugins, with the machine's grants (docs/EDITOR.md, "Grants") or
+        // without. Only the editor's app sets `editor_calls`, and it runs
+        // no other program.
         crate::check_editor(
             module.imports().map(|i| (i.module(), i.name())),
-            self.config.editor_calls && grants.is_none(),
+            self.config.editor_calls,
         )?;
         let os: Vec<String> = module
             .imports()
@@ -418,7 +420,8 @@ impl Runtime {
         store.set_fuel(backstop).map_err(instantiate)?;
         #[allow(unused_mut)]
         let mut linker = host_functions(&self.engine).map_err(instantiate)?;
-        if self.config.editor_calls && !program {
+        // (Not to a module whose memory threads share: a plugin has none.)
+        if self.config.editor_calls && shared_memory.is_none() {
             crate::editor::add_to_linker(&mut linker).map_err(instantiate)?;
         }
         // Only a program's instance links WASI.

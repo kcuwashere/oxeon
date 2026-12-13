@@ -1932,8 +1932,17 @@ mod tests {
         })
         .unwrap();
         assert!(editor.load(&wasm).is_ok());
+        // A plugin with the machine's grants has them too; a program
+        // elsewhere doesn't.
         #[cfg(feature = "wasi")]
-        refused(editor.load_program(&wasm, &OsGrants::default()));
+        {
+            assert!(editor.load_program(&wasm, &OsGrants::default()).is_ok());
+            refused(
+                Runtime::new(RuntimeConfig::default())
+                    .unwrap()
+                    .load_program(&wasm, &OsGrants::default()),
+            );
+        }
         // A function the module hasn't.
         let other = wat.replace("\"call\"", "\"spawn\"");
         refused(editor.load(&wat::parse_str(other).unwrap()));

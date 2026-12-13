@@ -29,7 +29,7 @@ use oxeon::{
     FailureAction, ModFailurePolicy, ModReport, OxeonAppExt, OxeonBindings, OxeonMod, OxeonPlugin,
     OxeonSource,
 };
-use oxeon_editor::{ApiError, Editor, Plugin, PluginCode, PluginPackage};
+use oxeon_editor::{Access, ApiError, Editor, Plugin, PluginCode, PluginPackage};
 use oxeon_runtime::{Capabilities, RuntimeConfig};
 
 pub mod command_line;
@@ -312,7 +312,7 @@ fn load_plugins(world: &mut World) {
             }
         };
         let built = build(&package, &prelude, &how);
-        built_plugin(world, name, package.plugin, built);
+        built_plugin(world, name, package.plugin, &package.access, built);
     }
 }
 
@@ -364,12 +364,14 @@ fn unload_uninstalled(world: &mut World) {
 }
 
 /// What a plugin's build gave, as the app takes it: a module, loaded as
-/// the plugin `name` with `plugin`'s grants (its new version, if it runs
-/// already); otherwise the failure reported, an old version left running.
+/// the plugin `name` with `plugin`'s grants and reaching `access` of the
+/// machine (its new version, if it runs already); otherwise the failure
+/// reported, an old version left running.
 fn built_plugin(
     world: &mut World,
     name: String,
     plugin: Plugin,
+    access: &Access,
     built: Result<Vec<u8>, BuildFailed>,
 ) {
     let module = match built {
@@ -408,11 +410,18 @@ fn built_plugin(
         None => loaded.0.push(plugin),
     }
     // A new version replaces the module of the source loaded: the mods'
-    // plugin reloads it (`EditorHost::unloaded` first).
+    // plugin reloads it (`EditorHost::unloaded` first), with the machine's
+    // grants of this version.
     if let Some(handle) = reload::source(world, &name)
-        && let Some(mut source) = world.resource_mut::<Assets<OxeonSource>>().get_mut(&handle)
+        && world
+            .resource::<Assets<OxeonSource>>()
+            .get(&handle)
+            .is_some()
     {
-        source.module = Some(module);
+        oxeon::set_mod_os(world, handle.id(), os_grants(&name, access));
+        if let Some(mut source) = world.resource_mut::<Assets<OxeonSource>>().get_mut(&handle) {
+            source.module = Some(module);
+        }
         return;
     }
     let handle = world
@@ -422,8 +431,43 @@ fn built_plugin(
             module: Some(module),
             name: Some(name.clone()),
         });
+    oxeon::set_mod_os(world, handle.id(), os_grants(&name, access));
     world.spawn(OxeonMod(handle.clone()));
     reload::loaded(world, &name, handle);
+}
+
+/// What a plugin reaching `access` of the machine is given, as a program's
+/// grants: its folders, addresses and programs, and nothing else (no
+/// arguments but its name, no environment, input, clock, terminal,
+/// threads or host extensions). `None` for a plugin reaching nothing: it
+/// loads as every mod does.
+fn os_grants(name: &str, access: &Access) -> Option<oxeon_runtime::OsGrants> {
+    if access.is_empty() {
+        return None;
+    }
+    Some(oxeon_runtime::OsGrants {
+        args: vec![name.to_owned()],
+        dirs: access
+            .dirs
+            .iter()
+            .map(|d| oxeon_runtime::DirGrant {
+                host: d.host.clone(),
+                guest: d.guest.clone(),
+                write: d.write,
+            })
+            .collect(),
+        connect: access.connect.clone(),
+        listen: access.listen.clone(),
+        process: access
+            .process
+            .iter()
+            .map(|p| oxeon_runtime::ProcessGrant {
+                name: p.clone(),
+                path: None,
+            })
+            .collect(),
+        ..Default::default()
+    })
 }
 
 fn refuse(world: &mut World, plugin: Option<String>, error: ApiError) {
@@ -523,8 +567,16 @@ pub fn build(
             .filter_map(|p| std::fs::canonicalize(&p.dir).ok())
             .collect(),
     );
+    // A mod, which names of the operating system only what the machine's
+    // grants approved give it.
+    let access = &package.access;
     let options = oxeon_compiler::Options {
         target: oxeon_compiler::Target::Mod,
+        reach: oxeon_compiler::Reach {
+            fs: !access.dirs.is_empty(),
+            net: !access.connect.is_empty() || !access.listen.is_empty(),
+            process: !access.process.is_empty(),
+        },
         root: Some(project.root.clone()),
         experimental: project.experimental(index),
         overflow_wraps: !project.packages[index]

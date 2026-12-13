@@ -729,6 +729,36 @@ impl LoadGameModule {
     }
 }
 
+/// Gives the mod loaded from `source` the operating system as `os` allows,
+/// as a game's own module has it ([`LoadGameModule`]), or, with `None`,
+/// takes it away. For the editor, whose plugins the user granted the
+/// machine's grants (docs/EDITOR.md, "Grants"); every other mod reaches
+/// none. It applies when the source's module is next loaded: set it before
+/// adding the source or changing its module. A source removed keeps no
+/// grants.
+#[cfg(all(feature = "os", not(target_arch = "wasm32")))]
+pub fn set_mod_os(
+    world: &mut bevy_ecs::world::World,
+    source: AssetId<OxeonSource>,
+    os: Option<oxeon_runtime::OsGrants>,
+) {
+    let mut grants = world.get_resource_or_init::<GameGrants>();
+    match os {
+        Some(os) => {
+            grants.0.insert(
+                source,
+                GameModule {
+                    os: Arc::new(os),
+                    code: None,
+                },
+            );
+        }
+        None => {
+            grants.0.remove(&source);
+        }
+    }
+}
+
 /// The game's modules ([`LoadGameModule`]), by source: a source not listed
 /// is a mod, which reaches no operating system.
 #[derive(Resource, Default)]

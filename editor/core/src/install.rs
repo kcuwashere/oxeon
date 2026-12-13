@@ -13,6 +13,7 @@ use oxeon_package::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::machine::{self, Access, Machine, MachineGrant};
 use crate::{API_LEVEL, ApiError, Plugin};
 
 /// The lockfile's name, in the editor's configuration folder.
@@ -60,6 +61,10 @@ pub struct Asks {
     pub digest: Option<String>,
     pub api: u32,
     pub grants: Vec<GrantAsked>,
+    /// The machine's grants it asks for, each kind with what it lists
+    /// (approved whole, by its name: `fs`, `net`, `process`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub machine: Vec<MachineAsked>,
     /// The source at what was read: a git source at its commit
     /// (`?rev=..`), so what's installed is what was shown.
     pub pinned: String,
@@ -72,6 +77,17 @@ pub struct Asks {
 pub struct GrantAsked {
     pub grant: EditorGrant,
     pub allows: &'static str,
+}
+
+/// A kind of the machine's grants a plugin asks for: what it allows, and
+/// each folder, address or program it lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MachineAsked {
+    pub grant: MachineGrant,
+    pub allows: &'static str,
+    /// `fs`'s: `read data`, `write out`; `net`'s: `connect host:port`,
+    /// `listen ..`; `process`'s: the programs' names.
+    pub lists: Vec<String>,
 }
 
 /// An installed plugin: one entry of `Plugins.lock`.
@@ -99,6 +115,14 @@ pub struct Installed {
     pub asked: Vec<EditorGrant>,
     /// The grants the user approved.
     pub grants: Vec<EditorGrant>,
+    /// The machine's grants it asked for when installed, as its
+    /// `[sandbox]` listed them.
+    #[serde(default, skip_serializing_if = "Machine::is_empty")]
+    pub machine_asked: Machine,
+    /// The machine's grants the user approved: of what it asked for, the
+    /// kinds approved.
+    #[serde(default, skip_serializing_if = "Machine::is_empty")]
+    pub machine: Machine,
     /// In `core.install`'s answer: the source of the entry it replaced,
     /// when that was another. Never in the lockfile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -191,6 +215,8 @@ struct Declared {
     version: Option<String>,
     api: u32,
     grants: Vec<EditorGrant>,
+    /// The machine's grants it asks for.
+    machine: Machine,
     /// The `Oxeon.toml` checked, as read (once) and parsed.
     text: String,
     manifest: Manifest,
@@ -220,11 +246,24 @@ pub(crate) fn inspect(config: &Path, source: &str) -> Result<Asks, ApiError> {
         Source::Folder(dir) => Some(digest(dir)?),
         Source::Git(_) => None,
     };
+    // What it would reach, checked now: a refusal shows before installing.
+    let lock = read_lock(config)?;
+    machine::resolve(
+        &declared.name,
+        &fetched.dir,
+        config,
+        &declared.machine,
+        &others(&lock, &declared.name),
+    )?;
     let mut install = format!(":install {}", pinned.typed());
     for grant in &declared.grants {
         install += &format!(" {grant}");
     }
+    for grant in declared.machine.kinds() {
+        install += &format!(" {grant}");
+    }
     Ok(Asks {
+        machine: asked_machine(&declared.machine),
         grants: declared
             .grants
             .iter()
@@ -250,6 +289,7 @@ pub(crate) fn install(
     config: &Path,
     source: &str,
     approved: &[EditorGrant],
+    machine_approved: &[MachineGrant],
 ) -> Result<Installed, ApiError> {
     let source = Source::parse(source)?;
     let fetched = fetch(config, &source, None)?;
@@ -268,7 +308,20 @@ pub(crate) fn install(
                 format!(
                     "plugin `{}` doesn't ask for `{grant}`, so it can't be approved: it asks for {}",
                     declared.name,
-                    names(&declared.grants)
+                    names_all(&declared.grants, &declared.machine.kinds())
+                ),
+            ));
+        }
+    }
+    let kinds = declared.machine.kinds();
+    for &grant in machine_approved {
+        if !kinds.contains(&grant) {
+            return Err(ApiError::new(
+                "bad_argument",
+                format!(
+                    "plugin `{}` doesn't ask for `{grant}`, so it can't be approved: it asks for {}",
+                    declared.name,
+                    names_all(&declared.grants, &kinds)
                 ),
             ));
         }
@@ -279,6 +332,14 @@ pub(crate) fn install(
     };
     let mut lock = read_lock(config)?;
     same_namespace(&lock, &declared.name)?;
+    let approved_machine = declared.machine.only(machine_approved);
+    machine::resolve(
+        &declared.name,
+        &fetched.dir,
+        config,
+        &approved_machine,
+        &others(&lock, &declared.name),
+    )?;
     let mut entry = Installed {
         name: declared.name,
         source: source.key(),
@@ -288,6 +349,8 @@ pub(crate) fn install(
         api: declared.api,
         asked: sorted(&declared.grants),
         grants: sorted(approved),
+        machine_asked: declared.machine.clone(),
+        machine: approved_machine,
         replaced: None,
         changed: false,
     };
@@ -356,6 +419,9 @@ pub struct PluginPackage {
     /// ones from the cache, at the commits its `Oxeon.lock` names), each
     /// path dependency inside the plugin's folder.
     pub project: Project,
+    /// What it reaches of the machine: the machine's grants approved that
+    /// it still asks for, confined (nothing for most plugins).
+    pub access: Access,
 }
 
 /// The installed plugin `name`, with the grants approved that it still
@@ -373,6 +439,7 @@ pub(crate) fn package(config: &Path, name: &str) -> Result<PluginPackage, ApiErr
         .map_err(|e| ApiError::new("bad_dependency", format!("plugin `{name}`: {e}")))?;
     confined(&checked.dir, &project)?;
     Ok(PluginPackage {
+        access: checked.access,
         plugin: checked.plugin,
         dir: checked.dir,
         manifest: checked.text,
@@ -382,6 +449,7 @@ pub(crate) fn package(config: &Path, name: &str) -> Result<PluginPackage, ApiErr
 
 /// An installed plugin checked: its grants, folder and `Oxeon.toml`.
 struct Checked {
+    access: Access,
     plugin: Plugin,
     dir: PathBuf,
     text: String,
@@ -449,13 +517,22 @@ fn check(config: &Path, name: &str) -> Result<Checked, ApiError> {
     if declared.grants.contains(&EditorGrant::Full) && !entry.asked.contains(&EditorGrant::Full) {
         grew.push(EditorGrant::Full);
     }
-    if !grew.is_empty() {
-        let line: Vec<&str> = declared.grants.iter().map(|g| g.name()).collect();
+    let machine_grew = declared.machine.beyond(&entry.machine_asked);
+    if !grew.is_empty() || !machine_grew.is_empty() {
+        let kinds = declared.machine.kinds();
+        let line: Vec<&str> = declared
+            .grants
+            .iter()
+            .map(|g| g.name())
+            .chain(kinds.iter().map(|g| g.name()))
+            .collect();
+        let mut what: Vec<String> = grew.iter().map(|g| format!("`{g}`")).collect();
+        what.extend(machine_grew);
         return Err(ApiError::new(
             "grants_grew",
             format!(
                 "plugin `{name}` now asks for {}, which wasn't approved: approve what it asks for with `:install {} {}` (see it with `:inspect`), or keep the version installed",
-                names(&grew),
+                what.join(", "),
                 source.typed(),
                 line.join(" ")
             ),
@@ -463,7 +540,16 @@ fn check(config: &Path, name: &str) -> Result<Checked, ApiError> {
     }
     dependencies(&fetched.dir, &declared.manifest)?;
     let granted = given(&entry.grants);
+    // Of what it asks for now, what was approved, confined as it is now.
+    let access = machine::resolve(
+        name,
+        &fetched.dir,
+        config,
+        &declared.machine.within(&entry.machine),
+        &others(&lock, name),
+    )?;
     Ok(Checked {
+        access,
         plugin: Plugin::new(
             name,
             granted.intersection(&given(&declared.grants)).copied(),
@@ -672,15 +758,6 @@ fn sorted(grants: &[EditorGrant]) -> Vec<EditorGrant> {
     set.into_iter().collect()
 }
 
-/// `` `read`, `edit` ``, or `no grant`.
-fn names(grants: &[EditorGrant]) -> String {
-    if grants.is_empty() {
-        return "no grant".to_owned();
-    }
-    let names: Vec<String> = grants.iter().map(|g| format!("`{g}`")).collect();
-    names.join(", ")
-}
-
 /// The plugin's files. A git source's are fetched into the configuration
 /// folder's cache (`git/`, laid out as oxeon's), at `commit` if given,
 /// else at the commit its reference names now.
@@ -776,9 +853,65 @@ fn read(dir: &Path, source: &Source) -> Result<Declared, ApiError> {
         version: package.version,
         api: editor.api,
         grants: manifest.sandbox.editor.clone().unwrap_or_default(),
+        machine: Machine::declared(&manifest.sandbox, &path)?,
         text,
         manifest,
     })
+}
+
+/// The machine's grants `machine` asks for, as `core.inspect` shows them.
+fn asked_machine(machine: &Machine) -> Vec<MachineAsked> {
+    let lines = |pairs: &[(&str, &Vec<String>)]| -> Vec<String> {
+        pairs
+            .iter()
+            .flat_map(|(how, list)| list.iter().map(move |i| format!("{how}{i}")))
+            .collect()
+    };
+    machine
+        .kinds()
+        .into_iter()
+        .map(|grant| MachineAsked {
+            grant,
+            allows: grant.summary(),
+            lists: match grant {
+                MachineGrant::Fs => {
+                    lines(&[("read ", &machine.fs_read), ("write ", &machine.fs_write)])
+                }
+                MachineGrant::Net => {
+                    lines(&[("connect ", &machine.connect), ("listen ", &machine.listen)])
+                }
+                MachineGrant::Process => machine.process.clone(),
+            },
+        })
+        .collect()
+}
+
+/// The other installed plugins than `name`, as `machine::resolve` keeps
+/// clear of them: each folder plugin's folder and the folders it was
+/// approved to write.
+fn others(lock: &[Installed], name: &str) -> Vec<machine::Other> {
+    lock.iter()
+        .filter(|p| p.name != name)
+        .map(|p| {
+            let dir = p.source.strip_prefix("path+").map(Path::new);
+            machine::Other {
+                name: p.name.clone(),
+                dir: dir.and_then(machine::canonical),
+                writes: dir.map_or_else(Vec::new, |d| machine::writes(d, &p.machine)),
+            }
+        })
+        .collect()
+}
+
+/// `` `read`, `fs` ``, or `no grant`: the editor's grants, then the machine's.
+fn names_all(grants: &[EditorGrant], machine: &[MachineGrant]) -> String {
+    let mut all: Vec<String> = grants.iter().map(|g| format!("`{g}`")).collect();
+    all.extend(machine.iter().map(|g| format!("`{g}`")));
+    if all.is_empty() {
+        "no grant".to_owned()
+    } else {
+        all.join(", ")
+    }
 }
 
 /// Refuses plugin `name` beside another whose commands' namespace is the
@@ -855,6 +988,11 @@ fn write_lock(config: &Path, plugins: &[Installed]) -> Result<(), ApiError> {
             grants(&p.asked),
             grants(&p.grants)
         );
+        for (key, machine) in [("machine_asked", &p.machine_asked), ("machine", &p.machine)] {
+            if !machine.is_empty() {
+                out += &format!("{key} = {}\n", machine_table(machine));
+            }
+        }
     }
     std::fs::create_dir_all(config).map_err(failed)?;
     // Whole or not at all: written beside it, then renamed over it. The
@@ -875,6 +1013,26 @@ fn write_lock(config: &Path, plugins: &[Installed]) -> Result<(), ApiError> {
 }
 
 /// `text` as a TOML string.
+/// `machine` as an inline table: `{ fs_read = ["data"], process = ["git"] }`.
+fn machine_table(machine: &Machine) -> String {
+    let lists = [
+        ("fs_read", &machine.fs_read),
+        ("fs_write", &machine.fs_write),
+        ("connect", &machine.connect),
+        ("listen", &machine.listen),
+        ("process", &machine.process),
+    ];
+    let fields: Vec<String> = lists
+        .iter()
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(key, list)| {
+            let items: Vec<String> = list.iter().map(|i| quoted(i)).collect();
+            format!("{key} = [{}]", items.join(", "))
+        })
+        .collect();
+    format!("{{ {} }}", fields.join(", "))
+}
+
 fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
