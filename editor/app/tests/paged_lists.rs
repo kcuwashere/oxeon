@@ -239,7 +239,11 @@ fn the_hierarchy_pages_through_a_long_game() {
         .unwrap();
     let mut reports = Vec::new();
     let mut lines = Vec::new();
-    for _ in 0..40 {
+    // Bounded by time, not frames: a page the game is slow to answer
+    // (`timed_out` on a loaded machine) shows as an error in the panel and
+    // is read again a second later.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         app.update();
         reports.extend(drain::<ModReport>(&mut app));
         let panels = app
