@@ -33,6 +33,53 @@ impl Target {
     }
 }
 
+/// What of the operating system a mod may name all the same: the
+/// machine's grants of an editor plugin the user approved (docs/EDITOR.md,
+/// "Grants"). The runtime checks each function it imports against the
+/// grants it runs with; every other part (the environment, threads,
+/// standard input and output, the clock, the terminal, TLS, host
+/// extensions) stays refused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Reach {
+    /// `std::fs`, and `Path`'s functions that read the file system.
+    pub fs: bool,
+    /// `std::net`.
+    pub net: bool,
+    /// `std::process`.
+    pub process: bool,
+}
+
+impl Reach {
+    /// Whether it reaches anything.
+    pub fn any(self) -> bool {
+        self.fs || self.net || self.process
+    }
+
+    /// Whether it lets a mod name `path` (under `std`).
+    fn allows(self, path: &[&str]) -> bool {
+        match path.first() {
+            Some(&"fs") => self.fs,
+            Some(&"path") => self.fs,
+            Some(&"net") => self.net,
+            Some(&"process") => self.process,
+            _ => false,
+        }
+    }
+
+    /// Whether it lets a mod's module import from `module`. WASI's files
+    /// for `fs`, and for `net` and `process` as their handles are closed
+    /// and read through it too; each function is checked against the
+    /// grants when the module loads.
+    fn imports(self, module: oxeon_host::Module) -> bool {
+        match module {
+            oxeon_host::Module::Wasi => self.any(),
+            oxeon_host::Module::Net => self.net,
+            oxeon_host::Module::Process => self.process,
+            _ => false,
+        }
+    }
+}
+
 /// A part of `std` that reaches the operating system, and what a mod does
 /// instead.
 struct Refused {
@@ -172,6 +219,17 @@ const REFUSED: &[Refused] = &[
 /// `Instant::now()`) and methods (`path.exists()`). An error for each part
 /// of `std` used, where it's first used, saying what isn't available.
 pub fn os_uses(resolution: &Resolution, types: &TypeckResults, own_len: usize) -> Vec<Diagnostic> {
+    os_uses_reaching(resolution, types, own_len, Reach::default())
+}
+
+/// [`os_uses`], but for a mod that may reach `reach`: what it reaches isn't
+/// refused.
+pub fn os_uses_reaching(
+    resolution: &Resolution,
+    types: &TypeckResults,
+    own_len: usize,
+    reach: Reach,
+) -> Vec<Diagnostic> {
     let mut uses: Vec<(Span, DefId)> = resolution
         .references
         .iter()
@@ -193,6 +251,9 @@ pub fn os_uses(resolution: &Resolution, types: &TypeckResults, own_len: usize) -
         }
         reported.push(rule);
         let refused = &REFUSED[rule];
+        if reach.allows(refused.path) {
+            continue;
+        }
         let mut d = Diagnostic::error(
             format!(
                 "`{}` isn't available to mods: they reach the game only through its systems",
@@ -275,8 +336,18 @@ pub fn os_imports(wasm: &[u8]) -> Vec<String> {
 /// A module for a mod that imports the operating system (which the names
 /// [`os_uses`] refuses should have stopped): an error naming what.
 pub fn refuse_os_imports(wasm: &[u8]) -> Option<Diagnostic> {
+    refuse_os_imports_reaching(wasm, Reach::default())
+}
+
+/// [`refuse_os_imports`], but for a mod that may reach `reach`: imports
+/// from the modules it needs aren't refused here (the runtime checks each
+/// against the grants it loads with).
+pub fn refuse_os_imports_reaching(wasm: &[u8], reach: Reach) -> Option<Diagnostic> {
     let imports = os_imports(wasm);
-    let first = imports.first()?;
+    let first = imports.iter().find(|import| {
+        let module = import.split("::").next().unwrap_or_default();
+        !oxeon_host::Module::named(module).is_some_and(|m| reach.imports(m))
+    })?;
     Some(
         Diagnostic::error(
             format!(

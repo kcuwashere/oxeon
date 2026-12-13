@@ -29,7 +29,7 @@ use oxeon::{
     FailureAction, ModFailurePolicy, ModReport, OxeonAppExt, OxeonBindings, OxeonMod, OxeonPlugin,
     OxeonSource,
 };
-use oxeon_editor::{ApiError, Editor, Plugin, PluginCode, PluginPackage};
+use oxeon_editor::{Access, ApiError, Editor, Plugin, PluginCode, PluginPackage};
 use oxeon_runtime::{Capabilities, RuntimeConfig};
 
 pub mod command_line;
@@ -56,6 +56,12 @@ pub const MEMORY_PER_PLUGIN: usize = 32 << 20;
 /// The longest one call of a plugin's may run, however it spends its fuel.
 pub const CALL_TIME_LIMIT: Duration = Duration::from_millis(250);
 
+/// The longest a plugin's call waits on the machine: a connection, a
+/// lookup, a read or write, accepting, or a child it runs (killed then).
+/// Past it the call fails with `TimedOut`, so a plugin never holds the
+/// editor's frame for longer (`oxeon_runtime::PluginBounds`).
+pub const MACHINE_WAIT: Duration = Duration::from_secs(5);
+
 /// How long the editor's start waits for one plugin's build, by default
 /// ([`PluginBuild::deadline`]).
 pub const BUILD_DEADLINE: Duration = Duration::from_secs(30);
@@ -74,6 +80,11 @@ pub struct PluginBuild {
     /// test can have one outlast the deadline.
     #[doc(hidden)]
     pub slow_down: Vec<(String, Duration)>,
+    /// Start without loading any plugin (`oxeon-editor --no-plugins`): the
+    /// way back into an editor a plugin holds up or breaks. None is built,
+    /// run or watched; `:plugins`, `:inspect`, `:install` and `:uninstall`
+    /// still work, and what they change loads at the next start.
+    pub no_plugins: bool,
 }
 
 impl Default for PluginBuild {
@@ -81,6 +92,7 @@ impl Default for PluginBuild {
         PluginBuild {
             deadline: BUILD_DEADLINE,
             slow_down: Vec::new(),
+            no_plugins: false,
         }
     }
 }
@@ -289,6 +301,9 @@ fn editor_app(mut app: App, mut editor: Editor) -> App {
 /// (Without a configuration folder there are none.) A plugin in a folder
 /// is watched from then on, loaded or not ([`reload`]).
 fn load_plugins(world: &mut World) {
+    if world.resource::<PluginBuild>().no_plugins {
+        return;
+    }
     let installed = match world.resource::<Core>().editor.installed() {
         Ok(installed) => installed,
         Err(error) if error.code == "no_config" => return,
@@ -312,7 +327,14 @@ fn load_plugins(world: &mut World) {
             }
         };
         let built = build(&package, &prelude, &how);
-        built_plugin(world, name, package.plugin, built);
+        built_plugin(
+            world,
+            name,
+            package.plugin,
+            &package.access,
+            &package.dir,
+            built,
+        );
     }
 }
 
@@ -364,12 +386,15 @@ fn unload_uninstalled(world: &mut World) {
 }
 
 /// What a plugin's build gave, as the app takes it: a module, loaded as
-/// the plugin `name` with `plugin`'s grants (its new version, if it runs
-/// already); otherwise the failure reported, an old version left running.
+/// the plugin `name` with `plugin`'s grants and reaching `access` of the
+/// machine (its new version, if it runs already); otherwise the failure
+/// reported, an old version left running.
 fn built_plugin(
     world: &mut World,
     name: String,
     plugin: Plugin,
+    access: &Access,
+    dir: &Path,
     built: Result<Vec<u8>, BuildFailed>,
 ) {
     let module = match built {
@@ -407,12 +432,20 @@ fn built_plugin(
         Some(old) => *old = plugin,
         None => loaded.0.push(plugin),
     }
+    let ports = world.resource::<Core>().editor.ports();
     // A new version replaces the module of the source loaded: the mods'
-    // plugin reloads it (`EditorHost::unloaded` first).
+    // plugin reloads it (`EditorHost::unloaded` first), with the machine's
+    // grants of this version.
     if let Some(handle) = reload::source(world, &name)
-        && let Some(mut source) = world.resource_mut::<Assets<OxeonSource>>().get_mut(&handle)
+        && world
+            .resource::<Assets<OxeonSource>>()
+            .get(&handle)
+            .is_some()
     {
-        source.module = Some(module);
+        oxeon::set_mod_os(world, handle.id(), os_grants(&name, access, dir, ports));
+        if let Some(mut source) = world.resource_mut::<Assets<OxeonSource>>().get_mut(&handle) {
+            source.module = Some(module);
+        }
         return;
     }
     let handle = world
@@ -422,8 +455,76 @@ fn built_plugin(
             module: Some(module),
             name: Some(name.clone()),
         });
+    oxeon::set_mod_os(world, handle.id(), os_grants(&name, access, dir, ports));
     world.spawn(OxeonMod(handle.clone()));
     reload::loaded(world, &name, handle);
+}
+
+/// What the plugin `name` in `dir` reaching `access` of the machine is
+/// given, as a program's grants: its folders, addresses and programs, and
+/// nothing else (no arguments but its name, no environment, input, clock,
+/// terminal, threads or host extensions), bounded so it never holds the
+/// editor ([`MACHINE_WAIT`], children in its folder, never the editor's
+/// ports nor its sessions', `ports`). `None` for a plugin reaching
+/// nothing: it loads as every mod does.
+fn os_grants(
+    name: &str,
+    access: &Access,
+    dir: &Path,
+    ports: Arc<oxeon_editor::Ports>,
+) -> Option<oxeon_runtime::OsGrants> {
+    if access.is_empty() {
+        return None;
+    }
+    for warning in oxeon_editor::machine::warnings(&oxeon_editor::Machine {
+        listen: access.listen.clone(),
+        ..Default::default()
+    }) {
+        bevy_log::warn!("plugin `{name}`: {warning}");
+    }
+    Some(oxeon_runtime::OsGrants {
+        plugin: Some(oxeon_runtime::PluginBounds {
+            wait: MACHINE_WAIT,
+            dir: std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()),
+            reserved_ports: oxeon_editor::machine::reserved_ports(),
+            ports: Some(oxeon_runtime::SharedPorts(Arc::new(ListenerPorts(ports)))),
+        }),
+        args: vec![name.to_owned()],
+        dirs: access
+            .dirs
+            .iter()
+            .map(|d| oxeon_runtime::DirGrant {
+                host: d.host.clone(),
+                guest: d.guest.clone(),
+                write: d.write,
+            })
+            .collect(),
+        connect: access.connect.clone(),
+        listen: access.listen.clone(),
+        process: access
+            .process
+            .iter()
+            .map(|p| oxeon_runtime::ProcessGrant {
+                name: p.clone(),
+                path: None,
+            })
+            .collect(),
+        ..Default::default()
+    })
+}
+
+/// The editor's ports as plugins' listeners take them
+/// (`oxeon_runtime::PluginBounds::ports`): never a session's.
+struct ListenerPorts(Arc<oxeon_editor::Ports>);
+
+impl oxeon_runtime::PluginPorts for ListenerPorts {
+    fn take(&self, port: u16) -> bool {
+        self.0.hold_listener(port)
+    }
+
+    fn give_back(&self, port: u16) {
+        self.0.release_listener(port);
+    }
 }
 
 fn refuse(world: &mut World, plugin: Option<String>, error: ApiError) {
@@ -523,8 +624,16 @@ pub fn build(
             .filter_map(|p| std::fs::canonicalize(&p.dir).ok())
             .collect(),
     );
+    // A mod, which names of the operating system only what the machine's
+    // grants approved give it.
+    let access = &package.access;
     let options = oxeon_compiler::Options {
         target: oxeon_compiler::Target::Mod,
+        reach: oxeon_compiler::Reach {
+            fs: !access.dirs.is_empty(),
+            net: !access.connect.is_empty() || !access.listen.is_empty(),
+            process: !access.process.is_empty(),
+        },
         root: Some(project.root.clone()),
         experimental: project.experimental(index),
         overflow_wraps: !project.packages[index]

@@ -191,6 +191,59 @@ fn a_build_past_the_deadline_is_reported() {
     assert_eq!(help["name"], "core.get");
 }
 
+/// `--no-plugins` starts without loading any plugin: one that would be
+/// refused (or would hold the editor up) isn't even checked, and the
+/// command line lists it.
+#[test]
+fn no_plugins_loads_none() {
+    let root = folder("no-plugins");
+    let plugin = root.join("inspector");
+    std::fs::create_dir_all(plugin.join("src")).unwrap();
+    let manifest = |grants: &str| {
+        format!(
+            "[package]\nname = \"inspector\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\neditor = [{grants}]\n"
+        )
+    };
+    std::fs::write(plugin.join("Oxeon.toml"), manifest("\"read\"")).unwrap();
+    std::fs::write(
+        plugin.join("src/lib.ox"),
+        "use bevy::prelude::*;\n\npub fn plugin(app: &mut App) {}\n",
+    )
+    .unwrap();
+    let config = root.join("config");
+    let mut editor = oxeon_editor::Editor::with_config(&config);
+    editor
+        .run_line(&format!(":install \"{}\" read", plugin.display()))
+        .unwrap();
+    std::fs::write(plugin.join("Oxeon.toml"), manifest("\"read\", \"scene\"")).unwrap();
+
+    let mut child = headless()
+        .arg("--no-plugins")
+        .arg("--config")
+        .arg(&config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b":plugins\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("note: the editor starts without plugins (`--no-plugins`)"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("grants_grew"), "{stderr}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("\"inspector\""), "{stdout}");
+}
+
 /// A deadline that isn't a positive number of seconds is a usage error.
 #[test]
 fn a_bad_build_deadline_is_refused() {

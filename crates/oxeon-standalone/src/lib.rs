@@ -1525,6 +1525,7 @@ impl ProgramGrants {
             all_args.extend(args.iter().cloned());
         }
         Ok(oxeon_runtime::OsGrants {
+            plugin: None,
             args: all_args,
             env: self
                 .env

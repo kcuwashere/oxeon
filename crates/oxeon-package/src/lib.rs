@@ -849,16 +849,25 @@ fn mod_problem(manifest: &Manifest) -> Option<String> {
         );
     }
     let sandbox = &manifest.sandbox;
+    // An editor plugin (a mod with `[editor]`) may ask for the machine's
+    // `fs`, `net` and `process`, which the editor's user approves when
+    // installing it (docs/EDITOR.md, "Grants"); a game's mod never.
+    let plugin = manifest.editor.is_some();
     let grant = [
         ("env", sandbox.env.is_some()),
-        ("fs", sandbox.fs.is_some()),
-        ("net", sandbox.net.is_some()),
+        ("fs", sandbox.fs.is_some() && !plugin),
+        ("net", sandbox.net.is_some() && !plugin),
         ("threads", sandbox.threads.is_some()),
-        ("process", sandbox.process.is_some()),
+        ("process", sandbox.process.is_some() && !plugin),
     ]
     .into_iter()
     .find(|(_, set)| *set)?
     .0;
+    if plugin {
+        return Some(format!(
+            "an editor plugin can't be granted `{grant}` in `[sandbox]`: remove it (it reaches the machine only through `fs`, `net` and `process`, which the editor's user approves)"
+        ));
+    }
     Some(format!(
         "a mod can't be granted `{grant}` in `[sandbox]`: remove it (a mod's limits are the game's, and it never reaches the operating system)"
     ))
@@ -1709,6 +1718,31 @@ pub fn template(name: &str, lib: bool) -> Vec<(&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A game's mod is refused the machine's grants; an editor plugin (a
+    /// mod with `[editor]`) may ask for `fs`, `net` and `process`, never
+    /// `env` or `threads`.
+    #[test]
+    fn only_editor_plugins_ask_for_the_machine() {
+        let parse = |editor: &str, grant: &str| {
+            Manifest::parse(&format!(
+                "[package]\nname = \"m\"\nkind = \"mod\"\n{editor}\n[sandbox]\n{grant}\n"
+            ))
+        };
+        for grant in [
+            "fs = { read = [\"data\"] }",
+            "net = { connect = [\"example.com:80\"] }",
+            "process = [\"git\"]",
+        ] {
+            let e = parse("", grant).unwrap_err().to_string();
+            assert!(e.contains("a mod can't be granted"), "{e}");
+            assert!(parse("[editor]\napi = 0\n", grant).is_ok(), "{grant}");
+        }
+        for grant in ["env = [\"HOME\"]", "threads = 1"] {
+            let e = parse("[editor]\napi = 0\n", grant).unwrap_err().to_string();
+            assert!(e.contains("an editor plugin can't be granted"), "{e}");
+        }
+    }
 
     /// `net.connect` lists `host:port` or `host:*`, names and addresses.
     /// `fs` grants folders in the package: an absolute path, `..` or the

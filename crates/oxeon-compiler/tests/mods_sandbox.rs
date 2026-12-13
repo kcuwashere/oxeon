@@ -4,7 +4,7 @@
 //! and output or the clocks is an error where it's named. Programs keep
 //! them.
 
-use oxeon_compiler::{Options, Target};
+use oxeon_compiler::{Options, Reach, Target};
 
 fn errors(src: &str, target: Target) -> Vec<String> {
     let options = Options {
@@ -164,4 +164,82 @@ fn os_imports_are_found() {
     );
     let game = oxeon_compiler::compile("pub fn f() -> u32 { 1 }").unwrap();
     assert!(oxeon_compiler::sandbox::os_imports(&game.wasm).is_empty());
+}
+
+/// An editor plugin's machine grants (`Options::reach`): what it's granted
+/// compiles, its imports included; the rest of the operating system stays
+/// refused, each part where it's named.
+#[test]
+fn a_mod_reaches_only_what_it_was_granted() {
+    let compile = |src: &str, reach: Reach| {
+        let options = Options {
+            target: Target::Mod,
+            reach,
+            ..Options::default()
+        };
+        oxeon_compiler::compile_with_options(src, "", &options).map_err(|e| {
+            e.into_iter()
+                .map(|d| d.message)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    };
+    let fs = "pub fn f() -> usize { std::fs::read_to_string(\"a\").map(|s| s.len()).unwrap_or(0) }";
+    let net = "pub fn f() -> bool { std::net::TcpStream::connect(\"a:1\").is_ok() }";
+    let process = "pub fn f() -> bool { std::process::Command::new(\"git\").status().is_ok() }";
+    let all = Reach {
+        fs: true,
+        net: true,
+        process: true,
+    };
+    for (src, reach) in [
+        (
+            fs,
+            Reach {
+                fs: true,
+                ..Reach::default()
+            },
+        ),
+        (
+            net,
+            Reach {
+                net: true,
+                ..Reach::default()
+            },
+        ),
+        (
+            process,
+            Reach {
+                process: true,
+                ..Reach::default()
+            },
+        ),
+    ] {
+        let compiled = compile(src, reach).unwrap_or_else(|e| panic!("{src}: {e}"));
+        assert!(
+            !oxeon_compiler::sandbox::os_imports(&compiled.wasm).is_empty(),
+            "{src}"
+        );
+        // Granted something else, it's refused.
+        let other = Reach {
+            fs: !reach.fs,
+            net: !reach.net,
+            process: !reach.process,
+        };
+        let Err(e) = compile(src, other) else {
+            panic!("{src}: compiled")
+        };
+        assert!(e.contains("isn't available to mods"), "{src}: {e}");
+    }
+    for src in [
+        "pub fn f() -> usize { std::env::args().count() }",
+        "pub fn f() { std::thread::sleep(std::time::Duration::from_millis(1)); }",
+        "pub fn f() -> bool { std::time::Instant::now().elapsed().as_secs() > 1 }",
+        "pub fn f() { let mut s = String::new(); let _ = std::io::stdin().read_line(&mut s); }",
+    ] {
+        let Err(e) = compile(src, all) else {
+            panic!("{src}: compiled")
+        };
+        assert!(e.contains("isn't available to mods"), "{src}: {e}");
+    }
 }
