@@ -37,6 +37,7 @@ pub mod docks;
 pub mod events;
 mod mouse;
 mod reload;
+pub mod text_field;
 mod theme;
 mod ui;
 mod window;
@@ -313,6 +314,7 @@ fn editor_app(mut app: App, mut editor: Editor) -> App {
     ui::build(&mut app);
     command_line::build(&mut app);
     mouse::build(&mut app);
+    text_field::build(&mut app);
     // After `mouse`: the saved sizes replace the first ones.
     docks::build(&mut app, config.as_deref());
     reload::add(&mut app);

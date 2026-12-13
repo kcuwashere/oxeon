@@ -14,6 +14,7 @@ use bevy::ecs::message::Messages;
 use bevy::prelude::*;
 use oxeon::{ModLog, ModReport};
 use oxeon_editor::Editor;
+use oxeon_editor_app::text_field::TextField;
 use oxeon_editor_app::{Core, PluginRefused, Theme};
 use serde_json::{Value, json};
 
@@ -195,12 +196,16 @@ impl Run {
         name: &str,
         done: impl Fn(&[(String, Color)]) -> bool,
     ) -> Vec<(String, Color)> {
-        for _ in 0..50 {
+        // (Bound by the clock, not a frame count: a panel's reads come
+        // on their own timers.)
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             let lines = self.lines(name);
             if done(&lines) {
                 return lines;
             }
             self.frames(1);
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!(
             "not shown: {:?} {:?} {:?} {:?}",
@@ -213,7 +218,8 @@ impl Run {
 
     /// The text lines in the panel `name`, top first: the panel's one node
     /// of rows (made again on each refresh), then its children. A line
-    /// without text of its own (a row with buttons) is its first child's.
+    /// without text of its own (a row with buttons) is its first child's,
+    /// then its text field's value, if it has one.
     pub fn lines(&mut self, name: &str) -> Vec<(String, Color)> {
         self.line_entities(name)
             .into_iter()
@@ -241,11 +247,17 @@ impl Run {
                     Some(_) => e,
                     None => world.get::<Children>(e).expect("a line without text")[0],
                 };
-                (
-                    world.get::<Text>(label).unwrap().0.clone(),
-                    world.get::<TextColor>(label).unwrap().0,
-                    e,
-                )
+                // A text field's value follows its label.
+                let mut text = world.get::<Text>(label).unwrap().0.clone();
+                if let Some(field) = world
+                    .get::<Children>(e)
+                    .into_iter()
+                    .flatten()
+                    .find_map(|c| world.get::<TextField>(*c))
+                {
+                    text.push_str(&field.value);
+                }
+                (text, world.get::<TextColor>(label).unwrap().0, e)
             })
             .collect()
     }

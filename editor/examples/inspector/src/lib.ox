@@ -18,15 +18,20 @@
 //!   mark the rows stale too; the game changes values every frame without
 //!   telling the editor (watches come later), so they're also read again
 //!   every second;
-//! - a number, and each number of a short list of them (a vector's `x`,
-//!   `y`, `z`), has its own line with a `-` and a `+` button (Bevy UI's
-//!   `Button`, heard through Bevy's `Activate`): a press reads the entity
-//!   again and writes the value one step away with `world.set`, as
-//!   `:set` does, so the edit is in the edit log and `:revert` undoes it;
-//!   the press is done by the next refresh, from a system, and a refusal
+//! - a number, a string and a bool, and each number of a short list of
+//!   them (a vector's `x`, `y`, `z`), has its own line with the value in
+//!   an `editor::TextField`: click it, type, and Enter writes it with
+//!   `world.set`, as `:set` does, so the edit is in the edit log and
+//!   `:revert` undoes it (the editor edits the field, and the plugin hears
+//!   `editor::TextSubmitted` with the value written in its field; a value
+//!   that doesn't parse as the old one's kind is shown as an error and not
+//!   sent); a number's line has a `-` and a `+` button too (Bevy UI's
+//!   `Button`, heard through Bevy's `Activate`), which write it one step
+//!   away. Both are done by the next refresh, from a system, and a refusal
 //!   (`not_granted` without `edit`, a game's error) is shown above the
 //!   entity for a few seconds; other values are set on the command line
-//!   (`:set #id Transform.scale [2, 2, 2]`);
+//!   (`:set #id Transform.scale [2, 2, 2]`); while a field is being typed
+//!   in the rows aren't made again (that would take the field away);
 //! - rows are made only for what shows: the first 80 lines, and a line
 //!   counting the rest; a long value is cut;
 //! - colours and sizes are the theme's tokens (`Res<editor::Theme>`).
@@ -53,6 +58,8 @@ const STEP: f64 = 1.0;
 const HOLD: f32 = 5.0;
 /// The longest list of numbers given a line per number (a quaternion).
 const MAX_VECTOR: usize = 4;
+/// The longest string given a field, in bytes: what a field takes.
+const MAX_TYPED: usize = 4096;
 
 #[derive(Resource, Default)]
 struct Inspector {
@@ -67,6 +74,8 @@ struct Inspector {
     read_at: f32,
     /// A press to do in the next refresh.
     pending: Option<Nudge>,
+    /// A field submitted, to write in the next refresh.
+    submitted: Option<Entity>,
     /// Until when a refusal stays shown, in seconds since the editor
     /// started.
     hold_until: f32,
@@ -85,7 +94,14 @@ struct Nudge {
     by: f64,
 }
 
-/// What a number's line edits: the component's full type path, the field
+/// A value's field: the value it edits, by the key of its component's
+/// type path and field.
+#[derive(Component, Clone, Copy)]
+struct Edit {
+    key: u64,
+}
+
+/// What a value's line edits: the component's full type path, the field
 /// (`translation.1`; none for a component that is a number), and the
 /// value shown.
 struct Target {
@@ -109,9 +125,10 @@ enum Tone {
 }
 
 struct Line {
+    /// The text; a value's line, its label (`  translation.1: `).
     text: String,
     tone: Tone,
-    /// The number the line's buttons change.
+    /// The value the line's field (and a number's buttons) change.
     target: Option<Target>,
 }
 
@@ -158,6 +175,14 @@ fn pressed(press: On<Activate>, nudges: Query<&Nudge>, mut inspector: ResMut<Ins
     inspector.stale = true;
 }
 
+/// Enter in one of the panel's fields: written by the next refresh.
+fn submitted(e: On<editor::TextSubmitted>, edits: Query<&Edit>, mut inspector: ResMut<Inspector>) {
+    if edits.get(e.entity).is_ok() {
+        inspector.submitted = Some(e.entity);
+        inspector.stale = true;
+    }
+}
+
 /// Makes the panel the first time, and its rows again when they're stale
 /// or a second old.
 fn refresh(
@@ -165,6 +190,7 @@ fn refresh(
     theme: Res<editor::Theme>,
     time: Res<Time>,
     rows: Query<Entity, With<Rows>>,
+    fields: Query<(&editor::TextField, &Edit)>,
     mut commands: Commands,
 ) {
     if inspector.failed {
@@ -183,21 +209,33 @@ fn refresh(
             }
         }
     }
+    // A field being typed in stays: the rows are made again once it's
+    // done (Enter, Escape, or a click elsewhere).
+    for (field, _) in &fields {
+        if field.focused {
+            return;
+        }
+    }
     let now = time.elapsed_secs();
     if !inspector.stale && (now - inspector.read_at < EVERY || now < inspector.hold_until) {
         return;
     }
     inspector.stale = false;
     inspector.read_at = now;
-    let refused = match inspector.pending.take() {
-        Some(nudge) => match edit(nudge) {
-            Ok(()) => None,
-            Err(e) => {
-                inspector.hold_until = now + HOLD;
-                Some(line(format!("{}: {}", e.code, e.message), Tone::Warning))
-            }
+    let done = match (inspector.pending.take(), inspector.submitted.take()) {
+        (Some(nudge), _) => Some(edit(nudge.key, None, nudge.by)),
+        (None, Some(field)) => match fields.get(field) {
+            Ok((field, e)) => Some(edit(e.key, Some(&field.value), 0.0)),
+            Err(_) => None,
         },
-        None => None,
+        (None, None) => None,
+    };
+    let refused = match done {
+        Some(Err(e)) => {
+            inspector.hold_until = now + HOLD;
+            Some(line(format!("{}: {}", e.code, e.message), Tone::Warning))
+        }
+        _ => None,
     };
     // An error is shown in the panel, and the entity read again in a
     // second, rather than logged every second.
@@ -238,14 +276,16 @@ fn refresh(
             Tone::Muted => theme.text_muted,
             Tone::Warning => theme.warning,
         };
-        let key = match l.target.as_ref().map(|target| target.key) {
-            Some(key) => key,
+        let target = match l.target {
+            Some(target) => target,
             None => {
                 commands.spawn((Text::new(l.text), font.clone(), TextColor(color), ChildOf(container)));
                 continue;
             }
         };
-        // A number's line: its text, then `-` and `+`.
+        let key = target.key;
+        // A value's line: its label, its field, and a number's `-` and
+        // `+`.
         let row = commands
             .spawn((
                 Node {
@@ -257,6 +297,23 @@ fn refresh(
             ))
             .id();
         commands.spawn((Text::new(l.text), font.clone(), TextColor(color), ChildOf(row)));
+        commands.spawn((
+            editor::TextField::new(&raw(&target.value)),
+            Edit { key },
+            Node {
+                padding: UiRect::horizontal(Val::Px(theme.space[1])),
+                ..default()
+            },
+            BackgroundColor(theme.surface_raised),
+            ChildOf(row),
+        ));
+        let number = match target.value {
+            editor::Json::Number(_) => true,
+            _ => false,
+        };
+        if !number {
+            continue;
+        }
         commands.spawn((
             Button,
             Nudge { key, by: -STEP },
@@ -301,10 +358,11 @@ fn first_selected() -> Result<Option<(u32, u64, usize)>, editor::Error> {
     }
 }
 
-/// Does a press: reads the entity again, finds the number by its key, and
-/// writes it one step away with `world.set` (the edit log's call). A
-/// number gone since (the selection or the entity changed) is left.
-fn edit(nudge: Nudge) -> Result<(), editor::Error> {
+/// Does a press or a field's Enter: reads the entity again, finds the
+/// value by its key, and writes it (`typed`, parsed as the value's kind,
+/// or one step `by` away) with `world.set` (the edit log's call). A value
+/// gone since (the selection or the entity changed) is left.
+fn edit(key: u64, typed: Option<&str>, by: f64) -> Result<(), editor::Error> {
     let (session, entity) = match first_selected()? {
         Some((session, entity, _)) => (session, entity),
         None => return Ok(()),
@@ -314,10 +372,13 @@ fn edit(nudge: Nudge) -> Result<(), editor::Error> {
     components(&data, &mut lines);
     for l in lines {
         if let Some(target) = l.target {
-            if target.key == nudge.key {
-                let value = match stepped(&target.value, nudge.by) {
-                    Some(value) => value,
-                    None => return Ok(()),
+            if target.key == key {
+                let value = match typed {
+                    Some(text) => parsed(&target.value, text)?,
+                    None => match stepped(&target.value, by) {
+                        Some(value) => value,
+                        None => return Ok(()),
+                    },
                 };
                 let field = match &target.field {
                     Some(field) => Some(field.as_str()),
@@ -346,6 +407,48 @@ fn stepped(value: &editor::Json, by: f64) -> Option<editor::Json> {
     }
     let n = text.parse::<f64>().ok()?;
     Some(editor::Json::Number(format!("{:?}", n + by)))
+}
+
+/// `text` as a value of `old`'s kind: an integer stays one (the game's
+/// integer fields take nothing else), a number is finite, a bool is
+/// `true` or `false`, a string is taken as typed. Otherwise an error the
+/// panel shows, and nothing is sent.
+fn parsed(old: &editor::Json, text: &str) -> Result<editor::Json, editor::Error> {
+    let bad = |what: &str| editor::Error {
+        code: "bad_value".to_string(),
+        message: format!("`{}` isn't {}", cut(text.to_string()), what),
+    };
+    match old {
+        editor::Json::Number(old) => {
+            let typed = text.trim();
+            if !old.contains('.') && !old.contains('e') && !old.contains('E') {
+                return match typed.parse::<i64>() {
+                    Ok(n) => Ok(editor::Json::Number(n.to_string())),
+                    Err(_) => Err(bad("an integer")),
+                };
+            }
+            match typed.parse::<f64>() {
+                Ok(n) if n.is_finite() => Ok(editor::Json::Number(format!("{:?}", n))),
+                _ => Err(bad("a number")),
+            }
+        }
+        editor::Json::Bool(_) => match text.trim() {
+            "true" => Ok(editor::Json::Bool(true)),
+            "false" => Ok(editor::Json::Bool(false)),
+            _ => Err(bad("`true` or `false`")),
+        },
+        _ => Ok(editor::Json::Str(text.to_string())),
+    }
+}
+
+/// A value as its field holds it: a number as written, a string as it is
+/// (not quoted), a bool as `true` or `false`.
+fn raw(value: &editor::Json) -> String {
+    match value {
+        editor::Json::Str(text) => text.clone(),
+        editor::Json::Bool(b) => b.to_string(),
+        other => other.to_text(),
+    }
 }
 
 /// The line's key: FNV-1a of the component's type path and the field,
@@ -453,13 +556,18 @@ fn value_lines(component: &str, field: Option<&str>, value: &editor::Json, lines
                     Some(field) => format!("{}.{}", field, i),
                     None => i.to_string(),
                 };
-                number_line(component, Some(path.as_str()), &items[i], lines);
+                value_line(component, Some(path.as_str()), &items[i], lines);
             }
             return;
         }
     }
-    if let editor::Json::Number(_) = value {
-        number_line(component, field, value, lines);
+    let editable = match value {
+        editor::Json::Number(_) | editor::Json::Bool(_) => true,
+        editor::Json::Str(text) => text.len() <= MAX_TYPED,
+        _ => false,
+    };
+    if editable {
+        value_line(component, field, value, lines);
         return;
     }
     let text = match field {
@@ -469,11 +577,12 @@ fn value_lines(component: &str, field: Option<&str>, value: &editor::Json, lines
     lines.push(line(text, Tone::Text));
 }
 
-/// A number's line, `  translation.1: 3.5`, with what its buttons change.
-fn number_line(component: &str, field: Option<&str>, value: &editor::Json, lines: &mut Vec<Line>) {
+/// A value's line, its label `  translation.1: ` (the field shows the
+/// value), with what its field and buttons change.
+fn value_line(component: &str, field: Option<&str>, value: &editor::Json, lines: &mut Vec<Line>) {
     let text = match field {
-        Some(field) => format!("  {}: {}", field, shown(value)),
-        None => format!("  {}", shown(value)),
+        Some(field) => format!("  {}: ", field),
+        None => "  ".to_string(),
     };
     let mut l = line(text, Tone::Text);
     l.target = Some(Target {
@@ -563,5 +672,6 @@ pub fn plugin(app: &mut App) {
     app.add_observer(dropped);
     app.add_observer(restyle);
     app.add_observer(pressed);
+    app.add_observer(submitted);
     app.add_systems(Update, refresh);
 }

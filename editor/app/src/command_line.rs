@@ -72,7 +72,7 @@ pub struct CommandLine {
 
 /// Modifier keys held down.
 #[derive(Debug, Default, Clone, Copy)]
-struct Held {
+pub(crate) struct Held {
     control: bool,
     alt: bool,
     shift: bool,
@@ -237,11 +237,8 @@ impl CommandLine {
         self.held = Held::default();
     }
 
-    fn press(&mut self, key: &KeyboardInput, clipboard: &mut dyn Clipboard) -> Pressed {
-        // `typing` is public: keep the cursor within it.
-        if let Some(typing) = &self.typing {
-            self.cursor = self.cursor.min(typing.chars().count());
-        }
+    /// Follows the modifier keys: `key` pressed or let go.
+    pub(crate) fn track(&mut self, key: &KeyboardInput) -> Held {
         let down = key.state == ButtonState::Pressed;
         match &key.logical_key {
             Key::Control => self.held.control = down,
@@ -250,20 +247,20 @@ impl CommandLine {
             Key::Super | Key::Meta => self.held.command = down,
             _ => {}
         }
-        if !down {
+        self.held
+    }
+
+    fn press(&mut self, key: &KeyboardInput, clipboard: &mut dyn Clipboard) -> Pressed {
+        // `typing` is public: keep the cursor within it.
+        if let Some(typing) = &self.typing {
+            self.cursor = self.cursor.min(typing.chars().count());
+        }
+        let held = self.track(key);
+        if key.state != ButtonState::Pressed {
             return Pressed::Nothing;
         }
-        // Ctrl with Alt is AltGr on Windows, which types.
-        let control = self.held.control && !self.held.alt;
-        let shortcut = |letter: &str| {
-            let Key::Character(c) = &key.logical_key else {
-                return false;
-            };
-            let paste_key = cfg!(target_os = "macos") && self.held.command && letter == "v";
-            (control || paste_key) && c.eq_ignore_ascii_case(letter)
-        };
         let Some(typing) = self.typing.as_mut() else {
-            if !control && !self.held.command && typed(key) == Some(":") {
+            if !held.shortcuts() && !held.command && typed(key) == Some(":") {
                 self.typing = Some(String::new());
                 self.cursor = 0;
                 self.browsing = None;
@@ -271,28 +268,6 @@ impl CommandLine {
             }
             return Pressed::Nothing;
         };
-        let at = byte(typing, self.cursor);
-        let length = typing.chars().count();
-        if shortcut("v") || (key.logical_key == Key::Insert && self.held.shift) {
-            let Some(text) = clipboard.text() else {
-                return Pressed::Nothing;
-            };
-            let text = pasted(&text, MAX_LINE.saturating_sub(typing.len()));
-            if text.is_empty() {
-                return Pressed::Nothing;
-            }
-            typing.insert_str(at, &text);
-            self.cursor += text.chars().count();
-            return Pressed::Changed;
-        }
-        if shortcut("a") {
-            self.cursor = 0;
-            return Pressed::Changed;
-        }
-        if shortcut("e") {
-            self.cursor = length;
-            return Pressed::Changed;
-        }
         match &key.logical_key {
             Key::Enter => {
                 let line = self.typing.take().unwrap_or_default();
@@ -315,37 +290,10 @@ impl CommandLine {
                 self.browsing = None;
                 Pressed::Changed
             }
-            Key::Backspace => {
-                if typing.is_empty() {
-                    self.typing = None;
-                    self.cursor = 0;
-                    self.browsing = None;
-                } else if self.cursor > 0 {
-                    self.cursor -= 1;
-                    typing.remove(byte(typing, self.cursor));
-                } else {
-                    return Pressed::Nothing;
-                }
-                Pressed::Changed
-            }
-            Key::Delete if self.cursor < length => {
-                typing.remove(at);
-                Pressed::Changed
-            }
-            Key::ArrowLeft if self.cursor > 0 => {
-                self.cursor -= 1;
-                Pressed::Changed
-            }
-            Key::ArrowRight if self.cursor < length => {
-                self.cursor += 1;
-                Pressed::Changed
-            }
-            Key::Home if self.cursor > 0 => {
+            Key::Backspace if typing.is_empty() => {
+                self.typing = None;
                 self.cursor = 0;
-                Pressed::Changed
-            }
-            Key::End if self.cursor < length => {
-                self.cursor = length;
+                self.browsing = None;
                 Pressed::Changed
             }
             Key::ArrowUp => {
@@ -384,22 +332,117 @@ impl CommandLine {
                 self.typing = Some(line);
                 Pressed::Changed
             }
-            _ if control || self.held.command => Pressed::Nothing,
-            _ => match typed(key) {
-                Some(text) if typing.len() + text.len() <= MAX_LINE => {
-                    typing.insert_str(at, text);
-                    self.cursor += text.chars().count();
-                    Pressed::Changed
-                }
-                _ => Pressed::Nothing,
-            },
+            _ if edit(typing, &mut self.cursor, key, held, clipboard, MAX_LINE) => Pressed::Changed,
+            _ => Pressed::Nothing,
         }
+    }
+}
+
+impl Held {
+    /// Whether Ctrl makes shortcuts: not with Alt, which is AltGr on
+    /// Windows, and types.
+    fn shortcuts(&self) -> bool {
+        self.control && !self.alt
+    }
+}
+
+/// Edits one line of `text` with the key pressed, `cursor` a character
+/// index within it: typing inserts at the cursor (within `max` bytes),
+/// Left and Right move it a character, Home and End (Ctrl+A, Ctrl+E) to
+/// either end, Backspace takes the character before it back, Delete the
+/// one at it, Ctrl+V (Cmd+V on macOS, Shift+Insert) pastes the clipboard's
+/// text there as one line ([`pasted`]). Whether it changed the text or the
+/// cursor. Shared by the command line and the text fields
+/// (`text_field.rs`), so both edit alike.
+pub(crate) fn edit(
+    text: &mut String,
+    cursor: &mut usize,
+    key: &KeyboardInput,
+    held: Held,
+    clipboard: &mut dyn Clipboard,
+    max: usize,
+) -> bool {
+    let control = held.shortcuts();
+    let shortcut = |letter: &str| {
+        let Key::Character(c) = &key.logical_key else {
+            return false;
+        };
+        let paste_key = cfg!(target_os = "macos") && held.command && letter == "v";
+        (control || paste_key) && c.eq_ignore_ascii_case(letter)
+    };
+    let at = byte(text, *cursor);
+    let length = text.chars().count();
+    if shortcut("v") || (key.logical_key == Key::Insert && held.shift) {
+        let Some(clip) = clipboard.text() else {
+            return false;
+        };
+        let clip = pasted(&clip, max.saturating_sub(text.len()));
+        if clip.is_empty() {
+            return false;
+        }
+        text.insert_str(at, &clip);
+        *cursor += clip.chars().count();
+        return true;
+    }
+    if shortcut("a") {
+        *cursor = 0;
+        return true;
+    }
+    if shortcut("e") {
+        *cursor = length;
+        return true;
+    }
+    match &key.logical_key {
+        Key::Backspace if *cursor > 0 => {
+            *cursor -= 1;
+            text.remove(byte(text, *cursor));
+            true
+        }
+        Key::Delete if *cursor < length => {
+            text.remove(at);
+            true
+        }
+        Key::ArrowLeft if *cursor > 0 => {
+            *cursor -= 1;
+            true
+        }
+        Key::ArrowRight if *cursor < length => {
+            *cursor += 1;
+            true
+        }
+        Key::Home if *cursor > 0 => {
+            *cursor = 0;
+            true
+        }
+        Key::End if *cursor < length => {
+            *cursor = length;
+            true
+        }
+        Key::Enter
+        | Key::Escape
+        | Key::Backspace
+        | Key::Delete
+        | Key::ArrowLeft
+        | Key::ArrowRight
+        | Key::ArrowUp
+        | Key::ArrowDown
+        | Key::Home
+        | Key::End => false,
+        _ if control || held.command => false,
+        _ => match typed(key) {
+            Some(typed) if text.len() + typed.len() <= max => {
+                text.insert_str(at, typed);
+                *cursor += typed.chars().count();
+                true
+            }
+            _ => false,
+        },
     }
 }
 
 /// The byte where character `at` of `text` starts (its length past the
 /// last).
-fn byte(text: &str, at: usize) -> usize {
+pub(crate) fn byte(text: &str, at: usize) -> usize {
     text.char_indices().nth(at).map_or(text.len(), |(at, _)| at)
 }
 
@@ -425,7 +468,7 @@ fn dropped(c: char) -> bool {
 /// A paste's `text` as typed: each line break a space (`\r\n` one), other
 /// control and format characters ([`dropped`]) dropped, cut at a character
 /// within `room` bytes.
-fn pasted(text: &str, room: usize) -> String {
+pub(crate) fn pasted(text: &str, room: usize) -> String {
     let mut out = String::new();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -461,7 +504,7 @@ pub(crate) fn build(app: &mut App) {
 }
 
 /// Takes the keys pressed since the last frame, and runs a line on Enter.
-fn keys(
+pub(crate) fn keys(
     world: &mut World,
     mut cursor: Local<MessageCursor<KeyboardInput>>,
     mut focus: Local<MessageCursor<KeyboardFocusLost>>,
@@ -473,12 +516,24 @@ fn keys(
     {
         world.resource_mut::<CommandLine>().let_go();
     }
+    // A focused field that went takes the focus with it.
+    crate::text_field::keep(world);
     let keys: Vec<KeyboardInput> = cursor
         .read(world.resource::<Messages<KeyboardInput>>())
         .cloned()
         .collect();
     let mut changed = false;
     for key in &keys {
+        // A focused text field takes the keys (`text_field.rs`), the
+        // modifiers followed here still.
+        crate::text_field::keep(world);
+        if crate::text_field::focused(world).is_some() {
+            let held = world.resource_mut::<CommandLine>().track(key);
+            world.resource_scope(|world, mut pasting: Mut<Pasting>| {
+                crate::text_field::key(world, key, held, &mut *pasting.0);
+            });
+            continue;
+        }
         let pressed = world.resource_scope(|world, mut pasting: Mut<Pasting>| {
             world
                 .resource_mut::<CommandLine>()

@@ -25,13 +25,15 @@ A plugin without `[editor]` is refused, as is one for a level the editor doesn't
 
 A package with `[editor]` gets a library crate named `editor`. Calls are `editor::call` (a JSON message) and typed functions such as `editor::ui::panel(name, title, dock)` and `editor::log::list_page(offset, limit)`. Calls are made from a plugin's systems and observers, not from its `plugin` function. A plugin has 64 calls a frame, each with a time limit, and a call needing a grant the plugin lacks fails with `not_granted`. The editor's events (`core.edit_applied`, `core.selection_changed`, `core.theme_changed`, ...) arrive as Bevy observers. Colours and sizes come from the theme's tokens (`Res<editor::Theme>`), never from the plugin, so every panel changes with the theme. The UI is Bevy UI.
 
+A plugin gets no keys: the user types on the command line, or in a text field. A plugin puts `editor::TextField::new("..")` on a node of its panel; the editor edits and draws it when the user clicks it, and on Enter writes its `value` and triggers `editor::TextSubmitted` for its entity, which the plugin observes and then reads the field's `value`. Escape drops the edit.
+
 ## The examples
 
 They are in `editor/examples/`, each small enough to read in one sitting:
 
 - `edit_log` (`read`): a panel in the bottom dock listing the session's edits, newest first. It shows how a panel is made with `editor::ui::panel`, and how observers of the log's events only mark it stale while a system makes the rows again once a frame.
 - `hierarchy` (`read`): the game's entities as a tree in the left dock, from `world.entities` read in pages of 500. A row is a button; pressing it sets the selection (`selection.set`).
-- `inspector` (`edit`): the selected entity's components in a panel, from `world.get`, following `core.selection_changed`. The `-` and `+` buttons change a number through `world.set`, and so through the edit log. With only `read` approved it shows the entity and refuses edits.
+- `inspector` (`edit`): the selected entity's components in a panel, from `world.get`, following `core.selection_changed`. Each string, number and bool is in a text field: click it, type, and Enter writes it through `world.set`, and so through the edit log; a number's `-` and `+` buttons move it a step. A value that isn't of the old one's kind shows an error and isn't sent. With only `read` approved it shows the entity and refuses edits.
 - `light_theme` (no grant): defines a theme with `theme.define` and chooses it with `theme.set`. The editor checks contrast and refuses a theme with `low_contrast`, so a mistake in a copy can't make the editor unreadable. Back to the default with `:theme core.default`.
 
 Each has headless tests against the dodge game in `editor/dodge/tests/`. The examples are outside the API's stability promise: copy one and change it, rather than depending on it.
