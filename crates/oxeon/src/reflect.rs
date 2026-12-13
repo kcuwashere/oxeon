@@ -341,7 +341,7 @@ pub(crate) fn register(world: &mut World, mod_path: &str, types: &[TypeInfo], la
                 mod_component(world, &qualified, shared, layout).ok()
             }
             (ModTypeKind::Resource, Some(layout)) => {
-                mod_component(world, &format!("{qualified} (resource)"), shared, layout).ok()
+                crate::components::mod_resource_component(world, &qualified, shared, layout).ok()
             }
             _ => None,
         };
@@ -458,7 +458,7 @@ fn migrate(world: &mut World, mod_path: &str, old_types: &[ModType], old_fit: &c
                     mod_path,
                     &new.name,
                     new_layout,
-                    Some(&out),
+                    Some(crate::captures::Image::plain(out)),
                 )
                 .is_ok()
                 {

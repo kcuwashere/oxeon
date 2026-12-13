@@ -139,6 +139,19 @@ enum Param {
         size: usize,
         heap: oxeon_compiler::HeapShape,
     },
+    /// The mod's own resource `ty` owning memory (a `String`, a `Vec`):
+    /// a pointer to the host's copy, placed in the call's data
+    /// ([`crate::captures::Image::place`]). Taken `ResMut`, the value as
+    /// the call left it is copied whole again
+    /// ([`crate::captures::save_within`]) and kept, if the call checks.
+    Kept {
+        query: usize,
+        id: ComponentId,
+        size: usize,
+        shape: oxeon_compiler::HeapShape,
+        mutable: bool,
+        ty: String,
+    },
     /// What the game can't give it: the call fails, saying why.
     Missing(String),
 }
@@ -215,6 +228,13 @@ enum Write<'a> {
         entity: Entity,
         id: ComponentId,
         bytes: Vec<u8>,
+    },
+    /// A resource of the mod's owning memory: its new value.
+    Kept {
+        query: usize,
+        entity: Entity,
+        id: ComponentId,
+        image: crate::captures::Image,
     },
 }
 
@@ -367,18 +387,49 @@ fn plan(
                         spec.reads.push(id);
                     }
                     queries.push(spec);
-                    Param::Rows {
-                        query: queries.len() - 1,
-                        row_size: size,
-                        columns: vec![Column::Component {
-                            component: ComponentRef::Mod { id, size },
-                            layout,
+                    if layout.get().has_heap() {
+                        // Kept by the host as a copy with what it owns.
+                        if !world
+                            .get_resource::<crate::components::ModComponents>()
+                            .is_some_and(|c| c.is_kept(id))
+                        {
+                            return Err(format!(
+                                "the resource `{ty}` was added by an earlier version of the mod, with a different layout: add it again in `plugin` (`app.init_resource::<{ty}>()` or `app.insert_resource(..)`)"
+                            ));
+                        }
+                        let shape = crate::captures::layout_shape(layout.get());
+                        Param::Kept {
+                            query: queries.len() - 1,
+                            id,
+                            size,
+                            shape,
                             mutable: *mutable,
-                            offset: 0,
-                        }],
-                        changed: Vec::new(),
-                        added: Vec::new(),
-                        resource: Some(ty.clone()),
+                            ty: ty.clone(),
+                        }
+                    } else {
+                        // A kept one holds an `Image`, not the value's
+                        // bytes: never copied as plain bytes.
+                        if world
+                            .get_resource::<crate::components::ModComponents>()
+                            .is_some_and(|c| c.is_kept(id))
+                        {
+                            return Err(format!(
+                                "the resource `{ty}` was added by an earlier version of the mod, with a different layout: add it again in `plugin` (`app.init_resource::<{ty}>()` or `app.insert_resource(..)`)"
+                            ));
+                        }
+                        Param::Rows {
+                            query: queries.len() - 1,
+                            row_size: size,
+                            columns: vec![Column::Component {
+                                component: ComponentRef::Mod { id, size },
+                                layout,
+                                mutable: *mutable,
+                                offset: 0,
+                            }],
+                            changed: Vec::new(),
+                            added: Vec::new(),
+                            resource: Some(ty.clone()),
+                        }
                     }
                 }
                 SystemParam::Res { ty, mutable } => {
@@ -655,6 +706,9 @@ impl Call<'_, '_, '_, '_, '_> {
         let mut write_backs = Vec::new();
         // Where a closure observer's captures are in the call's data.
         let mut captures_at = None;
+        // The resources owning memory it takes `ResMut`, as placed:
+        // (where, size, shape, query, entity, component, name).
+        let mut kept_at = Vec::new();
         let (last_run, this_run) = (ticks.last_run(), ticks.this_run());
 
         for (index, param) in params.iter().enumerate() {
@@ -740,6 +794,41 @@ impl Call<'_, '_, '_, '_, '_> {
                         image.place(&mut buf, base).map_err(host)?;
                     }
                     captures_at = Some((at, *size, heap));
+                    args.push(Value::I32((base + at) as i32));
+                }
+                Param::Kept {
+                    query,
+                    id,
+                    size,
+                    shape,
+                    mutable,
+                    ty,
+                } => {
+                    let found = queries[*query]
+                        .iter()
+                        .next()
+                        .ok_or_else(|| host(format!("the game has no `{ty}` resource")))?;
+                    let ptr = found
+                        .get_by_id(*id)
+                        .ok_or_else(|| host(format!("the game has no `{ty}` resource")))?;
+                    // SAFETY: a kept resource's component holds an `Image`
+                    // (checked by `ModComponents::is_kept` when planned).
+                    let image = unsafe { ptr.deref::<crate::captures::Image>() };
+                    let at = align(&mut buf, 8);
+                    if image.bytes.len() < *size {
+                        return Err(host(format!(
+                            "the resource `{ty}` is smaller than its layout"
+                        )));
+                    }
+                    if at + image.bytes.len() > limit {
+                        return Err(host(format!(
+                            "the resource `{ty}` is larger than the mod's memory"
+                        )));
+                    }
+                    image.place(&mut buf, base).map_err(host)?;
+                    if *mutable {
+                        kept_at.push((at, *size, shape, *query, found.id(), *id, ty));
+                    }
                     args.push(Value::I32((base + at) as i32));
                 }
                 Param::ModMessages {
@@ -1045,6 +1134,34 @@ impl Call<'_, '_, '_, '_, '_> {
                 }
                 None => None,
             };
+            // The resources owning memory, as the call left them: copied
+            // whole, within the room the mod's resources have.
+            let memory = m.runtime.config().max_memory_bytes;
+            let cap = crate::components::KeptBytes::cap(memory);
+            let mut rooms = Vec::new();
+            for &(at, size, shape, query, entity, id, ty) in &kept_at {
+                let root = mem.read((base + at) as u32, size)?;
+                let image = crate::captures::save_within(shape, root, &mut mem, cap, &|| {
+                    crate::components::KeptBytes::too_much(cap)
+                })?;
+                rooms.push((crate::components::resource_name(&m.path, ty), image.room()));
+                // (Unchanged, it isn't written: it would count as changed.)
+                let current = queries[query].get(entity).ok().and_then(|e| {
+                    // SAFETY: as when it was placed.
+                    e.get_by_id(id)
+                        .map(|p| unsafe { p.deref::<crate::captures::Image>() } == &image)
+                });
+                if current != Some(true) {
+                    writes.push(Write::Kept {
+                        query,
+                        entity,
+                        id,
+                        image,
+                    });
+                }
+            }
+            // (Counted last, below, once every other check passed: a
+            // call failing after this keeps the old copies.)
             for wb in write_backs {
                 let range = wb.offset..wb.offset + wb.layout.size();
                 let bytes = &after[range.clone()];
@@ -1150,11 +1267,20 @@ impl Call<'_, '_, '_, '_, '_> {
                     crate::events::MAX_TRIGGER_DEPTH
                 ));
             }
-            // Last, as it takes room: the captures as the call left them,
-            // within the mod's room for them.
+            // Last, as they take room: the resources owning memory, as
+            // the call left them, within the room the mod's resources
+            // have, and the captures, within the mod's room for them.
+            let counted = match m.kept_bytes.set(&rooms, cap) {
+                Ok(counted) => counted,
+                Err(e) => {
+                    bridge::release_observers(m, &calls);
+                    return Err(e);
+                }
+            };
             if let (Some(image), Some(kept)) = (&captures, state.captures.as_mut())
                 && let Err(e) = kept.resize(image.room())
             {
+                m.kept_bytes.restore(counted);
                 bridge::release_observers(m, &calls);
                 return Err(e);
             }
@@ -1202,6 +1328,21 @@ impl Call<'_, '_, '_, '_, '_> {
                             layout.view(&bytes).expect("its size"),
                             &mut patches.into_iter(),
                         );
+                    }
+                }
+                Write::Kept {
+                    query,
+                    entity,
+                    id,
+                    image,
+                } => {
+                    if let Ok(mut e) = queries[query].get_mut(entity)
+                        && let Some(value) = e.get_mut_by_id(id)
+                    {
+                        // SAFETY: a kept resource's component holds an
+                        // `Image` (checked when the system was planned).
+                        *unsafe { value.into_inner().deref_mut::<crate::captures::Image>() } =
+                            image;
                     }
                 }
                 Write::Mod {

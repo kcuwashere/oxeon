@@ -50,7 +50,7 @@ START, LOAD, RUN!? 18
 
 A `&String` passes where a `&str` is expected, and a `String` has all of `str`'s methods, as in Rust. `s.as_str()` borrows its text explicitly. Strings compare with `==` and `<`, clone with `.clone()`, and `#[derive(Debug, Clone, PartialEq)]` works on structs that hold them.
 
-Strings live in the call's memory, like a `Vec`: a mod keeps lasting state in components and resources, which hold numbers, not text.
+Strings live in the call's memory, like a `Vec`: a mod keeps lasting text in its own resources, which the host keeps between calls (its components hold numbers, not text).
 
 ## format! and to_string
 

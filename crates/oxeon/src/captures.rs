@@ -19,6 +19,9 @@
 use std::sync::{Arc, Mutex};
 
 use bevy_ecs::prelude::*;
+use std::collections::HashMap;
+
+use oxeon_compiler::layout::{Field, FieldType, LayoutRef};
 use oxeon_compiler::{HeapNode, HeapShape};
 use oxeon_runtime::{HostCall, ModInstance, Value};
 
@@ -106,10 +109,6 @@ fn append(bytes: &mut Vec<u8>, block: &[u8], align: u32) -> Result<usize, String
     Ok(at)
 }
 
-/// The most values [`save`] has waiting: four times the pointers 1 MiB
-/// holds (a tampered shape could make it more).
-const MAX_WORK: usize = MAX_CAPTURE_BYTES;
-
 /// The closure value `root` (its bytes, read from the mod's memory), with
 /// what its captures own as `shape` says, as an [`Image`] of at most
 /// [`MAX_CAPTURE_BYTES`]. A `Vec`'s capacity becomes its length (an empty
@@ -123,7 +122,19 @@ pub(crate) fn save(
     root: Vec<u8>,
     mem: &mut dyn Memory,
 ) -> Result<Image, String> {
-    if root.len() > MAX_CAPTURE_BYTES {
+    save_within(shape, root, mem, MAX_CAPTURE_BYTES, &too_much)
+}
+
+/// [`save`], into an [`Image`] taking at most `room` bytes (`too_much`
+/// says why one that would take more fails).
+pub(crate) fn save_within(
+    shape: &HeapShape,
+    root: Vec<u8>,
+    mem: &mut dyn Memory,
+    room: usize,
+    too_much: &dyn Fn() -> String,
+) -> Result<Image, String> {
+    if root.len() > room {
         return Err(too_much());
     }
     let mut image = Image::plain(root);
@@ -132,7 +143,7 @@ pub(crate) fn save(
     }
     // Each step is a value at an offset; a struct inside another starts
     // where its first field does, so a few steps per byte at most.
-    let mut steps = 4 * MAX_CAPTURE_BYTES;
+    let mut steps = 4 * room;
     let mut work = vec![(0u32, 0usize)];
     while let Some((node, at)) = work.pop() {
         steps = steps
@@ -140,7 +151,7 @@ pub(crate) fn save(
             .ok_or("the captures' shape doesn't end")?;
         // Each value waiting holds a pointer (4 bytes at least) or a
         // field around one, so the captures' room bounds this too.
-        if work.len() > MAX_WORK {
+        if work.len() > room {
             return Err("the captures' shape doesn't end".to_owned());
         }
         let node = shape
@@ -187,7 +198,7 @@ pub(crate) fn save(
                 }
                 let n = (len as usize)
                     .checked_mul(*size as usize)
-                    .filter(|&n| n <= MAX_CAPTURE_BYTES)
+                    .filter(|&n| n <= room)
                     .ok_or_else(too_much)?;
                 mem.charge(len as usize)?;
                 let block = mem.read(ptr, n)?;
@@ -215,7 +226,7 @@ pub(crate) fn save(
                 }
             }
         }
-        if image.room() > MAX_CAPTURE_BYTES {
+        if image.room() > room {
             return Err(too_much());
         }
     }
@@ -524,6 +535,111 @@ fn report(world: &mut World, m: &LoadedMod, what: &str, e: CallFailure) {
         }
         Err(panic) => std::panic::panic_any(panic),
     }
+}
+
+/// The [`HeapShape`] of a value laid out as `layout` (a mod's own type
+/// the host keeps between calls, as a resource): its `String`s and `Vec`s,
+/// through its structs, enums and `Vec`s' elements. Its node first; empty
+/// for plain data.
+pub(crate) fn layout_shape(layout: LayoutRef<'_>) -> HeapShape {
+    fn node(
+        ty: FieldType<'_>,
+        nodes: &mut Vec<Option<HeapNode>>,
+        seen: &mut HashMap<String, Option<u32>>,
+    ) -> Option<u32> {
+        match ty {
+            FieldType::Scalar(_) | FieldType::Handle(_) => None,
+            FieldType::String => Some(push(
+                nodes,
+                HeapNode::Vec {
+                    size: 1,
+                    align: 1,
+                    elem: None,
+                },
+            )),
+            FieldType::Vec(e) => {
+                let elem = node(e.ty(), nodes, seen);
+                let align = match e.ty() {
+                    FieldType::Struct(l) | FieldType::Enum(l) => l.align(),
+                    FieldType::Scalar(s) => s.size(),
+                    FieldType::String | FieldType::Vec(_) => 4,
+                    FieldType::Handle(_) => oxeon_compiler::layout::HANDLE_SIZE,
+                };
+                Some(push(
+                    nodes,
+                    HeapNode::Vec {
+                        size: e.size() as u32,
+                        align: align.clamp(1, 8) as u32,
+                        elem,
+                    },
+                ))
+            }
+            FieldType::Struct(l) | FieldType::Enum(l) => {
+                if let Some(n) = seen.get(l.name()) {
+                    return *n;
+                }
+                let n = if l.is_enum() {
+                    let variants: Vec<Vec<(u32, u32)>> = l
+                        .variants()
+                        .map(|v| fields(v.fields(), nodes, seen))
+                        .collect();
+                    variants
+                        .iter()
+                        .any(|v| !v.is_empty())
+                        .then(|| push(nodes, HeapNode::Enum(variants)))
+                } else {
+                    let fs = fields(l.fields(), nodes, seen);
+                    (!fs.is_empty()).then(|| push(nodes, HeapNode::Fields(fs)))
+                };
+                seen.insert(l.name().to_owned(), n);
+                n
+            }
+        }
+    }
+    fn fields<'a>(
+        fs: impl Iterator<Item = Field<'a>>,
+        nodes: &mut Vec<Option<HeapNode>>,
+        seen: &mut HashMap<String, Option<u32>>,
+    ) -> Vec<(u32, u32)> {
+        fs.filter_map(|f| node(f.ty(), nodes, seen).map(|n| (f.offset() as u32, n)))
+            .collect()
+    }
+    fn push(nodes: &mut Vec<Option<HeapNode>>, n: HeapNode) -> u32 {
+        nodes.push(Some(n));
+        nodes.len() as u32 - 1
+    }
+    let mut nodes = Vec::new();
+    let mut seen = HashMap::new();
+    let ty = if layout.is_enum() {
+        FieldType::Enum(layout)
+    } else {
+        FieldType::Struct(layout)
+    };
+    let Some(root) = node(ty, &mut nodes, &mut seen) else {
+        return HeapShape::default();
+    };
+    let mut nodes: Vec<HeapNode> = nodes.into_iter().map(|n| n.expect("filled")).collect();
+    // The root goes first: it's pushed last, after what it holds.
+    let last = nodes.len() as u32 - 1;
+    debug_assert_eq!(root, last);
+    let swap = |i: u32| match i {
+        0 => last,
+        i if i == last => 0,
+        i => i,
+    };
+    nodes.swap(0, last as usize);
+    for n in &mut nodes {
+        match n {
+            HeapNode::Fields(fs) => fs.iter_mut().for_each(|f| f.1 = swap(f.1)),
+            HeapNode::Enum(vs) => vs.iter_mut().flatten().for_each(|f| f.1 = swap(f.1)),
+            HeapNode::Array { elem, .. } => *elem = swap(*elem),
+            HeapNode::Vec { elem: Some(e), .. } | HeapNode::Box { inner: Some(e), .. } => {
+                *e = swap(*e)
+            }
+            HeapNode::Vec { .. } | HeapNode::Box { .. } => {}
+        }
+    }
+    HeapShape { nodes }
 }
 
 #[cfg(test)]

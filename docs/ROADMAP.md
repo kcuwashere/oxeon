@@ -188,7 +188,12 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Messages: `MessageReader<M>` and `MessageWriter<M>` for the game's message types (`expose_message_to_mods`) and for message types mods declare (shared between mods that declare them the same way)
 - [x] Enum and `Option` fields, in the game's types and mods' own: the game's enums declared for mods, values crossing by variant name, reflected as `DynamicEnum`s, saved by variant name, kept across hot reloads
 - [x] `String` and `Vec` fields in the game's types: contents copied into the call's data, read back checked (bounds, a budget, UTF-8), patched through `FromReflect`; command data snapshotted while the call holds the instance
-- [ ] `String` and `Vec` fields in mods' own components, resources and messages (kept by the host, not as guest addresses)
+- [x] `String` and `Vec` fields in mods' own resources, kept from frame to frame by the host (not as guest addresses), at most 16 MiB a mod; a shared resource, or one with `impl Drop`, owning memory is refused, and so is a closure passed to `add_systems` (dropped without a word before)
+- [ ] Mutable statics and `thread_local!` in mods refused, with a note pointing to resources and `Local<T>` (each call starts from fresh memory, so they'd silently reset)
+- [ ] `Local<T>` for mods' systems, kept by the host like a resource that owns memory
+- [ ] Closures as systems (`add_systems(Update, move || ..)`), their captures kept as closure observers' are
+- [ ] `String` and `Vec` fields in mods' own components, messages and events (kept by the host, not as guest addresses)
+- [ ] Saving and the inspector for mods' resources that own memory (both skip them today)
 - [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources, assets), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `Oxeon.toml`
 - [x] `oxeon run` streams what a program prints (`ModInstance::set_log_sink`); `--frames` and `--fps` call a function frame after frame, each with fresh fuel and heap
 - [ ] Per-mod capabilities (a fuel budget per mod per frame is done, M7)
@@ -294,7 +299,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] More for games: threads and host extensions in a game's own module, sounds (`AudioPlayer`), and mods a game loads, which see the game's own types as bindings read from its Oxeon source
 - [ ] More of Bevy's built-ins: `Visibility` (enums as components), conversions between color spaces (`to_srgba`), Bevy's CSS palettes
 - [ ] More of the game's methods: results that are structs, enums or `String`s, handles as arguments, `&mut self` methods (on `ResMut`), methods of components; and the language server reading `expose_method_to_mods` from the game's source (today only from the bindings file)
-- [ ] `app.init_resource::<R>()` for a resource with its own `impl Default` (today only a derived one: the host adds it all zeros), as `dodge` would have written it
+- [ ] `app.init_resource::<R>()` for a resource with its own `impl Default` (today only a derived one, the host adding it all zeros; a hand-written one is refused with a note), as `dodge` would have written it
 - [ ] Host extensions a dependency names (a library over an extension), and extensions from crates.io with packages from a registry (after the editor)
 - [ ] Backtraces for caught panics (a joined thread's), as Rust's panic hook prints them, and DWARF for debugging (after the editor)
 

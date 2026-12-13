@@ -700,10 +700,6 @@ fn mods_own_types_holding_strings_are_refused() {
             "#[derive(Message, Clone)] struct Note { lines: Vec<u32> }",
             "fn go(mut r: MessageReader<Note>) { for _ in r.read() {} }",
         ),
-        (
-            "#[derive(Resource, Default)] struct Book { pages: Vec<u32> }",
-            "fn go(b: Res<Book>) {}\nfn plugin_extra(app: &mut App) { app.init_resource::<Book>(); }",
-        ),
     ] {
         let mut app = game();
         app.world_mut().write_message(LoadModSource {
@@ -728,7 +724,7 @@ fn mods_own_types_holding_strings_are_refused() {
         }
         assert!(
             seen.iter().any(|r| matches!(r, ModReport::Failed(f)
-                if f.error.contains("holds a `String` or a `Vec`, which only the game's types can")
+                if f.error.contains("holds a `String` or a `Vec`, which only the game's types and a mod's resources can")
                     && f.error.starts_with('`') && !f.error.contains("fields.ox::"))),
             "{decl}: {seen:?}"
         );

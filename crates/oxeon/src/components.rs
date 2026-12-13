@@ -26,12 +26,142 @@ use oxeon_compiler::Layout;
 use oxeon_compiler::layout::{LayoutRef, Layouts};
 
 use crate::bindings::OxeonBindings;
+use crate::captures::Image;
 
 /// Dynamic components registered for mods, by name, whether it's shared
 /// (kept apart, so no mod's path can make a name of its own match a shared
-/// one) and layout.
+/// one) and layout; then those kept as an [`Image`], with the whole
+/// shape of what they own.
 #[derive(Resource, Default)]
-pub(crate) struct ModComponents(Vec<(String, bool, Layout, ComponentId)>);
+pub(crate) struct ModComponents(
+    Vec<(String, bool, Layout, ComponentId)>,
+    Vec<(ComponentId, oxeon_compiler::HeapShape)>,
+);
+
+impl ModComponents {
+    /// Whether `id` is a resource of a mod's that owns memory, kept as an
+    /// [`Image`] ([`mod_resource_component`]), not as its bytes.
+    pub fn is_kept(&self, id: ComponentId) -> bool {
+        self.kept_shape(id).is_some()
+    }
+
+    /// The shape of what the kept resource `id` owns.
+    fn kept_shape(&self, id: ComponentId) -> Option<&oxeon_compiler::HeapShape> {
+        self.1.iter().find(|(k, _)| *k == id).map(|(_, s)| s)
+    }
+}
+
+/// The bytes a mod's resources own, as the host keeps them between calls
+/// (each one's [`Image::room`], by its qualified name), counted against
+/// [`KeptBytes::cap`]: systems of one mod run at the same time, so the
+/// count is shared. A reload starts it again from the resources kept.
+#[derive(Default, Debug)]
+pub(crate) struct KeptBytes(std::sync::Mutex<std::collections::HashMap<String, usize>>);
+
+impl KeptBytes {
+    /// The most a mod's resources may own together: 16 MiB, or the mod's
+    /// memory if that's smaller (each call holds them all).
+    pub fn cap(memory: usize) -> usize {
+        MAX_KEPT_RESOURCE_BYTES.min(memory)
+    }
+
+    /// `Err` if the mod's resources would own more than `cap` together
+    /// with `rooms` (by qualified name) replacing what those take now.
+    pub fn check(&self, rooms: &[(String, usize)], cap: usize) -> Result<(), String> {
+        let counted = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        Self::check_in(&counted, rooms, cap)
+    }
+
+    fn check_in(
+        counted: &std::collections::HashMap<String, usize>,
+        rooms: &[(String, usize)],
+        cap: usize,
+    ) -> Result<(), String> {
+        let others = counted
+            .iter()
+            .filter(|(n, _)| !rooms.iter().any(|(r, _)| r == *n))
+            .map(|(_, r)| *r);
+        let total = rooms
+            .iter()
+            .map(|(_, r)| *r)
+            .chain(others)
+            .fold(0, usize::saturating_add);
+        if total > cap {
+            return Err(Self::too_much(cap));
+        }
+        Ok(())
+    }
+
+    /// Counts the resources `rooms` names as taking those rooms, all or
+    /// none: `Err` if they'd take more than `cap` with the others. What
+    /// they took before is returned, for [`KeptBytes::restore`] if the
+    /// copies aren't kept after all. (Checked and counted at once, as
+    /// systems of one mod run at the same time.)
+    pub fn set(&self, rooms: &[(String, usize)], cap: usize) -> Result<Counted, String> {
+        let mut counted = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        Self::check_in(&counted, rooms, cap)?;
+        Ok(Counted(
+            rooms
+                .iter()
+                .map(|(name, room)| (name.clone(), counted.insert(name.clone(), *room)))
+                .collect(),
+        ))
+    }
+
+    /// Counts again what [`KeptBytes::set`] replaced.
+    pub fn restore(&self, before: Counted) {
+        let mut counted = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for (name, room) in before.0 {
+            match room {
+                Some(room) => counted.insert(name, room),
+                None => counted.remove(&name),
+            };
+        }
+    }
+
+    /// Why a resource can't keep what it owns.
+    pub fn too_much(cap: usize) -> String {
+        let cap = if cap.is_multiple_of(1 << 20) {
+            format!("{} MiB", cap >> 20)
+        } else {
+            format!("{cap} bytes")
+        };
+        format!(
+            "the mod's resources would own more than {cap} of `String`s and `Vec`s together, which the host keeps between calls"
+        )
+    }
+
+    /// Counts again what the resources of `mod_path` the world holds own
+    /// (after a reload, which kept them, or a plugin call adding them).
+    pub fn count(&self, world: &World, mod_path: &str) {
+        let mut rooms = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        rooms.clear();
+        let Some(resources) = world.get_resource::<ModResources>() else {
+            return;
+        };
+        let prefix = format!("{mod_path}::");
+        for r in &resources.0 {
+            if !r.shared
+                && r.name.starts_with(&prefix)
+                && let Some(image) = read_image(world, r.entity, r.id)
+            {
+                rooms.insert(r.name.clone(), image.room());
+            }
+        }
+    }
+}
+
+/// What resources took before [`KeptBytes::set`] counted them anew.
+#[must_use]
+pub(crate) struct Counted(Vec<(String, Option<usize>)>);
+
+/// What a resource's component name ends with, apart from a component of
+/// the same struct, which queries see.
+const RESOURCE_SUFFIX: &str = " (resource)";
+
+/// The most bytes a mod's resources may own all together, kept by the
+/// host between calls ([`KeptBytes`]), when the mod's memory is larger.
+pub const MAX_KEPT_RESOURCE_BYTES: usize = 16 << 20;
 
 #[cfg(test)]
 impl ModComponents {
@@ -98,13 +228,24 @@ impl ComponentRef {
 }
 
 /// Refuses a mod's own type holding a `String` or a `Vec` (in a field, or
-/// a field's field): Bevy keeps a mod's own components, resources and
-/// messages as their bytes, and those would point into the mod's memory
-/// of one call, gone after it.
+/// a field's field): Bevy keeps a mod's own components and messages as
+/// their bytes, and those would point into the mod's memory of one call,
+/// gone after it. (Its resources may: [`mod_resource_component`].)
 pub(crate) fn own_type(name: &str, layout: LayoutRef<'_>) -> Result<(), String> {
     if layout.has_heap() {
         return Err(format!(
-            "`{name}` holds a `String` or a `Vec`, which only the game's types can: a mod's own components, resources, messages and events hold numbers, `bool`, `char`, and structs, enums and `Option`s of those"
+            "`{name}` holds a `String` or a `Vec`, which only the game's types and a mod's resources can: a mod's own components, messages and events hold numbers, `bool`, `char`, and structs, enums and `Option`s of those"
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses a shared resource (a dependency's, [`SharedTypes`]) holding a
+/// `String` or a `Vec`: those hold plain data.
+pub(crate) fn own_resource_type(name: &str, layout: LayoutRef<'_>) -> Result<(), String> {
+    if layout.has_heap() && oxeon_compiler::is_shared_type(name) {
+        return Err(format!(
+            "`{name}` is a resource mods share, and holds a `String` or a `Vec`: a shared resource holds numbers, `bool`, `char`, and structs, enums and `Option`s of those (a mod's own resources may hold `String`s and `Vec`s)"
         ));
     }
     Ok(())
@@ -119,15 +260,81 @@ pub(crate) fn mod_component(
     layout: LayoutRef<'_>,
 ) -> Result<ComponentId, String> {
     own_type(name, layout)?;
+    register(world, name, shared, layout, false)
+}
+
+/// The dynamic component holding a mod's resource `name` (`{qualified}
+/// (resource)`), registering it the first time. One whose type owns
+/// memory (a `String`, a `Vec`) holds the host's copy of the value, an
+/// [`Image`], which [`read_image`] and [`write_image`] reach: each call
+/// gets it placed in its memory, and one taking it `ResMut` gives it back.
+pub(crate) fn mod_resource_component(
+    world: &mut World,
+    name: &str,
+    shared: bool,
+    layout: LayoutRef<'_>,
+) -> Result<ComponentId, String> {
+    own_resource_type(name, layout)?;
+    let name = format!("{name}{RESOURCE_SUFFIX}");
+    register(world, &name, shared, layout, layout.has_heap())
+}
+
+/// An [`Image`] in a component's storage, dropped with it.
+///
+/// # Safety
+///
+/// `ptr` holds an `Image` (the component was registered by [`register`]
+/// with `kept`).
+unsafe fn drop_image(ptr: OwningPtr<'_>) {
+    // SAFETY: as the caller promises.
+    unsafe { ptr.drop_as::<Image>() }
+}
+
+fn register(
+    world: &mut World,
+    name: &str,
+    shared: bool,
+    layout: LayoutRef<'_>,
+    kept: bool,
+) -> Result<ComponentId, String> {
+    // `kept` and, for a kept one, the whole shape of what it owns are
+    // part of the key: the top-level layout names nested types only, so
+    // one holding an `Image` and one of plain bytes can share it (a nested
+    // struct that stopped or started owning memory), as can two whose
+    // nested types own different things (`Vec<Item>`, `Item` changed),
+    // and the old copy must never be read as the new type.
+    let shape = kept.then(|| crate::captures::layout_shape(layout));
     let layout = layout.layout();
     world.init_resource::<ModComponents>();
-    if let Some((.., id)) = world
-        .resource::<ModComponents>()
-        .0
-        .iter()
-        .find(|(n, s, l, _)| n == name && *s == shared && l == layout)
-    {
+    let components = world.resource::<ModComponents>();
+    if let Some((.., id)) = components.0.iter().find(|(n, s, l, id)| {
+        n == name && *s == shared && l == layout && components.kept_shape(*id) == shape.as_ref()
+    }) {
         return Ok(*id);
+    }
+    if kept {
+        // SAFETY: the component holds an `Image` (Send and Sync), which
+        // `drop_image` drops; it isn't cloned (its bytes would be freed
+        // twice), and it has no relationships.
+        let descriptor = unsafe {
+            ComponentDescriptor::new_with_layout(
+                Cow::Owned(name.to_owned()),
+                StorageType::Table,
+                MemoryLayout::new::<Image>(),
+                Some(drop_image),
+                true,
+                false,
+                ComponentCloneBehavior::Ignore,
+                None,
+            )
+        };
+        let id = world.register_component_with_descriptor(descriptor);
+        let mut components = world.resource_mut::<ModComponents>();
+        components
+            .0
+            .push((name.to_owned(), shared, layout.clone(), id));
+        components.1.push((id, shape.unwrap_or_default()));
+        return Ok(id);
     }
     let memory = MemoryLayout::from_size_align(layout.size as usize, layout.align.max(1) as usize)
         .map_err(|e| format!("`{name}` has an invalid layout: {e}"))?
@@ -164,6 +371,47 @@ fn registered_layout(world: &World, id: ComponentId) -> MemoryLayout {
         .layout()
 }
 
+fn is_kept(world: &World, id: ComponentId) -> bool {
+    world
+        .get_resource::<ModComponents>()
+        .is_some_and(|c| c.is_kept(id))
+}
+
+/// A kept resource's value ([`mod_resource_component`]) on `entity`.
+pub(crate) fn read_image(world: &World, entity: Entity, id: ComponentId) -> Option<&Image> {
+    if !is_kept(world, id) {
+        return None;
+    }
+    let ptr = world.get_by_id(entity, id)?;
+    // SAFETY: a kept resource's component holds an `Image`.
+    Some(unsafe { ptr.deref::<Image>() })
+}
+
+/// Replaces a kept resource's value on `entity` (marking it changed), or
+/// adds it. `false` if `id` isn't a kept resource.
+pub(crate) fn write_image(
+    world: &mut World,
+    entity: Entity,
+    id: ComponentId,
+    image: Image,
+) -> bool {
+    if !is_kept(world, id) {
+        return false;
+    }
+    if let Some(value) = world.get_mut_by_id(entity, id) {
+        // SAFETY: a kept resource's component holds an `Image`.
+        *unsafe { value.into_inner().deref_mut::<Image>() } = image;
+        return true;
+    }
+    OwningPtr::make(image, |ptr| {
+        // SAFETY: `ptr` holds an `Image`, which the component holds.
+        unsafe {
+            world.entity_mut(entity).insert_by_id(id, ptr);
+        }
+    });
+    true
+}
+
 /// A mod component's first `size` bytes on `entity`.
 ///
 /// # Panics
@@ -175,6 +423,9 @@ pub(crate) fn read_bytes(
     id: ComponentId,
     size: usize,
 ) -> Option<Vec<u8>> {
+    if is_kept(world, id) {
+        return None;
+    }
     let registered = registered_layout(world, id).size();
     assert!(
         size <= registered,
@@ -200,6 +451,9 @@ pub(crate) fn write_bytes(
     id: ComponentId,
     bytes: &[u8],
 ) -> bool {
+    if is_kept(world, id) {
+        return false;
+    }
     let registered = registered_layout(world, id).size();
     assert!(
         bytes.len() <= registered,
@@ -224,6 +478,7 @@ pub(crate) fn write_bytes(
 ///
 /// If `bytes` is longer than the component.
 pub(crate) fn insert_bytes(world: &mut World, entity: Entity, id: ComponentId, bytes: &[u8]) {
+    assert!(!is_kept(world, id), "inserting bytes as a kept resource");
     let layout = registered_layout(world, id);
     assert!(
         bytes.len() <= layout.size(),
@@ -363,7 +618,7 @@ pub(crate) struct ModResource {
     pub entity: Entity,
 }
 
-fn resource_name(mod_path: &str, name: &str) -> String {
+pub(crate) fn resource_name(mod_path: &str, name: &str) -> String {
     qualified(mod_path, name)
 }
 
@@ -403,13 +658,16 @@ pub(crate) fn set_mod_resource(
     mod_path: &str,
     name: &str,
     layout: LayoutRef<'_>,
-    bytes: Option<&[u8]>,
+    bytes: Option<Image>,
 ) -> Result<(), String> {
-    own_type(name, layout)?;
     let qualified = resource_name(mod_path, name);
     let shared = oxeon_compiler::is_shared_type(name);
     // Named apart from a component of the same struct, which queries see.
-    let id = mod_component(world, &format!("{qualified} (resource)"), shared, layout)?;
+    let id = mod_resource_component(world, &qualified, shared, layout)?;
+    let kept = layout.has_heap();
+    if !kept && bytes.as_ref().is_some_and(|b| !b.relocs.is_empty()) {
+        return Err(format!("`{name}` holds pointers but no `String` or `Vec`"));
+    }
     world.init_resource::<ModResources>();
     let existing = world
         .resource::<ModResources>()
@@ -423,7 +681,11 @@ pub(crate) fn set_mod_resource(
         };
         if old_id == id && world.get_entity(entity).is_ok() {
             if let Some(bytes) = bytes {
-                write_bytes(world, entity, id, bytes);
+                if kept {
+                    write_image(world, entity, id, bytes);
+                } else {
+                    write_bytes(world, entity, id, &bytes.bytes);
+                }
             }
             return Ok(());
         }
@@ -433,9 +695,15 @@ pub(crate) fn set_mod_resource(
         }
         world.resource_mut::<ModResources>().0.remove(i);
     }
-    let zeros = vec![0; layout.size()];
+    // (All zeros is the `Default` of a type deriving it: an empty
+    // `String` or `Vec` holds no memory.)
+    let value = bytes.unwrap_or_else(|| Image::plain(vec![0; layout.size()]));
     let entity = world.spawn_empty().id();
-    insert_bytes(world, entity, id, bytes.unwrap_or(&zeros));
+    if kept {
+        write_image(world, entity, id, value);
+    } else {
+        insert_bytes(world, entity, id, &value.bytes);
+    }
     world.resource_mut::<ModResources>().0.push(ModResource {
         name: qualified,
         shared,
@@ -780,5 +1048,31 @@ mod tests {
         let e = world.spawn_empty().id();
         insert_bytes(&mut world, e, id, &[0; 8]);
         read_bytes(&world, e, id, 9);
+    }
+
+    /// A mod's own resource may own memory (kept as an image); a shared one
+    /// (#500, a dependency's) may not: mods share plain data only.
+    #[test]
+    fn a_shared_resource_owning_memory_is_refused() {
+        let holding = |name: &str| Layout {
+            name: name.to_owned(),
+            size: 12,
+            align: 4,
+            fields: vec![FieldLayout {
+                name: "text".to_owned(),
+                ty: "String".to_owned(),
+                offset: 0,
+            }],
+            ..Layout::default()
+        };
+        let layouts = Layouts::new([holding("common@0.1::Log"), holding("Notes")]).expect("valid");
+        let mut world = World::new();
+        let shared = layouts.get("common@0.1::Log").expect("there");
+        let err = mod_resource_component(&mut world, "common@0.1::Log", true, shared)
+            .expect_err("refused");
+        assert!(err.contains("is a resource mods share"), "{err}");
+        let own = layouts.get("Notes").expect("there");
+        let id = mod_resource_component(&mut world, "m::Notes", false, own).expect("kept");
+        assert!(is_kept(&world, id));
     }
 }
