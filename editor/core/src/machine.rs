@@ -402,7 +402,7 @@ fn refuse_code_folder(
         let rel = file.strip_prefix(host).unwrap_or(file);
         return Err(format!(
             "`{named}` in `fs`'s `write` holds `{}`, which the plugin's build reads: it could change its own code",
-            rel.display()
+            slashed(rel)
         ));
     }
     let mut folders = vec![(host.to_path_buf(), 0)];
@@ -423,7 +423,7 @@ fn refuse_code_folder(
                 let rel = path.strip_prefix(host).unwrap_or(&path);
                 return Err(format!(
                     "`{named}` in `fs`'s `write` holds `{}`: a folder with a package's code or a git repository is never writable to a plugin",
-                    rel.display()
+                    slashed(rel)
                 ));
             }
             // (Not following links: see above.)
@@ -531,4 +531,13 @@ fn sorted(list: &[String]) -> Vec<String> {
     list.sort();
     list.dedup();
     list
+}
+
+/// A path inside a plugin's folder as its manifest names one: `/`
+/// between parts on every system.
+fn slashed(path: &Path) -> String {
+    path.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }

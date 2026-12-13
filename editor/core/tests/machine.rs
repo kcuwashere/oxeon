@@ -395,6 +395,9 @@ fn folders_with_code_are_never_writable() {
             &format!("holds `{held}`"),
         );
     }
+    // The last round left `out/.git`.
+    std::fs::remove_dir_all(&out).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
     std::fs::create_dir_all(plugin.join(".git/hooks")).unwrap();
     refused(
         &mut editor,
