@@ -25,6 +25,8 @@ const EFAULT: i32 = 21;
 #[cfg(feature = "tls")]
 const EINVAL: i32 = 28;
 const EIO: i32 = 29;
+#[cfg(feature = "tls")]
+const ETIMEDOUT: i32 = 73;
 
 /// `tls_connect`'s flags, as the library passes them.
 #[cfg(feature = "tls")]
@@ -123,12 +125,46 @@ fn connect(
     let tcp = crate::net::tcp_copy(caller, h).map_err(|e| (e, String::new()))?;
     let conn = rustls::ClientConnection::new(config, name).map_err(|e| (EIO, e.to_string()))?;
     let mut stream = rustls::StreamOwned::new(conn, tcp);
+    // An editor plugin's handshake waits within its bound and its call in
+    // all: each pass's socket timeouts are what's left of both
+    // (`PluginWaits::wait`), put back after (the copy shares them with the
+    // connection).
+    let plugin = caller.data().net.plugin.clone();
+    let standing = (stream.sock.read_timeout(), stream.sock.write_timeout());
+    let ends = plugin
+        .as_ref()
+        .map(|p| std::time::Instant::now() + p.wait());
     // The handshake, now, as `native_tls`'s `connect` does it.
+    let mut done = Ok(());
     while stream.conn.is_handshaking() {
+        if let (Some(p), Some(ends)) = (&plugin, ends) {
+            let left = ends.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                done = Err((ETIMEDOUT, String::new()));
+                break;
+            }
+            let pass = Some(p.wait().min(left));
+            if let Err(e) = stream
+                .sock
+                .set_read_timeout(pass)
+                .and_then(|()| stream.sock.set_write_timeout(pass))
+            {
+                done = Err((EIO, e.to_string()));
+                break;
+            }
+        }
         if let Err(e) = stream.conn.complete_io(&mut stream.sock) {
-            return Err((EIO, e.to_string()));
+            done = Err((EIO, e.to_string()));
+            break;
         }
     }
+    if plugin.is_some()
+        && let (Ok(read), Ok(write)) = standing
+    {
+        let _ = stream.sock.set_read_timeout(read);
+        let _ = stream.sock.set_write_timeout(write);
+    }
+    done?;
     Ok(crate::net::add_tls(caller, stream))
 }
 

@@ -3214,6 +3214,7 @@ dependencies = [
  "oxeon-host",
  "oxeon-syntax",
  "rustls",
+ "socket2",
  "target-lexicon",
  "thiserror 2.0.21",
  "wasm-bindgen",

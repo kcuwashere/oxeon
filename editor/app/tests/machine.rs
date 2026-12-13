@@ -1308,3 +1308,418 @@ pub fn plugin(app: &mut App) {
         "{reports:?} {logs:?}"
     );
 }
+
+/// Installs the plugin `name` granted `net` to connect to `127.0.0.1:port`,
+/// with `source` (`PORT` in it replaced by `port`) as its `src/lib.ox`:
+/// the editor with it installed.
+fn with_netter(root: &Path, name: &str, port: u16, source: &str) -> Editor {
+    let dir = root.join(name);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Oxeon.toml"),
+        format!(
+            "[package]\nname = \"{name}\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\nnet = {{ connect = [\"127.0.0.1:{port}\"] }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.ox"),
+        source.replace("PORT", &port.to_string()),
+    )
+    .unwrap();
+    let mut editor = Editor::with_config(root.join("config"));
+    editor
+        .run_line(&format!(":install \"{}\" net", dir.display()))
+        .unwrap();
+    editor
+}
+
+/// A plugin reading at its third frame from a connection to `PORT`:
+/// `read: <what came>` once the read ends.
+const READER: &str = r#"use bevy::prelude::*;
+use std::io::Read;
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn count(mut seen: ResMut<Seen>) {
+    seen.0 += 1;
+    info!("count {}", seen.0);
+}
+
+fn read(seen: Res<Seen>) {
+    if seen.0 == 3 {
+        match std::net::TcpStream::connect("127.0.0.1:PORT") {
+            Ok(mut stream) => {
+                info!("reading");
+                let mut bytes = [0u8; 8];
+                match stream.read(&mut bytes) {
+                    Ok(n) => info!("read: {}", String::from_utf8_lossy(&bytes[..n])),
+                    Err(e) => info!("read: {:?}", e.kind()),
+                }
+            }
+            Err(e) => info!("read: {:?}", e.kind()),
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Update, (count, read.after(count)));
+}
+"#;
+
+/// A listener whose connections are sent on the channel it returns, as
+/// they're accepted.
+fn listener() -> (u16, std::sync::mpsc::Receiver<std::net::TcpStream>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (send, accepted) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            if send.send(stream).is_err() {
+                break;
+            }
+        }
+    });
+    (port, accepted)
+}
+
+/// A plugin's read from a connection that sends nothing for 2 s waits on
+/// its machine thread: its call is suspended, the editor's frames go on,
+/// and the call goes on with what came, as rustc's build reads it
+/// (`read: hi`).
+#[test]
+fn a_plugins_socket_read_doesnt_hold_the_frame() {
+    let root = folder("net-read");
+    let (port, accepted) = listener();
+    // Sends `hi` 2 s after the connection, and keeps it open.
+    std::thread::spawn(move || {
+        if let Ok(mut stream) = accepted.recv() {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let _ = std::io::Write::write_all(&mut stream, b"hi");
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+    });
+    let mut app = started(with_netter(&root, "net_reader", port, READER));
+    let started = std::time::Instant::now();
+    let w = wait_between(
+        &mut app,
+        "count 3",
+        "read:",
+        std::time::Duration::from_secs(30),
+    );
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    let texts: Vec<&str> = w.logs.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(texts.contains(&"read: hi"), "{all}");
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(2),
+        "{all}"
+    );
+    assert!(w.frames.len() >= 5, "{:?} {all}", w.frames);
+    let slowest = w.frames.iter().max().copied().unwrap_or_default();
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
+    assert!(
+        !w.reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{all}"
+    );
+}
+
+/// A plugin's connect to a listener whose backlog is full (its SYN
+/// dropped until the listener accepts, as a far, slow server's would be)
+/// waits on its machine thread too: the frames go on, and the call goes
+/// on connected once the listener accepts (`connect: ok`, as in rustc's
+/// build).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plugins_connect_doesnt_hold_the_frame() {
+    let root = folder("net-connect");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // A backlog of none: one connection waiting fills it (Linux).
+    socket2::SockRef::from(&listener).listen(0).unwrap();
+    let at = listener.local_addr().unwrap();
+    let mut filling = Vec::new();
+    loop {
+        match std::net::TcpStream::connect_timeout(&at, std::time::Duration::from_millis(200)) {
+            Ok(s) => filling.push(s),
+            Err(_) => break,
+        }
+        assert!(filling.len() < 64, "the backlog never filled");
+    }
+    let mut app = started(with_netter(
+        &root,
+        "net_connecting",
+        port,
+        r#"use bevy::prelude::*;
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn count(mut seen: ResMut<Seen>) {
+    seen.0 += 1;
+    info!("count {}", seen.0);
+}
+
+fn connect(seen: Res<Seen>) {
+    if seen.0 == 3 {
+        match std::net::TcpStream::connect("127.0.0.1:PORT") {
+            Ok(_) => info!("connect: ok"),
+            Err(e) => info!("connect: {:?}", e.kind()),
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Update, (count, connect.after(count)));
+}
+"#,
+    ));
+    let mut logs = Vec::new();
+    while !logs.iter().any(|(_, t): &(String, String)| t == "count 3") {
+        logs.extend(frames(&mut app, 1).1);
+        assert!(logs.len() < 400, "{logs:?}");
+    }
+    let started = std::time::Instant::now();
+    // The listener accepts after half a second: the plugin's SYN, sent
+    // again a second after the first, gets through then.
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let mut kept = Vec::new();
+        while let Ok(s) = listener.accept() {
+            kept.push(s);
+            if kept.len() > filling.len() {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
+        }
+    });
+    let w = wait_between(&mut app, "", "connect:", std::time::Duration::from_secs(30));
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    let texts: Vec<&str> = w.logs.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(texts.contains(&"connect: ok"), "{all}");
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(500),
+        "{all}"
+    );
+    assert!(w.frames.len() >= 5, "{:?} {all}", w.frames);
+    let slowest = w.frames.iter().max().copied().unwrap_or_default();
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
+}
+
+/// A plugin uninstalled while its read waits: the call is dropped and the
+/// wait ends at once (not at its bound, 5 s), so the plugin's machine
+/// thread lets the connection go and the other end sees it closed.
+#[cfg(unix)]
+#[test]
+fn uninstalling_during_a_read_frees_the_plugin() {
+    let root = folder("net-uninstall");
+    let (port, accepted) = listener();
+    let mut app = started(with_netter(&root, "net_leaving", port, READER));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut logs = Vec::new();
+    // (A call's logs come when it ends: `count 3` is the frame it starts.)
+    while !logs.iter().any(|(_, t): &(String, String)| t == "count 3") {
+        logs.extend(frames(&mut app, 1).1);
+        assert!(std::time::Instant::now() < deadline, "{logs:?}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut peer = accepted
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    peer.set_nonblocking(true).unwrap();
+    // Still waiting a few frames on.
+    let (reports, more) = frames(&mut app, 3);
+    logs.extend(more);
+    assert!(
+        !logs.iter().any(|(_, t)| t.starts_with("read:")),
+        "{logs:?}"
+    );
+    assert!(
+        !reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{reports:?}"
+    );
+    app.world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor
+        .run_line(":uninstall net_leaving")
+        .unwrap();
+    let uninstalled = std::time::Instant::now();
+    loop {
+        let start = std::time::Instant::now();
+        frames(&mut app, 1);
+        assert!(
+            start.elapsed() < QUICK,
+            "a slow frame: {:?}",
+            start.elapsed()
+        );
+        match std::io::Read::read(&mut peer, &mut [0u8; 8]) {
+            Ok(0) => break,
+            Ok(n) => panic!("{n} bytes"),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => break,
+        }
+        assert!(
+            uninstalled.elapsed() < std::time::Duration::from_secs(3),
+            "the connection is still open"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// An observer's read (an observer's call is never suspended: no later
+/// frame runs it) ends with its call's time limit (250 ms), the call
+/// failing as `TimedOut`, so it holds the frame no longer than that.
+/// rustc's build waits for the bytes; the editor's limit has no rustc
+/// counterpart.
+#[test]
+fn an_observers_read_ends_with_its_call() {
+    let root = folder("net-observer");
+    let (port, accepted) = listener();
+    std::thread::spawn(move || {
+        let kept: Vec<_> = accepted.iter().collect();
+        drop(kept);
+    });
+    let mut app = started(with_netter(
+        &root,
+        "net_observing",
+        port,
+        r#"use bevy::prelude::*;
+use std::io::Read;
+
+fn heard(_e: On<editor::ThemeChanged>) {
+    match std::net::TcpStream::connect("127.0.0.1:PORT") {
+        Ok(mut stream) => {
+            let mut bytes = [0u8; 8];
+            match stream.read(&mut bytes) {
+                Ok(n) => info!("read: {}", n),
+                Err(e) => info!("read: {:?}", e.kind()),
+            }
+        }
+        Err(e) => info!("connect: {:?}", e.kind()),
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(heard);
+}
+"#,
+    ));
+    frames(&mut app, 2);
+    let editor = &mut app
+        .world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor;
+    let theme = editor
+        .call_json(serde_json::json!({ "call": "theme.get" }))
+        .unwrap();
+    editor
+        .call_json(
+            serde_json::json!({ "call": "theme.define", "name": "mine.net", "tokens": theme["tokens"] }),
+        )
+        .unwrap();
+    editor.run_line(":theme mine.net").unwrap();
+    let start = std::time::Instant::now();
+    let (reports, logs) = frames(&mut app, 1);
+    let took = start.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "{took:?}: {reports:?} {logs:?}"
+    );
+    assert!(
+        reports.iter().any(|r| matches!(
+            r,
+            ModReport::Failed(f) if f.kind == oxeon::ModFailureKind::TimedOut
+        )),
+        "{reports:?} {logs:?}"
+    );
+}
+
+/// A plugin polling a UDP socket it made non-blocking, with nothing to
+/// read, gets `WouldBlock` at once, as rustc's build does: the call isn't
+/// suspended, so the system runs every frame (`poll N` each frame).
+#[cfg(unix)]
+#[test]
+fn a_non_blocking_poll_answers_in_its_frame() {
+    let root = folder("net-nonblocking");
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let dir = root.join("net_polling");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Oxeon.toml"),
+        format!(
+            "[package]\nname = \"net_polling\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\nnet = {{ listen = [\"127.0.0.1:{port}\"] }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.ox"),
+        r#"use bevy::prelude::*;
+use std::net::UdpSocket;
+
+#[derive(Resource, Default)]
+struct Polled {
+    runs: u32,
+    socket: Option<UdpSocket>,
+}
+
+fn poll(mut polled: ResMut<Polled>) {
+    polled.runs += 1;
+    if polled.socket.is_none() {
+        let socket = UdpSocket::bind("127.0.0.1:PORT").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        polled.socket = Some(socket);
+    }
+    let mut bytes = [0u8; 8];
+    let got = match polled.socket.as_ref().unwrap().recv_from(&mut bytes) {
+        Ok((n, _)) => format!("{n}"),
+        Err(e) => format!("{:?}", e.kind()),
+    };
+    info!("poll {}: {}", polled.runs, got);
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Polled>();
+    app.add_systems(Update, poll);
+}
+"#
+        .replace("PORT", &port.to_string()),
+    )
+    .unwrap();
+    let mut editor = Editor::with_config(root.join("config"));
+    editor
+        .run_line(&format!(":install \"{}\" net", dir.display()))
+        .unwrap();
+    let mut app = started(editor);
+    // Up to its first poll, then ten frames.
+    let mut before: Vec<(String, String)> = Vec::new();
+    for warm in 0.. {
+        if before.iter().any(|(_, t)| t.starts_with("poll 1:")) {
+            break;
+        }
+        assert!(warm < 1000, "{before:?}");
+        let (r, l) = frames(&mut app, 1);
+        assert!(
+            !r.iter().any(|r| matches!(r, ModReport::Failed(_))),
+            "{r:?}"
+        );
+        before.extend(l);
+    }
+    let (reports, logs) = frames(&mut app, 10);
+    let all = format!("{before:?} {reports:?} {logs:?}");
+    let polls: Vec<&str> = logs
+        .iter()
+        .map(|(_, t)| t.as_str())
+        .filter(|t| t.starts_with("poll "))
+        .collect();
+    assert_eq!(polls.len(), 10, "{all}");
+    assert!(polls.iter().all(|t| t.ends_with(": WouldBlock")), "{all}");
+    assert!(
+        !reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{all}"
+    );
+}

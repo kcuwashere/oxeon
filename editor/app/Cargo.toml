@@ -38,3 +38,7 @@ arboard.workspace = true
 serde_json.workspace = true
 # A headless game to attach to, for the events' tests.
 oxeon-editor-companion.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# A listener with a backlog of none (`tests/machine.rs`).
+socket2.workspace = true

@@ -26,6 +26,9 @@ webpki-roots = { workspace = true, optional = true }
 # An editor plugin's children (`wasi`): killing a child's process group, and
 # waiting on its pipes with `poll`.
 libc = { workspace = true, optional = true }
+# An editor plugin's connections (`wasi`): connecting without blocking, so
+# the wait can be cancelled.
+socket2 = { workspace = true, optional = true }
 
 [features]
 default = ["compiler"]
@@ -42,7 +45,7 @@ cross = ["compiler", "wasmtime/all-arch"]
 # memory (Wasmtime's `threads`), and share WASI's context behind a lock that
 # its call hook gives back (`call-hook`). An editor plugin's calls run on a
 # fiber (`async`), so its waits on the machine don't hold the editor's frame.
-wasi = ["dep:wasmtime-wasi", "dep:crossterm", "dep:libc", "wasmtime/threads", "wasmtime/call-hook", "wasmtime/async"]
+wasi = ["dep:wasmtime-wasi", "dep:crossterm", "dep:libc", "dep:socket2", "wasmtime/threads", "wasmtime/call-hook", "wasmtime/async"]
 # TLS over programs' connections (`native_tls`), done by the host with
 # rustls (aws-lc-rs, which builds C: it needs a C compiler and CMake) and
 # Mozilla's roots. Without it, a program's `connect` is an error that says so.
