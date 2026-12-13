@@ -2789,6 +2789,61 @@ fn a_mods_closure_observer_keeps_its_captures_as_rusts_does() {
     assert!(failures(&mut app).is_empty());
 }
 
+/// Observers are systems to Bevy, which refuses conflicting parameters
+/// in one when it starts it (error[B0001]/[B0002], a panic): a global
+/// observer, an entity's and a closure taking two that conflict aren't
+/// compiled, with a note each, and the game runs on when the event fires.
+#[test]
+fn observers_with_conflicting_params_are_refused() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let seen = load(
+        &mut app,
+        r#"
+fn all(_p: On<Pressed>, a: ResMut<Tally>, b: Res<Tally>) {}
+fn one(_p: On<Pressed>, a: Query<&mut Health>, b: Query<&Health>) {}
+
+fn setup(mut commands: Commands) {
+    let e = commands.spawn(Health { hp: 1.0, hits: 0 }).id();
+    commands.entity(e).observe(one);
+    commands.entity(e).observe(move |_p: On<Pressed>, a: Query<&mut Health>, b: Query<&mut Health>| {});
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(all).add_systems(Startup, setup);
+}
+"#,
+    );
+    let text = format!("{seen:?}");
+    let refused = |a: &str, b: &str, code: &str, data: &str| {
+        format!(
+            "takes `{a}` and `{b}`, which Bevy refuses together (error[{code}], a panic when the system starts): `{b}` uses {data} in a way that conflicts with `{a}`"
+        )
+    };
+    for note in [
+        format!(
+            "`all` isn't compiled to WebAssembly yet: it {}",
+            refused("a", "b", "B0002", "the resource `Tally`")
+        ),
+        format!(
+            "`one` isn't compiled to WebAssembly yet: it {}",
+            refused("a", "b", "B0001", "`Health`")
+        ),
+        refused("a", "b", "B0001", "`Health`"),
+    ] {
+        assert!(text.contains(&note), "{note}\n{text}");
+    }
+    assert!(text.contains("Loaded"), "{text}");
+    // The event fires; nothing reaches Bevy to panic.
+    let e = app.world_mut().spawn(Health { hp: 1.0, hits: 0 }).id();
+    app.world_mut().commands().trigger(Pressed {
+        entity: e,
+        by: e,
+        times: 1,
+    });
+    app.update();
+    app.update();
+}
+
 /// Each closure observing an entity gets a copy of the captures of its
 /// own, from the closure value at the `observe`: two entities observed
 /// by one closure expression count apart, as in Rust.

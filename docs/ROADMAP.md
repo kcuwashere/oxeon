@@ -304,6 +304,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 - [x] Mod systems as real Bevy systems (M4), so Bevy runs them in parallel with the game's and each other's, with Bevy's rules for order; a pool of instances per mod; commands applied together at the sync point; reloading by system set
 - [x] A warning for two systems of a mod whose data conflicts and that have no order between them
+- [x] A system or observer whose own parameters conflict (Bevy's B0001/B0002 panic) is refused with a note
 - [x] A mod system's cost per row back to 0.0.10's: changed fields are written in place, and nothing is cloned per row (now about 3× faster than 0.0.10)
 - [x] A fuel budget per mod per frame, and epoch interruption for a wall-clock limit
 - [x] `__free` and `__realloc`: `Vec`, `String` and `Box` give their memory back when dropped, and a growing `Vec` grows in place; under the per-call arena, the last block given out is reused ([MEMORY.md](MEMORY.md) step 3)

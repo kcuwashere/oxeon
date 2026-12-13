@@ -335,54 +335,133 @@ pub(crate) struct Use<'a> {
 }
 
 pub(crate) fn uses(s: &SystemInfo) -> Vec<Use<'_>> {
+    s.params.iter().flat_map(param_uses).collect()
+}
+
+/// What one system parameter uses (see [`uses`]). A query's
+/// `Changed<T>`/`Added<T>` read `T` (its change ticks), as Bevy counts
+/// them.
+fn param_uses(p: &SystemParam) -> Vec<Use<'_>> {
     let mut out = Vec::new();
-    for p in &s.params {
-        match p {
-            SystemParam::Query {
-                components,
-                with,
-                without,
-                changed,
-                added,
-                ..
-            } => {
-                let has: Vec<&str> = components
-                    .iter()
-                    .filter(|c| c.ty != "Entity")
-                    .map(|c| c.ty.as_str())
-                    .chain(with.iter().chain(changed).chain(added).map(String::as_str))
-                    .collect();
-                for c in components.iter().filter(|c| c.ty != "Entity") {
-                    out.push(Use {
-                        data: format!("`{}`", c.ty),
-                        writes: c.mutable,
-                        with: has.clone(),
-                        without: without.iter().map(String::as_str).collect(),
-                    });
-                }
+    match p {
+        SystemParam::Query {
+            components,
+            with,
+            without,
+            changed,
+            added,
+            ..
+        } => {
+            let has: Vec<&str> = components
+                .iter()
+                .filter(|c| c.ty != "Entity")
+                .map(|c| c.ty.as_str())
+                .chain(with.iter().chain(changed).chain(added).map(String::as_str))
+                .collect();
+            for c in components.iter().filter(|c| c.ty != "Entity") {
+                out.push(Use {
+                    data: format!("`{}`", c.ty),
+                    writes: c.mutable,
+                    with: has.clone(),
+                    without: without.iter().map(String::as_str).collect(),
+                });
             }
-            SystemParam::Res { ty, mutable } => out.push(Use {
-                data: format!("the resource `{ty}`"),
-                writes: *mutable,
-                with: Vec::new(),
-                without: Vec::new(),
-            }),
-            SystemParam::Messages { ty, .. } => out.push(Use {
-                data: format!("`{ty}` messages"),
-                writes: false,
-                with: Vec::new(),
-                without: Vec::new(),
-            }),
-            SystemParam::MessageWriter { ty } => out.push(Use {
-                data: format!("`{ty}` messages"),
-                writes: true,
-                with: Vec::new(),
-                without: Vec::new(),
-            }),
-            SystemParam::Commands | SystemParam::On { .. } | SystemParam::Captures { .. } => {}
+            for ty in changed.iter().chain(added) {
+                out.push(Use {
+                    data: format!("`{ty}`"),
+                    writes: false,
+                    with: has.clone(),
+                    without: without.iter().map(String::as_str).collect(),
+                });
+            }
         }
+        SystemParam::Res { ty, mutable } => out.push(Use {
+            data: format!("the resource `{ty}`"),
+            writes: *mutable,
+            with: Vec::new(),
+            without: Vec::new(),
+        }),
+        SystemParam::Messages { ty, .. } => out.push(Use {
+            data: format!("`{ty}` messages"),
+            writes: false,
+            with: Vec::new(),
+            without: Vec::new(),
+        }),
+        SystemParam::MessageWriter { ty } => out.push(Use {
+            data: format!("`{ty}` messages"),
+            writes: true,
+            with: Vec::new(),
+            without: Vec::new(),
+        }),
+        SystemParam::Commands | SystemParam::On { .. } | SystemParam::Captures { .. } => {}
     }
     out
+}
+
+/// Whether `x` and `y` may reach the same data at once, one of them
+/// changing it, as Bevy judges it: queries one of which has a `With<A>`
+/// (or `&A`, `Changed<A>`, ..) the other has `Without<A>` of never meet.
+fn conflict(x: &Use, y: &Use) -> bool {
+    let disjoint = x.with.iter().any(|w| y.without.contains(w))
+        || y.with.iter().any(|w| x.without.contains(w));
+    x.data == y.data && (x.writes || y.writes) && !disjoint
+}
+
+/// Why Bevy would refuse a system (or observer) taking `params`, named
+/// `names` (one each): two of them reach the same data, one changing it,
+/// or one query names a component twice, one of them `&mut`. rustc
+/// accepts it, but Bevy panics when it starts the system (error[B0001]
+/// for queries, B0002 for resources and messages), so it's refused
+/// before it can reach the game.
+pub(crate) fn param_conflict(params: &[SystemParam], names: &[String]) -> Option<String> {
+    let name = |i: usize| names.get(i).map_or("_", String::as_str);
+    for (i, p) in params.iter().enumerate() {
+        let SystemParam::Query { components, .. } = p else {
+            continue;
+        };
+        for (j, c) in components.iter().enumerate() {
+            if c.ty != "Entity"
+                && components[..j]
+                    .iter()
+                    .any(|d| d.ty == c.ty && (d.mutable || c.mutable))
+            {
+                let item = format!("&{}{}", if c.mutable { "mut " } else { "" }, c.ty);
+                return Some(crate::names::shown(&format!(
+                    "takes `{}`, a query whose `{item}` conflicts with a previous access in this query, which Bevy refuses (it panics when the system starts): query `{}` once",
+                    name(i),
+                    c.ty
+                )));
+            }
+        }
+    }
+    let uses: Vec<Vec<Use>> = params.iter().map(param_uses).collect();
+    for j in 0..params.len() {
+        for i in 0..j {
+            let Some(x) = uses[j]
+                .iter()
+                .find(|y| uses[i].iter().any(|x| conflict(x, y)))
+            else {
+                continue;
+            };
+            let queries = matches!(params[i], SystemParam::Query { .. })
+                && matches!(params[j], SystemParam::Query { .. });
+            let (code, help) = if queries {
+                (
+                    "B0001",
+                    "add `Without<T>` to one so the queries are disjoint, or merge them into one query",
+                )
+            } else {
+                ("B0002", "take it once")
+            };
+            return Some(crate::names::shown(&format!(
+                "takes `{a}` and `{b}`, which Bevy refuses together (error[{code}], a panic when the system starts): `{b}` uses {data} in a way that conflicts with `{a}`; {help}",
+                a = name(i),
+                b = name(j),
+                data = x.data,
+            )));
+        }
+    }
+    None
 }
 
 /// Warnings for two systems in the same schedule that use the same data,
@@ -433,9 +512,7 @@ pub(crate) fn ambiguities(
             let mut shared: Vec<(String, Option<&str>)> = Vec::new();
             for x in &ua {
                 for y in &ub {
-                    let disjoint = x.with.iter().any(|w| y.without.contains(w))
-                        || y.with.iter().any(|w| x.without.contains(w));
-                    if x.data != y.data || !(x.writes || y.writes) || disjoint {
+                    if !conflict(x, y) {
                         continue;
                     }
                     let changer = match (x.writes, y.writes) {
