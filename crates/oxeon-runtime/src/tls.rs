@@ -7,11 +7,14 @@
 //! against Mozilla's roots (`webpki-roots`), plus or instead of the ones
 //! the program adds (`add_root_certificate`), for the name it gives, unless
 //! it asks not to (`danger_accept_invalid_certs`, `..._hostnames`), as
-//! `native-tls` does.
+//! `native-tls` does. An editor plugin (granted `net`) may not ask: its
+//! certificates are always checked.
 //!
 //! Reading, writing and closing go through the connection's functions
 //! (`tcp_read`, `tcp_write`, `tcp_shutdown`, `tcp_close`) with the handle
-//! this gives.
+//! this gives. An editor plugin's handshake, as its reads and writes, waits
+//! on its machine thread, its call suspended ([`add_async_to_linker`],
+//! `net.rs`'s `Waiting`).
 
 use wasmtime::{Caller, Linker};
 
@@ -22,6 +25,8 @@ use crate::native::HostState;
 pub(crate) type Stream = rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>;
 
 const EFAULT: i32 = 21;
+#[cfg(feature = "tls")]
+const EACCES: i32 = 2;
 #[cfg(feature = "tls")]
 const EINVAL: i32 = 28;
 const EIO: i32 = 29;
@@ -64,27 +69,82 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
          msg_len: i32,
          out_len: i32|
          -> i32 {
-            match connect(&mut caller, h, (domain, len), (roots, roots_len), flags) {
-                Ok(handle) => {
-                    if crate::net::write_u32(&mut caller, out, handle) {
-                        0
-                    } else {
-                        EFAULT
-                    }
-                }
-                Err((errno, text)) => {
-                    let mut end = text.len().min(msg_len.max(0) as usize);
-                    while !text.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    if !crate::net::write_bytes(&mut caller, msg, &text.as_bytes()[..end])
-                        || !crate::net::write_u32(&mut caller, out_len, end as u32)
-                    {
-                        return EFAULT;
-                    }
-                    errno
-                }
+            let connected = connect(&mut caller, h, (domain, len), (roots, roots_len), flags);
+            written(&mut caller, connected, out, (msg, msg_len, out_len))
+        },
+    )?;
+    Ok(())
+}
+
+/// `tls_connect`'s answer: the handle at `out`, or the message at `msg`
+/// (at most `msg_len` bytes, cut at a character) and its length at
+/// `out_len`; the error number.
+fn written(
+    caller: &mut Caller<'_, HostState>,
+    connected: Result<u32, Failure>,
+    out: i32,
+    (msg, msg_len, out_len): (i32, i32, i32),
+) -> i32 {
+    match connected {
+        Ok(handle) => {
+            if crate::net::write_u32(caller, out, handle) {
+                0
+            } else {
+                EFAULT
             }
+        }
+        Err((errno, text)) => {
+            let mut end = text.len().min(msg_len.max(0) as usize);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            if !crate::net::write_bytes(caller, msg, &text.as_bytes()[..end])
+                || !crate::net::write_u32(caller, out_len, end as u32)
+            {
+                return EFAULT;
+            }
+            errno
+        }
+    }
+}
+
+/// `tls_connect`'s parameters after `h`, as a tuple (`func_wrap_async`).
+#[cfg(feature = "tls")]
+type ConnectArgs = (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32);
+
+/// An editor plugin's `tls_connect`, in place of [`add_to_linker`]'s: the
+/// handshake waits on its machine thread, its call suspended, within
+/// `PluginBounds::wait`, and ends at once if the call is dropped.
+#[cfg(feature = "tls")]
+pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
+    linker.func_wrap_async(
+        crate::NET_MODULE,
+        "tls_connect",
+        |mut caller: Caller<'_, HostState>,
+         (h, domain, len, roots, roots_len, flags, out, msg, msg_len, out_len): ConnectArgs| {
+            Box::new(async move {
+                let connected = match prepare(&mut caller, h, (domain, len), (roots, roots_len), flags) {
+                    Ok((mut conn, tcp, connection)) => {
+                        let net = caller.data().net.clone();
+                        let shaken = crate::net::on_machine(&mut caller, Some(&connection), move |c| {
+                            let done =
+                                handshake(&mut conn, &mut net.waiting(&tcp, crate::net::Wait::Machine(c)));
+                            Ok(done.map(|()| (conn, tcp)))
+                        })
+                        .await;
+                        match shaken {
+                            Ok(Ok((conn, tcp))) => Ok(crate::net::add_tls(
+                                &caller,
+                                rustls::StreamOwned::new(conn, tcp),
+                            )),
+                            Ok(Err(failure)) => Err(failure),
+                            Err(errno) => Err((errno, String::new())),
+                        }
+                    }
+                    Err(failure) => Err(failure),
+                };
+                written(&mut caller, connected, out, (msg, msg_len, out_len))
+            })
         },
     )?;
     Ok(())
@@ -108,10 +168,46 @@ fn connect(
 fn connect(
     caller: &mut Caller<'_, HostState>,
     h: i32,
+    domain: (i32, i32),
+    roots: (i32, i32),
+    flags: i32,
+) -> Result<u32, Failure> {
+    let (mut conn, tcp, _) = prepare(caller, h, domain, roots, flags)?;
+    let net = caller.data().net.clone();
+    handshake(&mut conn, &mut net.waiting(&tcp, crate::net::Wait::Here))?;
+    Ok(crate::net::add_tls(
+        caller,
+        rustls::StreamOwned::new(conn, tcp),
+    ))
+}
+
+/// What `tls_connect` starts from, before the handshake.
+#[cfg(feature = "tls")]
+type Prepared = (
+    rustls::ClientConnection,
+    std::net::TcpStream,
+    Arc<crate::net::Socket>,
+);
+
+/// What `tls_connect` asks for, before the handshake: the client, a copy
+/// of the connection `h` it runs over, and that connection.
+#[cfg(feature = "tls")]
+fn prepare(
+    caller: &mut Caller<'_, HostState>,
+    h: i32,
     (domain, len): (i32, i32),
     (roots, roots_len): (i32, i32),
     flags: i32,
-) -> Result<u32, Failure> {
+) -> Result<Prepared, Failure> {
+    // An editor plugin's certificates are always checked: TLS takes it
+    // no further than a plain connection, and what it reads there is what
+    // the server it named sent.
+    if caller.data().net.plugin.is_some() && flags & (ANY_CERTIFICATE | ANY_HOSTNAME) != 0 {
+        return Err((
+            EACCES,
+            "an editor plugin's TLS always checks the server's certificate and name: `danger_accept_invalid_certs` and `danger_accept_invalid_hostnames` aren't available to plugins".to_owned(),
+        ));
+    }
     let domain = crate::net::read_bytes(caller, domain, len).ok_or((EFAULT, String::new()))?;
     let domain = String::from_utf8(domain).map_err(|_| (EINVAL, String::new()))?;
     let roots = crate::net::read_bytes(caller, roots, roots_len).ok_or((EFAULT, String::new()))?;
@@ -122,58 +218,28 @@ fn connect(
         )
     })?;
     let config = config(&roots, flags)?;
-    let tcp = crate::net::tcp_copy(caller, h).map_err(|e| (e, String::new()))?;
+    let (tcp, connection) = crate::net::tcp_copy(caller, h).map_err(|e| (e, String::new()))?;
     let conn = rustls::ClientConnection::new(config, name).map_err(|e| (EIO, e.to_string()))?;
-    let mut stream = rustls::StreamOwned::new(conn, tcp);
-    // An editor plugin's handshake waits within its bound and its call in
-    // all: each pass's socket timeouts are what's left of both
-    // (`PluginWaits::wait`), put back after (the copy shares them with the
-    // connection).
-    let plugin = caller.data().net.plugin.clone();
-    let standing = (stream.sock.read_timeout(), stream.sock.write_timeout());
-    let ends = plugin
-        .as_ref()
-        .map(|p| std::time::Instant::now() + p.wait());
-    // The handshake, now, as `native_tls`'s `connect` does it.
-    let mut done = Ok(());
-    while stream.conn.is_handshaking() {
-        if let (Some(p), Some(ends)) = (&plugin, ends) {
-            let left = ends.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
-                done = Err((ETIMEDOUT, String::new()));
-                break;
-            }
-            let pass = Some(p.wait().min(left));
-            if let Err(e) = stream
-                .sock
-                .set_read_timeout(pass)
-                .and_then(|()| stream.sock.set_write_timeout(pass))
-            {
-                done = Err((EIO, e.to_string()));
-                break;
-            }
-        }
-        if let Err(e) = stream.conn.complete_io(&mut stream.sock) {
-            done = Err((EIO, e.to_string()));
-            break;
-        }
-    }
-    if plugin.is_some()
-        && let (Ok(read), Ok(write)) = standing
-    {
-        let _ = stream.sock.set_read_timeout(read);
-        let _ = stream.sock.set_write_timeout(write);
-    }
-    done?;
-    Ok(crate::net::add_tls(caller, stream))
+    Ok((conn, tcp, connection))
 }
 
-/// Says the stream is done (TLS's `close_notify`) and sends it.
+/// The handshake, as `native_tls`'s `connect` does it, over `io`: for an
+/// editor plugin, waiting no longer than its bound in all, past which it
+/// fails as `TimedOut`.
 #[cfg(feature = "tls")]
-pub(crate) fn close_notify(s: &mut Stream) -> std::io::Result<()> {
-    use std::io::Write;
-    s.conn.send_close_notify();
-    s.flush()
+fn handshake(
+    conn: &mut rustls::ClientConnection,
+    io: &mut crate::net::Waiting<'_>,
+) -> Result<(), Failure> {
+    while conn.is_handshaking() {
+        if let Err(e) = conn.complete_io(io) {
+            if io.bounded() && e.kind() == std::io::ErrorKind::WouldBlock {
+                return Err((ETIMEDOUT, String::new()));
+            }
+            return Err((EIO, e.to_string()));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(feature = "tls")]

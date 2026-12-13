@@ -468,6 +468,8 @@ impl Runtime {
                 linker.allow_shadowing(true);
                 crate::process::add_async_to_linker(&mut linker).map_err(instantiate)?;
                 crate::net::add_async_to_linker(&mut linker).map_err(instantiate)?;
+                #[cfg(feature = "tls")]
+                crate::tls::add_async_to_linker(&mut linker).map_err(instantiate)?;
                 linker
                     .func_wrap_async("wasi_snapshot_preview1", "poll_oneoff", poll_oneoff_async)
                     .map_err(instantiate)?;

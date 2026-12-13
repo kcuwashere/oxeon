@@ -55,8 +55,8 @@ pub(crate) struct NetState {
 /// A socket's read and write timeouts (`write` picks which).
 trait Timeouts {
     fn timeout(&self, write: bool) -> std::io::Result<Option<Duration>>;
-    // (TLS's waits, and every plugin's off Unix.)
-    #[cfg_attr(all(unix, not(feature = "tls")), allow(dead_code))]
+    // (Every plugin's waits off Unix.)
+    #[cfg_attr(unix, allow(dead_code))]
     fn set_timeout(&self, write: bool, timeout: Option<Duration>) -> std::io::Result<()>;
     #[cfg(unix)]
     fn set_nonblocking(&self, on: bool) -> std::io::Result<()>;
@@ -110,7 +110,7 @@ impl Timeouts for UdpSocket {
 
 /// What a handle is: a connection, a socket listening for them, or a UDP
 /// socket.
-enum Socket {
+pub(crate) enum Socket {
     Stream(TcpStream),
     /// With, for an editor plugin's, the port it took from the editor
     /// ([`crate::PluginBounds::ports`]), given back when it closes (kept
@@ -125,7 +125,7 @@ enum Socket {
 
 /// A port a plugin's listener took from the editor's
 /// [`crate::PluginPorts`]: given back when the listener is dropped.
-struct PortHeld {
+pub(crate) struct PortHeld {
     port: u16,
     ports: Arc<dyn crate::PluginPorts>,
 }
@@ -140,7 +140,7 @@ impl Drop for PortHeld {
 /// without a `connect` grant: the most recent [`Heard::MAX`], so a flood
 /// of senders can't grow it. Clones of the socket share it.
 #[derive(Default)]
-struct Heard {
+pub(crate) struct Heard {
     /// Each address, and when it was last heard from.
     at: HashMap<SocketAddr, u64>,
     clock: u64,
@@ -291,28 +291,15 @@ impl NetState {
         }
     }
 
-    /// Runs `op`, reading (`write` false) or writing TLS over the socket
-    /// `s`: for a plugin, with the socket's timeout for it cut to what's
-    /// left of the call ([`crate::PluginWaits::wait`]) and put back after.
+    /// The TLS connection `sock` as rustls reads and writes it, waiting
+    /// as `wait` says ([`Waiting`]).
     #[cfg(feature = "tls")]
-    fn within_call<T>(
-        &self,
-        s: &impl Timeouts,
-        write: bool,
-        op: impl FnOnce() -> std::io::Result<T>,
-    ) -> std::io::Result<T> {
-        let Some(p) = &self.plugin else {
-            return op();
-        };
-        let standing = s.timeout(write)?;
-        let cut = p.within(standing.unwrap_or(p.bounds.wait));
-        if standing == Some(cut) {
-            return op();
+    pub(crate) fn waiting<'a>(&self, sock: &'a TcpStream, wait: Wait<'a>) -> Waiting<'a> {
+        Waiting {
+            sock,
+            deadline: self.plugin.as_ref().map(|p| Instant::now() + wait.bound(p)),
+            cancel: wait.cancel(),
         }
-        s.set_timeout(write, Some(cut))?;
-        let done = op();
-        let _ = s.set_timeout(write, standing);
-        done
     }
 
     fn table(&self) -> std::sync::MutexGuard<'_, Vec<Option<Arc<Socket>>>> {
@@ -385,7 +372,7 @@ impl Cancelled {
 /// all (`Now`: a plugin's that would wait goes to its machine thread
 /// instead); or on the machine thread, ending at once once cancelled.
 #[derive(Clone, Copy)]
-enum Wait<'a> {
+pub(crate) enum Wait<'a> {
     Here,
     #[cfg(unix)]
     Now,
@@ -446,7 +433,7 @@ fn cancellable(
 /// Runs `job` for an editor plugin on its machine thread, its call
 /// suspended meanwhile if it may be (`crate::native::on_machine`), with a
 /// [`Cancelled`] its cancel sets; EAGAIN if no thread could start.
-async fn on_machine<T: Send + 'static>(
+pub(crate) async fn on_machine<T: Send + 'static>(
     caller: &mut Caller<'_, HostState>,
     socket: Option<&Arc<Socket>>,
     job: impl FnOnce(&Cancelled) -> Result<T, i32> + Send + 'static,
@@ -532,6 +519,139 @@ fn wait_ready<S: Waits, T>(
     let done = op();
     let _ = s.set_timeout(write, standing);
     done
+}
+
+/// A TLS stream's connection as rustls reads and writes it. For an editor
+/// plugin, each read or write of the socket waits as [`wait_ready`] does,
+/// until `deadline` in all, and on Unix until `cancel` is set too, so
+/// rustls's loops, which go on where they stopped after a `WouldBlock`,
+/// wait on the machine thread (or not at all: `Wait::Now`). A cancel is
+/// `ConnectionAborted`, never `Interrupted`, which rustls tries again. A
+/// program's (`deadline` `None`) reads and writes as the socket does.
+#[cfg(feature = "tls")]
+pub(crate) struct Waiting<'a> {
+    sock: &'a TcpStream,
+    deadline: Option<Instant>,
+    cancel: Option<&'a Cancelled>,
+}
+
+#[cfg(feature = "tls")]
+impl Waiting<'_> {
+    /// Whether it waits for a plugin (else as the socket does).
+    pub(crate) fn bounded(&self) -> bool {
+        self.deadline.is_some()
+    }
+
+    fn on<T>(
+        &mut self,
+        write: bool,
+        mut op: impl FnMut(&TcpStream) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        let Some(deadline) = self.deadline else {
+            return op(self.sock);
+        };
+        if self.cancel.is_some_and(Cancelled::is_set) {
+            return Err(ErrorKind::ConnectionAborted.into());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        // (Off Unix, a timeout of none would be no timeout.)
+        #[cfg(not(unix))]
+        let left = left.max(Duration::from_millis(1));
+        match wait_ready(self.sock, write, left, self.cancel, || op(self.sock)) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => {
+                Err(ErrorKind::ConnectionAborted.into())
+            }
+            done => done,
+        }
+    }
+}
+
+#[cfg(feature = "tls")]
+impl Read for Waiting<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.on(false, |mut s| s.read(buf))
+    }
+}
+
+#[cfg(feature = "tls")]
+impl Write for Waiting<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.on(true, |mut s| s.write(buf))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Reads at most `bytes.len()` bytes of the TLS stream `s` (what an
+/// earlier write left unsent goes first), waiting as `wait` says.
+#[cfg(feature = "tls")]
+fn tls_read(
+    net: &NetState,
+    s: &Mutex<crate::tls::Stream>,
+    bytes: &mut [u8],
+    wait: Wait<'_>,
+) -> std::io::Result<usize> {
+    let mut s = lock(s);
+    let s = &mut *s;
+    let mut io = net.waiting(&s.sock, wait);
+    rustls::Stream::new(&mut s.conn, &mut io).read(bytes)
+}
+
+/// Writes `bytes` to the TLS stream `s`, and sends them, as a
+/// connection's are sent as they're written (what an earlier write left
+/// unsent goes first): how many it took, and how sending them went.
+#[cfg(feature = "tls")]
+fn tls_write(
+    net: &NetState,
+    s: &Mutex<crate::tls::Stream>,
+    bytes: &[u8],
+    wait: Wait<'_>,
+) -> std::io::Result<(usize, std::io::Result<()>)> {
+    let mut s = lock(s);
+    let s = &mut *s;
+    let mut io = net.waiting(&s.sock, wait);
+    send(&mut s.conn, &mut io)?;
+    let n = s.conn.writer().write(bytes)?;
+    Ok((n, send(&mut s.conn, &mut io)))
+}
+
+/// Sends what the TLS stream `s` has for its connection, after saying
+/// it's done (`close_notify`) if `close`.
+#[cfg(feature = "tls")]
+fn tls_send(
+    net: &NetState,
+    s: &Mutex<crate::tls::Stream>,
+    close: bool,
+    wait: Wait<'_>,
+) -> std::io::Result<()> {
+    let mut s = lock(s);
+    let s = &mut *s;
+    if close {
+        s.conn.send_close_notify();
+    }
+    send(&mut s.conn, &mut net.waiting(&s.sock, wait))
+}
+
+/// Sends what `conn` has for its connection `io`.
+#[cfg(feature = "tls")]
+fn send(conn: &mut rustls::ClientConnection, io: &mut Waiting<'_>) -> std::io::Result<()> {
+    while conn.wants_write() {
+        if conn.write_tls(io)? == 0 {
+            return Err(ErrorKind::WriteZero.into());
+        }
+    }
+    Ok(())
+}
+
+/// The TLS stream `s` is (a socket found as one).
+#[cfg(feature = "tls")]
+fn tls_of(s: &Socket) -> &Mutex<crate::tls::Stream> {
+    match s {
+        Socket::Tls(s) => s,
+        _ => unreachable!("found as TLS"),
+    }
 }
 
 /// Whether the socket `fd` doesn't block (the program asked).
@@ -854,29 +974,13 @@ fn connect(net: &NetState, text: &str, cancel: Option<&Cancelled>) -> Result<Tcp
         .map_err(|e| errno(&e))
 }
 
-/// Whether `s` is TLS, whose reads and writes stay on the editor's frame
-/// for a plugin (rustls's loops wait on the socket more than once), within
-/// its call.
-fn is_tls(#[cfg_attr(not(feature = "tls"), allow(unused_variables))] s: &Socket) -> bool {
-    #[cfg(feature = "tls")]
-    if let Socket::Tls(_) = s {
-        return true;
-    }
-    false
-}
-
 /// Reads at most `size` bytes from the connection `s`.
 fn read(net: &NetState, s: &Socket, size: usize, wait: Wait<'_>) -> Result<Vec<u8>, i32> {
     let mut bytes = vec![0; size];
     let read = match s {
         Socket::Stream(s) => net.wait_on(s, false, wait, || (&*s).read(&mut bytes)),
         #[cfg(feature = "tls")]
-        Socket::Tls(s) => {
-            let mut s = lock(s);
-            s.sock
-                .try_clone()
-                .and_then(|sock| net.within_call(&sock, false, || s.read(&mut bytes)))
-        }
+        Socket::Tls(s) => tls_read(net, s, &mut bytes, wait),
         _ => return Err(EBADF),
     };
     let n = read.map_err(|e| errno(&e))?;
@@ -888,16 +992,8 @@ fn read(net: &NetState, s: &Socket, size: usize, wait: Wait<'_>) -> Result<Vec<u
 fn write(net: &NetState, s: &Socket, bytes: &[u8], wait: Wait<'_>) -> Result<usize, i32> {
     let written = match s {
         Socket::Stream(s) => net.wait_on(s, true, wait, || (&*s).write(bytes)),
-        // Sent as it's written, as a connection's bytes are.
         #[cfg(feature = "tls")]
-        Socket::Tls(s) => {
-            let mut s = lock(s);
-            s.sock.try_clone().and_then(|sock| {
-                net.within_call(&sock, true, || {
-                    s.write(bytes).and_then(|n| s.flush().map(|()| n))
-                })
-            })
-        }
+        Socket::Tls(s) => tls_write(net, s, bytes, wait).and_then(|(n, sent)| sent.map(|()| n)),
         _ => return Err(EBADF),
     };
     written.map_err(|e| errno(&e))
@@ -979,6 +1075,85 @@ fn lock<T>(s: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     s.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// `tcp_shutdown(h, how)`: 0 reading, 1 writing, 2 both. On TLS, says
+/// it's done (`close_notify`), whatever `how`.
+fn shutdown(caller: &Caller<'_, HostState>, h: i32, how: i32) -> i32 {
+    #[cfg(feature = "tls")]
+    if let Some(s) = socket(caller, h)
+        && let Socket::Tls(s) = &*s
+    {
+        let net = &caller.data().net;
+        return tls_send(net, s, true, Wait::Here).map_or_else(|e| errno(&e), |()| 0);
+    }
+    let how = match how {
+        0 => Shutdown::Read,
+        1 => Shutdown::Write,
+        2 => Shutdown::Both,
+        _ => return EINVAL,
+    };
+    match stream(caller, h).map(|s| s.tcp().shutdown(how)) {
+        None => EBADF,
+        Some(Ok(())) => 0,
+        Some(Err(e)) => errno(&e),
+    }
+}
+
+/// A plugin's [`tls_write`] to `s`: on Unix tried at once, and only what
+/// would wait goes to the machine thread, its call suspended: all of it,
+/// if what an earlier write left couldn't be sent, or else the sending of
+/// the bytes it took. A socket the program made non-blocking never waits.
+#[cfg(feature = "tls")]
+async fn tls_write_waiting(
+    caller: &mut Caller<'_, HostState>,
+    net: NetState,
+    s: Arc<Socket>,
+    bytes: Vec<u8>,
+) -> Result<usize, i32> {
+    #[cfg(unix)]
+    {
+        let would_wait =
+            |e: &std::io::Error| e.kind() == ErrorKind::WouldBlock && !chose_nonblocking(&s);
+        match tls_write(&net, tls_of(&s), &bytes, Wait::Now) {
+            Ok((n, Ok(()))) => return Ok(n),
+            Ok((n, Err(e))) if would_wait(&e) => {
+                return tls_send_waiting(caller, net, s, false).await.map(|()| n);
+            }
+            Ok((_, Err(e))) => return Err(errno(&e)),
+            Err(e) if would_wait(&e) => {}
+            Err(e) => return Err(errno(&e)),
+        }
+    }
+    let socket = s.clone();
+    on_machine(caller, Some(&s), move |c| {
+        tls_write(&net, tls_of(&socket), &bytes, Wait::Machine(c))
+            .and_then(|(n, sent)| sent.map(|()| n))
+            .map_err(|e| errno(&e))
+    })
+    .await
+}
+
+/// A plugin's [`tls_send`] on `s` (`close`: after `close_notify`), as
+/// [`tls_write_waiting`] does it.
+#[cfg(feature = "tls")]
+async fn tls_send_waiting(
+    caller: &mut Caller<'_, HostState>,
+    net: NetState,
+    s: Arc<Socket>,
+    #[cfg_attr(not(unix), allow(unused_mut))] mut close: bool,
+) -> Result<(), i32> {
+    #[cfg(unix)]
+    match tls_send(&net, tls_of(&s), close, Wait::Now) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::WouldBlock && !chose_nonblocking(&s) => close = false,
+        Err(e) => return Err(errno(&e)),
+    }
+    let socket = s.clone();
+    on_machine(caller, Some(&s), move |c| {
+        tls_send(&net, tls_of(&socket), close, Wait::Machine(c)).map_err(|e| errno(&e))
+    })
+    .await
+}
+
 /// A new handle for the TLS stream `s`.
 #[cfg(feature = "tls")]
 pub(crate) fn add_tls(caller: &Caller<'_, HostState>, s: crate::tls::Stream) -> u32 {
@@ -986,11 +1161,15 @@ pub(crate) fn add_tls(caller: &Caller<'_, HostState>, s: crate::tls::Stream) -> 
 }
 
 /// A copy of the connection `handle` (not a listener, a UDP socket or
-/// TLS): what TLS runs over.
+/// TLS): what TLS runs over; and the connection.
 #[cfg(feature = "tls")]
-pub(crate) fn tcp_copy(caller: &Caller<'_, HostState>, handle: i32) -> Result<TcpStream, i32> {
+pub(crate) fn tcp_copy(
+    caller: &Caller<'_, HostState>,
+    handle: i32,
+) -> Result<(TcpStream, Arc<Socket>), i32> {
     let s = stream(caller, handle).ok_or(EBADF)?;
-    s.tcp().try_clone().map_err(|e| errno(&e))
+    let copy = s.tcp().try_clone().map_err(|e| errno(&e))?;
+    Ok((copy, s))
 }
 
 /// Connects to the first of `addrs` that answers, as `TcpStream::connect`
@@ -1277,6 +1456,8 @@ fn chose_nonblocking(s: &Socket) -> bool {
     let fd = match s {
         Socket::Stream(s) => s.as_raw_fd(),
         Socket::Udp(s, _) => s.as_raw_fd(),
+        #[cfg(feature = "tls")]
+        Socket::Tls(s) => lock(s).sock.as_raw_fd(),
         _ => return false,
     };
     nonblocking(fd).unwrap_or(false)
@@ -1295,7 +1476,8 @@ fn is_address(text: &str) -> bool {
 /// (the plugin unloaded) ends the wait at once ([`Cancelled`]). On Unix a
 /// read, write or accept is first tried at once, and binding to an
 /// address (not a name) never waits, so neither suspends the call. TLS's
-/// reads and writes stay on the frame, within the call.
+/// reads, writes and `close_notify` wait the same way ([`Waiting`]); its
+/// handshake is `tls.rs`'s.
 pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     let m = crate::NET_MODULE;
     linker.func_wrap_async(
@@ -1327,10 +1509,6 @@ pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::R
                 };
                 let net = caller.data().net.clone();
                 let size = read_size(len);
-                if is_tls(&s) {
-                    let got = read(&net, &s, size, Wait::Here);
-                    return read_written(&mut caller, got, buf, out);
-                }
                 #[cfg(unix)]
                 if let Some(got) = now(read(&net, &s, size, Wait::Now), EAGAIN, || {
                     chose_nonblocking(&s)
@@ -1358,8 +1536,9 @@ pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::R
                     return EBADF;
                 };
                 let net = caller.data().net.clone();
-                if is_tls(&s) {
-                    let written = write(&net, &s, &bytes, Wait::Here);
+                #[cfg(feature = "tls")]
+                if let Socket::Tls(_) = &*s {
+                    let written = tls_write_waiting(&mut caller, net, s, bytes).await;
                     return count_written(&mut caller, written, out);
                 }
                 #[cfg(unix)]
@@ -1374,6 +1553,25 @@ pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::R
                 })
                 .await;
                 count_written(&mut caller, written, out)
+            })
+        },
+    )?;
+    #[cfg(feature = "tls")]
+    linker.func_wrap_async(
+        m,
+        "tcp_shutdown",
+        |caller: Caller<'_, HostState>, (h, how): (i32, i32)| {
+            Box::new(async move {
+                let s = socket(&caller, h);
+                match s {
+                    Some(s) if matches!(*s, Socket::Tls(_)) => {
+                        let mut caller = caller;
+                        let net = caller.data().net.clone();
+                        let done = tls_send_waiting(&mut caller, net, s, true).await;
+                        done.map_or_else(|e| e, |()| 0)
+                    }
+                    _ => shutdown(&caller, h, how),
+                }
             })
         },
     )?;
@@ -1679,25 +1877,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
     linker.func_wrap(
         m,
         "tcp_shutdown",
-        |caller: Caller<'_, HostState>, h: i32, how: i32| -> i32 {
-            #[cfg(feature = "tls")]
-            if let Some(s) = socket(&caller, h)
-                && let Socket::Tls(s) = &*s
-            {
-                return crate::tls::close_notify(&mut lock(s)).map_or_else(|e| errno(&e), |()| 0);
-            }
-            let how = match how {
-                0 => Shutdown::Read,
-                1 => Shutdown::Write,
-                2 => Shutdown::Both,
-                _ => return EINVAL,
-            };
-            match stream(&caller, h).map(|s| s.tcp().shutdown(how)) {
-                None => EBADF,
-                Some(Ok(())) => 0,
-                Some(Err(e)) => errno(&e),
-            }
-        },
+        |caller: Caller<'_, HostState>, h: i32, how: i32| -> i32 { shutdown(&caller, h, how) },
     )?;
     // `tcp_close(h)`: closes the socket (of any kind); the handle is never
     // reused.
