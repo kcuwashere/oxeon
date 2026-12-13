@@ -33,7 +33,45 @@ pub fn plugin(app: &mut App) {
 }
 ```
 
-`add_systems` takes one system, a tuple of them, or `(a, b).chain()` to run them in order. `Startup` systems run once each time the mod loads; `Update` systems run every frame. A system can be in a module and named by any path that reaches it, as in Rust: `enemies::chase`, `self::`, `crate::` or `super::` paths, or a name brought in by `use` (renamed, or `use`d inside `plugin`), alone, in tuples or in `before`/`after`; and `plugin` can call other functions that take the `App` to add theirs (`setup(app)`, or a dependency's `common::plugin(app)`), as in a Rust app. Those calls are read before the mod runs: each such function is followed once, and a call under `if`, `match` or in a loop counts as made. A system added to two schedules (`Startup` and `Update`) runs in both.
+`add_systems` takes one system, a tuple of them, or `(a, b).chain()` to run them in order. `Startup` systems run once each time the mod loads; `Update` systems run every frame. A system can be in a module and named by any path that reaches it, as in Rust: `enemies::chase`, `self::`, `crate::` or `super::` paths, or a name brought in by `use` (renamed, or `use`d inside `plugin`), alone, in tuples or in `before`/`after`; and `plugin` can call other functions that take the `App` to add theirs (`setup(app)`, `spawn_waves(3, app)`, `Self::setup(app)` in an `impl`, or a dependency's `common::plugin(app)`), as in a Rust app. It can add plugins too, as Bevy's `App` does: a type implementing `Plugin` (`app.add_plugins(EnemyPlugin)`, `app.add_plugins(Waves { count: 3 })`), a function taking the `App` (`app.add_plugins(common::plugin)`), or a tuple of these; each plugin's `build` runs inside `add_plugins`, so what it adds comes before what follows the call, and a plugin added twice is refused, as Bevy panics. Those calls are read before the mod runs: each such function is followed once, and a call under `if`, `match` or in a loop counts as made. A plugin chosen only when `plugin` runs (a `dyn Plugin`, a type parameter, a function pointer) can't be followed, so the systems it adds don't run: each such call gets a warning (`plugin_not_followed`). A system added to two schedules (`Startup` and `Update`) runs in both.
+
+```oxeon
+#[derive(Resource)]
+struct WaveCount(u32);
+
+fn spawn_wave(waves: Res<WaveCount>) {}
+fn chase(waves: Res<WaveCount>) {}
+
+mod common {
+    use super::*;
+
+    pub fn plugin(app: &mut App) {
+        app.add_systems(Startup, super::spawn_wave);
+    }
+}
+
+struct Waves {
+    count: u32,
+}
+
+impl Plugin for Waves {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(WaveCount(self.count));
+        Self::schedule(app);
+    }
+}
+
+impl Waves {
+    fn schedule(app: &mut App) {
+        app.add_systems(Update, spawn_wave);
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_plugins((Waves { count: 3 }, common::plugin))
+        .add_systems(Update, chase);
+}
+```
 
 A mod's systems are Bevy systems. Bevy runs each one in parallel with every system whose data it doesn't conflict with: the game's, other mods', and the mod's own. Its parameters say what data it uses, as for a Rust system. They're ordered as Bevy orders them: `(a, b).chain()`, `a.before(b)` and `a.after(b)`. Two systems with no order between them may run in either order, or at the same time, so a system that needs to see what another did (including what it spawned or the messages it sent) is ordered after it, usually with `.chain()`. Two systems of a mod that use the same data, one of them changing it, with no order between them get a warning saying so, as Bevy's ambiguity detection gives for a game: order them, or they may see each other's changes one frame and not the next. An order with a cycle is a warning, and then none of the order is kept. Within one system, Bevy refuses parameters that reach the same data with one of them changing it (`Query<&mut Text>` and `Query<&Text>`, `ResMut<Score>` and `Res<Score>`, a `MessageReader` and a `MessageWriter` of one message, `Changed<T>` beside a `&mut T` query), panicking when it starts the system (error[B0001], B0002); such a system or observer isn't compiled, with a note naming the two parameters, so it never reaches the game. Queries kept apart by `With<A>` and `Without<A>` are fine, as in Bevy.
 

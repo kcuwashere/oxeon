@@ -207,6 +207,8 @@ pub enum LangItem {
     HashMix,
     HashStr,
     App,
+    /// Bevy's `Plugin`: `app.add_plugins(MyPlugin)` runs its `build`.
+    Plugin,
     /// `std::process::ExitCode`, and `__report_exit_code` (what `main`
     /// returning one does with it).
     ExitCode,
@@ -305,6 +307,7 @@ impl LangItem {
         ("hash_mix", LangItem::HashMix),
         ("hash_str", LangItem::HashStr),
         ("app", LangItem::App),
+        ("plugin", LangItem::Plugin),
         ("exit_code", LangItem::ExitCode),
         ("exit_code_report", LangItem::ExitCodeReport),
         ("send", LangItem::Send),

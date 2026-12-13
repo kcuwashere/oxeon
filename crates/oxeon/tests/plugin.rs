@@ -2030,8 +2030,9 @@ fn precompiled_mods_run() {
 /// A mod package's module (`oxeon build` in a package with `kind =
 /// "mod"`) holds its dependencies' code: here another mod's, whose
 /// functions it calls and whose component it spawns and queries. The game
-/// loads the one module. The dependency's `plugin`, called from the mod's,
-/// adds its `Startup` system, as a Rust plugin calling another's does; a
+/// loads the one module. The dependency's `plugin`, added by the mod's
+/// (`app.add_plugins(common::plugin)`), adds its `Startup` system, as a
+/// Rust plugin adding another does; a
 /// system of the dependency that no `plugin` adds isn't a system of the mod.
 #[test]
 fn a_mods_dependencies_run_in_its_module() {
@@ -2053,7 +2054,7 @@ fn a_mods_dependencies_run_in_its_module() {
         "heal/src/lib.ox",
         "use common::{amount, Boost};\n\n\
          fn heal(time: Res<Time>, boosts: Query<&Boost>, mut q: Query<&mut Health>) {\n    for b in &boosts {\n        for mut h in &mut q {\n            h.0 += amount(b.per_sec, time.delta_secs());\n        }\n    }\n}\n\n\
-         pub fn plugin(app: &mut App) {\n    common::plugin(app);\n    app.add_systems(Update, heal);\n}\n",
+         pub fn plugin(app: &mut App) {\n    app.add_plugins(common::plugin);\n    app.add_systems(Update, heal);\n}\n",
     );
     let mut app = game(dir.to_str().unwrap());
     let prelude = app
@@ -2322,5 +2323,357 @@ fn a_mod_making_editor_calls_is_refused_in_a_game() {
             .iter()
             .any(|r| matches!(r, ModReport::Loaded { .. })),
         "{text}"
+    );
+}
+
+/// Plugins `plugin` reaches every way Bevy's `App` does: a unit struct
+/// and a struct with fields implementing `Plugin` (`add_plugins`), a
+/// function (`add_plugins(common::plugin)`), tuples of these, a helper
+/// whose `App` isn't its first parameter, and an associated function
+/// (`Self::more(app)`). [`twin`] is the same code as Rust.
+const PLUGINS: &str = r#"
+#[derive(Resource)]
+struct Count(u32);
+
+fn a() {}
+fn b() {}
+fn c(count: Res<Count>, mut q: Query<&mut Health>) {
+    for mut h in &mut q {
+        h.0 += count.0 as f32;
+    }
+}
+fn d() {}
+fn e() {}
+fn f() {}
+fn spawn() {}
+
+struct Spawning;
+
+impl Plugin for Spawning {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, spawn);
+        Self::more(app);
+    }
+}
+
+impl Spawning {
+    fn more(app: &mut App) {
+        app.add_systems(Update, b);
+    }
+}
+
+struct Counted {
+    n: u32,
+}
+
+impl Plugin for Counted {
+    fn build(&self, app: &mut App) {
+        with_count(self.n, app);
+    }
+}
+
+fn with_count(n: u32, app: &mut App) {
+    app.insert_resource(Count(n)).add_systems(Update, c);
+}
+
+mod common {
+    use super::*;
+
+    pub fn plugin(app: &mut App) {
+        app.add_systems(Update, d);
+    }
+}
+
+fn last(app: &mut App) {
+    app.add_systems(Update, f);
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, a)
+        .add_plugins(Spawning)
+        .add_plugins((Counted { n: 2 }, common::plugin));
+    app.add_plugins(last);
+    app.add_systems(Update, e);
+}
+"#;
+
+/// [`PLUGINS`] as Rust: what Bevy's `App` makes of it.
+#[allow(unused)]
+mod twin {
+    use super::Health;
+    use bevy_app::prelude::*;
+    use bevy_ecs::prelude::*;
+
+    #[derive(Resource)]
+    struct Count(u32);
+
+    fn a() {}
+    fn b() {}
+    fn c(count: Res<Count>, mut q: Query<&mut Health>) {
+        for mut h in &mut q {
+            h.0 += count.0 as f32;
+        }
+    }
+    fn d() {}
+    fn e() {}
+    fn f() {}
+    fn spawn() {}
+
+    struct Spawning;
+
+    impl Plugin for Spawning {
+        fn build(&self, app: &mut App) {
+            app.add_systems(Startup, spawn);
+            Self::more(app);
+        }
+    }
+
+    impl Spawning {
+        fn more(app: &mut App) {
+            app.add_systems(Update, b);
+        }
+    }
+
+    struct Counted {
+        n: u32,
+    }
+
+    impl Plugin for Counted {
+        fn build(&self, app: &mut App) {
+            with_count(self.n, app);
+        }
+    }
+
+    fn with_count(n: u32, app: &mut App) {
+        app.insert_resource(Count(n)).add_systems(Update, c);
+    }
+
+    mod common {
+        use super::*;
+
+        pub fn plugin(app: &mut App) {
+            app.add_systems(Update, d);
+        }
+    }
+
+    fn last(app: &mut App) {
+        app.add_systems(Update, f);
+    }
+
+    pub fn plugin(app: &mut App) {
+        app.add_systems(Update, a)
+            .add_plugins(Spawning)
+            .add_plugins((Counted { n: 2 }, common::plugin));
+        app.add_plugins(last);
+        app.add_systems(Update, e);
+    }
+
+    /// The name of the system whose type is `ty`.
+    pub fn name(ty: std::any::TypeId) -> &'static str {
+        use bevy_ecs::system::{IntoSystem, System};
+        fn type_of<M>(s: impl IntoSystem<(), (), M>) -> std::any::TypeId {
+            IntoSystem::into_system(s).system_type()
+        }
+        let all = [
+            ("a", type_of(a)),
+            ("b", type_of(b)),
+            ("c", type_of(c)),
+            ("d", type_of(d)),
+            ("e", type_of(e)),
+            ("f", type_of(f)),
+            ("spawn", type_of(spawn)),
+        ];
+        all.iter().find(|(_, t)| *t == ty).map_or("?", |(n, _)| n)
+    }
+}
+
+/// Each schedule's systems in the order they were added (a schedule's
+/// systems are kept in a slot map, in the order added), named by
+/// [`twin::name`] (Bevy names systems only with its `debug` feature).
+fn bevy_systems(app: &mut App) -> Vec<(String, Vec<String>)> {
+    use bevy_app::{Startup, Update};
+    use bevy_ecs::schedule::{ScheduleLabel, Schedules};
+    let mut out = Vec::new();
+    let labels: [(&str, bevy_ecs::intern::Interned<dyn ScheduleLabel>); 2] =
+        [("Startup", Startup.intern()), ("Update", Update.intern())];
+    for (name, label) in labels {
+        let schedules = app.world().resource::<Schedules>();
+        let Some(schedule) = schedules.get(label) else {
+            continue;
+        };
+        let names = schedule
+            .graph()
+            .systems
+            .iter()
+            .map(|(_, s, _)| twin::name(s.system_type()).to_owned())
+            .collect();
+        out.push((name.to_owned(), names));
+    }
+    out
+}
+
+/// What each form of [`PLUGINS`] adds, in the order Bevy adds it: `build`
+/// runs inside `add_plugins`, before what follows the call, and a tuple's
+/// plugins in order. The mod's systems are listed as the Rust app's.
+#[test]
+fn plugins_reached_every_way_add_bevys_systems_in_order() {
+    let mut rust = App::new();
+    twin::plugin(&mut rust);
+    let expected = bevy_systems(&mut rust);
+    assert_eq!(
+        expected,
+        [
+            ("Startup".to_owned(), vec!["spawn".to_owned()]),
+            (
+                "Update".to_owned(),
+                ["a", "b", "c", "d", "f", "e"].map(str::to_owned).to_vec()
+            ),
+        ]
+    );
+
+    let compiled = compile_mod(PLUGINS)
+        .unwrap_or_else(|e| panic!("{:?}", e.iter().map(|e| &e.message).collect::<Vec<_>>()));
+    assert!(
+        compiled.warnings.is_empty(),
+        "{:?}",
+        compiled
+            .warnings
+            .iter()
+            .map(|w| &w.message)
+            .collect::<Vec<_>>()
+    );
+    let mut got: Vec<(String, Vec<String>)> = Vec::new();
+    for (schedule, _) in &expected {
+        let names = compiled
+            .systems
+            .iter()
+            .filter(|s| s.schedule.as_deref() == Some(schedule))
+            .map(|s| s.name.rsplit("::").next().unwrap().to_owned())
+            .collect();
+        got.push((schedule.clone(), names));
+    }
+    assert_eq!(got, expected);
+}
+
+/// `source` compiled as [`game`] compiles a mod.
+fn compile_mod(source: &str) -> Result<oxeon_compiler::Compiled, Vec<oxeon_compiler::Diagnostic>> {
+    let prelude = game("tests")
+        .world()
+        .resource::<oxeon::OxeonBindings>()
+        .prelude
+        .clone();
+    let options = oxeon_compiler::Options {
+        target: oxeon_compiler::Target::Mod,
+        ..Default::default()
+    };
+    oxeon_compiler::compile_with_options(source, &prelude, &options)
+}
+
+/// [`PLUGINS`] in the game: `Counted`'s `build` ran (inside `add_plugins`,
+/// from a tuple), inserting its resource, and its system runs each frame.
+#[test]
+fn a_plugins_build_runs_when_added() {
+    let mut app = game("tests");
+    let e = app.world_mut().spawn(Health(1.0)).id();
+    load_source(&mut app, PLUGINS);
+    match &next_reports(&mut app)[..] {
+        [ModReport::Loaded { notes, .. }] => assert!(notes.is_empty(), "{notes:?}"),
+        r => panic!("{r:?}"),
+    }
+    let before = health(&app, e);
+    app.update();
+    assert_eq!(health(&app, e), before + 2.0);
+}
+
+/// Plugins chosen when `plugin` runs can't be followed: each gets a
+/// warning naming it (its systems won't run), instead of being skipped in
+/// silence.
+#[test]
+fn plugins_that_cant_be_followed_are_named() {
+    let source = r#"
+fn a(q: Query<&Health>) {}
+
+struct Spawning;
+
+impl Plugin for Spawning {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, a);
+    }
+}
+
+fn through_dyn(app: &mut App, p: &dyn Plugin) {
+    p.build(app);
+}
+
+fn generic<P: Plugin>(app: &mut App, p: P) {
+    app.add_plugins(p);
+}
+
+pub fn plugin(app: &mut App) {
+    through_dyn(app, &Spawning);
+    generic(app, Spawning);
+    let f: fn(&mut App) = |app: &mut App| {};
+    app.add_plugins(f);
+}
+"#;
+    let compiled = compile_mod(source)
+        .unwrap_or_else(|e| panic!("{:?}", e.iter().map(|e| &e.message).collect::<Vec<_>>()));
+    let notes: Vec<String> = compiled
+        .warnings
+        .iter()
+        .filter(|w| w.code == Some("plugin_not_followed"))
+        .map(|w| w.render_plain("m.ox", source))
+        .collect();
+    assert_eq!(notes.len(), 3, "{notes:#?}");
+    for (note, what) in notes.iter().zip([
+        "`build` on a `&dyn Plugin`, given the `App`,",
+        "`add_plugins` with a `P`",
+        "`add_plugins` with a `fn(&mut App)`",
+    ]) {
+        assert!(note.contains(what), "{what} in {note}");
+        assert!(note.contains("won't run"), "{note}");
+    }
+}
+
+/// A plugin added twice is refused, as Bevy panics ("plugin was already
+/// added in application"); a function `plugin` calls twice isn't a plugin
+/// added and is fine.
+#[test]
+fn a_plugin_added_twice_is_refused() {
+    let source = r#"
+fn a(q: Query<&Health>) {}
+struct Spawning;
+impl Plugin for Spawning {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, a);
+    }
+}
+pub fn plugin(app: &mut App) {
+    app.add_plugins(Spawning);
+    app.add_plugins((Spawning,));
+}
+"#;
+    let errors = compile_mod(source).err().expect("refused");
+    assert!(
+        errors.iter().any(|e| e.message
+            == "`Spawning` is added twice: Bevy refuses a plugin already added (`plugin was already added in application`)"),
+        "{:?}",
+        errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+    );
+}
+
+/// `add_plugins` takes plugins only: anything else is refused as rustc
+/// refuses it (E0277, `Plugins` isn't implemented for it).
+#[test]
+fn add_plugins_takes_only_plugins() {
+    let source = "pub fn plugin(app: &mut App) {\n    app.add_plugins(5u32);\n}\n";
+    let errors = compile_mod(source).err().expect("refused");
+    assert!(
+        errors.iter().any(|e| e.code == Some("E0277")),
+        "{:?}",
+        errors
+            .iter()
+            .map(|e| (&e.code, &e.message))
+            .collect::<Vec<_>>()
     );
 }
