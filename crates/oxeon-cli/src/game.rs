@@ -13,7 +13,9 @@
 //! `oxeon build` on a game puts it at the end of a copy of `oxeon-game`,
 //! as it puts a program on `oxeon-standalone`: its module and native code,
 //! its `[sandbox]`, its bundled files (`include`) and its assets, in the
-//! payload (format 11, `oxeon_standalone::GameInfo`).
+//! payload (format 12, `oxeon_standalone::GameInfo`). Either way the
+//! names of the dependencies whose types the module shares go with it,
+//! from this compile: the runner doesn't take the module's own list.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -86,6 +88,7 @@ fn run_game(
         assets: p.dir.join(game.assets()),
         config,
         os,
+        shared: shared_names(project, index)?,
         code: native(&precompiler, &module)?,
         module,
     };
@@ -132,6 +135,19 @@ fn run_game(
             ),
         }
     }
+}
+
+/// The names the types of package `index`'s dependencies are shared under
+/// (`common@0.1#9f3c..`), from the project: the runner lets the game's
+/// module use these, never the names the module lists itself.
+fn shared_names(project: &Project, index: usize) -> Result<Vec<String>, String> {
+    let crates = project
+        .crates(index, Target::Bin)
+        .map_err(|e| e.to_string())?;
+    let mut names: Vec<String> = crates.into_iter().filter_map(|c| c.shared).collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
 }
 
 /// The runner, killed (and waited for) if `oxeon` stops watching it before
@@ -233,6 +249,7 @@ pub fn build(
         height,
         assets: oxeon_standalone::collect_assets(&p.dir, game.assets())
             .map_err(|e| format!("`{}`: {e}", shown(&manifest_path)))?,
+        shared: shared_names(project, index)?,
     });
     let (dir, out) = match target {
         Some(t) => {

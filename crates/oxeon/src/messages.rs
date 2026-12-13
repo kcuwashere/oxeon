@@ -89,8 +89,11 @@ pub(crate) struct ModMessages {
 
 impl ModMessages {
     /// The queue for a message type: its name and layout, with the
-    /// layouts of the structs and enums it holds, so mods only share
-    /// messages that are laid out the same all the way down.
+    /// layouts of the structs and enums it holds (in fields, variants and
+    /// `Vec` elements, however deep), each with its size, alignment,
+    /// fields (name, type, offset) and variants, and the asset type of each
+    /// `Handle`, so mods only share messages (and shared types,
+    /// `components::SharedTypes`) laid out the same all the way down.
     pub fn key(name: &str, layout: LayoutRef<'_>) -> String {
         // Each layout once, however many fields use it (names are unique
         // in a set).
@@ -100,16 +103,26 @@ impl ModMessages {
             }
             let l = layout.layout();
             out.push_str(&format!(
-                " / {} {} {:?} {:?}",
-                l.name, l.size, l.fields, l.variants
+                " / {} {} {} {:?} {:?}",
+                l.name, l.size, l.align, l.fields, l.variants
             ));
             let fields = layout
                 .fields()
                 .chain(layout.variants().flat_map(|v| v.fields()));
             for f in fields {
-                if let FieldType::Struct(inner) | FieldType::Enum(inner) = f.ty() {
-                    describe(inner, seen, out);
+                inside(f.ty(), seen, out);
+            }
+        }
+        /// What a field of type `ty` holds.
+        fn inside<'a>(ty: FieldType<'a>, seen: &mut HashSet<&'a str>, out: &mut String) {
+            match ty {
+                FieldType::Struct(inner) | FieldType::Enum(inner) => describe(inner, seen, out),
+                FieldType::Vec(elem) => {
+                    out.push_str(&format!(" [{} {}]", elem.type_name(), elem.size()));
+                    inside(elem.ty(), seen, out);
                 }
+                FieldType::Handle(asset) => out.push_str(&format!(" handle {asset}")),
+                FieldType::Scalar(_) | FieldType::String => {}
             }
         }
         let mut key = name.to_owned();
@@ -190,5 +203,83 @@ mod tests {
         assert_eq!(key(&["On", "Off"]), key(&["On", "Off"]));
         assert_ne!(key(&["On", "Off"]), key(&["Off", "On"]));
         assert_ne!(key(&["On", "Off"]), key(&["On", "Off", "Broken"]));
+    }
+
+    /// A layout: name, size, align, and fields as (name, type, offset).
+    type Shape<'a> = (&'a str, u32, u32, &'a [(&'a str, &'a str, u32)]);
+
+    /// The key of `Bag` among `layouts`.
+    fn bag_key(layouts: &[Shape<'_>]) -> String {
+        let set = Layouts::new(layouts.iter().map(|(name, size, align, fields)| {
+            Layout {
+                name: (*name).to_owned(),
+                size: *size,
+                align: *align,
+                fields: fields
+                    .iter()
+                    .map(|(n, ty, offset)| FieldLayout {
+                        name: (*n).to_owned(),
+                        ty: (*ty).to_owned(),
+                        offset: *offset,
+                    })
+                    .collect(),
+                ..Layout::default()
+            }
+        }))
+        .unwrap();
+        ModMessages::key("Bag", set.get("Bag").unwrap())
+    }
+
+    /// Shared types (`components::SharedTypes`) and messages go by this
+    /// key: what a `Vec`'s elements hold counts, however deep, and so do
+    /// alignment, field order, generic arguments and a handle's asset.
+    #[test]
+    fn keys_cover_vec_elements_alignment_and_handles() {
+        const VEC: u32 = 12;
+        let items = |item: &[(&str, &str, u32)]| {
+            bag_key(&[
+                ("Bag", VEC, 4, &[("items", "Vec<Item>", 0)]),
+                ("Item", 4, 4, item),
+            ])
+        };
+        assert_eq!(items(&[("a", "u32", 0)]), items(&[("a", "u32", 0)]));
+        assert_ne!(items(&[("a", "u32", 0)]), items(&[("b", "u32", 0)]));
+        assert_ne!(items(&[("a", "u32", 0)]), items(&[("a", "i32", 0)]));
+        // In a `Vec` of `Vec`s.
+        let nested = |item: &[(&str, &str, u32)]| {
+            bag_key(&[
+                ("Bag", VEC, 4, &[("items", "Vec<Vec<Item>>", 0)]),
+                ("Item", 4, 4, item),
+            ])
+        };
+        assert_ne!(nested(&[("a", "u32", 0)]), nested(&[("b", "u32", 0)]));
+        // Alignment alone.
+        let aligned = |align| bag_key(&[("Bag", 8, align, &[("x", "u32", 0)])]);
+        assert_ne!(aligned(4), aligned(8));
+        // Fields reordered.
+        let two = |fields: &[(&str, &str, u32)]| bag_key(&[("Bag", 8, 4, fields)]);
+        assert_ne!(
+            two(&[("x", "u32", 0), ("y", "u32", 4)]),
+            two(&[("y", "u32", 0), ("x", "u32", 4)])
+        );
+        // A generic argument: `Pair<u32>` and `Pair<u64>` are two types.
+        let pair = |arg: &str, size| {
+            let name = format!("Pair<{arg}>");
+            let field = [("p", name.as_str(), 0)];
+            let inner = [("0", arg, 0)];
+            bag_key(&[("Bag", size, size, &field), (&name, size, size, &inner)])
+        };
+        assert_ne!(pair("u32", 4), pair("u64", 8));
+        // A handle's asset.
+        let handle = |asset: &str| {
+            let ty = format!("Handle<{asset}>");
+            bag_key(&[("Bag", 8, 8, &[("h", ty.as_str(), 0)])])
+        };
+        assert_ne!(handle("Image"), handle("Font"));
+        let handles = |asset: &str| {
+            let ty = format!("Vec<Handle<{asset}>>");
+            bag_key(&[("Bag", VEC, 4, &[("h", ty.as_str(), 0)])])
+        };
+        assert_ne!(handles("Image"), handles("Font"));
     }
 }

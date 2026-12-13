@@ -56,7 +56,7 @@ mod schedule;
 mod threads;
 use candidates::*;
 use instances::*;
-pub use names::{OWN_PREFIX, shown as shown_type_names};
+pub use names::{OWN_PREFIX, is_shared as is_shared_type, shared_attr, shown as shown_type_names};
 pub use schedule::plan_errors;
 use schedule::*;
 

@@ -496,6 +496,7 @@ fn machine_grants_never_reach_another_mod() {
             source: String::new(),
             module: Some(module),
             name: Some("game-mod".to_owned()),
+            shared: Vec::new(),
         });
     world.spawn(oxeon::OxeonMod(handle));
     std::fs::remove_file(dir.join("out/seen.txt")).unwrap();

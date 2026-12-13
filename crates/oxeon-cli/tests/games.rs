@@ -152,6 +152,61 @@ fn oxeon_run_runs_a_game() {
     assert!(stderr.contains("too many frames"), "{stderr}");
 }
 
+/// A game depending on a package uses its types, which are shared with the
+/// mods depending on it: `oxeon run` and the executable `oxeon build` makes
+/// hand the runner the names they're shared under (the runner takes none
+/// from the module itself).
+#[test]
+fn a_game_uses_a_dependencys_shared_types() {
+    let Some(runner) = runner() else { return };
+    let d = fresh("shared");
+    let game_dir = d.join("fall");
+    game(&game_dir);
+    write(
+        &d.join("common").join("Oxeon.toml"),
+        "[package]\nname = \"common\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &d.join("common").join("src").join("lib.ox"),
+        "#[derive(Resource, Default)]\npub struct Frames(pub u32);\n",
+    );
+    let manifest = std::fs::read_to_string(game_dir.join("Oxeon.toml")).unwrap();
+    write(
+        &game_dir.join("Oxeon.toml"),
+        &format!("{manifest}\n[dependencies]\ncommon = {{ path = \"../common\" }}\n"),
+    );
+    let main = std::fs::read_to_string(game_dir.join("src").join("main.ox")).unwrap();
+    write(
+        &game_dir.join("src").join("main.ox"),
+        &main.replace(
+            "#[derive(Resource, Default)]\nstruct Frames(u32);",
+            "use common::Frames;",
+        ),
+    );
+    let expected = "speed 60\nframe 10: y = 90.0\n";
+    let out = oxeon(&game_dir, &runner, 10).arg("run").output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert_eq!(stdout, expected, "{stderr}");
+    let out = oxeon(&game_dir, &runner, 1).arg("build").output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let exe = game_dir
+        .join("target")
+        .join(format!("fall{}", std::env::consts::EXE_SUFFIX));
+    let out = Command::new(&exe)
+        .current_dir(&game_dir)
+        .env("NO_COLOR", "1")
+        .env("OXEON_GAME_HEADLESS", "10")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert_eq!(stdout, expected, "{stderr}");
+}
+
 /// While it runs, a change to its source compiles it again, and the game
 /// starts again with it, in the same run; a version with errors is
 /// reported, and the game keeps running.
@@ -391,7 +446,7 @@ fn oxeon_build_makes_an_executable_of_a_game() {
 fn fake_runner(dir: &Path, platform: &str) -> PathBuf {
     let path = dir.join(format!("oxeon-game-{platform}"));
     let marker = format!(
-        "{}-RUNNER v{} format 11 for {platform}\n",
+        "{}-RUNNER v{} format 12 for {platform}\n",
         "OXEON-GAME",
         env!("CARGO_PKG_VERSION")
     );
@@ -463,7 +518,7 @@ fn games_are_built_for_other_platforms() {
     std::fs::write(
         &standalone,
         format!(
-            "{}-RUNNER v{} format 11 for {platform}\n",
+            "{}-RUNNER v{} format 12 for {platform}\n",
             "OXEON-STANDALONE",
             env!("CARGO_PKG_VERSION")
         ),

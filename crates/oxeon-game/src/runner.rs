@@ -97,6 +97,9 @@ pub struct Start {
     /// it ahead of time with `config`'s settings.
     pub module: Vec<u8>,
     pub code: Vec<u8>,
+    /// The names its dependencies' types are shared under, which its
+    /// module may use: `oxeon`'s, never the module's own list.
+    pub shared: Vec<String>,
     /// The files bundled with it (`[package] include`), unpacked for the
     /// run, which `os` grants: kept while it runs.
     pub bundle: Option<oxeon_standalone::Extracted>,
@@ -122,6 +125,7 @@ impl From<GameRun> for Start {
             os: run.os,
             module: run.module,
             code: run.code,
+            shared: run.shared,
             bundle: None,
         }
     }
@@ -163,6 +167,7 @@ impl Start {
             os,
             module: payload.wasm,
             code: payload.code,
+            shared: game.shared,
             bundle,
         })
     }
@@ -175,6 +180,8 @@ struct Game {
     module: Vec<u8>,
     code: Arc<[u8]>,
     os: OsGrants,
+    /// The shared names its module may use ([`Start::shared`]).
+    shared: Vec<String>,
     /// The file to watch for new versions, for `oxeon run`.
     file: Option<Watched>,
     /// Whether a version of it has loaded.
@@ -194,7 +201,8 @@ struct Watched {
 impl Game {
     /// The message that loads its module.
     fn load(&self) -> LoadGameModule {
-        let load = LoadGameModule::new(self.name.clone(), self.module.clone(), self.os.clone());
+        let load = LoadGameModule::new(self.name.clone(), self.module.clone(), self.os.clone())
+            .sharing(self.shared.clone());
         // SAFETY: the code is the built game's own (from its executable's
         // file), or from the file `oxeon run` wrote and signed with the key
         // it gave this runner, which was checked when it was read. Either
@@ -259,6 +267,7 @@ pub fn app(run: Start, mut harness: Harness, file: Option<(PathBuf, RunKey)>) ->
         module: run.module,
         code: run.code.into(),
         os: run.os,
+        shared: run.shared,
         file: file.map(|(path, key)| Watched {
             seen: stamp(&path),
             path,
@@ -311,6 +320,7 @@ fn watch_game(
     if run.module != game.module {
         game.module = run.module;
         game.code = run.code.into();
+        game.shared = run.shared;
         loads.write(game.load());
     }
 }

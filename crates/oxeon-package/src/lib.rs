@@ -1022,6 +1022,77 @@ impl PackageInfo {
         self.name.replace('-', "_")
     }
 
+    /// The name mods share this package's types under when they depend on
+    /// it: its crate name, the part of its version Cargo keeps compatible
+    /// (`0.1.4` is `common@0.1`, `1.2.0` is `common@1`, `0.0.3` is
+    /// `common@0.0.3`, a pre-release whole; no version is `0.0.0`), as
+    /// Cargo resolves compatible versions of a dependency to one crate, and
+    /// where it's from ([`PackageInfo::source_hash`], for a project in the
+    /// folder `root`): `common@0.1#9f3c..`, as Cargo keeps packages of one
+    /// name from two sources apart.
+    pub fn shared_name(&self, root: Option<&Path>) -> String {
+        let version = self
+            .manifest
+            .package
+            .as_ref()
+            .and_then(|p| p.version.as_deref())
+            .unwrap_or("0.0.0");
+        let core = version.split('+').next().unwrap_or(version);
+        let compatible = if core.contains('-') {
+            core.to_owned()
+        } else {
+            let parts: Vec<&str> = core.split('.').collect();
+            let part = |i: usize| parts.get(i).copied().unwrap_or("0");
+            let zero = |s: &str| s.trim_start_matches('0').is_empty();
+            if !zero(part(0)) {
+                part(0).to_owned()
+            } else if !zero(part(1)) {
+                format!("0.{}", part(1))
+            } else {
+                format!("0.0.{}", part(2))
+            }
+        };
+        format!(
+            "{}@{compatible}#{}",
+            self.crate_name(),
+            self.source_hash(root)
+        )
+    }
+
+    /// Where it's from, hashed (FNV-1a, the same on every machine), for a
+    /// project in the folder `root` ([`Project::root`], canonical; `None`
+    /// to hash every path dependency by its absolute folder): a git dependency
+    /// by its repository's URL and commit; a path dependency inside `root`
+    /// by its path from there (`common`, `/` between parts), so every
+    /// checkout of the project agrees; one outside it by its absolute
+    /// folder, which differs between machines and checkouts. Folders are
+    /// canonical, so two mods reaching one by two paths agree. A
+    /// registry's would go by the registry's name and version, once
+    /// registries are supported. The hash only keeps sources apart: which
+    /// shared names a mod compiled ahead of time may use is the game's to
+    /// say, not the hash's.
+    pub fn source_hash(&self, root: Option<&Path>) -> String {
+        let source = match &self.git {
+            Some(git) => format!("git+{}#{}", git.url, git.commit),
+            None => match root.and_then(|root| self.dir.strip_prefix(root).ok()) {
+                Some(inside) => {
+                    let parts: Vec<String> = inside
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect();
+                    format!("path+./{}", parts.join("/"))
+                }
+                None => format!("path+{}", self.dir.display()),
+            },
+        };
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in source.bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("{h:016x}")
+    }
+
     /// Its `[game]`, if it's a game.
     pub fn game(&self) -> Option<&Game> {
         self.manifest.game.as_ref()
@@ -1048,6 +1119,12 @@ pub struct Project {
     pub members: usize,
     /// The root's `[sandbox]`... and the rest of its `Oxeon.toml`.
     pub manifest: Manifest,
+    /// Whether its path dependencies' shared names hash their absolute
+    /// folders, not their paths from [`Project::root`]
+    /// ([`PackageInfo::source_hash`]): for projects that aren't one
+    /// game's, such as the editor's plugins, each its own root, whose
+    /// bundled `common/` folders would otherwise share one name.
+    pub shared_paths_absolute: bool,
 }
 
 /// What to compile of a package.
@@ -1075,6 +1152,10 @@ pub struct CrateSpec {
     /// Files of its root's modules that aren't next to it: `ext`'s module
     /// for each extension is the extension's own file.
     pub modules: Vec<(String, PathBuf)>,
+    /// For a dependency, the name mods share its types under
+    /// ([`PackageInfo::shared_name`]); `None` for the crate being built, whose
+    /// types are its own.
+    pub shared: Option<String>,
 }
 
 /// The name a package's code uses for its host extensions' crate:
@@ -1182,6 +1263,7 @@ impl Project {
             packages: Vec::new(),
             members: 0,
             manifest: manifest.clone(),
+            shared_paths_absolute: false,
         };
         for d in &dirs {
             let m = if d == root {
@@ -1405,6 +1487,7 @@ impl Project {
             deps: Vec::new(),
             text: None,
             modules: Vec::new(),
+            shared: None,
         }];
         // Package index -> crate index, for libraries.
         let mut done: Vec<Option<usize>> = vec![None; self.packages.len()];
@@ -1453,6 +1536,7 @@ impl Project {
                 .iter()
                 .map(|e| (e.name.clone(), e.source()))
                 .collect(),
+            shared: None,
         });
         Some(crates.len() - 1)
     }
@@ -1468,6 +1552,18 @@ impl Project {
     /// Adds package `index`'s library and its dependencies to `crates`
     /// (once), and returns its crate index. `path` is the chain of packages
     /// that led here, for finding cycles.
+    /// The folder path dependencies' shared names are hashed from
+    /// ([`PackageInfo::source_hash`]): the root, canonical (refused if it
+    /// can't be), or none with [`Project::shared_paths_absolute`].
+    fn shared_root(&self) -> Result<Option<PathBuf>, Error> {
+        if self.shared_paths_absolute {
+            return Ok(None);
+        }
+        canonical(&self.root)
+            .map(Some)
+            .map_err(|e| Error::at(&self.root, format!("could not open it: {e}")))
+    }
+
     fn lib_crate(
         &self,
         index: usize,
@@ -1511,6 +1607,12 @@ impl Project {
             deps: Vec::new(),
             text: None,
             modules: Vec::new(),
+            // A program's own library is its own; a dependency's types are
+            // shared with the other mods depending on it.
+            shared: match index != path[0] {
+                true => Some(package.shared_name(self.shared_root()?.as_deref())),
+                false => None,
+            },
         });
         let me = crates.len() - 1;
         path.push(index);
@@ -1958,6 +2060,189 @@ mod tests {
         assert_eq!(crates[0].root, dir.join("src/main.ox"));
         assert_eq!(crates[0].deps, [("my_game".to_owned(), 1)]);
         assert_eq!(crates[1].root, dir.join("src/lib.ox"));
+        // Its own library's types are its own, not shared with mods.
+        assert_eq!(crates[1].shared, None);
+    }
+
+    /// A dependency's types are shared under its crate name and the part of
+    /// its version Cargo keeps compatible.
+    #[test]
+    fn shared_names_keep_the_compatible_version() {
+        let shared = |version: Option<&str>| {
+            let version = version.map_or(String::new(), |v| format!("version = \"{v}\"\n"));
+            let dir = tree(&[
+                (
+                    "Oxeon.toml",
+                    &format!("[package]\nname = \"my-lib\"\n{version}"),
+                ),
+                ("src/lib.ox", "pub fn f() {}\n"),
+            ]);
+            let p = Project::find(&dir).unwrap();
+            let name = p.packages[0].shared_name(Some(&p.root));
+            // (Where it's from comes after the `#`.)
+            name.split('#').next().unwrap().to_owned()
+        };
+        assert_eq!(shared(Some("0.1.4")), "my_lib@0.1");
+        assert_eq!(shared(Some("1.2.0")), "my_lib@1");
+        assert_eq!(shared(Some("0.0.3")), "my_lib@0.0.3");
+        assert_eq!(shared(Some("1.0.0-beta.1")), "my_lib@1.0.0-beta.1");
+        assert_eq!(shared(Some("2.0.1+build.5")), "my_lib@2");
+        assert_eq!(shared(None), "my_lib@0.0.0");
+    }
+
+    /// Two packages of one name and version from two places are two
+    /// crates, as in Cargo: their types aren't shared. One folder reached
+    /// by two paths is one, and so is one git commit.
+    #[test]
+    fn shared_names_keep_sources_apart() {
+        let lib = "[package]\nname = \"common\"\nversion = \"0.1.2\"\n";
+        let dep = |path: &str| {
+            format!(
+                "[package]\nname = \"m\"\nkind = \"mod\"\n[dependencies]\ncommon = {{ path = \"{path}\" }}\n"
+            )
+        };
+        let (a, b, c) = (
+            dep("../common"),
+            dep("../x/../common/"),
+            dep("../other/common"),
+        );
+        let dir = tree(&[
+            ("common/Oxeon.toml", lib),
+            ("common/src/lib.ox", "pub struct S;\n"),
+            ("other/common/Oxeon.toml", lib),
+            ("other/common/src/lib.ox", "pub struct S;\n"),
+            ("x/.keep", ""),
+            ("a/Oxeon.toml", &a),
+            ("a/src/lib.ox", ""),
+            ("b/Oxeon.toml", &b),
+            ("b/src/lib.ox", ""),
+            ("c/Oxeon.toml", &c),
+            ("c/src/lib.ox", ""),
+        ]);
+        let shared = |m: &str| {
+            let p = Project::find(&dir.join(m)).unwrap();
+            let crates = p.crates(0, Target::Lib).unwrap();
+            crates[1].shared.clone().unwrap()
+        };
+        let (a, b, c) = (shared("a"), shared("b"), shared("c"));
+        assert!(a.starts_with("common@0.1#"), "{a}");
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert!(c.starts_with("common@0.1#"), "{c}");
+        // From git, by the repository and commit.
+        let mut p = Project::find(&dir.join("common")).unwrap().packages[0].clone();
+        let path = p.shared_name(Some(&dir));
+        p.git = Some(GitOrigin {
+            url: "https://example.com/common".to_owned(),
+            commit: "a".repeat(40),
+        });
+        let git = p.shared_name(Some(&dir));
+        p.dir = dir.join("other/common");
+        assert_eq!(p.shared_name(Some(&dir)), git);
+        assert_ne!(git, path);
+        p.git.as_mut().unwrap().commit = "b".repeat(40);
+        assert_ne!(p.shared_name(Some(&dir)), git);
+    }
+
+    /// With `shared_paths_absolute` (the editor's plugins), a path
+    /// dependency is hashed by its absolute folder even inside the root.
+    #[test]
+    fn shared_names_by_absolute_folder_when_asked() {
+        let checkout = || {
+            let dir = tree(&[
+                (
+                    "p/Oxeon.toml",
+                    "[package]\nname = \"p\"\nkind = \"mod\"\n[dependencies]\ncommon = { path = \"common\" }\n",
+                ),
+                ("p/src/lib.ox", ""),
+                (
+                    "p/common/Oxeon.toml",
+                    "[package]\nname = \"common\"\nversion = \"0.1.0\"\n",
+                ),
+                ("p/common/src/lib.ox", ""),
+            ]);
+            let mut p = Project::find(&dir.join("p")).unwrap();
+            let relative = p.crates(0, Target::Lib).unwrap()[1].shared.clone();
+            p.shared_paths_absolute = true;
+            let absolute = p.crates(0, Target::Lib).unwrap()[1].shared.clone();
+            (relative, absolute)
+        };
+        let ((r1, a1), (r2, a2)) = (checkout(), checkout());
+        assert_eq!(r1, r2);
+        assert_ne!(a1, a2);
+        assert_ne!(a1, r1);
+    }
+
+    /// A path dependency inside the project's folder (the workspace's, or
+    /// the package's) is hashed by its path from there, so every checkout
+    /// of the project shares one name; one outside it by its absolute
+    /// folder, which another checkout doesn't have.
+    #[test]
+    fn shared_names_are_the_same_in_every_checkout() {
+        let files = |outside: &str| {
+            vec![
+                (
+                    "game/Oxeon.toml".to_owned(),
+                    "[workspace]\nmembers = [\"a\", \"b\"]\n".to_owned(),
+                ),
+                (
+                    "game/common/Oxeon.toml".to_owned(),
+                    "[package]\nname = \"common\"\nversion = \"0.1.0\"\n".to_owned(),
+                ),
+                ("game/common/src/lib.ox".to_owned(), String::new()),
+                (
+                    "game/far/Oxeon.toml".to_owned(),
+                    "[package]\nname = \"far\"\n".to_owned(),
+                ),
+                ("game/far/src/lib.ox".to_owned(), String::new()),
+                (
+                    "game/a/Oxeon.toml".to_owned(),
+                    format!(
+                        "[package]\nname = \"a\"\nkind = \"mod\"\n[dependencies]\ncommon = {{ path = \"../common\" }}\nfar = {{ path = \"{outside}\" }}\n"
+                    ),
+                ),
+                ("game/a/src/lib.ox".to_owned(), String::new()),
+                (
+                    "game/b/Oxeon.toml".to_owned(),
+                    "[package]\nname = \"b\"\nkind = \"mod\"\n[dependencies]\ncommon = { path = \"../x/../common\" }\n".to_owned(),
+                ),
+                ("game/b/src/lib.ox".to_owned(), String::new()),
+                ("game/x/.keep".to_owned(), String::new()),
+                (
+                    "elsewhere/far/Oxeon.toml".to_owned(),
+                    "[package]\nname = \"far\"\n".to_owned(),
+                ),
+                ("elsewhere/far/src/lib.ox".to_owned(), String::new()),
+            ]
+        };
+        // `far` from inside the workspace, then from outside it.
+        let names = |outside: &str| {
+            let files = files(outside);
+            let files: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(p, t)| (p.as_str(), t.as_str()))
+                .collect();
+            let dir = tree(&files);
+            let p = Project::find(&dir.join("game")).unwrap();
+            let shared = |member: usize| -> Vec<String> {
+                let crates = p.crates(member, Target::Lib).unwrap();
+                crates.iter().filter_map(|c| c.shared.clone()).collect()
+            };
+            (shared(0), shared(1))
+        };
+        let (a1, b1) = names("../far");
+        let (a2, _) = names("../far");
+        // One checkout and another agree, by path from the workspace.
+        assert_eq!(a1, a2);
+        assert!(a1[0].starts_with("common@0.1#"), "{a1:?}");
+        // One folder by two paths is one.
+        assert_eq!(b1, a1[..1]);
+        // Outside the workspace: by absolute folder, so two checkouts differ.
+        let (a3, _) = names("../../elsewhere/far");
+        let (a4, _) = names("../../elsewhere/far");
+        assert_eq!(a3[0], a1[0]);
+        assert_ne!(a3[1], a4[1]);
+        assert_ne!(a3[1], a1[1]);
     }
 
     #[test]
@@ -1992,6 +2277,12 @@ mod tests {
             [("math".to_owned(), 1), ("shapes".to_owned(), 2)]
         );
         assert_eq!(crates[2].deps, [("math".to_owned(), 1)]);
+        // Dependencies' types are shared between mods; the root's aren't.
+        let shared: Vec<Option<&str>> = crates
+            .iter()
+            .map(|c| c.shared.as_deref()?.split('#').next())
+            .collect();
+        assert_eq!(shared, [None, Some("math@0.0.0"), Some("shapes@0.0.0")]);
         assert_eq!(p.target_dir(), dir.join("target"));
     }
 
