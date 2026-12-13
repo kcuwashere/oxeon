@@ -372,7 +372,43 @@ pub struct PluginBounds {
     /// Ports it may never listen on, whatever its `listen` grants: the
     /// editor's own (its BRP and companion ports).
     pub reserved_ports: Vec<u16>,
+    /// The ports the editor's sessions hold, shared with the editor: the
+    /// plugin's TCP listeners take theirs from it, refused one a session
+    /// holds (attached or attaching), and the editor attaches to none they
+    /// hold. `None`: only `reserved_ports` are refused.
+    pub ports: Option<SharedPorts>,
 }
+
+/// The editor's side of the ports an editor plugin's TCP listeners take
+/// ([`PluginBounds::ports`]), by number alone (any address, either
+/// family): the editor's sessions and the plugin's listeners never share
+/// one, so no plugin serves a session's port to read its token.
+pub trait PluginPorts: Send + Sync {
+    /// Takes `port` for a listener of a plugin's: false, refused, if one
+    /// of the editor's sessions holds it.
+    fn take(&self, port: u16) -> bool;
+    /// Gives back a port [`PluginPorts::take`] gave, when its listener
+    /// closes.
+    fn give_back(&self, port: u16);
+}
+
+/// A shared [`PluginPorts`], compared by identity.
+#[derive(Clone)]
+pub struct SharedPorts(pub std::sync::Arc<dyn PluginPorts>);
+
+impl std::fmt::Debug for SharedPorts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedPorts")
+    }
+}
+
+impl PartialEq for SharedPorts {
+    fn eq(&self, other: &SharedPorts) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedPorts {}
 
 /// Whether `host` (of a `host:port` grant) names this machine itself: a
 /// loopback or unspecified address, or `localhost`.

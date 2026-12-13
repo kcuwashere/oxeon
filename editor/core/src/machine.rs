@@ -20,6 +20,7 @@ use oxeon_package::Sandbox;
 use serde::{Deserialize, Serialize};
 
 use crate::ApiError;
+use crate::install::{MAX_PLUGIN_DEPTH, MAX_PLUGIN_ENTRIES};
 
 /// A kind of the machine's grants, as the user approves it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -277,6 +278,16 @@ pub(crate) fn resolve(
         }
     }
     let mut dirs: Vec<AccessDir> = Vec::new();
+    // What the plugin's build reads, links followed: a folder it may write
+    // holds none of it.
+    let built_from: Vec<PathBuf> = if granted.fs_write.is_empty() {
+        Vec::new()
+    } else {
+        crate::install::sources(&root)?
+            .into_iter()
+            .filter_map(|(_, path)| canonical(&path))
+            .collect()
+    };
     for (list, write) in [(&granted.fs_read, false), (&granted.fs_write, true)] {
         for d in list {
             let host = canonical(&root.join(d)).ok_or_else(|| {
@@ -301,7 +312,6 @@ pub(crate) fn resolve(
                 )));
             }
             if write {
-                refuse_code_folder(&root, &host, d).map_err(refused)?;
                 for other in others {
                     if let Some(theirs) = &other.dir
                         && overlaps(&host, theirs)
@@ -313,6 +323,7 @@ pub(crate) fn resolve(
                         )));
                     }
                 }
+                refuse_code_folder(&root, &host, d, &built_from).map_err(refused)?;
             }
             let guest = d.trim_start_matches("./").trim_end_matches('/').to_owned();
             match dirs.iter_mut().find(|x| x.guest == guest) {
@@ -353,36 +364,84 @@ pub(crate) fn resolve(
     })
 }
 
-/// What a folder to write must not be: the plugin's own folder, a folder
-/// holding a package or its code (`Oxeon.toml`, `Oxeon.lock`, `src`) or a
-/// git repository's (`.git`), or one inside a `.git` (its hooks are code
-/// git runs): writing there, the plugin could change code the editor
-/// builds or git runs as the user. `host` and `root` are canonical, so
-/// links are followed.
-fn refuse_code_folder(root: &Path, host: &Path, named: &str) -> Result<(), String> {
+/// What a folder to write must not be: the plugin's own folder, one in
+/// its `src` or in a `.git` (its hooks are code git runs), or one holding,
+/// at any depth, a package or its code (`Oxeon.toml`, `Oxeon.lock`, `src`),
+/// a git repository (`.git`), or a file the plugin's build reads
+/// (`built_from`, canonical, so a link to one from its sources counts):
+/// writing there, the plugin could change code the editor builds or git
+/// runs as the user. `host` and `root` are canonical, so links are
+/// followed to the folder; inside it, links aren't (the runtime's preopen
+/// doesn't follow one out of it). The walk reads at most
+/// [`MAX_PLUGIN_ENTRIES`] entries, [`MAX_PLUGIN_DEPTH`] folders deep: a
+/// folder past either is refused, as it can't be checked.
+fn refuse_code_folder(
+    root: &Path,
+    host: &Path,
+    named: &str,
+    built_from: &[PathBuf],
+) -> Result<(), String> {
     if host == root {
         return Err(format!(
             "`{named}` in `fs`'s `write` is the plugin's own folder: it could change its own code and manifest, so name a folder in it"
         ));
     }
-    if let Ok(inside) = host.strip_prefix(root)
-        && inside.components().any(|c| c.as_os_str() == ".git")
-    {
+    if let Ok(inside) = host.strip_prefix(root) {
+        if inside.components().any(|c| c.as_os_str() == ".git") {
+            return Err(format!(
+                "`{named}` in `fs`'s `write` is in a `.git` folder: its hooks are code git runs"
+            ));
+        }
+        if inside.components().any(|c| c.as_os_str() == "src") {
+            return Err(format!(
+                "`{named}` in `fs`'s `write` is in the plugin's `src`: it could change its own code"
+            ));
+        }
+    }
+    if let Some(file) = built_from.iter().find(|f| f.starts_with(host)) {
+        let rel = file.strip_prefix(host).unwrap_or(file);
         return Err(format!(
-            "`{named}` in `fs`'s `write` is in a `.git` folder: its hooks are code git runs"
+            "`{named}` in `fs`'s `write` holds `{}`, which the plugin's build reads: it could change its own code",
+            rel.display()
         ));
     }
-    for held in CODE_ENTRIES {
-        if std::fs::symlink_metadata(host.join(held)).is_ok() {
-            return Err(format!(
-                "`{named}` in `fs`'s `write` holds `{held}`: a folder with a package's code or a git repository is never writable to a plugin"
-            ));
+    let mut folders = vec![(host.to_path_buf(), 0)];
+    let mut seen = 0;
+    let unreadable = |e: std::io::Error| format!("`{named}` in `fs`'s `write` can't be read: {e}");
+    while let Some((folder, depth)) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            seen += 1;
+            if seen > MAX_PLUGIN_ENTRIES {
+                return Err(format!(
+                    "`{named}` in `fs`'s `write` holds more than {MAX_PLUGIN_ENTRIES} files and folders, too many to check for code: name a smaller folder"
+                ));
+            }
+            let path = entry.path();
+            let name = entry.file_name();
+            if CODE_ENTRIES.iter().any(|c| name == *c) {
+                let rel = path.strip_prefix(host).unwrap_or(&path);
+                return Err(format!(
+                    "`{named}` in `fs`'s `write` holds `{}`: a folder with a package's code or a git repository is never writable to a plugin",
+                    rel.display()
+                ));
+            }
+            // (Not following links: see above.)
+            if entry.file_type().map_err(unreadable)?.is_dir() {
+                if depth + 1 >= MAX_PLUGIN_DEPTH {
+                    return Err(format!(
+                        "`{named}` in `fs`'s `write` has folders more than {MAX_PLUGIN_DEPTH} deep, too deep to check for code: name a shallower folder"
+                    ));
+                }
+                folders.push((path, depth + 1));
+            }
         }
     }
     Ok(())
 }
 
-/// What a folder a plugin writes never holds ([`refuse_code_folder`]).
+/// What a folder a plugin writes never holds, at any depth
+/// ([`refuse_code_folder`]).
 const CODE_ENTRIES: [&str; 4] = ["Oxeon.toml", "Oxeon.lock", "src", ".git"];
 
 /// The ports a plugin never listens on: the editor's, which the
@@ -400,32 +459,47 @@ pub fn reserved_ports() -> Vec<u16> {
 }
 
 /// What `core.inspect` warns of in what `machine` lists: listening on
-/// this machine's own address, which any program on it (and a web page
-/// in its browser) can reach.
+/// every address (`0.0.0.0`, `::`), which other machines on its networks
+/// can reach, or on this machine's own, which any program on it (and a
+/// web page in its browser) can.
 pub fn warnings(machine: &Machine) -> Vec<String> {
     machine
         .listen
         .iter()
-        .filter(|l| {
-            l.rsplit_once(':')
-                .is_some_and(|(host, _)| is_loopback(host))
-        })
-        .map(|l| {
-            format!(
-                "`listen` `{l}`: every program on this machine, and web pages in its browser, can connect to what the plugin serves there"
-            )
+        .filter_map(|l| {
+            let (host, _) = l.rsplit_once(':')?;
+            if is_every_address(host) {
+                Some(format!(
+                    "`listen` `{l}`: every address of this machine, so other machines on its networks can connect to what the plugin serves there, as well as every program on this machine and web pages in its browser"
+                ))
+            } else if is_loopback(host) {
+                Some(format!(
+                    "`listen` `{l}`: every program on this machine, and web pages in its browser, can connect to what the plugin serves there"
+                ))
+            } else {
+                None
+            }
         })
         .collect()
 }
 
-/// Whether `host` names this machine (`localhost`, a loopback address,
-/// or every address, `0.0.0.0`).
+/// Whether `host` is every address (`0.0.0.0`, `::`).
+fn is_every_address(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_unspecified())
+}
+
+/// Whether `host` names this machine alone: `localhost`, a name under it
+/// (`app.localhost`), or a loopback address (as the runtime's
+/// `is_loopback_host`, less every address).
 fn is_loopback(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     host.eq_ignore_ascii_case("localhost")
+        || host.to_ascii_lowercase().ends_with(".localhost")
         || host
             .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// The folders a plugin in `dir` was approved to write, canonical (those

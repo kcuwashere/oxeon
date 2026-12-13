@@ -305,11 +305,15 @@ fn plugins_lock_and_other_plugins_are_out_of_reach() {
     assert_eq!(error.code, "grant_refused", "{error}");
     assert!(error.message.contains("plugin `b`'s folder"), "{error}");
     // Installed the other way round, `b` is refused, and `a` too once
-    // `b` is there.
+    // `b` is there. (`a` is installed while `b`'s folder is elsewhere: a
+    // folder to write holding a package's files is refused anyway.)
     editor.run_line(":uninstall b").unwrap();
+    let away = root.join("b-away");
+    std::fs::rename(&b, &away).unwrap();
     editor
         .run_line(&format!(":install {} fs", quoted(&a)))
         .unwrap();
+    std::fs::rename(&away, &b).unwrap();
     let error = editor
         .run_line(&format!(":install {}", quoted(&b)))
         .unwrap_err();
@@ -495,4 +499,144 @@ fn links_out_of_a_plugin_are_refused() {
         std::fs::remove_file(plugin.join(link)).unwrap();
     }
     assert!(editor.plugin_package("tool").is_ok());
+}
+
+/// A folder to write is never in the plugin's `src`, and holds, at no
+/// depth, a package (`Oxeon.toml`, `Oxeon.lock`, `src`), a git repository
+/// (`.git`) or a file the plugin's build reads (a link to one from its
+/// sources included); a folder too large or deep to check is refused.
+#[test]
+fn code_anywhere_in_a_folder_to_write_is_refused() {
+    let (plugin, config) = setup("code-deep", "");
+    let mut editor = Editor::with_config(&config);
+    let out = plugin.join("out");
+    let refused = |editor: &mut Editor, sandbox: &str, says: &str| {
+        write_plugin(&plugin, "tool", sandbox);
+        let error = editor
+            .run_line(&format!(":install {} fs", quoted(&plugin)))
+            .unwrap_err();
+        assert_eq!(error.code, "grant_refused", "{sandbox}: {error}");
+        assert!(error.message.contains(says), "{sandbox}: {error}");
+    };
+    std::fs::create_dir_all(plugin.join("src/out")).unwrap();
+    refused(
+        &mut editor,
+        "fs = { write = [\"src/out\"] }",
+        "is in the plugin's `src`",
+    );
+    std::fs::remove_dir_all(plugin.join("src/out")).unwrap();
+    for (held, path) in [
+        ("Oxeon.toml", "a/b/Oxeon.toml"),
+        ("Oxeon.lock", "a/Oxeon.lock"),
+        ("src", "a/b/c/src"),
+        (".git", ".hidden/.git"),
+    ] {
+        let _ = std::fs::remove_dir_all(&out);
+        let at = out.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        if held == "src" || held == ".git" {
+            std::fs::create_dir_all(&at).unwrap();
+        } else {
+            std::fs::write(&at, "").unwrap();
+        }
+        refused(
+            &mut editor,
+            "fs = { write = [\"out\"] }",
+            &format!("holds `{path}`"),
+        );
+    }
+    // A file the build reads: an `.ox` file in it.
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(out.join("gen")).unwrap();
+    std::fs::write(out.join("gen/more.ox"), "").unwrap();
+    refused(
+        &mut editor,
+        "fs = { write = [\"out\"] }",
+        "which the plugin's build reads",
+    );
+    // Through a link: a source in `src` leading into a hidden folder of
+    // `.cache`, which the build doesn't read itself.
+    #[cfg(unix)]
+    {
+        let cache = plugin.join(".cache");
+        std::fs::create_dir_all(cache.join("gen")).unwrap();
+        std::fs::write(cache.join("gen/real.ox"), "").unwrap();
+        std::os::unix::fs::symlink(cache.join("gen/real.ox"), plugin.join("src/linked.ox"))
+            .unwrap();
+        refused(
+            &mut editor,
+            "fs = { write = [\".cache\"] }",
+            "which the plugin's build reads",
+        );
+        std::fs::remove_file(plugin.join("src/linked.ox")).unwrap();
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+    // Too large or too deep to check.
+    let cache = plugin.join(".cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    for i in 0..=oxeon_editor::MAX_PLUGIN_ENTRIES {
+        std::fs::write(cache.join(format!("{i}")), "").unwrap();
+    }
+    refused(
+        &mut editor,
+        "fs = { write = [\".cache\"] }",
+        "too many to check",
+    );
+    std::fs::remove_dir_all(&cache).unwrap();
+    let mut deep = cache.clone();
+    for i in 0..=oxeon_editor::MAX_PLUGIN_DEPTH {
+        deep = deep.join(format!("{i}"));
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    refused(
+        &mut editor,
+        "fs = { write = [\".cache\"] }",
+        "too deep to check",
+    );
+    std::fs::remove_dir_all(&cache).unwrap();
+    // Anything else is fine, and so is reading those folders.
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(out.join("a/b")).unwrap();
+    std::fs::write(out.join("a/b/notes.txt"), "").unwrap();
+    write_plugin(&plugin, "tool", "fs = { write = [\"out\"] }");
+    editor
+        .run_line(&format!(":install {} fs", quoted(&plugin)))
+        .unwrap();
+    std::fs::write(out.join("a/Oxeon.toml"), "").unwrap();
+    let error = editor.plugin_package("tool").unwrap_err();
+    assert_eq!(error.code, "grant_refused", "{error}");
+    assert!(error.message.contains("holds `a/Oxeon.toml`"), "{error}");
+    write_plugin(&plugin, "tool", "fs = { read = [\"out\"] }");
+    editor
+        .run_line(&format!(":install {} fs", quoted(&plugin)))
+        .unwrap();
+}
+
+/// `:inspect` warns of a `listen` on every address (other machines reach
+/// it) apart from one on this machine's own (`localhost`, `*.localhost`,
+/// loopback).
+#[test]
+fn listening_everywhere_is_warned_of_as_reachable_from_the_network() {
+    let (plugin, config) = setup("listen-warnings", "");
+    let mut editor = Editor::with_config(&config);
+    for (listen, says) in [
+        ("0.0.0.0:8080", "other machines"),
+        ("[::]:8080", "other machines"),
+        ("app.localhost:8080", "every program on this machine"),
+        ("[::1]:8080", "every program on this machine"),
+    ] {
+        write_plugin(
+            &plugin,
+            "tool",
+            &format!("net = {{ listen = [\"{listen}\"] }}"),
+        );
+        let asks = editor
+            .run_line(&format!(":inspect {}", quoted(&plugin)))
+            .unwrap();
+        let warning = asks["machine"][0]["warnings"][0].as_str().unwrap_or("");
+        assert!(warning.contains(says), "{listen}: {asks}");
+        if says == "every program on this machine" {
+            assert!(!warning.contains("other machines"), "{listen}: {asks}");
+        }
+    }
 }

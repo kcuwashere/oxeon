@@ -54,12 +54,28 @@ pub(crate) struct NetState {
 /// socket.
 enum Socket {
     Stream(TcpStream),
-    Listener(TcpListener),
+    /// With, for an editor plugin's, the port it took from the editor
+    /// ([`crate::PluginBounds::ports`]), given back when it closes (kept
+    /// for its `Drop`).
+    Listener(TcpListener, #[allow(dead_code)] Option<PortHeld>),
     Udp(UdpSocket, Arc<Mutex<Heard>>),
     /// TLS over a connection the program opened (`native_tls`): one
     /// thread at a time reads or writes it.
     #[cfg(feature = "tls")]
     Tls(Box<Mutex<crate::tls::Stream>>),
+}
+
+/// A port a plugin's listener took from the editor's
+/// [`crate::PluginPorts`]: given back when the listener is dropped.
+struct PortHeld {
+    port: u16,
+    ports: Arc<dyn crate::PluginPorts>,
+}
+
+impl Drop for PortHeld {
+    fn drop(&mut self) {
+        self.ports.give_back(self.port);
+    }
 }
 
 /// The addresses a UDP socket has received from, which it may answer
@@ -137,6 +153,56 @@ impl NetState {
         self.plugin
             .as_ref()
             .is_some_and(|p| addrs.iter().any(|a| p.reserved_ports.contains(&a.port())))
+    }
+
+    /// Takes `port` from the editor for a plugin's listener: `Ok(None)`
+    /// for a program, or a plugin the editor shares no ports with; EACCES
+    /// if one of the editor's sessions holds it.
+    fn take_port(&self, port: u16) -> Result<Option<PortHeld>, i32> {
+        let Some(ports) = self.plugin.as_ref().and_then(|p| p.ports.as_ref()) else {
+            return Ok(None);
+        };
+        if !ports.0.take(port) {
+            return Err(EACCES);
+        }
+        Ok(Some(PortHeld {
+            port,
+            ports: ports.0.clone(),
+        }))
+    }
+
+    /// Listens at `text` (`host:port`), if the grants list it: the
+    /// listener's handle. A plugin's is refused the editor's ports and its
+    /// sessions' (an explicit port taken before binding, so a session
+    /// never connects to it meanwhile; port 0's once bound), and doesn't
+    /// block: `tcp_accept` waits for it within the bound.
+    fn listen(&self, text: &str) -> Result<u32, i32> {
+        if !crate::connect_allowed(text, &self.listen) {
+            return Err(EACCES);
+        }
+        let addrs = to_addrs(text, self.plugin.as_deref())?;
+        if self.reserved(&addrs) {
+            return Err(EACCES);
+        }
+        // (Every address `host:port` is looked up as has its port.)
+        let asked = addrs.first().map_or(0, |a| a.port());
+        let early = if asked == 0 {
+            None
+        } else {
+            self.take_port(asked)?
+        };
+        let listener = TcpListener::bind(&addrs[..])
+            .and_then(|l| l.set_nonblocking(self.plugin.is_some()).map(|()| l))
+            .map_err(|e| errno(&e))?;
+        let held = match early {
+            Some(held) => Some(held),
+            None if asked == 0 => {
+                let port = listener.local_addr().map_err(|e| errno(&e))?.port();
+                self.take_port(port)?
+            }
+            None => None,
+        };
+        Ok(self.add(Socket::Listener(listener, held)))
     }
 
     /// A socket's timeouts as a plugin's start: its bound.
@@ -581,26 +647,10 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let Ok(text) = String::from_utf8(text) else {
                 return EINVAL;
             };
-            if !crate::connect_allowed(&text, &caller.data().net.listen) {
-                return EACCES;
-            }
-            let addrs = match to_addrs(&text, caller.data().net.plugin.as_deref()) {
-                Ok(a) => a,
+            let handle = match caller.data().net.listen(&text) {
+                Ok(h) => h,
                 Err(e) => return e,
             };
-            let net = &caller.data().net;
-            if net.reserved(&addrs) {
-                return EACCES;
-            }
-            // A plugin's listener doesn't block: `tcp_accept` waits for it
-            // within the bound.
-            let listener = match TcpListener::bind(&addrs[..])
-                .and_then(|l| l.set_nonblocking(net.plugin.is_some()).map(|()| l))
-            {
-                Ok(l) => l,
-                Err(e) => return errno(&e),
-            };
-            let handle = caller.data().net.add(Socket::Listener(listener));
             if !write_u32(&mut caller, out, handle) {
                 return EFAULT;
             }
@@ -626,12 +676,14 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             };
             let net = &caller.data().net;
             let accepted = match (&*socket, &net.plugin) {
-                (Socket::Listener(l), None) => l.accept(),
-                (Socket::Listener(l), Some(p)) => accept_within(l, p.wait).and_then(|(s, from)| {
-                    s.set_nonblocking(false)?;
-                    net.bound_stream(&s)?;
-                    Ok((s, from))
-                }),
+                (Socket::Listener(l, _), None) => l.accept(),
+                (Socket::Listener(l, _), Some(p)) => {
+                    accept_within(l, p.wait).and_then(|(s, from)| {
+                        s.set_nonblocking(false)?;
+                        net.bound_stream(&s)?;
+                        Ok((s, from))
+                    })
+                }
                 _ => return EINVAL,
             };
             let (stream, from) = match accepted {
@@ -664,7 +716,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let copy = match &*s {
                 Socket::Stream(s) => s.try_clone().map(Socket::Stream),
                 Socket::Udp(s, heard) => s.try_clone().map(|c| Socket::Udp(c, heard.clone())),
-                Socket::Listener(_) => return EINVAL,
+                Socket::Listener(..) => return EINVAL,
                 #[cfg(feature = "tls")]
                 Socket::Tls(_) => return EINVAL,
             };
@@ -751,8 +803,8 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let addr = match &*socket {
                 Socket::Stream(s) if peer == 1 => s.peer_addr(),
                 Socket::Stream(s) => s.local_addr(),
-                Socket::Listener(_) if peer == 1 => return ENOTCONN,
-                Socket::Listener(l) => l.local_addr(),
+                Socket::Listener(..) if peer == 1 => return ENOTCONN,
+                Socket::Listener(l, _) => l.local_addr(),
                 Socket::Udp(s, _) if peer == 1 => s.peer_addr(),
                 Socket::Udp(s, _) => s.local_addr(),
                 #[cfg(feature = "tls")]
@@ -1001,6 +1053,7 @@ mod tests {
             wait,
             dir: std::env::temp_dir(),
             reserved_ports: vec![15702, 4000],
+            ports: None,
         }));
         net
     }
@@ -1082,6 +1135,72 @@ mod tests {
         assert!(!net.reserved(&[at("127.0.0.1:15703")]));
         let program = NetState::new(Vec::new(), Vec::new(), Default::default());
         assert!(!program.reserved(&[at("127.0.0.1:15702")]));
+    }
+
+    /// The editor's side of the ports in a test: the sessions' ports, and
+    /// those plugins' listeners took.
+    #[derive(Default)]
+    struct Ports {
+        sessions: Mutex<Vec<u16>>,
+        taken: Mutex<Vec<u16>>,
+    }
+
+    impl crate::PluginPorts for Ports {
+        fn take(&self, port: u16) -> bool {
+            if self.sessions.lock().unwrap().contains(&port) {
+                return false;
+            }
+            self.taken.lock().unwrap().push(port);
+            true
+        }
+
+        fn give_back(&self, port: u16) {
+            let mut taken = self.taken.lock().unwrap();
+            let at = taken.iter().position(|p| *p == port).unwrap();
+            taken.remove(at);
+        }
+    }
+
+    /// A plugin's listener takes its port from the editor, refused one a
+    /// session holds (port 0's once bound), and gives it back closed.
+    #[test]
+    fn a_plugins_listeners_take_their_ports_from_the_editor() {
+        let ports = Arc::new(Ports::default());
+        let mut net = plugin_net(&[], Duration::from_secs(1));
+        let mut bounds = (**net.plugin.as_ref().unwrap()).clone();
+        bounds.ports = Some(crate::SharedPorts(ports.clone()));
+        net.plugin = Some(Arc::new(bounds));
+        // A session's port, free on this machine (the game not started).
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        ports.sessions.lock().unwrap().push(port);
+        assert_eq!(net.listen(&format!("127.0.0.1:{port}")), Err(EACCES));
+        assert!(ports.taken.lock().unwrap().is_empty());
+        ports.sessions.lock().unwrap().clear();
+        let h = net.listen(&format!("127.0.0.1:{port}")).unwrap();
+        assert_eq!(*ports.taken.lock().unwrap(), vec![port]);
+        assert!(net.close(h as i32));
+        assert!(ports.taken.lock().unwrap().is_empty());
+        // Port 0: the port bound is taken.
+        let h = net.listen("127.0.0.1:0").unwrap();
+        let socket = net.get(h as i32).unwrap();
+        let Socket::Listener(l, _) = &*socket else {
+            panic!("not a listener")
+        };
+        let bound = l.local_addr().unwrap().port();
+        drop(socket);
+        assert_eq!(*ports.taken.lock().unwrap(), vec![bound]);
+        assert!(net.close(h as i32));
+        assert!(ports.taken.lock().unwrap().is_empty());
+        // A program's listener takes nothing.
+        let program = NetState::new(
+            Vec::new(),
+            vec!["127.0.0.1:*".to_owned()],
+            Default::default(),
+        );
+        program.listen("127.0.0.1:0").unwrap();
+        assert!(ports.taken.lock().unwrap().is_empty());
     }
 
     /// Accepting and connecting wait no longer than the bound; a socket's

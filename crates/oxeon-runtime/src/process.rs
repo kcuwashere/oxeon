@@ -19,9 +19,10 @@
 //! An editor plugin's children ([`crate::PluginBounds`]) are bounded: each
 //! wait for one (`wait`, `wait_output`, reading its output, writing its
 //! input) lasts at most the bound, past which the call fails with
-//! `TimedOut` and the child is killed; a child starts in the plugin's
-//! folder unless told otherwise, with no input of the editor's, and git
-//! never prompts (`GIT_TERMINAL_PROMPT=0`).
+//! `TimedOut` and the child is killed (on Unix with its process group, so
+//! what it started goes too; on Windows only the child); a child starts
+//! in the plugin's folder unless told otherwise, with no input, output or
+//! error of the editor's, and git never prompts (`GIT_TERMINAL_PROMPT=0`).
 //!
 //! Each function returns a WASI error number (0 for none), or one of
 //! Oxeon's own (`DENIED_*`) that the library explains.
@@ -152,7 +153,7 @@ impl ProcessState {
         if let Some(entry) = owner
             && let Entry::Child(c) = &*entry
         {
-            let _ = c.lock().unwrap_or_else(|e| e.into_inner()).kill();
+            let _ = stop(&mut c.lock().unwrap_or_else(|e| e.into_inner()), true);
         }
     }
 
@@ -478,6 +479,11 @@ fn spawn(state: &ProcessState, request: Request) -> Result<[u32; 4], i32> {
     {
         use std::os::unix::process::CommandExt;
         command.arg0(&request.program);
+        // A plugin's child leads a process group of its own, which is
+        // killed whole ([`stop`]): what it starts goes with it.
+        if state.plugin.is_some() {
+            command.process_group(0);
+        }
     }
     command.args(&request.args);
     // Its environment: the variables the program was granted, then the
@@ -544,12 +550,14 @@ fn spawn(state: &ProcessState, request: Request) -> Result<[u32; 4], i32> {
     }
     let code = request.stdio;
     let [p_in, p_out, p_err] = request.pipes;
-    // (A plugin has no input of its own to share: its child's is null,
-    // unless piped.)
+    // (A plugin has no input, output or error of its own to share: its
+    // child's are null unless piped. The editor's are the user's, and
+    // headless its output carries the editor's answers.)
     let stdin_granted = state.stdin && state.plugin.is_none();
+    let output_granted = state.plugin.is_none();
     command.stdin(stdio(state, code & 3, stdin_granted, p_in)?);
-    command.stdout(stdio(state, (code >> 2) & 3, true, p_out)?);
-    command.stderr(stdio(state, (code >> 4) & 3, true, p_err)?);
+    command.stdout(stdio(state, (code >> 2) & 3, output_granted, p_out)?);
+    command.stderr(stdio(state, (code >> 4) & 3, output_granted, p_err)?);
     let mut child = command.spawn().map_err(|e| errno(&e))?;
     let stdin = child
         .stdin
@@ -652,8 +660,7 @@ fn wait_output(
         None => read_pipes(state, out_pipe, err_pipe),
         Some(p) => {
             let deadline = Instant::now() + p.wait;
-            let reading = state.clone();
-            match within(p.wait, move || read_pipes(&reading, out_pipe, err_pipe)) {
+            match read_pipes_until(state, out_pipe, err_pipe, deadline) {
                 Ok(read) => {
                     let entry = state.get(child).ok_or(EBADF)?;
                     let left = deadline.saturating_duration_since(Instant::now());
@@ -661,12 +668,13 @@ fn wait_output(
                     return finish_output(state, out, err, status, read);
                 }
                 Err(e) => {
-                    // The child outlasted the bound: stopped, and reaped.
+                    // The child outlasted the bound: stopped with what it
+                    // started, and reaped.
                     if let Some(entry) = state.get(child)
                         && let Entry::Child(c) = &*entry
                     {
                         let mut c = c.lock().unwrap_or_else(|e| e.into_inner());
-                        let _ = c.kill();
+                        let _ = stop(&mut c, true);
                         let _ = c.wait();
                     }
                     return Err(e);
@@ -760,10 +768,106 @@ fn read_pipes(
     })
 }
 
+/// [`read_pipes`] for a plugin, ending by `deadline` (ETIMEDOUT past it).
+/// On Unix both pipes are read as `poll` finds them ready, so nothing is
+/// left blocked on a pipe a grandchild holds; elsewhere on a thread, which
+/// the child's end ends.
+#[allow(clippy::type_complexity)]
+fn read_pipes_until(
+    state: &ProcessState,
+    out_pipe: Option<Arc<Entry>>,
+    err_pipe: Option<Arc<Entry>>,
+    deadline: Instant,
+) -> Result<((Held, bool), (Held, bool)), i32> {
+    #[cfg(not(unix))]
+    {
+        let reading = state.clone();
+        let wait = deadline.saturating_duration_since(Instant::now());
+        within(wait, move || read_pipes(&reading, out_pipe, err_pipe))
+    }
+    #[cfg(unix)]
+    {
+        let held = || Held {
+            bytes: Vec::new(),
+            room: state.room_held.clone(),
+        };
+        // Each pipe, locked for the whole read (`None` once it ended),
+        // what it gave, and whether that fit.
+        fn lock(entry: &Option<Arc<Entry>>) -> Option<Box<dyn ReadFd + '_>> {
+            match entry.as_deref() {
+                Some(Entry::Stdout(p)) => {
+                    Some(Box::new(p.lock().unwrap_or_else(|e| e.into_inner())))
+                }
+                Some(Entry::Stderr(p)) => {
+                    Some(Box::new(p.lock().unwrap_or_else(|e| e.into_inner())))
+                }
+                _ => None,
+            }
+        }
+        let mut pipes = [
+            (lock(&out_pipe), held(), true),
+            (lock(&err_pipe), held(), true),
+        ];
+        let mut buf = [0u8; 8192];
+        loop {
+            let mut fds: Vec<(std::os::fd::RawFd, libc::c_short)> = pipes
+                .iter()
+                .filter_map(|(p, _, _)| p.as_ref().map(|p| (p.fd(), libc::POLLIN)))
+                .collect();
+            if fds.is_empty() {
+                break;
+            }
+            if !ready(&mut fds, deadline)? {
+                return Err(ETIMEDOUT);
+            }
+            for (pipe, bytes, fits) in pipes.iter_mut() {
+                let Some(p) = pipe else { continue };
+                let fd = p.fd();
+                if !fds.iter().any(|&(f, r)| f == fd && r != 0) {
+                    continue;
+                }
+                match p.read_some(&mut buf) {
+                    Ok(0) => *pipe = None,
+                    Ok(n) => {
+                        // All held output draws on the one allowance.
+                        if !bytes.extend(&buf[..n]) {
+                            *fits = false;
+                            *pipe = None;
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(_) => *pipe = None,
+                }
+            }
+        }
+        let [(_, out, out_fits), (_, err, err_fits)] = pipes;
+        Ok(((out, out_fits), (err, err_fits)))
+    }
+}
+
+/// A child's output or error pipe, locked, for [`read_pipes_until`].
+#[cfg(unix)]
+trait ReadFd {
+    fn fd(&self) -> std::os::fd::RawFd;
+    fn read_some(&mut self, buf: &mut [u8]) -> std::io::Result<usize>;
+}
+
+#[cfg(unix)]
+impl<P: Read + std::os::fd::AsRawFd> ReadFd for std::sync::MutexGuard<'_, P> {
+    fn fd(&self) -> std::os::fd::RawFd {
+        (**self).as_raw_fd()
+    }
+
+    fn read_some(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        (**self).read(buf)
+    }
+}
+
 /// Runs `f` on a thread of its own, waiting for it at most `wait`: its
 /// value, or ETIMEDOUT (the thread is left to end on its own). For a
 /// plugin's calls that would block (on a child's pipe), which the host
-/// can't otherwise stop.
+/// can't otherwise stop (on Unix, `poll` waits instead).
+#[cfg(not(unix))]
 fn within<T: Send + 'static>(
     wait: Duration,
     f: impl FnOnce() -> T + Send + 'static,
@@ -794,7 +898,7 @@ fn wait_within(entry: &Entry, wait: Duration) -> Result<std::process::ExitStatus
                 return Ok(status);
             }
             if Instant::now() >= deadline {
-                let _ = c.kill();
+                let _ = stop(&mut c, true);
                 let _ = c.wait();
                 return Err(ETIMEDOUT);
             }
@@ -825,13 +929,33 @@ fn pipe_read(state: &ProcessState, pipe: i32, size: usize) -> Result<Vec<u8>, i3
         })
         .map_err(|e| errno(&e))
     };
-    match &state.plugin {
-        None => read_from(&entry),
-        Some(p) => within(p.wait, move || read_from(&entry)).unwrap_or_else(|e| {
+    let Some(p) = &state.plugin else {
+        return read_from(&entry);
+    };
+    // On Unix the read waits for the pipe to have something (or to end)
+    // with `poll`, so nothing is left blocked on it; elsewhere a thread
+    // reads it, which the child's end ends.
+    #[cfg(unix)]
+    let read = {
+        let deadline = Instant::now() + p.wait;
+        let fd = match &*entry {
+            Entry::Stdout(p) => fd_of(&*p.lock().unwrap_or_else(|e| e.into_inner())),
+            Entry::Stderr(p) => fd_of(&*p.lock().unwrap_or_else(|e| e.into_inner())),
+            _ => return Err(EBADF),
+        };
+        match ready(&mut [(fd, libc::POLLIN)], deadline) {
+            Ok(true) => read_from(&entry),
+            Ok(false) => Err(ETIMEDOUT),
+            Err(e) => Err(e),
+        }
+    };
+    #[cfg(not(unix))]
+    let read = within(p.wait, move || read_from(&entry));
+    read.inspect_err(|e| {
+        if *e == ETIMEDOUT {
             state.kill_owner(pipe);
-            Err(e)
-        }),
-    }
+        }
+    })
 }
 
 /// Writes `bytes` to the child's input `pipe`: how much it took. For a
@@ -842,6 +966,13 @@ fn pipe_write(state: &ProcessState, pipe: i32, bytes: Vec<u8>) -> Result<usize, 
     if !matches!(&*entry, Entry::Stdin(_)) {
         return Err(EBADF);
     }
+    // On Unix a plugin writes at most `PIPE_BUF` bytes at once, which go
+    // without blocking once `poll` says the pipe has room.
+    #[cfg(unix)]
+    let bytes = match &state.plugin {
+        Some(_) => bytes[..bytes.len().min(libc::PIPE_BUF)].to_vec(),
+        None => bytes,
+    };
     let write_to = move |entry: &Entry| match entry {
         Entry::Stdin(p) => p
             .lock()
@@ -850,12 +981,122 @@ fn pipe_write(state: &ProcessState, pipe: i32, bytes: Vec<u8>) -> Result<usize, 
             .map_err(|e| errno(&e)),
         _ => Err(EBADF),
     };
-    match &state.plugin {
-        None => write_to(&entry),
-        Some(p) => within(p.wait, move || write_to(&entry)).unwrap_or_else(|e| {
+    let Some(p) = &state.plugin else {
+        return write_to(&entry);
+    };
+    // Elsewhere a thread writes, which the child's end ends.
+    #[cfg(unix)]
+    let wrote = {
+        let deadline = Instant::now() + p.wait;
+        let Entry::Stdin(pipe_in) = &*entry else {
+            return Err(EBADF);
+        };
+        let fd = fd_of(&*pipe_in.lock().unwrap_or_else(|e| e.into_inner()));
+        match ready(&mut [(fd, libc::POLLOUT)], deadline) {
+            Ok(true) => write_to(&entry),
+            Ok(false) => Err(ETIMEDOUT),
+            Err(e) => Err(e),
+        }
+    };
+    #[cfg(not(unix))]
+    let wrote = within(p.wait, move || write_to(&entry));
+    wrote.inspect_err(|e| {
+        if *e == ETIMEDOUT {
             state.kill_owner(pipe);
-            Err(e)
-        }),
+        }
+    })
+}
+
+/// `kill(child)`: stops the child `handle` (nothing if it has ended); a
+/// plugin's with what it started ([`stop`]).
+fn kill(state: &ProcessState, handle: i32) -> Result<(), i32> {
+    let entry = state.get(handle).ok_or(EBADF)?;
+    let Entry::Child(child) = &*entry else {
+        return Err(EBADF);
+    };
+    let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
+    stop(&mut child, state.plugin.is_some()).map_err(|e| errno(&e))
+}
+
+/// Stops the child `c`; for a plugin's (`tree`), on Unix, with every
+/// process in its group (it leads one: see `spawn`), so what it started
+/// goes too and no grandchild keeps its pipes open. (On Windows only the
+/// child is stopped.)
+fn stop(c: &mut Child, tree: bool) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if tree && !reaped(c) {
+        // SAFETY: `kill` reads and writes no memory of ours. The child
+        // isn't reaped (checked under its lock, which every wait for it
+        // takes), so its id is still its group's, never another
+        // process's.
+        unsafe {
+            libc::kill(-(c.id() as libc::pid_t), libc::SIGKILL);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tree;
+    c.kill()
+}
+
+/// Whether the child `c` was reaped (by std's `wait` or `try_wait`):
+/// asked with `waitid`'s `WNOWAIT`, which leaves it to be reaped.
+#[cfg(unix)]
+fn reaped(c: &Child) -> bool {
+    // SAFETY: a zeroed `siginfo_t` is a valid one for `waitid` to write
+    // into, and `info` outlives the call.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(
+            libc::P_PID,
+            c.id() as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        ) != 0
+    }
+}
+
+#[cfg(unix)]
+fn fd_of(pipe: &impl std::os::fd::AsRawFd) -> std::os::fd::RawFd {
+    pipe.as_raw_fd()
+}
+
+/// Waits until one of `fds` is ready for what it asks (`POLLIN`,
+/// `POLLOUT`), or ended, or `deadline` passes: true when one is (each
+/// one's `events` replaced by what it's ready for), false at the
+/// deadline.
+#[cfg(unix)]
+fn ready(fds: &mut [(std::os::fd::RawFd, libc::c_short)], deadline: Instant) -> Result<bool, i32> {
+    loop {
+        let mut polled: Vec<libc::pollfd> = fds
+            .iter()
+            .map(|&(fd, events)| libc::pollfd {
+                fd,
+                events,
+                revents: 0,
+            })
+            .collect();
+        let left = deadline.saturating_duration_since(Instant::now());
+        let ms = left.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as libc::c_int;
+        // SAFETY: `polled` is `polled.len()` valid `pollfd`s, alive for the
+        // call; the descriptors are pipes this state holds (locked or
+        // owned by the caller), so none closes meanwhile.
+        let n = unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, ms) };
+        if n < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(errno(&e));
+        }
+        if n > 0 {
+            for (f, p) in fds.iter_mut().zip(&polled) {
+                f.1 = p.revents;
+            }
+            return Ok(true);
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
     }
 }
 
@@ -986,7 +1227,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
         m,
         "kill",
         |caller: Caller<'_, HostState>, child: i32| -> i32 {
-            match with_child(&caller, child, |c| c.kill()) {
+            match kill(&caller.data().net.processes, child) {
                 Ok(()) => 0,
                 Err(e) => e,
             }
@@ -1306,6 +1547,7 @@ mod tests {
             wait,
             dir: dir.to_path_buf(),
             reserved_ports: Vec::new(),
+            ports: None,
         });
         let found = ["sh", "sleep"]
             .iter()
@@ -1357,6 +1599,111 @@ mod tests {
         };
         let text = String::from_utf8_lossy(&held.bytes[..len]).into_owned();
         assert_eq!(text, format!("{}\n0\nend\n", dir.display()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A plugin's child never writes to the editor's output or error
+    /// (headless, its output carries the editor's answers): asked to
+    /// inherit them, it gets none, as with its input.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_plugins_child_never_inherits_the_editors_output() {
+        let dir = std::fs::canonicalize(temp("plugin-output")).unwrap();
+        let state = plugin_state(&dir, Duration::from_secs(20));
+        // Output inherited (1 << 2), error inherited (1 << 4).
+        let [child, ..] = start(
+            &state,
+            "sh",
+            &[
+                "-c",
+                "readlink /proc/$$/fd/1 > where; readlink /proc/$$/fd/2 >> where",
+            ],
+            (1 << 2) | (1 << 4),
+        );
+        let entry = state.get(child as i32).unwrap();
+        assert!(
+            wait_within(&entry, Duration::from_secs(20))
+                .unwrap()
+                .success()
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("where")).unwrap(),
+            "/dev/null\n/dev/null\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A plugin's child is stopped with what it started: past the bound,
+    /// or killed, its whole process group goes, so no grandchild keeps a
+    /// pipe the plugin waits on open (nor runs on); the wait ends at the
+    /// bound either way.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_plugins_child_is_killed_with_its_children() {
+        let dir = std::fs::canonicalize(temp("plugin-tree")).unwrap();
+        let wait = Duration::from_millis(300);
+        let state = plugin_state(&dir, wait);
+        let pid = |file: &str| -> u32 {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Ok(text) = std::fs::read_to_string(dir.join(file))
+                    && let Ok(pid) = text.trim().parse()
+                {
+                    return pid;
+                }
+                assert!(Instant::now() < deadline, "no {file}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        // Gone, or ended and not yet reaped by whoever adopted it.
+        let gone = |pid: u32| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                    Err(_) => return,
+                    Ok(stat)
+                        if stat
+                            .rsplit_once(") ")
+                            .is_some_and(|(_, s)| s.starts_with('Z')) =>
+                    {
+                        return;
+                    }
+                    Ok(_) => {}
+                }
+                assert!(Instant::now() < deadline, "{pid} still runs");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        // `wait_output`, the grandchild holding the output.
+        let began = Instant::now();
+        let [child, _, out, _] = start(
+            &state,
+            "sh",
+            &["-c", "sleep 30 & echo $! > one; wait"],
+            2 << 2,
+        );
+        assert_eq!(
+            wait_output(&state, child as i32, out as i32, 0),
+            Err(ETIMEDOUT)
+        );
+        assert!(began.elapsed() < Duration::from_secs(5));
+        gone(pid("one"));
+        // Reading its output.
+        let began = Instant::now();
+        let [_, _, out, _] = start(
+            &state,
+            "sh",
+            &["-c", "sleep 30 & echo $! > two; exec sleep 30"],
+            2 << 2,
+        );
+        assert_eq!(pipe_read(&state, out as i32, 16), Err(ETIMEDOUT));
+        assert!(began.elapsed() < Duration::from_secs(5));
+        gone(pid("two"));
+        // Killed by the plugin.
+        let [child, ..] = start(&state, "sh", &["-c", "sleep 30 & echo $! > three; wait"], 0);
+        let grandchild = pid("three");
+        assert_eq!(kill(&state, child as i32), Ok(()));
+        gone(grandchild);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

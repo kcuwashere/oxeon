@@ -4613,6 +4613,7 @@ version = "0.0.15"
 dependencies = [
  "crossterm",
  "js-sys",
+ "libc",
  "oxeon-host",
  "oxeon-syntax",
  "target-lexicon",

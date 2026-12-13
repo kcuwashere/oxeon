@@ -432,6 +432,7 @@ fn built_plugin(
         Some(old) => *old = plugin,
         None => loaded.0.push(plugin),
     }
+    let ports = world.resource::<Core>().editor.ports();
     // A new version replaces the module of the source loaded: the mods'
     // plugin reloads it (`EditorHost::unloaded` first), with the machine's
     // grants of this version.
@@ -441,7 +442,7 @@ fn built_plugin(
             .get(&handle)
             .is_some()
     {
-        oxeon::set_mod_os(world, handle.id(), os_grants(&name, access, dir));
+        oxeon::set_mod_os(world, handle.id(), os_grants(&name, access, dir, ports));
         if let Some(mut source) = world.resource_mut::<Assets<OxeonSource>>().get_mut(&handle) {
             source.module = Some(module);
         }
@@ -454,7 +455,7 @@ fn built_plugin(
             module: Some(module),
             name: Some(name.clone()),
         });
-    oxeon::set_mod_os(world, handle.id(), os_grants(&name, access, dir));
+    oxeon::set_mod_os(world, handle.id(), os_grants(&name, access, dir, ports));
     world.spawn(OxeonMod(handle.clone()));
     reload::loaded(world, &name, handle);
 }
@@ -464,9 +465,14 @@ fn built_plugin(
 /// nothing else (no arguments but its name, no environment, input, clock,
 /// terminal, threads or host extensions), bounded so it never holds the
 /// editor ([`MACHINE_WAIT`], children in its folder, never the editor's
-/// ports). `None` for a plugin reaching nothing: it loads as every mod
-/// does.
-fn os_grants(name: &str, access: &Access, dir: &Path) -> Option<oxeon_runtime::OsGrants> {
+/// ports nor its sessions', `ports`). `None` for a plugin reaching
+/// nothing: it loads as every mod does.
+fn os_grants(
+    name: &str,
+    access: &Access,
+    dir: &Path,
+    ports: Arc<oxeon_editor::Ports>,
+) -> Option<oxeon_runtime::OsGrants> {
     if access.is_empty() {
         return None;
     }
@@ -481,6 +487,7 @@ fn os_grants(name: &str, access: &Access, dir: &Path) -> Option<oxeon_runtime::O
             wait: MACHINE_WAIT,
             dir: std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()),
             reserved_ports: oxeon_editor::machine::reserved_ports(),
+            ports: Some(oxeon_runtime::SharedPorts(Arc::new(ListenerPorts(ports)))),
         }),
         args: vec![name.to_owned()],
         dirs: access
@@ -504,6 +511,20 @@ fn os_grants(name: &str, access: &Access, dir: &Path) -> Option<oxeon_runtime::O
             .collect(),
         ..Default::default()
     })
+}
+
+/// The editor's ports as plugins' listeners take them
+/// (`oxeon_runtime::PluginBounds::ports`): never a session's.
+struct ListenerPorts(Arc<oxeon_editor::Ports>);
+
+impl oxeon_runtime::PluginPorts for ListenerPorts {
+    fn take(&self, port: u16) -> bool {
+        self.0.hold_listener(port)
+    }
+
+    fn give_back(&self, port: u16) {
+        self.0.release_listener(port);
+    }
 }
 
 fn refuse(world: &mut World, plugin: Option<String>, error: ApiError) {

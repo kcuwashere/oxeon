@@ -396,6 +396,73 @@ pub fn plugin(app: &mut App) {
     }
 }
 
+/// A plugin's listener and the editor's sessions never share a port: the
+/// editor won't attach to a port the plugin listens on (it would send the
+/// plugin the token), and the plugin can't listen on a session's.
+#[test]
+fn a_plugin_never_listens_on_a_sessions_port() {
+    let free = || {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let (mine, theirs) = (free(), free());
+    let root = folder("session-ports");
+    let dir = root.join("listener");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Oxeon.toml"),
+        "[package]\nname = \"listener\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\nnet = { listen = [\"127.0.0.1:*\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.ox"),
+        format!(
+            r#"use bevy::prelude::*;
+
+fn tick() {{
+    match std::net::TcpListener::bind("127.0.0.1:{mine}") {{
+        Ok(l) => {{
+            info!("mine: ok");
+            std::mem::forget(l);
+        }}
+        Err(e) => info!("mine: {{:?}}", e.kind()),
+    }}
+    match std::net::TcpListener::bind("127.0.0.1:{theirs}") {{
+        Ok(_) => info!("theirs: ok"),
+        Err(e) => info!("theirs: {{:?}}", e.kind()),
+    }}
+}}
+
+pub fn plugin(app: &mut App) {{
+    app.add_systems(Update, tick);
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let mut editor = Editor::with_config(root.join("config"));
+    editor
+        .run_line(&format!(":install \"{}\" net", dir.display()))
+        .unwrap();
+    // A session attaching to `theirs` (held as `:attach` holds it).
+    let _session = editor.ports().hold_session(theirs).unwrap();
+    let mut app = started(editor);
+    let (reports, logs) = frames(&mut app, 2);
+    for line in ["mine: ok", "theirs: PermissionDenied"] {
+        assert!(
+            logs.iter().any(|(_, l)| l == line),
+            "{line}: {reports:?} {logs:?}"
+        );
+    }
+    let error = app
+        .world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor
+        .run_line(&format!(":attach 127.0.0.1:{mine} token"))
+        .unwrap_err();
+    assert_eq!(error.code, "plugin_port", "{error}");
+}
+
 /// The machine's grants go to the plugin's own source only: the same
 /// module loaded as any other mod (as a game's mods are) reaches none of
 /// the machine, and is refused.

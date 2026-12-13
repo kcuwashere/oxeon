@@ -593,7 +593,7 @@ pub fn digest(dir: &Path) -> Result<String, ApiError> {
 /// refused, `bad_plugin`, wherever it is in the folders read (a link to
 /// nothing reaches nothing): the plugin builds from its own files, and a
 /// link out could make it build the user's.
-fn sources(dir: &Path) -> Result<Vec<(String, PathBuf)>, ApiError> {
+pub(crate) fn sources(dir: &Path) -> Result<Vec<(String, PathBuf)>, ApiError> {
     let bad = |message: String| ApiError::new("bad_plugin", message);
     let root = std::fs::canonicalize(dir)
         .map_err(|e| bad(format!("could not read `{}`: {e}", dir.display())))?;
