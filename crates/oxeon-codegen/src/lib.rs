@@ -258,6 +258,107 @@ impl HeapShape {
     pub fn is_plain(&self) -> bool {
         self.nodes.is_empty()
     }
+
+    /// The most values a node may unfold to within one value (its fields,
+    /// their fields, each element of an array; a `Vec` or `Box` counts
+    /// one): what the host walks before it reads more memory.
+    pub const MAX_UNFOLDED: u64 = 1 << 22;
+
+    /// Checks a shape that came from outside the compiler (a module's
+    /// metadata), as the host follows it: every node it names is one of
+    /// its own; no node holds itself but through a `Vec` or `Box` (whose
+    /// memory a value of it then takes); an array's elements take room
+    /// (`stride` > 0) and fit in 4 GiB; alignments are powers of two up
+    /// to 8; and no node unfolds to more than [`Self::MAX_UNFOLDED`]
+    /// values.
+    pub fn check(&self) -> std::result::Result<(), String> {
+        let n = self.nodes.len();
+        let index = |i: u32| {
+            ((i as usize) < n)
+                .then_some(i as usize)
+                .ok_or_else(|| format!("names node {i} of {n}"))
+        };
+        // Each node's children within a value of it.
+        let mut inside: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, node) in self.nodes.iter().enumerate() {
+            match node {
+                HeapNode::Fields(fs) => {
+                    for &(_, c) in fs {
+                        inside[i].push(index(c)?);
+                    }
+                }
+                HeapNode::Enum(vs) => {
+                    for &(_, c) in vs.iter().flatten() {
+                        inside[i].push(index(c)?);
+                    }
+                }
+                HeapNode::Array { stride, len, elem } => {
+                    if *stride == 0 || stride.checked_mul(*len).is_none() {
+                        return Err(format!(
+                            "has an array of {len} elements {stride} bytes apart"
+                        ));
+                    }
+                    inside[i].push(index(*elem)?);
+                }
+                HeapNode::Vec { align, elem: e, .. }
+                | HeapNode::Box {
+                    align, inner: e, ..
+                } => {
+                    if !align.is_power_of_two() || *align > 8 {
+                        return Err(format!("has memory aligned to {align}"));
+                    }
+                    if let Some(e) = e {
+                        index(*e)?;
+                    }
+                }
+            }
+        }
+        // Children before parents (Kahn's algorithm, from the leaves): a
+        // node left over is on a cycle.
+        let mut parents: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (p, cs) in inside.iter().enumerate() {
+            for &c in cs {
+                parents[c].push(p);
+            }
+        }
+        let mut waiting: Vec<usize> = inside.iter().map(Vec::len).collect();
+        let mut ready: Vec<usize> = (0..n).filter(|&i| waiting[i] == 0).collect();
+        let mut unfolded = vec![0u64; n];
+        let mut done = 0;
+        while let Some(i) = ready.pop() {
+            done += 1;
+            let sum = |fs: &[(u32, u32)]| {
+                fs.iter()
+                    .fold(0u64, |s, &(_, c)| s.saturating_add(unfolded[c as usize]))
+            };
+            let count = match &self.nodes[i] {
+                HeapNode::Fields(fs) => sum(fs),
+                HeapNode::Enum(vs) => vs.iter().map(|v| sum(v)).max().unwrap_or(0),
+                HeapNode::Array { len, elem, .. } => {
+                    unfolded[*elem as usize].saturating_mul(u64::from(*len))
+                }
+                HeapNode::Vec { .. } | HeapNode::Box { .. } => 0,
+            }
+            .saturating_add(1);
+            if count > Self::MAX_UNFOLDED {
+                return Err(format!(
+                    "unfolds to more than {} values",
+                    Self::MAX_UNFOLDED
+                ));
+            }
+            unfolded[i] = count;
+            for &p in &parents[i] {
+                waiting[p] -= 1;
+                if waiting[p] == 0 {
+                    ready.push(p);
+                }
+            }
+        }
+        if done < n {
+            return Err("holds itself but through a `Vec` or `Box`".to_owned());
+        }
+        Ok(())
+    }
 }
 
 /// One kind of value in a [`HeapShape`]; `u32`s naming nodes are indexes

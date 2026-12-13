@@ -1016,6 +1016,9 @@ impl Call<'_, '_, '_, '_, '_> {
         // whole while the call's memory is still there.
         let mut calls = calls;
         if let Err(e) = crate::captures::save_observed(m, &mut calls, &mut mem) {
+            // Those it copied whole are dropped, as the commands keeping
+            // them won't apply.
+            crate::captures::drop_unapplied(m, &mut calls);
             return Err((e.into(), calls));
         }
         let mut loads = Vec::new();
@@ -1172,6 +1175,7 @@ impl Call<'_, '_, '_, '_, '_> {
                 // fail as holding a handle the mod wasn't given, and its
                 // next call loads the path again. Rare, and no worse.)
                 m.handles.forget(&loads);
+                crate::captures::drop_unapplied(m, &mut calls);
                 return Err((e.into(), calls));
             }
         };

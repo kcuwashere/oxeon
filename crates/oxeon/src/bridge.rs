@@ -638,10 +638,48 @@ pub(crate) fn apply_commands(
         counts: m.observer_counts.clone(),
         rooms: observed_entities(&calls).into(),
     };
-    refuse_child_of_cycles(world, m, &calls)?;
+    let mut calls = calls;
     // Bevy's own entities are as good as gone to a mod (`reach.rs`).
     let engine = crate::reach::engine_components(world, registry);
-    crate::reach::refuse_out_of_reach(world, m, &calls, &engine, mem)?;
+    if let Err(e) = refuse_child_of_cycles(world, m, &calls)
+        .and_then(|()| crate::reach::refuse_out_of_reach(world, m, &calls, &engine, mem))
+    {
+        // Not applied: the closures its `observe`s would keep are dropped.
+        crate::captures::drop_unapplied(m, &mut calls);
+        return Err(e);
+    }
+    let mut calls = calls.into_iter().peekable();
+    let result = apply_each(
+        world,
+        registry,
+        m,
+        &mut calls,
+        mem,
+        depth,
+        &mut reserved,
+        &engine,
+    );
+    if result.is_err() {
+        // Those it didn't get to aren't applied either.
+        let mut rest: Vec<HostCall> = calls.collect();
+        crate::captures::drop_unapplied(m, &mut rest);
+    }
+    result
+}
+
+/// Applies `calls` in order, for [`apply_commands`]: on `Err`, those
+/// after the one that failed are left in `calls`.
+#[allow(clippy::too_many_arguments)]
+fn apply_each(
+    world: &mut World,
+    registry: &TypeRegistry,
+    m: &std::sync::Arc<LoadedMod>,
+    calls: &mut std::iter::Peekable<std::vec::IntoIter<HostCall>>,
+    mem: &mut dyn Memory,
+    depth: u32,
+    reserved: &mut crate::events::Reserved,
+    engine: &[bevy_ecs::component::ComponentId],
+) -> Result<(), String> {
     let mut spawned: HashMap<u64, Entity> = HashMap::new();
     let resolve = |bits: u64, spawned: &HashMap<u64, Entity>, world: &World| -> Option<Entity> {
         let entity = if bits & PROVISIONAL != 0 {
@@ -649,10 +687,9 @@ pub(crate) fn apply_commands(
         } else {
             Entity::try_from_bits(bits)?
         };
-        (world.get_entity(entity).is_ok() && !crate::reach::is_engine(world, entity, &engine))
+        (world.get_entity(entity).is_ok() && !crate::reach::is_engine(world, entity, engine))
             .then_some(entity)
     };
-    let mut calls = calls.into_iter().peekable();
     while let Some(call) = calls.next() {
         match call {
             // (Loaded when the call returned: see `load_assets`.)
@@ -848,25 +885,28 @@ pub(crate) fn apply_commands(
                     key: entity,
                     bytes: image.room(),
                 });
-                let give_back = || {
+                // Not applied: its room goes back, and the closure value
+                // is dropped (as Bevy drops a failed command's).
+                let give_back = |image| {
                     crate::events::give_back(&m.observer_counts, room);
+                    crate::captures::drop_unkept(m, observer, image);
                 };
                 // Checked by `check_commands`.
                 let Some(Ok(observes)) = m.observes.get().and_then(|o| o.get(observer as usize))
                 else {
-                    give_back();
+                    give_back(image);
                     return Err(
                         "a command names an observer that can't observe an entity".to_owned()
                     );
                 };
                 let Some(e) = resolve(entity, &spawned, world) else {
-                    give_back();
+                    give_back(image);
                     continue;
                 };
                 let info = match entity_observer(m, observer) {
                     Ok((info, _)) => info,
                     Err(err) => {
-                        give_back();
+                        give_back(image);
                         return Err(err);
                     }
                 };
@@ -875,7 +915,7 @@ pub(crate) fn apply_commands(
                     // Unloaded since the call: its observers are gone,
                     // and none is added.
                     let Some(observing) = observing.as_mut() else {
-                        give_back();
+                        give_back(image);
                         continue;
                     };
                     // (Those despawned with their entities are left out

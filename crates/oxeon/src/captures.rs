@@ -106,6 +106,10 @@ fn append(bytes: &mut Vec<u8>, block: &[u8], align: u32) -> Result<usize, String
     Ok(at)
 }
 
+/// The most values [`save`] has waiting: four times the pointers 1 MiB
+/// holds (a tampered shape could make it more).
+const MAX_WORK: usize = MAX_CAPTURE_BYTES;
+
 /// The closure value `root` (its bytes, read from the mod's memory), with
 /// what its captures own as `shape` says, as an [`Image`] of at most
 /// [`MAX_CAPTURE_BYTES`]. A `Vec`'s capacity becomes its length (an empty
@@ -134,6 +138,11 @@ pub(crate) fn save(
         steps = steps
             .checked_sub(1)
             .ok_or("the captures' shape doesn't end")?;
+        // Each value waiting holds a pointer (4 bytes at least) or a
+        // field around one, so the captures' room bounds this too.
+        if work.len() > MAX_WORK {
+            return Err("the captures' shape doesn't end".to_owned());
+        }
         let node = shape
             .nodes
             .get(node as usize)
@@ -218,11 +227,16 @@ pub(crate) fn save(
 /// ended, holds pointers into it): each `observe`'s `captures` becomes its
 /// [`Image`]'s bytes, and `relocs` its pointers. Those naming an observer
 /// that isn't one are left for `check_commands` to refuse.
+///
+/// On `Err`, those it didn't copy whole are emptied (their pointers are
+/// into the call's memory, gone after it): [`drop_unapplied`] drops only
+/// those it did.
 pub(crate) fn save_observed(
     m: &LoadedMod,
     calls: &mut [HostCall],
     mem: &mut dyn Memory,
 ) -> Result<(), String> {
+    let mut result = Ok(());
     for call in calls {
         let HostCall::Observe {
             observer,
@@ -242,25 +256,101 @@ pub(crate) fn save_observed(
         if heap.is_plain() {
             continue;
         }
+        if result.is_err() {
+            captures.clear();
+            continue;
+        }
         if captures.len() != size {
-            return Err(format!(
+            result = Err(format!(
                 "`{}` captures {size} bytes, but the command gives {}",
                 info.name,
                 captures.len()
             ));
+            captures.clear();
+            continue;
         }
-        let image = save(heap, std::mem::take(captures), mem)?;
-        *captures = image.bytes;
-        *relocs = image.relocs;
+        match save(heap, std::mem::take(captures), mem) {
+            Ok(image) => {
+                *captures = image.bytes;
+                *relocs = image.relocs;
+            }
+            Err(e) => result = Err(e),
+        }
     }
-    Ok(())
+    result
 }
 
-/// A closure value to drop in the mod: its observer went.
+/// Queues the drop of an `observe`'s closure value that no observer
+/// keeps (the command didn't apply: its entity was gone, the mod
+/// unloaded, the call failed a check), as Bevy drops the closure of a
+/// command that fails. Only one copied whole (`save_observed`) is: one
+/// it emptied, or one with the wrong size, is left alone.
+pub(crate) fn drop_unkept(m: &LoadedMod, observer: u32, image: Image) {
+    let Ok((info, size)) = bridge::entity_observer(m, observer) else {
+        return;
+    };
+    let Some(oxeon_compiler::SystemParam::Captures {
+        drop: Some(export), ..
+    }) = info.params.first()
+    else {
+        return;
+    };
+    if image.bytes.len() < size {
+        return;
+    }
+    queue_drop(&m.observer_counts, &m.capture_drops, export.clone(), image);
+}
+
+/// [`drop_unkept`] for each `observe` in `calls` (taking its captures):
+/// a call's commands that won't apply, after [`save_observed`].
+pub(crate) fn drop_unapplied(m: &LoadedMod, calls: &mut [HostCall]) {
+    for call in calls {
+        if let HostCall::Observe {
+            observer,
+            captures,
+            relocs,
+            ..
+        } = call
+        {
+            let image = Image {
+                bytes: std::mem::take(captures),
+                relocs: std::mem::take(relocs),
+            };
+            drop_unkept(m, *observer, image);
+        }
+    }
+}
+
+/// Queues `image` to be dropped by `export`, its room counted in
+/// `counts` until the drop has run (so a mod can't pile up closure
+/// values to drop faster than its fuel drops them: its `observe`s are
+/// refused while they fill its room).
+fn queue_drop(counts: &SharedObserverCounts, queue: &DropQueue, export: String, image: Image) {
+    let room = image.room();
+    crate::events::hold_bytes(counts, room);
+    lock(queue).push(PendingDrop {
+        export,
+        image,
+        counts: counts.clone(),
+        room,
+    });
+}
+
+/// A closure value to drop in the mod: its observer went. Its room
+/// stays counted against [`MAX_CAPTURE_BYTES`] until it's dropped (run,
+/// failed, or let go with its mod).
 pub(crate) struct PendingDrop {
     /// The export that drops it (`{closure@id} drop`).
     export: String,
     image: Image,
+    counts: SharedObserverCounts,
+    room: usize,
+}
+
+impl Drop for PendingDrop {
+    fn drop(&mut self) {
+        crate::events::give_bytes(&self.counts, self.room);
+    }
 }
 
 /// A mod's closure values to drop, run by [`run_drops`].
@@ -317,13 +407,17 @@ impl Kept {
 
 impl Drop for Kept {
     fn drop(&mut self) {
-        crate::events::give_bytes(&self.counts, self.extra);
+        // Counted again as queued first, so the mod's room never shows
+        // it free before its drop has run.
         if let Some((export, queue)) = self.drop.take() {
-            lock(&queue).push(PendingDrop {
+            queue_drop(
+                &self.counts,
+                &queue,
                 export,
-                image: std::mem::take(&mut self.image),
-            });
+                std::mem::take(&mut self.image),
+            );
         }
+        crate::events::give_bytes(&self.counts, self.extra);
     }
 }
 
@@ -332,13 +426,13 @@ impl Drop for Kept {
 /// they log logged and a failure reported as a call's. Those the frame's
 /// fuel doesn't cover wait for the next frame.
 pub(crate) fn run_drops(world: &mut World, m: &LoadedMod) {
-    let pending = std::mem::take(&mut *lock(&m.capture_drops));
-    if pending.is_empty() {
+    if lock(&m.capture_drops).is_empty() {
         return;
     }
     let frame = world
         .get_resource::<crate::systems::ModFrame>()
         .map_or(0, |f| f.0);
+    // (The queue is kept if there's no instance to run them in.)
     let mut instance = match m.take_instance() {
         Ok(instance) => instance,
         Err(e) => {
@@ -346,6 +440,7 @@ pub(crate) fn run_drops(world: &mut World, m: &LoadedMod) {
             return;
         }
     };
+    let pending = std::mem::take(&mut *lock(&m.capture_drops));
     let mut lines = Vec::new();
     let mut failed = Vec::new();
     let mut pending = pending.into_iter();
@@ -366,7 +461,7 @@ pub(crate) fn run_drops(world: &mut World, m: &LoadedMod) {
                 queue.extend(later);
                 break;
             }
-            Err(Some(e)) => failed.push((p.export, e)),
+            Err(Some(e)) => failed.push((p.export.clone(), e)),
         }
     }
     m.give_back(instance);
@@ -428,5 +523,76 @@ fn report(world: &mut World, m: &LoadedMod, what: &str, e: CallFailure) {
             world.write_message(crate::ModReport::Failed(failure));
         }
         Err(panic) => std::panic::panic_any(panic),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::{Room, SharedObserverCounts, reserve_observers, take_bytes, take_reserved};
+
+    /// A closure observer's captures waiting for their drop still count
+    /// against the mod's room: an `observe` is refused until the drop has
+    /// run, so despawning observers faster than their drops run can't
+    /// make the host hold more than [`MAX_CAPTURE_BYTES`].
+    #[test]
+    fn captures_waiting_for_their_drop_keep_their_room() {
+        let counts = SharedObserverCounts::default();
+        let queue = DropQueue::default();
+        let half = MAX_CAPTURE_BYTES / 2 + 1;
+        let room = Room {
+            key: 1,
+            bytes: half,
+        };
+        reserve_observers(&counts, &[room]).unwrap();
+        let slot = take_reserved(&counts, room, Entity::PLACEHOLDER);
+        let mut kept = Kept::new(
+            Image::plain(vec![0; half]),
+            counts.clone(),
+            Some(("{closure@0} drop".to_owned(), queue.clone())),
+        );
+        // Grown by 100 bytes since.
+        kept.resize(half + 100).unwrap();
+        assert!(take_bytes(&counts, half).is_err(), "kept");
+        // The observer goes (its slot and its captures, in either order).
+        drop(slot);
+        drop(kept);
+        assert_eq!(lock(&queue).len(), 1);
+        assert!(
+            take_bytes(&counts, half).is_err(),
+            "queued, not dropped yet"
+        );
+        assert!(
+            reserve_observers(
+                &counts,
+                &[Room {
+                    key: 2,
+                    bytes: half
+                }]
+            )
+            .is_err(),
+            "an `observe` is refused meanwhile"
+        );
+        // Its drop runs (or fails, or the mod goes): its room is free.
+        lock(&queue).clear();
+        take_bytes(&counts, MAX_CAPTURE_BYTES).unwrap();
+    }
+
+    /// A shape from a tampered module whose nodes each name many others
+    /// (here one that names itself a thousand times) stops with an error
+    /// within a bounded walk, without reading memory.
+    #[test]
+    fn a_tampered_shape_stops_the_walk() {
+        let shape = HeapShape {
+            nodes: vec![HeapNode::Fields(vec![(0, 0); 1000])],
+        };
+        let mut mem = crate::heap::Bytes {
+            base: 0,
+            bytes: Vec::new(),
+            left: 0,
+        };
+        let e = save(&shape, vec![0; 8], &mut mem).unwrap_err();
+        assert!(e.contains("doesn't end"), "{e}");
+        assert!(shape.check().is_err());
     }
 }

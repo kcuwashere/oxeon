@@ -3624,3 +3624,271 @@ fn entities_in_vecs_and_options_are_out_of_reach_too() {
     assert!(world.get_entity(resource).is_ok());
     assert!(world.get::<Squad>(resource).is_none());
 }
+
+/// A module whose metadata gives a closure observer's captures a shape
+/// the host can't follow to an end (tampered with, or built by
+/// something else) doesn't load: a node holding itself but through a
+/// `Vec` or `Box` (directly, or through an enum or an array), or arrays
+/// of arrays unfolding past `HeapShape::MAX_UNFOLDED`. A type holding
+/// itself through a `Box` (a list) loads.
+#[test]
+fn tampered_capture_shapes_are_refused_when_a_module_loads() {
+    use oxeon_compiler::{HeapNode, HeapShape, SystemParam};
+    let app = pressing_game(None::<fn(On<Pressed>)>);
+    let prelude = app
+        .world()
+        .resource::<oxeon::OxeonBindings>()
+        .prelude
+        .clone();
+    let source = r#"
+enum List { Nil, Cons(String, Box<List>) }
+
+fn setup(mut commands: Commands) {
+    let list = List::Cons(String::from("a"), Box::new(List::Cons(String::from("b"), Box::new(List::Nil))));
+    commands.spawn(Health { hp: 1.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        if let List::Cons(s, _) = &list {
+            info!("{s}");
+        }
+    });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#;
+    let mut compiled = oxeon_compiler::compile_with_prelude(source, &prelude).unwrap();
+    // The compiler's own (the list holds itself through its `Box`).
+    let own = compiled
+        .systems
+        .iter()
+        .find_map(|s| match s.params.first() {
+            Some(SystemParam::Captures { heap, .. }) => Some(heap.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(own.check().is_ok(), "{own:?}");
+    let mut with = |nodes: Vec<HeapNode>| {
+        for s in &mut compiled.systems {
+            if let Some(SystemParam::Captures { heap, .. }) = s.params.first_mut() {
+                heap.nodes = nodes.clone();
+            }
+        }
+        let module = oxeon_compiler::metadata::embed(&compiled, &prelude);
+        oxeon_compiler::metadata::load(&module, &prelude).map(|_| ())
+    };
+
+    assert!(with(own.nodes.clone()).is_ok());
+    let vec_of = |elem| HeapNode::Vec {
+        size: 4,
+        align: 4,
+        elem: Some(elem),
+    };
+    let bad = [
+        vec![HeapNode::Fields(vec![(0, 0)])],
+        vec![
+            HeapNode::Fields(vec![(0, 1)]),
+            HeapNode::Enum(vec![vec![], vec![(4, 0)]]),
+        ],
+        vec![HeapNode::Array {
+            stride: 4,
+            len: 2,
+            elem: 0,
+        }],
+        vec![
+            HeapNode::Array {
+                stride: 1,
+                len: 1 << 20,
+                elem: 1,
+            },
+            HeapNode::Array {
+                stride: 1,
+                len: 1 << 20,
+                elem: 2,
+            },
+            vec_of(2),
+        ],
+        vec![
+            HeapNode::Array {
+                stride: 0,
+                len: 4,
+                elem: 1,
+            },
+            vec_of(1),
+        ],
+        vec![HeapNode::Box {
+            size: 4,
+            align: 3,
+            inner: None,
+        }],
+    ];
+    for nodes in bad {
+        let shape = HeapShape {
+            nodes: nodes.clone(),
+        };
+        assert!(shape.check().is_err(), "{nodes:?}");
+        assert!(with(nodes.clone()).is_err(), "{nodes:?}");
+    }
+    // Holding itself through a `Vec` takes memory each time round: fine.
+    assert!(with(vec![HeapNode::Fields(vec![(0, 1)]), vec_of(0)]).is_ok());
+}
+
+/// The closure of an `observe` that doesn't apply is dropped, as Bevy
+/// drops a command's: its entity gone by then, or the call failing a
+/// check after it returned (here: 65 observers on one entity, past the
+/// limit of 64), each once.
+#[test]
+fn closures_of_observes_that_dont_apply_are_dropped() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let failed = load_failing(
+        &mut app,
+        r#"
+struct Loud(String);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        info!("drop {}", self.0);
+    }
+}
+
+fn gone(mut commands: Commands) {
+    let e = commands.spawn(Health { hp: 1.0, hits: 0 }).id();
+    commands.entity(e).despawn();
+    let loud = Loud(String::from("gone"));
+    commands.entity(e).observe(move |_p: On<Pressed>| {
+        info!("{}", loud.0);
+    });
+}
+
+fn many(mut commands: Commands, mut tally: ResMut<Tally>) {
+    if tally.n == 0 {
+        return;
+    }
+    tally.n = 0;
+    let e = commands.spawn(Health { hp: 1.0, hits: 0 }).id();
+    for i in 0..65 {
+        let loud = Loud(format!("n{i}"));
+        commands.entity(e).observe(move |_p: On<Pressed>| {
+            info!("{}", loud.0);
+        });
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, gone);
+    app.add_systems(Update, many);
+}
+"#,
+    );
+    assert!(failed.is_empty(), "{failed:?}");
+    let base = observers(&mut app);
+    app.update();
+    assert_eq!(logs(&mut app), ["drop gone"]);
+    app.world_mut().resource_mut::<Tally>().n = 1;
+    app.update();
+    let failed = failures(&mut app);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0]
+            .error
+            .contains("more than 64 observers on one entity"),
+        "{failed:?}"
+    );
+    app.update();
+    let mut dropped = logs(&mut app);
+    dropped.sort();
+    let mut expected: Vec<String> = (0..65).map(|i| format!("drop n{i}")).collect();
+    expected.sort();
+    assert_eq!(dropped, expected);
+    assert_eq!(observers(&mut app), base);
+    app.update();
+    assert!(logs(&mut app).is_empty(), "none dropped twice");
+}
+
+/// Captured enums are followed by the variant their tag names, as
+/// Oxeon lays them out (the tag is the variant's index, at offset 0,
+/// whatever discriminants the enum gives: `A = 5`), and `Option`s of a
+/// `Box` or `String` (which Rust lays out with a niche, Oxeon with a
+/// tag) the same: each keeps what it holds between events, and is
+/// dropped once.
+#[test]
+fn captured_enums_with_discriminants_and_options_keep_what_they_hold() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let failed = load_failing(
+        &mut app,
+        r#"
+struct Loud(String);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        info!("drop {}", self.0);
+    }
+}
+
+#[repr(u32)]
+enum Held {
+    Empty = 5,
+    Name(String) = 9,
+    Both(String, Box<Loud>) = 2,
+}
+
+fn setup(mut commands: Commands) {
+    let mut held = Held::Name(String::from("x"));
+    let mut boxed: Option<Box<Loud>> = Some(Box::new(Loud(String::from("boxed"))));
+    let mut name: Option<String> = None;
+    commands.spawn(Health { hp: 1.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        match &held {
+            Held::Empty => info!("empty"),
+            Held::Name(s) => info!("name {s}"),
+            Held::Both(s, l) => info!("both {s} {}", l.0),
+        }
+        info!("{:?} {}", name, boxed.as_ref().map_or("none", |b| b.0.as_str()));
+        held = match &held {
+            Held::Name(s) => Held::Both(format!("{s}y"), Box::new(Loud(String::from("both")))),
+            Held::Both(..) => Held::Empty,
+            Held::Empty => Held::Both(String::from("z"), Box::new(Loud(String::from("again")))),
+        };
+        name = Some(String::from("named"));
+        if boxed.is_none() {
+            boxed = Some(Box::new(Loud(String::from("never"))));
+        }
+    });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#,
+    );
+    assert!(failed.is_empty(), "{failed:?}");
+    app.update();
+    let mut q = app.world_mut().query::<(Entity, &Health)>();
+    let e = q.iter(app.world()).next().unwrap().0;
+    let mut said = Vec::new();
+    for _ in 0..3 {
+        app.world_mut().commands().trigger(Pressed {
+            entity: e,
+            by: e,
+            times: 1,
+        });
+        app.update();
+        said.extend(logs(&mut app));
+    }
+    assert!(failures(&mut app).is_empty());
+    assert_eq!(
+        said,
+        [
+            "name x",
+            "None boxed",
+            "both xy both",
+            "Some(\"named\") boxed",
+            "drop both",
+            "empty",
+            "Some(\"named\") boxed",
+        ]
+    );
+    app.world_mut().despawn(e);
+    app.update();
+    let mut dropped = logs(&mut app);
+    dropped.sort();
+    assert_eq!(dropped, ["drop again", "drop boxed"]);
+}

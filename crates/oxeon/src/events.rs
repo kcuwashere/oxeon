@@ -446,7 +446,15 @@ pub(crate) fn take_bytes(counts: &SharedObserverCounts, n: usize) -> Result<(), 
     Ok(())
 }
 
-/// Gives back `n` bytes [`take_bytes`] took.
+/// Counts `n` bytes that are held already, past the limit if need be:
+/// a closure value waiting for its drop (`captures::PendingDrop`), whose
+/// room was counted while its observer kept it.
+pub(crate) fn hold_bytes(counts: &SharedObserverCounts, n: usize) {
+    let mut c = lock(counts);
+    c.bytes = c.bytes.saturating_add(n);
+}
+
+/// Gives back `n` bytes [`take_bytes`] or [`hold_bytes`] took.
 pub(crate) fn give_bytes(counts: &SharedObserverCounts, n: usize) {
     let mut c = lock(counts);
     c.bytes = c.bytes.saturating_sub(n);

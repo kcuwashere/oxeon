@@ -568,8 +568,8 @@ impl Reader<'_> {
         }
         Some(v)
     }
-    /// A [`HeapShape`]: its nodes name only nodes it has (the host
-    /// follows them).
+    /// A [`HeapShape`], checked as the host follows it
+    /// ([`HeapShape::check`]).
     fn heap(&mut self) -> Option<HeapShape> {
         let n = self.len()?;
         let node = |r: &mut Reader| r.u32().filter(|&i| (i as usize) < n);
@@ -614,7 +614,11 @@ impl Reader<'_> {
                 _ => return None,
             });
         }
-        Some(HeapShape { nodes })
+        // Followed by the host: no cycle that reads no memory, nothing
+        // unfolding without end.
+        let shape = HeapShape { nodes };
+        shape.check().ok()?;
+        Some(shape)
     }
     fn layout(&mut self) -> Option<Layout> {
         let name = self.str()?;
