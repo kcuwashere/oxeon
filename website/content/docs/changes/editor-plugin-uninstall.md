@@ -1,0 +1,2 @@
+- The editor's `:uninstall <name>` removes a plugin: out of `Plugins.lock` and the running editor, its panels closed and its commands removed.
+- `Plugins.lock` records a digest of a folder plugin's files at install (`digest = "sha256:.."`, also shown by `:inspect`); `:plugins` marks a folder whose files changed since as `changed`. A changed plugin still loads with the grants approved.

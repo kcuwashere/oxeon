@@ -13,6 +13,7 @@
 //! installing again changes. Each round the app reads `Plugins.lock`
 //! again: a plugin installed again from another folder is watched there
 //! (and reloaded from it), one installed from git or removed no longer is.
+//! One uninstalled with `:uninstall` is forgotten at once ([`forget`]).
 //!
 //! The files are looked at on a thread of their own, one round at a time,
 //! so a big folder never holds up the editor's frames; a round stops at
@@ -39,10 +40,12 @@ pub const WATCH_EVERY: Duration = Duration::from_millis(500);
 
 /// The most entries (files and folders, of any name) a round looks at in
 /// one plugin's folder: past them, the rest is left out of the comparison.
-pub const MAX_WATCHED_ENTRIES: usize = 4096;
+/// (The core's limit for a plugin's digest, which refuses a bigger folder.)
+pub const MAX_WATCHED_ENTRIES: usize = oxeon_editor::MAX_PLUGIN_ENTRIES;
 
-/// How many folders deep in a plugin's folder a round looks.
-pub const MAX_WATCHED_DEPTH: usize = 8;
+/// How many folders deep in a plugin's folder a round looks (as deep as
+/// its digest's files are read).
+pub const MAX_WATCHED_DEPTH: usize = oxeon_editor::MAX_PLUGIN_DEPTH;
 
 /// The most plugins built at once, on reloading.
 pub const MAX_BUILDS: usize = 2;
@@ -101,6 +104,14 @@ pub(crate) fn watch(world: &mut World, name: &str, source: &str) {
         .resource_mut::<Watched>()
         .plugins
         .insert(name.to_owned(), watch);
+}
+
+/// Stops watching the plugin `name` (uninstalled): a build under way is
+/// dropped as it finishes, and a change queued isn't built.
+pub(crate) fn forget(world: &mut World, name: &str) {
+    let mut watched = world.resource_mut::<Watched>();
+    watched.plugins.remove(name);
+    watched.queued.retain(|n| n != name);
 }
 
 /// The source of the plugin `name`'s module, if it's loaded.

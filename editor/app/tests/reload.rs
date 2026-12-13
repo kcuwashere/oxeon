@@ -458,3 +458,69 @@ fn the_old_versions_observers_hear_nothing() {
     assert_eq!(run.logged("heard v2"), 1, "{:?}", run.seen);
     assert_eq!(run.logged("heard v1"), 0, "{:?}", run.seen);
 }
+
+/// `:uninstall` takes a plugin out of the running editor: its panel closes
+/// and its commands go at once, its calls are refused, its systems stop,
+/// and its folder is no longer watched. The other plugins run on.
+#[test]
+fn an_uninstalled_plugin_stops_running() {
+    let root = folder("uninstall");
+    let mut editor = Editor::with_config(root.join("config"));
+    let dir = install(&mut editor, &root, "leaving", &plugin_source("v1", &[]));
+    let ticking = root.join("ticking");
+    std::fs::create_dir_all(ticking.join("src")).unwrap();
+    manifest(&ticking, "\"read\"");
+    std::fs::write(ticking.join("src/lib.ox"), caller_source("t1")).unwrap();
+    editor
+        .run_line(&format!(":install \"{}\" read", ticking.display()))
+        .unwrap();
+    let mut run = Run::start(editor);
+    assert_eq!(run.line(":kept"), Ok(json!("v1")));
+    assert_eq!(run.panels().len(), 1);
+    run.until("ticking", |run| run.logged("t1 not_granted") > 0);
+    let panel = bevy_ecs::entity::Entity::from_bits(run.panels()[0].1);
+
+    let removed = run.line(":uninstall ticking").unwrap();
+    assert_eq!(removed["name"], "ticking");
+    run.frames(3);
+    assert!(
+        run.app
+            .world()
+            .resource::<Core>()
+            .running("ticking")
+            .is_none()
+    );
+    let ticks = run.logged("t1 not_granted");
+    run.frames(5);
+    assert_eq!(run.logged("t1 not_granted"), ticks, "{:?}", run.seen);
+    let loaded = &run.app.world().resource::<LoadedPlugins>().0;
+    assert_eq!(loaded.len(), 1, "{loaded:?}");
+
+    let removed = run.line(":uninstall leaving").unwrap();
+    assert_eq!(removed["name"], "leaving");
+    assert_eq!(run.line(":kept").unwrap_err().code, "unknown_command");
+    assert!(run.panels().is_empty());
+    run.frames(3);
+    assert!(
+        run.app.world().get_entity(panel).is_err(),
+        "its panel's node"
+    );
+    assert!(
+        run.app
+            .world()
+            .resource::<Core>()
+            .running("leaving")
+            .is_none()
+    );
+    assert_eq!(run.line(":plugins"), Ok(json!([])));
+
+    // Its folder changing loads nothing.
+    std::fs::write(dir.join("src/lib.ox"), plugin_source("v2", &[])).unwrap();
+    let start = Instant::now();
+    while start.elapsed() < oxeon_editor_app::WATCH_EVERY * 4 {
+        std::thread::sleep(Duration::from_millis(10));
+        run.frame();
+    }
+    assert_eq!(run.logged("started v2"), 0, "{:?}", run.seen);
+    assert!(run.seen.refused.is_empty(), "{:?}", run.seen);
+}

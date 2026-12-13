@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bevy_app::{App, Startup, TaskPoolPlugin};
+use bevy_app::{App, Last, Startup, TaskPoolPlugin};
 use bevy_asset::{AssetPlugin, Assets};
 use bevy_ecs::message::{Message, Messages};
 use bevy_ecs::prelude::*;
@@ -262,7 +262,8 @@ fn editor_app(mut app: App, mut editor: Editor) -> App {
         .init_resource::<LoadedPlugins>()
         .init_resource::<PluginBuild>()
         .add_message::<PluginRefused>()
-        .add_systems(Startup, load_plugins);
+        .add_systems(Startup, load_plugins)
+        .add_systems(Last, unload_uninstalled);
     events::add(&mut app);
     // Plugins' queries skip each other's panels, opened once they run.
     oxeon::OwnedByMod::isolate_queries(app.world_mut());
@@ -312,6 +313,45 @@ fn load_plugins(world: &mut World) {
         };
         let built = build(&package, &prelude, &how);
         built_plugin(world, name, package.plugin, built);
+    }
+}
+
+/// Takes the plugins uninstalled (`:uninstall`) out of the world: their
+/// calls are refused from now on (the core closed their panels and
+/// removed their commands already), they're no longer watched, and their
+/// modules are removed, which the mods' plugin answers by taking their
+/// systems and observers out (`EditorHost::unloaded` follows, with nothing
+/// left to do).
+fn unload_uninstalled(world: &mut World) {
+    let names = world.resource_mut::<Core>().editor.take_uninstalled();
+    if names.is_empty() {
+        return;
+    }
+    for name in &names {
+        reload::forget(world, name);
+        let mut core = world.resource_mut::<Core>();
+        core.running.remove(name);
+        core.reloading.remove(name);
+        world
+            .resource_mut::<LoadedPlugins>()
+            .0
+            .retain(|p| p.name() != name);
+    }
+    let mut mods = world.query::<(Entity, &OxeonMod)>();
+    let sources = world.resource::<Assets<OxeonSource>>();
+    let gone: Vec<(Entity, bevy_asset::AssetId<OxeonSource>)> = mods
+        .iter(world)
+        .filter(|(_, m)| {
+            sources
+                .get(&m.0)
+                .and_then(|s| s.name.as_ref())
+                .is_some_and(|n| names.contains(n))
+        })
+        .map(|(entity, m)| (entity, m.0.id()))
+        .collect();
+    for (entity, id) in gone {
+        world.despawn(entity);
+        world.resource_mut::<Assets<OxeonSource>>().remove(id);
     }
 }
 

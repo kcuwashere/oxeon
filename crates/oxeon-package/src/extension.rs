@@ -240,7 +240,6 @@ pub(crate) fn extension_in(root: &Path, name: &str) -> Result<PathBuf, String> {
 /// A symbolic link, or anything but a file or a folder, is refused: what
 /// it names could change without the folder changing.
 pub fn content_hash(dir: &Path) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
     fn walk(
         root: &Path,
         rel: &mut Vec<String>,
@@ -294,6 +293,16 @@ pub fn content_hash(dir: &Path) -> Result<String, String> {
     }
     let mut files = Vec::new();
     walk(dir, &mut Vec::new(), &mut files)?;
+    files_hash(files)
+}
+
+/// The SHA-256 of `files`, each a path (`/`-separated, from the folder
+/// they're in) and the file to read: each as its path's length and bytes,
+/// then its contents' length and bytes, in order of path. What
+/// [`content_hash`] gives for a folder's files, and the editor for a
+/// plugin's.
+pub fn files_hash(mut files: Vec<(String, PathBuf)>) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
     files.sort();
     let mut hash = Sha256::new();
     for (rel, path) in files {

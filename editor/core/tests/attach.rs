@@ -479,6 +479,7 @@ fn short_names_and_namespaces() {
             "core.step",
             "core.theme",
             "core.timing",
+            "core.uninstall",
             "demo.get",
             "demo.thing",
             "other.thing",
