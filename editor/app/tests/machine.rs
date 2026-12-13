@@ -2123,6 +2123,7 @@ fn fetch(trust: bool, lenient: bool) -> Result<String, String> {
     let mut tls = connector.connect("localhost", tcp).map_err(|e| e.to_string())?;
     tls.write_all(b"GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n")
         .map_err(|e| format!("write: {:?}", e.kind()))?;
+    tls.flush().map_err(|e| format!("flush: {:?}", e.kind()))?;
     let mut got = Vec::new();
     tls.read_to_end(&mut got).map_err(|e| format!("read: {:?}", e.kind()))?;
     tls.shutdown().map_err(|e| format!("shutdown: {:?}", e.kind()))?;
@@ -2282,6 +2283,7 @@ fn upload() -> Result<String, String> {
         tls.write_all(&chunk).map_err(|e| format!("write: {:?}", e.kind()))?;
         sent += chunk.len();
     }
+    tls.flush().map_err(|e| format!("flush: {:?}", e.kind()))?;
     let mut got = String::new();
     tls.read_to_string(&mut got).map_err(|e| format!("read: {:?}", e.kind()))?;
     Ok(got)

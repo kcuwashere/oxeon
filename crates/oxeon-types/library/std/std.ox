@@ -9561,7 +9561,9 @@ pub mod native_tls {
     }
 
     /// A handshake that failed. (`WouldBlock` is `native-tls`'s for
-    /// connections that don't block; Oxeon's handshakes always finish.)
+    /// connections that don't block; Oxeon's can't be resumed, so one that
+    /// would block on such a connection is a `Failure` carrying `EAGAIN`'s
+    /// message.)
     pub enum HandshakeError<S> {
         Failure(Error),
         WouldBlock(MidHandshakeTlsStream<S>),
@@ -9658,8 +9660,11 @@ pub mod native_tls {
             }
             Ok(n as usize)
         }
+        /// Sends what the stream holds, reporting a failure of an
+        /// earlier write's sending (`tcp_shutdown`'s `how` 3, on TLS).
         fn flush(&mut self) -> io::Result<()> {
-            Ok(())
+            let errno = crate::__net_tcp_shutdown(self.handle, 3);
+            if errno == 0 { Ok(()) } else { Err(io::wasi_error(errno)) }
         }
     }
 

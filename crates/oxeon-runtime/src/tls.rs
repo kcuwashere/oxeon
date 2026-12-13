@@ -265,7 +265,9 @@ fn within_caps(len: i32, roots_len: i32) -> Result<(), Failure> {
 
 /// The handshake, as `native_tls`'s `connect` does it, over `io` (`tcp`):
 /// on a connection the program made non-blocking, one that would wait
-/// fails as `WouldBlock`, as `native_tls`'s mid-handshake error does; for
+/// fails with `EAGAIN` (the library's `HandshakeError::Failure` with its
+/// message: a half-done handshake can't be resumed, so it isn't
+/// `native_tls`'s `WouldBlock` with a mid-handshake stream); for
 /// an editor plugin, waiting no longer than its bound in all, past which
 /// it fails as `TimedOut`.
 #[cfg(feature = "tls")]

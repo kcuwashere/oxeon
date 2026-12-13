@@ -614,9 +614,10 @@ fn tls_read(
 /// connection's are sent as they're written (what an earlier write left
 /// unsent goes first, and its failure fails the write): how many it took,
 /// and how sending them went. Bytes taken count as written however
-/// sending them went, as with `rustls::Stream::write`: the next write or
-/// flush reports a failure, and a write tried again after a `WouldBlock`
-/// never sends them twice.
+/// sending them went, as with `rustls::Stream::write`: the next write,
+/// flush ([`TLS_FLUSH`]), read or shutdown sends them first and reports a
+/// failure, and a write tried again after a `WouldBlock` never sends them
+/// twice.
 #[cfg(feature = "tls")]
 fn tls_write(
     net: &NetState,
@@ -1102,15 +1103,22 @@ fn lock<T>(s: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     s.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// `tcp_shutdown`'s `how` that, on TLS, only sends what the stream
+/// holds (the library's `TlsStream::flush`), reporting a failure of an
+/// earlier write's sending.
+#[cfg(feature = "tls")]
+const TLS_FLUSH: i32 = 3;
+
 /// `tcp_shutdown(h, how)`: 0 reading, 1 writing, 2 both. On TLS, says
-/// it's done (`close_notify`), whatever `how`.
+/// it's done (`close_notify`), whatever `how`, but [`TLS_FLUSH`].
 fn shutdown(caller: &Caller<'_, HostState>, h: i32, how: i32) -> i32 {
     #[cfg(feature = "tls")]
     if let Some(s) = socket(caller, h)
         && let Socket::Tls(s) = &*s
     {
         let net = &caller.data().net;
-        return tls_send(net, &s.stream, true, Wait::Here).map_or_else(|e| errno(&e), |()| 0);
+        return tls_send(net, &s.stream, how != TLS_FLUSH, Wait::Here)
+            .map_or_else(|e| errno(&e), |()| 0);
     }
     let how = match how {
         0 => Shutdown::Read,
@@ -1601,7 +1609,8 @@ pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::R
                     Some(s) if matches!(*s, Socket::Tls(_)) => {
                         let mut caller = caller;
                         let net = caller.data().net.clone();
-                        let done = tls_send_waiting(&mut caller, net, s, true).await;
+                        let close = how != TLS_FLUSH;
+                        let done = tls_send_waiting(&mut caller, net, s, close).await;
                         done.map_or_else(|e| e, |()| 0)
                     }
                     _ => shutdown(&caller, h, how),
@@ -2563,9 +2572,17 @@ mod tests {
             }
         }
         assert_eq!(failed, Some(EAGAIN), "{taken}");
-        go.send(()).unwrap();
+        // A flush (`TLS_FLUSH`) reports it too, while the server doesn't
+        // read; once it does, the flush sends what's held, and a flush with
+        // nothing held is fine.
         let s = tls_of(&socket);
+        let err = tls_send(&net, s, false, Wait::Here).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::WouldBlock);
+        go.send(()).unwrap();
         lock(s).sock.set_write_timeout(None).unwrap();
+        tls_send(&net, s, false, Wait::Here).unwrap();
+        assert!(!lock(s).conn.wants_write());
+        tls_send(&net, s, false, Wait::Here).unwrap();
         tls_send(&net, s, true, Wait::Here).unwrap();
         lock(s).sock.shutdown(Shutdown::Write).unwrap();
         assert_eq!(reader.join().unwrap(), taken);
