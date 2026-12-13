@@ -6,15 +6,17 @@
 
 use std::collections::HashMap;
 
+use bevy::math::Vec2;
 use bevy_app::{App, Last};
 use bevy_ecs::prelude::*;
 use bevy_text::TextSpan;
 use bevy_ui::widget::Text;
-use bevy_ui::{Display, FlexDirection, JustifyContent, Node, Overflow, Val};
+use bevy_ui::{Display, FlexDirection, Node, Overflow, OverflowAxis, ScrollPosition, UiRect, Val};
 use oxeon::{HiddenFromMods, ModReport, OwnedByMod};
 use oxeon_editor::{Dock, UiChange};
 
 use crate::Core;
+use crate::mouse::{KeepsEnd, SPLITTER, Scrolls};
 use crate::theme::{self, Styled};
 
 /// The core's nodes, and each panel's.
@@ -23,12 +25,22 @@ pub struct Frame {
     /// The window's whole: the docks, the centre and the command line
     /// under it.
     pub root: Entity,
+    /// The row of the side docks, their splitters and the centre.
+    pub middle: Entity,
     pub left: Entity,
     pub right: Entity,
     pub bottom: Entity,
     /// Between the side docks: the command line's lines and answers, a
     /// node each ([`crate::CommandLine`]), the newest at the bottom.
     pub centre: Entity,
+    /// The node `centre` scrolls in, the wheel over it: at its end (the
+    /// newest line) until the wheel moves it back.
+    pub centre_view: Entity,
+    /// The splitters between each dock and the centre, dragged to resize
+    /// the dock ([`crate::DockSizes`]); shown while their dock is.
+    pub left_splitter: Entity,
+    pub right_splitter: Entity,
+    pub bottom_splitter: Entity,
     /// What's typed, after its `:` (empty while nothing is).
     pub command_line: Entity,
     /// The command line's cursor: a span of its text, the character at
@@ -49,6 +61,22 @@ impl Frame {
             Dock::Right => self.right,
             Dock::Bottom => self.bottom,
         }
+    }
+
+    pub fn splitter(&self, dock: Dock) -> Entity {
+        match dock {
+            Dock::Left => self.left_splitter,
+            Dock::Right => self.right_splitter,
+            Dock::Bottom => self.bottom_splitter,
+        }
+    }
+}
+
+/// Scrolls vertically, clipped across.
+fn scroll_y() -> Overflow {
+    Overflow {
+        x: OverflowAxis::Clip,
+        y: OverflowAxis::Scroll,
     }
 }
 
@@ -72,6 +100,9 @@ pub(crate) fn build(app: &mut App) {
         Node {
             width: Val::Percent(100.0),
             height: Val::Percent(100.0),
+            // The window's size though the centre's lines are taller:
+            // they scroll.
+            min_height: Val::Px(0.0),
             ..column(0.0)
         },
     );
@@ -80,27 +111,65 @@ pub(crate) fn build(app: &mut App) {
         Node {
             flex_direction: FlexDirection::Row,
             flex_grow: 1.0,
+            min_height: Val::Px(0.0),
             ..Node::default()
         },
     );
-    // The side docks a fifth of the width each (resizing comes later),
-    // the bottom one at most two fifths of the height.
+    // The side docks a fifth of the width each, the bottom one at most two
+    // fifths of the height, until a splitter is dragged.
     let side = || Node {
         width: Val::Percent(20.0),
+        // Dragging takes it to `MIN_DOCK`.
         min_width: Val::Px(200.0),
         overflow: Overflow::clip(),
         ..column(0.0)
     };
     let left = core(world, hidden(side()));
-    // The newest line at the bottom; older ones go off the top.
-    let centre = core(
+    // The newest line at the bottom (the lines' node pushed down by its
+    // top margin while they're fewer than fill the view); older ones
+    // scroll off the top.
+    let centre_view = core(
         world,
         Node {
-            justify_content: JustifyContent::FlexEnd,
-            overflow: Overflow::clip(),
+            overflow: scroll_y(),
+            min_height: Val::Px(0.0),
             ..column(1.0)
         },
     );
+    world.entity_mut(centre_view).insert((
+        Scrolls,
+        KeepsEnd,
+        ScrollPosition(Vec2::new(0.0, f32::INFINITY)),
+    ));
+    let centre = core(
+        world,
+        Node {
+            flex_shrink: 0.0,
+            margin: UiRect::top(Val::Auto),
+            ..column(0.0)
+        },
+    );
+    let splitter = |world: &mut World, across: bool| {
+        let node = if across {
+            Node {
+                height: Val::Px(SPLITTER),
+                flex_shrink: 0.0,
+                ..Node::default()
+            }
+        } else {
+            Node {
+                width: Val::Px(SPLITTER),
+                flex_shrink: 0.0,
+                ..Node::default()
+            }
+        };
+        let entity = core(world, hidden(node));
+        theme::style(world, entity, Styled::Splitter);
+        entity
+    };
+    let left_splitter = splitter(world, false);
+    let right_splitter = splitter(world, false);
+    let bottom_splitter = splitter(world, true);
     let right = core(world, hidden(side()));
     let bottom = core(
         world,
@@ -122,8 +191,12 @@ pub(crate) fn build(app: &mut App) {
     for (child, parent) in [
         (middle, root),
         (left, middle),
-        (centre, middle),
+        (left_splitter, middle),
+        (centre_view, middle),
+        (centre, centre_view),
+        (right_splitter, middle),
         (right, middle),
+        (bottom_splitter, root),
         (bottom, root),
         (command_line, root),
     ] {
@@ -136,10 +209,15 @@ pub(crate) fn build(app: &mut App) {
     let allocator = world.entity_allocator().build_remote_allocator();
     app.insert_resource(Frame {
         root,
+        middle,
         left,
         right,
         bottom,
         centre,
+        centre_view,
+        left_splitter,
+        right_splitter,
+        bottom_splitter,
         command_line,
         cursor,
         after_cursor,
@@ -179,14 +257,19 @@ pub(crate) fn apply(world: &mut World) {
                 let dock = world.resource::<Frame>().dock(panel.dock);
                 // Clipped: nothing of the plugin's (an absolute node, a
                 // negative margin) is drawn or clicked outside the panel.
+                // It scrolls (the wheel over it) when its content is
+                // taller.
                 let outer = world
                     .spawn((
                         Node {
                             flex_direction: FlexDirection::Column,
                             flex_grow: 1.0,
-                            overflow: Overflow::clip(),
+                            min_height: Val::Px(0.0),
+                            overflow: scroll_y(),
                             ..Node::default()
                         },
+                        Scrolls,
+                        ScrollPosition::default(),
                         HiddenFromMods,
                         ChildOf(dock),
                     ))
@@ -248,11 +331,15 @@ pub(crate) fn apply(world: &mut World) {
             }
         }
     }
-    // A dock with no panel shown takes no space.
+    // A dock with no panel shown takes no space, nor its splitter.
     let frame = world.resource::<Frame>();
-    let docks = [frame.left, frame.right, frame.bottom];
+    let docks = [
+        (frame.left, frame.left_splitter),
+        (frame.right, frame.right_splitter),
+        (frame.bottom, frame.bottom_splitter),
+    ];
     let outers: Vec<Entity> = frame.panels.values().copied().collect();
-    for dock in docks {
+    for (dock, splitter) in docks {
         let shown = outers.iter().any(|&o| {
             world.get::<ChildOf>(o).is_some_and(|c| c.parent() == dock)
                 && world
@@ -260,10 +347,12 @@ pub(crate) fn apply(world: &mut World) {
                     .is_some_and(|n| n.display != Display::None)
         });
         let display = if shown { Display::Flex } else { Display::None };
-        if let Some(mut node) = world.get_mut::<Node>(dock)
-            && node.display != display
-        {
-            node.display = display;
+        for entity in [dock, splitter] {
+            if let Some(mut node) = world.get_mut::<Node>(entity)
+                && node.display != display
+            {
+                node.display = display;
+            }
         }
     }
 }

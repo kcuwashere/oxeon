@@ -1,0 +1,2 @@
+- The editor's mouse wheel scrolls the centre and each panel under the cursor; the centre keeps its newest line in view until scrolled back.
+- The editor's docks are resized by dragging the thin splitter between a dock and the centre (at least 120 px, leaving the centre 200 px); a window made smaller narrows them, and larger again gives back the size dragged to.
