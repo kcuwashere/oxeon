@@ -149,6 +149,12 @@ impl std::fmt::Debug for FileOps {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// No runtime starts on this thread ([`Pool::new`] fails), for tests.
+    pub(crate) static NO_POOL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// A Tokio runtime with one blocking thread, and how many threads it has.
 struct Pool {
     rt: Option<tokio::runtime::Runtime>,
@@ -158,6 +164,10 @@ struct Pool {
 impl Pool {
     fn new() -> Option<Pool> {
         use std::sync::atomic::Ordering::SeqCst;
+        #[cfg(test)]
+        if NO_POOL.get() {
+            return None;
+        }
         let threads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (started, stopped) = (threads.clone(), threads.clone());
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -194,8 +204,9 @@ impl Drop for Pool {
 impl FileOps {
     /// The runtime to enter for the plugin's call, and whether it's the
     /// one whose thread is held (too many operations stuck: one that would
-    /// wait is refused). `None` if no runtime could start (Wasmtime's own
-    /// then runs them, still bounded).
+    /// wait is refused). `None` if no runtime could start: the call is
+    /// refused as with too many stuck (Wasmtime's own runtime would run
+    /// its operations, uncounted).
     pub(crate) fn handle(&self) -> Option<(tokio::runtime::Handle, bool)> {
         use std::sync::atomic::Ordering::SeqCst;
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());

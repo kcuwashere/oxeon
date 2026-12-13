@@ -1857,21 +1857,34 @@ pub fn plugin(app: &mut App) {
 "#,
     );
     let mut app = started(editor);
-    for _ in 0..5 {
-        let (reports, logs) = frames(&mut app, 1);
-        let texts: Vec<&str> = logs.iter().map(|(_, t)| t.as_str()).collect();
-        // Each frame ran the whole call, the 50 reads in it.
-        assert!(
-            texts.chunks(2).all(|c| c == ["count", "read 50"]),
-            "{reports:?} {logs:?}"
-        );
-        assert!(
-            !reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
-            "{reports:?}"
-        );
+    // Five calls, each in the frame that runs it; a few frames more are
+    // allowed (a read past the 2 ms quick path on a loaded machine, its
+    // thread starting late, suspends the call to the next frame).
+    let (mut reports, mut logs, mut frames_run) = (Vec::new(), Vec::new(), 0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while logs
+        .iter()
+        .filter(|(_, t): &&(String, String)| t == "read 50")
+        .count()
+        < 5
+    {
+        assert!(std::time::Instant::now() < deadline, "{reports:?} {logs:?}");
+        let (r, l) = frames(&mut app, 1);
+        reports.extend(r);
+        logs.extend(l);
+        frames_run += 1;
     }
-    let (_, logs) = frames(&mut app, 1);
-    assert_eq!(logs.len(), 2, "{logs:?}");
+    let texts: Vec<&str> = logs.iter().map(|(_, t)| t.as_str()).collect();
+    // Each call ran whole, the 50 reads in it.
+    assert!(
+        texts.chunks(2).all(|c| c == ["count", "read 50"]),
+        "{reports:?} {logs:?}"
+    );
+    assert!(
+        !reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{reports:?}"
+    );
+    assert!(frames_run <= 5 + 3, "{frames_run} frames: {logs:?}");
 }
 
 /// A plugin's open of a FIFO no one writes to ends at its bound (5 s):

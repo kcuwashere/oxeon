@@ -750,9 +750,14 @@ where
         let Some(p) = this.plugin.clone() else {
             return this.call.as_mut().poll(cx);
         };
-        let ops = p.files.handle();
-        let _entered = ops.as_ref().map(|(h, _)| h.enter());
-        let held = ops.as_ref().is_some_and(|(_, held)| *held);
+        // No runtime for its file operations could start: refused, as
+        // with too many stuck, before any starts on Wasmtime's own.
+        let Some((ops, held)) = p.files.handle() else {
+            return Poll::Ready(Err(wasmtime::Error::msg(
+                "the plugin's call was refused: no thread for its file operations could start",
+            )));
+        };
+        let _entered = ops.enter();
         // The operation's start on the frame, for each operation.
         let mut since = Instant::now();
         loop {
@@ -1144,10 +1149,12 @@ impl ModInstance {
         let (func, args, mut results, stack) = self.begin(name, args)?;
         let plugin = self.store.data().net.plugin.clone();
         let call = func.call_async(&mut self.store, &args, &mut results);
-        if let Err(e) = Bounded::new(plugin, call).await {
+        if let Err(e) = Bounded::new(plugin.clone(), call).await {
             let (overflowed, unwind) = self.unwinds(&e, stack);
             if let Some(unwind) = unwind {
-                let _ = unwind.call_async(&mut self.store, &[], &mut []).await;
+                // Its drops' file operations are bound as the call's are.
+                let unwind = unwind.call_async(&mut self.store, &[], &mut []);
+                let _ = Bounded::new(plugin, unwind).await;
             }
             return Err(self.failed(e, stack, overflowed));
         }
