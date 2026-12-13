@@ -19,12 +19,14 @@ for branch in $(git for-each-ref --format='%(refname:short)' refs/heads/); do
         continue
     fi
     worktree=$(git worktree list --porcelain | awk -v b="refs/heads/$branch" '/^worktree /{w=substr($0, 10)} $0 == "branch " b {print w}')
-    if [ -n "$worktree" ] && [ -f "$worktree/.track" ]; then
+    # A worktree reused for another branch (its folder isn't named after
+    # this one) is treated as a track's too: only its own branch's is removed.
+    if [ -n "$worktree" ] && { [ -f "$worktree/.track" ] || [ "$(basename "$worktree")" != "$branch" ]; }; then
         # A track's worktree (scripts/wt.sh --track) and build directory stay:
         # the worktree moves to main's commit and the branch goes.
         git -C "$worktree" checkout -q --detach origin/main
         git branch -q -D "$branch"
-        echo "removed $branch; kept track $(cat "$worktree/.track") worktree $worktree and its build directory"
+        echo "removed $branch; kept worktree $worktree (track $(cat "$worktree/.track" 2>/dev/null || echo "-")) and its build directory"
         continue
     fi
     if [ -n "$worktree" ]; then
