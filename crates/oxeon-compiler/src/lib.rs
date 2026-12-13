@@ -18,7 +18,7 @@ pub mod testing;
 
 use oxeon_syntax::ast;
 pub use oxeon_syntax::{Token, TokenKind};
-pub use sandbox::Target;
+pub use sandbox::{Reach, Target};
 
 /// File extension for Oxeon source files.
 pub const SOURCE_EXTENSION: &str = "ox";
@@ -449,6 +449,10 @@ pub struct Options {
     /// A program, or a mod, which can't reach the operating system
     /// ([`sandbox`]).
     pub target: Target,
+    /// What of the operating system a mod may name all the same: an
+    /// editor plugin's machine grants (`fs`, `net`, `process`). Nothing
+    /// for every other mod, and the rest of the OS stays refused.
+    pub reach: Reach,
     /// Integer arithmetic wraps when it overflows, as in Rust's release
     /// builds (`[profile] overflow-checks = false`). By default it panics
     /// (`attempt to add with overflow`), as in debug builds, which `cargo
@@ -1105,7 +1109,12 @@ fn compile_file(
     ));
     // A mod reaches the game, not the operating system.
     if options.target == Target::Mod {
-        diagnostics.extend(sandbox::os_uses(&resolution, &types, own_len));
+        diagnostics.extend(sandbox::os_uses_reaching(
+            &resolution,
+            &types,
+            own_len,
+            options.reach,
+        ));
     }
     // A function added as an observer and to a schedule would lose one.
     if matches!(options.target, Target::Mod | Target::Game) {
@@ -1151,7 +1160,7 @@ fn compile_file(
     );
     // (What the names refused above should have kept out.)
     if options.target == Target::Mod
-        && let Some(refused) = sandbox::refuse_os_imports(&output.wasm)
+        && let Some(refused) = sandbox::refuse_os_imports_reaching(&output.wasm, options.reach)
     {
         return Err(vec![refused]);
     }

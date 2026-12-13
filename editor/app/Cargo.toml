@@ -13,7 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 oxeon-editor.workspace = true
-oxeon.workspace = true
+# `os`: plugins with the machine's grants load as a game's module does.
+oxeon = { workspace = true, features = ["os"] }
 oxeon-compiler.workspace = true
 oxeon-runtime.workspace = true
 oxeon-package.workspace = true

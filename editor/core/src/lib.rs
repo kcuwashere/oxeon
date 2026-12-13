@@ -15,6 +15,8 @@ pub mod events;
 mod grants;
 mod install;
 mod line;
+pub mod machine;
+mod ports;
 mod scene;
 mod selection;
 mod theme;
@@ -32,14 +34,16 @@ pub use events::Event;
 pub use grants::{EditorGrant, Plugin};
 pub use install::{
     Asks, GrantAsked, Installed, MAX_PLUGIN_BYTES, MAX_PLUGIN_DEPTH, MAX_PLUGIN_ENTRIES,
-    MAX_PLUGIN_FILE_BYTES, MIN_API_LEVEL, PLUGINS_LOCK, PluginPackage, digest,
+    MAX_PLUGIN_FILE_BYTES, MIN_API_LEVEL, MachineAsked, PLUGINS_LOCK, PluginPackage, digest,
 };
+pub use machine::{Access, AccessDir, Machine, MachineGrant};
 /// `session.timing`'s answer.
 pub use oxeon_editor_protocol::Timing;
 use oxeon_editor_protocol::{
     FROM_RON_METHOD, HELLO_METHOD, HIDDEN_CODE, Hello, MAX_TOKEN_LEN, PROTOCOL, READ_ONLY_CODE,
     READING_METHODS, STABLE_ID_TYPE_PATH, TIMING_METHOD, TO_RON_METHOD,
 };
+pub use ports::{Ports, SessionPort};
 use scene::Scene;
 pub use selection::{MAX_SELECTION, Selection};
 use serde_json::{Value, json};
@@ -114,6 +118,8 @@ struct Running {
 struct Attached {
     session: Session,
     client: Client,
+    /// Its port, which no plugin listens on while it's attached.
+    _port: SessionPort,
 }
 
 /// The editor: its sessions and its commands.
@@ -152,6 +158,9 @@ pub struct Editor {
     /// The plugins uninstalled since the app last took them
     /// ([`Editor::take_uninstalled`]), to take out of its world.
     uninstalled: Vec<String>,
+    /// The ports its sessions and its plugins' listeners hold
+    /// ([`Editor::ports`]).
+    ports: Arc<Ports>,
 }
 
 /// A replay of the edit log: `edits[..at]` are applied, the rest reverted.
@@ -199,6 +208,7 @@ impl Editor {
             themes: theme::Themes::default(),
             selection: Selection::default(),
             uninstalled: Vec::new(),
+            ports: Arc::default(),
         };
         core_commands(&mut editor);
         editor
@@ -211,6 +221,14 @@ impl Editor {
             config: Some(config.into()),
             ..Editor::new()
         }
+    }
+
+    /// The ports its sessions and its plugins' listeners hold, which the
+    /// app shares with its plugins' runtime: a plugin never listens on a
+    /// session's port, and `session.attach` refuses a plugin's
+    /// (`plugin_port`).
+    pub fn ports(&self) -> Arc<Ports> {
+        self.ports.clone()
     }
 
     // Sessions
@@ -232,6 +250,17 @@ impl Editor {
             ));
         }
         let addr = loopback(address)?;
+        // Held from now: no plugin starts listening on the port while the
+        // editor connects, and none listening there is sent the token.
+        let port = self.ports.hold_session(addr.port()).ok_or_else(|| {
+            ApiError::new(
+                "plugin_port",
+                format!(
+                    "{addr}: a plugin listens on port {}, so it isn't attached to (the token would go to the plugin)",
+                    addr.port()
+                ),
+            )
+        })?;
         let client = Client::new(addr, token.to_owned());
         // What a server that isn't the companion answers stays out of the
         // error: the caller may be a plugin, which mustn't read other local
@@ -293,6 +322,7 @@ impl Editor {
         self.sessions.push(Attached {
             session: session.clone(),
             client,
+            _port: port,
         });
         self.events.push(Event::SessionAttached {
             session: session.id,
@@ -1954,15 +1984,17 @@ impl Editor {
     }
 
     /// `core.install`: installs the plugin at `source` with the grants
-    /// `approved`, each one it asks for, recording them in `Plugins.lock`.
-    /// Only the user's.
+    /// `approved` and the machine's grants `machine` (each kind whole),
+    /// each one it asks for, recording them in `Plugins.lock`. Only the
+    /// user's.
     pub fn install(
         &mut self,
         source: &str,
         approved: &[EditorGrant],
+        machine: &[MachineGrant],
     ) -> Result<Installed, ApiError> {
         self.user_only("`core.install`")?;
-        install::install(self.config()?, source, approved)
+        install::install(self.config()?, source, approved, machine)
     }
 
     /// `core.uninstall`: removes the plugin `name` from `Plugins.lock`,
@@ -2756,20 +2788,23 @@ fn core_commands(editor: &mut Editor) {
             ),
             Box::new(|editor, args| {
                 let source = args[0].as_str().unwrap_or_default().to_owned();
-                let grants = args[1..]
-                    .iter()
-                    .map(|g| {
-                        serde_json::from_value::<EditorGrant>(g.clone()).map_err(|_| {
-                            ApiError::new(
-                                "bad_argument",
-                                format!(
-                                    "{g} isn't a grant: `read`, `edit`, `sessions`, `scene` or `full`"
-                                ),
-                            )
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(to_json(editor.install(&source, &grants)?))
+                let mut grants = Vec::new();
+                let mut machine = Vec::new();
+                for g in &args[1..] {
+                    if let Some(m) = g.as_str().and_then(MachineGrant::named) {
+                        machine.push(m);
+                        continue;
+                    }
+                    grants.push(serde_json::from_value::<EditorGrant>(g.clone()).map_err(|_| {
+                        ApiError::new(
+                            "bad_argument",
+                            format!(
+                                "{g} isn't a grant: `read`, `edit`, `sessions`, `scene` or `full`, or the machine's `fs`, `net` or `process`"
+                            ),
+                        )
+                    })?);
+                }
+                Ok(to_json(editor.install(&source, &grants, &machine)?))
             }),
         ),
         (
@@ -2897,6 +2932,7 @@ mod tests {
                 scene: Some(file.display().to_string()),
             },
             client: Client::new("127.0.0.1:1".parse().unwrap(), "token".to_owned()),
+            _port: editor.ports.hold_session(1).unwrap(),
         });
         editor.log.push(LogEntry {
             n: 1,

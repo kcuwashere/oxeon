@@ -1820,3 +1820,51 @@ fn an_observer_cant_change_the_selection() {
     editor.set_delivering(false);
     assert_eq!(editor.take_events(usize::MAX), []);
 }
+
+/// A port a plugin's listener holds is never attached to (the token would
+/// go to the plugin), and a plugin never takes a port the editor attaches
+/// or is attached to, whatever the address or its family: the editor's
+/// `Ports` keep the two apart, from the start of an attach to the detach.
+#[test]
+fn sessions_and_plugins_listeners_never_share_a_port() {
+    let mut editor = Editor::new();
+    let ports = editor.ports();
+    let (addr, _) = fake_game(|_, _| Ok(Value::Null));
+    // A plugin's listener on the game's port (as on `[::1]` while the game
+    // is on `127.0.0.1`): attaching there is refused before connecting.
+    assert!(ports.hold_listener(addr.port()));
+    let error = editor
+        .run_line(&format!(":attach {addr} {TOKEN}"))
+        .unwrap_err();
+    assert_eq!(error.code, "plugin_port", "{error}");
+    assert!(error.message.contains("a plugin listens"), "{error}");
+    ports.release_listener(addr.port());
+    // Attached, the port is the session's: no plugin listens there, until
+    // it detaches.
+    editor.run_line(&format!(":attach {addr} {TOKEN}")).unwrap();
+    assert!(!ports.hold_listener(addr.port()));
+    editor.run_line(":detach 1").unwrap();
+    assert!(ports.hold_listener(addr.port()));
+    ports.release_listener(addr.port());
+    // A failed attach gives the port back.
+    let free = TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed = free.local_addr().unwrap();
+    drop(free);
+    assert_eq!(
+        code(editor.run_line(&format!(":attach {closed} {TOKEN}"))),
+        "unreachable"
+    );
+    assert!(ports.hold_listener(closed.port()));
+    ports.release_listener(closed.port());
+    // While an attach waits for its answer, the port is already held.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let waiting = silent.local_addr().unwrap();
+    let attaching = std::thread::spawn(move || {
+        let _ = editor.run_line(&format!(":attach {waiting} {TOKEN}"));
+    });
+    let (_stream, _) = silent.accept().unwrap();
+    assert!(!ports.hold_listener(waiting.port()));
+    drop(_stream);
+    attaching.join().unwrap();
+    assert!(ports.hold_listener(waiting.port()));
+}

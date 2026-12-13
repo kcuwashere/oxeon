@@ -489,6 +489,7 @@ fn a_plugin_not_built_by_the_deadline_is_left_out() {
     let build = PluginBuild {
         deadline,
         slow_down: vec![("stuck".to_owned(), std::time::Duration::from_secs(3600))],
+        ..Default::default()
     };
 
     let start = std::time::Instant::now();

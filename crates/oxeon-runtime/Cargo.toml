@@ -22,6 +22,11 @@ target-lexicon = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+# An editor plugin's children (`wasi`): killing a child's process group, and
+# waiting on its pipes with `poll`.
+libc = { workspace = true, optional = true }
+
 [features]
 default = ["compiler"]
 # Compiling modules (Cranelift): `Runtime::load`, `load_program` and
@@ -36,7 +41,7 @@ cross = ["compiler", "wasmtime/all-arch"]
 # runtime can't link the operating system at all. Programs' threads share
 # memory (Wasmtime's `threads`), and share WASI's context behind a lock that
 # its call hook gives back (`call-hook`).
-wasi = ["dep:wasmtime-wasi", "dep:crossterm", "wasmtime/threads", "wasmtime/call-hook"]
+wasi = ["dep:wasmtime-wasi", "dep:crossterm", "dep:libc", "wasmtime/threads", "wasmtime/call-hook"]
 # TLS over programs' connections (`native_tls`), done by the host with
 # rustls (aws-lc-rs, which builds C: it needs a C compiler and CMake) and
 # Mozilla's roots. Without it, a program's `connect` is an error that says so.

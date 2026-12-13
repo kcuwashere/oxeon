@@ -309,6 +309,7 @@ impl GameRun {
                 terminal,
                 process,
                 extensions,
+                plugin: None,
             },
             shared,
             module,
@@ -375,6 +376,7 @@ mod tests {
                 ..RuntimeConfig::default()
             },
             os: OsGrants {
+                plugin: None,
                 args: vec!["dodge".to_owned(), "--easy".to_owned()],
                 env: Vec::new(),
                 stdin: false,

@@ -4,6 +4,9 @@
 //! answers, and the command line taking keys. It stops when the window
 //! closes.
 //!
+//! `--no-plugins` starts it without loading any plugin: the way back in
+//! when one holds up or breaks the editor.
+//!
 //! Headless (`--headless`; without a display: neither `WAYLAND_DISPLAY`
 //! nor `DISPLAY` set on Linux and the BSDs; or when the window can't
 //! open), its command line is standard input: one command per line, each
@@ -29,8 +32,7 @@ use oxeon_editor_app::{Core, PluginRefused};
 #[derive(Resource)]
 struct Lines(Mutex<Receiver<String>>);
 
-const USAGE: &str =
-    "usage: oxeon-editor [--headless] [--config <folder>] [--build-deadline <seconds>]";
+const USAGE: &str = "usage: oxeon-editor [--headless] [--no-plugins] [--config <folder>] [--build-deadline <seconds>]";
 
 fn main() {
     // Plugins are installed in `--config <folder>`, by default
@@ -42,6 +44,10 @@ fn main() {
     while let Some(arg) = args.next() {
         if arg == "--headless" {
             headless = true;
+            continue;
+        }
+        if arg == "--no-plugins" {
+            build.no_plugins = true;
             continue;
         }
         match (arg.as_str(), args.next()) {
@@ -72,6 +78,11 @@ fn main() {
             .ok()
             .map(|home| home.join("editor"))
     });
+    if build.no_plugins {
+        eprintln!(
+            "note: the editor starts without plugins (`--no-plugins`): `:plugins` lists those installed, `:uninstall <name>` removes one"
+        );
+    }
     let editor = || match &config {
         Some(config) => oxeon_editor::Editor::with_config(config),
         None => oxeon_editor::Editor::new(),

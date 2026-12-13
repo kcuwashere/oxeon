@@ -346,6 +346,147 @@ pub struct OsGrants {
     /// runtime has them ([`Runtime::add_extension`]), and the program
     /// reaches each through its functions (`ext::<name>`).
     pub extensions: Vec<String>,
+    /// For an editor plugin's instance, what keeps its calls from holding
+    /// the editor ([`PluginBounds`]); `None` for a program, whose calls
+    /// wait as Rust's do.
+    pub plugin: Option<PluginBounds>,
+}
+
+/// What bounds an editor plugin's reach of the machine (docs/EDITOR.md,
+/// "Grants"): the editor runs it on its frame, and neither fuel nor the
+/// call's time limit stops a host call that waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginBounds {
+    /// How long one call may wait: connecting, accepting a connection,
+    /// reading or writing one (a timeout set longer is cut to this),
+    /// reading a child's output, writing its input, or waiting for it.
+    /// Past it, the call fails with `TimedOut` (`WouldBlock` for a
+    /// socket's read or write, as Rust's timeouts give), and a child
+    /// waited for is killed. Work that takes longer polls (`try_wait`).
+    pub wait: std::time::Duration,
+    /// Where a child runs when the plugin names no `current_dir`: its own
+    /// folder, not the editor's. Its children's input is also never the
+    /// editor's (null unless piped), and git never asks for a password
+    /// (`GIT_TERMINAL_PROMPT=0`), which would wait on a terminal.
+    pub dir: std::path::PathBuf,
+    /// Ports it may never listen on, whatever its `listen` grants: the
+    /// editor's own (its BRP and companion ports).
+    pub reserved_ports: Vec<u16>,
+    /// The ports the editor's sessions hold, shared with the editor: the
+    /// plugin's TCP listeners take theirs from it, refused one a session
+    /// holds (attached or attaching), and the editor attaches to none they
+    /// hold. `None`: only `reserved_ports` are refused.
+    pub ports: Option<SharedPorts>,
+}
+
+/// The editor's side of the ports an editor plugin's TCP listeners take
+/// ([`PluginBounds::ports`]), by number alone (any address, either
+/// family): the editor's sessions and the plugin's listeners never share
+/// one, so no plugin serves a session's port to read its token.
+pub trait PluginPorts: Send + Sync {
+    /// Takes `port` for a listener of a plugin's: false, refused, if one
+    /// of the editor's sessions holds it.
+    fn take(&self, port: u16) -> bool;
+    /// Gives back a port [`PluginPorts::take`] gave, when its listener
+    /// closes.
+    fn give_back(&self, port: u16);
+}
+
+/// A shared [`PluginPorts`], compared by identity.
+#[derive(Clone)]
+pub struct SharedPorts(pub std::sync::Arc<dyn PluginPorts>);
+
+impl std::fmt::Debug for SharedPorts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedPorts")
+    }
+}
+
+impl PartialEq for SharedPorts {
+    fn eq(&self, other: &SharedPorts) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedPorts {}
+
+/// Whether `host` (of a `host:port` grant) names this machine itself: a
+/// loopback or unspecified address, or `localhost`.
+pub fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host.to_ascii_lowercase().ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
+/// Whether `ip` is an address of the internet at large: not this machine
+/// (loopback, unspecified), not a private or local network's (`10/8`,
+/// `172.16/12`, `192.168/16`, `100.64/10`, link-local, IPv6's unique local
+/// and link-local), nor multicast or broadcast. An IPv4 address written as
+/// IPv6 (`::ffff:a.b.c.d`, `64:ff9b::a.b.c.d`) is judged as IPv4.
+pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_unspecified()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b)))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            let s = v6.segments();
+            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                let [_, _, _, _, _, _, hi, lo] = s;
+                let v4 = std::net::Ipv4Addr::from(((hi as u32) << 16) | lo as u32);
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || s[..6] == [0, 0, 0, 0, 0, 0])
+        }
+    }
+}
+
+/// For a plugin's `connect` to `addr` (allowed by `grants`): whether it may
+/// reach `to`, one of the addresses `addr` was looked up as. An address
+/// that isn't public ([`is_public_ip`]) only when the grant names it: `addr`
+/// is that address written out (`192.168.1.5:80`), or, for this machine,
+/// `localhost`. A name granted (`example.com:*`) that a lookup turns into
+/// this machine or the local network (DNS rebinding) reaches no program
+/// there, the editor's and the game's among them.
+pub fn plugin_may_reach(addr: &str, grants: &[String], to: std::net::SocketAddr) -> bool {
+    if !connect_allowed(addr, grants) {
+        return false;
+    }
+    if is_public_ip(to.ip()) {
+        return true;
+    }
+    let Some((host, _)) = split_host_port(addr) else {
+        return false;
+    };
+    let plain = |ip: std::net::IpAddr| match ip {
+        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, std::net::IpAddr::V4),
+        v4 => v4,
+    };
+    match host.parse::<std::net::IpAddr>() {
+        Ok(named) => plain(named) == plain(to.ip()),
+        Err(_) => {
+            is_loopback_host(host) && (plain(to.ip()).is_loopback() || to.ip().is_unspecified())
+        }
+    }
 }
 
 /// A program a program may run: the name it runs it by
@@ -1932,8 +2073,17 @@ mod tests {
         })
         .unwrap();
         assert!(editor.load(&wasm).is_ok());
+        // A plugin with the machine's grants has them too; a program
+        // elsewhere doesn't.
         #[cfg(feature = "wasi")]
-        refused(editor.load_program(&wasm, &OsGrants::default()));
+        {
+            assert!(editor.load_program(&wasm, &OsGrants::default()).is_ok());
+            refused(
+                Runtime::new(RuntimeConfig::default())
+                    .unwrap()
+                    .load_program(&wasm, &OsGrants::default()),
+            );
+        }
         // A function the module hasn't.
         let other = wat.replace("\"call\"", "\"spawn\"");
         refused(editor.load(&wat::parse_str(other).unwrap()));
