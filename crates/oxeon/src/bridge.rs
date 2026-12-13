@@ -59,6 +59,9 @@ pub(crate) struct LoadedMod {
     /// Those of them still there, and those its calls will add, counted
     /// against the limits on them.
     pub observer_counts: crate::events::SharedObserverCounts,
+    /// What its closure observers captured, to drop in the mod: their
+    /// observers went (`crate::captures::run_drops`).
+    pub capture_drops: crate::captures::DropQueue,
     /// Those of them that are components, resolved when the mod loaded,
     /// so commands are checked without the world.
     pub components: HashMap<String, Result<ComponentRef, String>>,
@@ -281,10 +284,15 @@ fn observed_entities(calls: &[HostCall]) -> Vec<crate::events::Room> {
         .iter()
         .filter_map(|c| match c {
             HostCall::Observe {
-                entity, captures, ..
+                entity,
+                captures,
+                relocs,
+                ..
             } => Some(crate::events::Room {
                 key: *entity,
-                bytes: captures.len(),
+                bytes: captures
+                    .len()
+                    .saturating_add(relocs.len().saturating_mul(4)),
             }),
             _ => None,
         })
@@ -293,7 +301,10 @@ fn observed_entities(calls: &[HostCall]) -> Vec<crate::events::Room> {
 
 /// The observer `info` of an entity that `observe` names, and the size
 /// of what it captures (0 for a function's).
-fn entity_observer(m: &LoadedMod, observer: u32) -> Result<(&SystemInfo, usize), String> {
+pub(crate) fn entity_observer(
+    m: &LoadedMod,
+    observer: u32,
+) -> Result<(&SystemInfo, usize), String> {
     let name = m
         .observed
         .get(observer as usize)
@@ -304,7 +315,7 @@ fn entity_observer(m: &LoadedMod, observer: u32) -> Result<(&SystemInfo, usize),
         .find(|s| s.name == *name && s.schedule.as_deref() == Some(oxeon_compiler::ENTITY_OBSERVER))
         .ok_or_else(|| format!("`{name}` isn't compiled as an observer"))?;
     let size = match info.params.first() {
-        Some(oxeon_compiler::SystemParam::Captures { size }) => *size as usize,
+        Some(oxeon_compiler::SystemParam::Captures { size, .. }) => *size as usize,
         _ => 0,
     };
     Ok((info, size))
@@ -354,7 +365,11 @@ fn check_each_command(
                 // What a closure captures is its closure value, all of
                 // it (made up, in a module not compiled here).
                 let (info, size) = entity_observer(m, *observer)?;
-                if captures.len() != size {
+                let plain = match info.params.first() {
+                    Some(oxeon_compiler::SystemParam::Captures { heap, .. }) => heap.is_plain(),
+                    _ => true,
+                };
+                if captures.len() < size || (plain && captures.len() != size) {
                     return Err(format!(
                         "`{}` captures {size} bytes, but the command gives {}",
                         info.name,
@@ -623,10 +638,48 @@ pub(crate) fn apply_commands(
         counts: m.observer_counts.clone(),
         rooms: observed_entities(&calls).into(),
     };
-    refuse_child_of_cycles(world, m, &calls)?;
+    let mut calls = calls;
     // Bevy's own entities are as good as gone to a mod (`reach.rs`).
     let engine = crate::reach::engine_components(world, registry);
-    crate::reach::refuse_out_of_reach(world, m, &calls, &engine, mem)?;
+    if let Err(e) = refuse_child_of_cycles(world, m, &calls)
+        .and_then(|()| crate::reach::refuse_out_of_reach(world, m, &calls, &engine, mem))
+    {
+        // Not applied: the closures its `observe`s would keep are dropped.
+        crate::captures::drop_unapplied(m, &mut calls);
+        return Err(e);
+    }
+    let mut calls = calls.into_iter().peekable();
+    let result = apply_each(
+        world,
+        registry,
+        m,
+        &mut calls,
+        mem,
+        depth,
+        &mut reserved,
+        &engine,
+    );
+    if result.is_err() {
+        // Those it didn't get to aren't applied either.
+        let mut rest: Vec<HostCall> = calls.collect();
+        crate::captures::drop_unapplied(m, &mut rest);
+    }
+    result
+}
+
+/// Applies `calls` in order, for [`apply_commands`]: on `Err`, those
+/// after the one that failed are left in `calls`.
+#[allow(clippy::too_many_arguments)]
+fn apply_each(
+    world: &mut World,
+    registry: &TypeRegistry,
+    m: &std::sync::Arc<LoadedMod>,
+    calls: &mut std::iter::Peekable<std::vec::IntoIter<HostCall>>,
+    mem: &mut dyn Memory,
+    depth: u32,
+    reserved: &mut crate::events::Reserved,
+    engine: &[bevy_ecs::component::ComponentId],
+) -> Result<(), String> {
     let mut spawned: HashMap<u64, Entity> = HashMap::new();
     let resolve = |bits: u64, spawned: &HashMap<u64, Entity>, world: &World| -> Option<Entity> {
         let entity = if bits & PROVISIONAL != 0 {
@@ -634,10 +687,9 @@ pub(crate) fn apply_commands(
         } else {
             Entity::try_from_bits(bits)?
         };
-        (world.get_entity(entity).is_ok() && !crate::reach::is_engine(world, entity, &engine))
+        (world.get_entity(entity).is_ok() && !crate::reach::is_engine(world, entity, engine))
             .then_some(entity)
     };
-    let mut calls = calls.into_iter().peekable();
     while let Some(call) = calls.next() {
         match call {
             // (Loaded when the call returned: see `load_assets`.)
@@ -821,32 +873,40 @@ pub(crate) fn apply_commands(
                 entity,
                 observer,
                 captures,
+                relocs,
             } => {
+                let image = crate::captures::Image {
+                    bytes: captures,
+                    relocs,
+                };
                 // (Its room, reserved by `check_commands`: given back
                 // here, and taken for its observer if one is spawned.)
                 let room = reserved.rooms.pop_front().unwrap_or(crate::events::Room {
                     key: entity,
-                    bytes: captures.len(),
+                    bytes: image.room(),
                 });
-                let give_back = || {
+                // Not applied: its room goes back, and the closure value
+                // is dropped (as Bevy drops a failed command's).
+                let give_back = |image| {
                     crate::events::give_back(&m.observer_counts, room);
+                    crate::captures::drop_unkept(m, observer, image);
                 };
                 // Checked by `check_commands`.
                 let Some(Ok(observes)) = m.observes.get().and_then(|o| o.get(observer as usize))
                 else {
-                    give_back();
+                    give_back(image);
                     return Err(
                         "a command names an observer that can't observe an entity".to_owned()
                     );
                 };
                 let Some(e) = resolve(entity, &spawned, world) else {
-                    give_back();
+                    give_back(image);
                     continue;
                 };
                 let info = match entity_observer(m, observer) {
                     Ok((info, _)) => info,
                     Err(err) => {
-                        give_back();
+                        give_back(image);
                         return Err(err);
                     }
                 };
@@ -855,7 +915,7 @@ pub(crate) fn apply_commands(
                     // Unloaded since the call: its observers are gone,
                     // and none is added.
                     let Some(observing) = observing.as_mut() else {
-                        give_back();
+                        give_back(image);
                         continue;
                     };
                     // (Those despawned with their entities are left out
@@ -865,9 +925,21 @@ pub(crate) fn apply_commands(
                         observing.retain(|o| world.get_entity(*o).is_ok());
                     }
                 }
+                // A closure's captures, kept by its observer (and dropped
+                // in the mod when it goes, if they do anything on drop).
+                let kept = match info.params.first() {
+                    Some(oxeon_compiler::SystemParam::Captures { drop, .. }) => {
+                        Some(crate::captures::Kept::new(
+                            image,
+                            m.observer_counts.clone(),
+                            drop.clone().map(|d| (d, m.capture_drops.clone())),
+                        ))
+                    }
+                    _ => None,
+                };
                 let observer =
                     world.resource_scope(|world, bindings: Mut<crate::OxeonBindings>| {
-                        observes.observer(world, &bindings, m, info, captures)
+                        observes.observer(world, &bindings, m, info, kept)
                     });
                 let slot = crate::events::take_reserved(&m.observer_counts, room, e);
                 let id = world.spawn((observer.with_entity(e), slot)).id();
@@ -1713,6 +1785,7 @@ fn spawn(mut commands: Commands) {
             observes: std::sync::OnceLock::new(),
             entity_observers: Mutex::new(Some(Vec::new())),
             observer_counts: Default::default(),
+            capture_drops: Default::default(),
             components,
             message_fns: HashMap::new(),
             message_types: HashMap::new(),

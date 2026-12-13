@@ -232,7 +232,170 @@ pub enum SystemParam {
     /// which the closure may change and the host keeps for its next call.
     Captures {
         size: u32,
+        /// Where the closure value holds memory of its own (a `String`,
+        /// `Vec` or `Box`), which the host copies with it: empty for
+        /// plain data.
+        heap: HeapShape,
+        /// The export that drops a closure value at the address it's
+        /// given (`{closure@id} drop`), when its captures do anything on
+        /// drop besides freeing memory (an `impl Drop`): the host calls it
+        /// when the observer goes.
+        drop: Option<String>,
     },
+}
+
+/// Where a value holds pointers to memory of its own, for the host to
+/// copy it whole between calls: [`HeapShape::nodes`], the first one the
+/// value's own. Each node describes a value at some address; pointers
+/// are 32-bit, in the module's memory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeapShape {
+    pub nodes: Vec<HeapNode>,
+}
+
+impl HeapShape {
+    /// Whether the value is plain data (no pointers to follow).
+    pub fn is_plain(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// The most values a node may unfold to within one value (its fields,
+    /// their fields, each element of an array; a `Vec` or `Box` counts
+    /// one): what the host walks before it reads more memory.
+    pub const MAX_UNFOLDED: u64 = 1 << 22;
+
+    /// Checks a shape that came from outside the compiler (a module's
+    /// metadata), as the host follows it: every node it names is one of
+    /// its own; no node holds itself but through a `Vec` or `Box` (whose
+    /// memory a value of it then takes); an array's elements take room
+    /// (`stride` > 0) and fit in 4 GiB; alignments are powers of two up
+    /// to 8; and no node unfolds to more than [`Self::MAX_UNFOLDED`]
+    /// values.
+    pub fn check(&self) -> std::result::Result<(), String> {
+        let n = self.nodes.len();
+        let index = |i: u32| {
+            ((i as usize) < n)
+                .then_some(i as usize)
+                .ok_or_else(|| format!("names node {i} of {n}"))
+        };
+        // Each node's children within a value of it.
+        let mut inside: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, node) in self.nodes.iter().enumerate() {
+            match node {
+                HeapNode::Fields(fs) => {
+                    for &(_, c) in fs {
+                        inside[i].push(index(c)?);
+                    }
+                }
+                HeapNode::Enum(vs) => {
+                    for &(_, c) in vs.iter().flatten() {
+                        inside[i].push(index(c)?);
+                    }
+                }
+                HeapNode::Array { stride, len, elem } => {
+                    if *stride == 0 || stride.checked_mul(*len).is_none() {
+                        return Err(format!(
+                            "has an array of {len} elements {stride} bytes apart"
+                        ));
+                    }
+                    inside[i].push(index(*elem)?);
+                }
+                HeapNode::Vec { align, elem: e, .. }
+                | HeapNode::Box {
+                    align, inner: e, ..
+                } => {
+                    if !align.is_power_of_two() || *align > 8 {
+                        return Err(format!("has memory aligned to {align}"));
+                    }
+                    if let Some(e) = e {
+                        index(*e)?;
+                    }
+                }
+            }
+        }
+        // Children before parents (Kahn's algorithm, from the leaves): a
+        // node left over is on a cycle.
+        let mut parents: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (p, cs) in inside.iter().enumerate() {
+            for &c in cs {
+                parents[c].push(p);
+            }
+        }
+        let mut waiting: Vec<usize> = inside.iter().map(Vec::len).collect();
+        let mut ready: Vec<usize> = (0..n).filter(|&i| waiting[i] == 0).collect();
+        let mut unfolded = vec![0u64; n];
+        let mut done = 0;
+        while let Some(i) = ready.pop() {
+            done += 1;
+            let sum = |fs: &[(u32, u32)]| {
+                fs.iter()
+                    .fold(0u64, |s, &(_, c)| s.saturating_add(unfolded[c as usize]))
+            };
+            let count = match &self.nodes[i] {
+                HeapNode::Fields(fs) => sum(fs),
+                HeapNode::Enum(vs) => vs.iter().map(|v| sum(v)).max().unwrap_or(0),
+                HeapNode::Array { len, elem, .. } => {
+                    unfolded[*elem as usize].saturating_mul(u64::from(*len))
+                }
+                HeapNode::Vec { .. } | HeapNode::Box { .. } => 0,
+            }
+            .saturating_add(1);
+            if count > Self::MAX_UNFOLDED {
+                return Err(format!(
+                    "unfolds to more than {} values",
+                    Self::MAX_UNFOLDED
+                ));
+            }
+            unfolded[i] = count;
+            for &p in &parents[i] {
+                waiting[p] -= 1;
+                if waiting[p] == 0 {
+                    ready.push(p);
+                }
+            }
+        }
+        if done < n {
+            return Err("holds itself but through a `Vec` or `Box`".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// One kind of value in a [`HeapShape`]; `u32`s naming nodes are indexes
+/// into [`HeapShape::nodes`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeapNode {
+    /// A struct, tuple or closure value: the fields that hold pointers,
+    /// by offset and node (the others are plain data).
+    Fields(Vec<(u32, u32)>),
+    /// `[T; len]` of a `T` holding pointers, `stride` bytes apart.
+    Array { stride: u32, len: u32, elem: u32 },
+    /// An enum: a `u32` tag at offset 0 (the variant's index), then each
+    /// variant's fields that hold pointers, by offset from the enum's
+    /// start and node.
+    Enum(Vec<Vec<(u32, u32)>>),
+    /// A `Vec<T>` (and `String`, a `Vec<u8>`): its pointer, length and
+    /// capacity at offsets 0, 4 and 8; its elements `size` bytes each,
+    /// aligned to `align`, each a value of node `elem` if they hold
+    /// pointers themselves.
+    Vec {
+        size: u32,
+        align: u32,
+        elem: Option<u32>,
+    },
+    /// A `Box<T>`: its pointer at offset 0, to `size` bytes aligned to
+    /// `align`, a value of node `inner` if it holds pointers itself.
+    Box {
+        size: u32,
+        align: u32,
+        inner: Option<u32>,
+    },
+}
+
+/// The export name of what drops a closure observer's captures
+/// ([`SystemParam::Captures::drop`]).
+pub fn capture_drop_name(closure: u32) -> String {
+    format!("{{closure@{closure}}} drop")
 }
 
 /// The [`SystemInfo::schedule`] of a function `plugin` adds with
@@ -591,11 +754,37 @@ fn generate_once(
                 Callee::Closure(id) => closure_candidate(id, &key.1, types, &lcx),
                 Callee::StaticInit(def) => instances::static_candidate(def, types, cx, &lcx),
                 Callee::Observer(id) => match cx.closure(id) {
-                    Some(closure) => {
-                        candidates::observer_candidate(id, closure, types, &layouts, &lcx)
-                    }
+                    Some(closure) => candidates::observer_candidate(
+                        id, closure, types, &layouts, &lcx,
+                    )
+                    .inspect(|c| {
+                        if let Some(SystemParam::Captures { drop: Some(_), .. }) =
+                            c.system.as_ref().and_then(|s| s.first())
+                        {
+                            calls
+                                .borrow_mut()
+                                .add((Callee::CaptureDrop(id), Vec::new()));
+                        }
+                    }),
                     None => Err("has a closure it can't find".to_owned()),
                 },
+                Callee::CaptureDrop(id) => res
+                    .lang(oxeon_types::LangItem::DynDropInPlace)
+                    .and_then(|def| generic_fns.get(&def))
+                    .ok_or_else(|| "needs `__dyn_drop_in_place`, which is missing".to_owned())
+                    .and_then(|g| {
+                        let env = Ty::Closure(id, Vec::new());
+                        let subst: HashMap<DefId, Ty> =
+                            g.params.iter().map(|p| (*p, env.clone())).collect();
+                        candidate(g.item, &g.prefix, res, types, &layouts, &lcx, &subst).map(
+                            |mut c| {
+                                c.export_name = capture_drop_name(id);
+                                c.type_args = vec![env];
+                                c.host_export = true;
+                                c
+                            },
+                        )
+                    }),
                 Callee::ClosurePointer(id) => {
                     closure_candidate(id, &key.1, types, &lcx).map(|mut c| {
                         c.params[0].1 = ParamRepr::None;
@@ -692,7 +881,8 @@ fn generate_once(
                             Callee::StaticInit(d) => format!("static {}", res.def(*d).name),
                             Callee::Closure(id)
                             | Callee::ClosurePointer(id)
-                            | Callee::Observer(id) => {
+                            | Callee::Observer(id)
+                            | Callee::CaptureDrop(id) => {
                                 format!("closure {id}")
                             }
                         };
@@ -847,7 +1037,7 @@ fn generate_once(
         };
         let type_index = type_of(params, results, &mut type_section);
         func_section.function(type_index);
-        if c.exported() && own(c) {
+        if c.exported() && (own(c) || c.host_export) {
             let seen = exported.entry(&c.export_name).or_default();
             *seen += 1;
             let name = match *seen {
@@ -1227,6 +1417,14 @@ fn generate_once(
             }
             // Warned about with the observed functions, below.
             Callee::Observer(_) => continue,
+            // The host reports a drop it can't call when the observer goes.
+            Callee::CaptureDrop(id) => {
+                notes.push(Diagnostic::note(
+                    format!("a closure's captures won't be dropped: dropping them {reason}"),
+                    oxeon_diagnostics::Span::new(*id, *id + 1),
+                ));
+                continue;
+            }
             // A closure that can't be compiled: its caller's note says so too.
             Callee::Closure(id) | Callee::ClosurePointer(id) => {
                 notes.push(Diagnostic::note(

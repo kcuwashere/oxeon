@@ -57,6 +57,7 @@
 mod asset;
 mod bindings;
 mod bridge;
+mod captures;
 mod components;
 pub mod editor;
 mod events;
@@ -209,7 +210,14 @@ impl Plugin for OxeonPlugin {
             // while they aren't running.
             .add_systems(
                 First,
-                (new_frame, apply_mod_sources, compile_mods, install_mods).chain(),
+                (
+                    new_frame,
+                    drop_captures,
+                    apply_mod_sources,
+                    compile_mods,
+                    install_mods,
+                )
+                    .chain(),
             );
         // Mods' queries skip what the host hides: known before any mod's
         // system is built.
@@ -1227,6 +1235,20 @@ fn install_mods(world: &mut World) {
     }
 }
 
+/// Drops in each mod what its closure observers captured, those the game
+/// despawned since (a mod's own despawns drop them as they apply).
+fn drop_captures(world: &mut World) {
+    let mods: Vec<Arc<bridge::LoadedMod>> = world
+        .resource::<LoadedMods>()
+        .0
+        .values()
+        .map(|i| i.m.clone())
+        .collect();
+    for m in mods {
+        captures::run_drops(world, &m);
+    }
+}
+
 /// Takes a mod's systems out of their schedules.
 fn uninstall(world: &mut World, old: &Installed) {
     for observer in &old.observers {
@@ -1241,6 +1263,8 @@ fn uninstall(world: &mut World, old: &Installed) {
             e.despawn();
         }
     }
+    // Their closures' captures, dropped in the old version.
+    captures::run_drops(world, &old.m);
     for label in &old.schedules {
         let _ = world.try_schedule_scope(*label, |world, schedule| {
             let _ = schedule.remove_systems_in_set(
@@ -1352,6 +1376,7 @@ fn install(
         observes: std::sync::OnceLock::new(),
         entity_observers: Mutex::new(Some(Vec::new())),
         observer_counts: Default::default(),
+        capture_drops: Default::default(),
         components: components_used,
         message_fns,
         message_types,
@@ -1448,13 +1473,8 @@ fn observe(
     m: &Arc<LoadedMod>,
     info: &oxeon_compiler::SystemInfo,
 ) -> Result<Entity, String> {
-    let observer = events::Observes::of(world, bindings, m, info)?.observer(
-        world,
-        bindings,
-        m,
-        info,
-        Vec::new(),
-    );
+    let observer =
+        events::Observes::of(world, bindings, m, info)?.observer(world, bindings, m, info, None);
     Ok(world.spawn(observer).id())
 }
 

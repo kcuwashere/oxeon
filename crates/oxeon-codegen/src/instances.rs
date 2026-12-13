@@ -42,6 +42,10 @@ pub(crate) enum Callee {
     /// as the observer the host calls, its environment (the copy of the
     /// captures the host keeps) first, then system parameters.
     Observer(u32),
+    /// What drops a closure observer's captures, for the host
+    /// ([`crate::capture_drop_name`]): `__dyn_drop_in_place` of the
+    /// closure's type.
+    CaptureDrop(u32),
     /// A function returning `Result<(), E>`, compiled as the system the
     /// host calls: it returns nothing, and reports an `Err`.
     System(DefId),
@@ -826,6 +830,7 @@ pub(crate) fn closure_candidate_with<'a>(
         fallible_system: None,
         reports_err: false,
         data_param: false,
+        host_export: false,
     })
 }
 
@@ -869,6 +874,7 @@ pub(crate) fn static_candidate<'a>(
         fallible_system: None,
         reports_err: false,
         data_param: false,
+        host_export: false,
     })
 }
 

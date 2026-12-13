@@ -541,6 +541,10 @@ pub enum HostCall {
         entity: u64,
         observer: u32,
         captures: Vec<u8>,
+        /// Where `captures` holds pointers into itself, for a host that
+        /// copies what they point to with the closure value and puts it
+        /// back in the module's memory elsewhere: none from the module.
+        relocs: Vec<u32>,
     },
     /// `AssetServer::load`: loads the asset at `path` (the bytes the mod
     /// gave, not yet checked to be text) as the asset type with index `ty`
