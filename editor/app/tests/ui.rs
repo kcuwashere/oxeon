@@ -805,3 +805,71 @@ fn dragging_a_splitter_resizes_its_dock() {
     assert_eq!(scroll(&app, outer), 40.0);
     assert_eq!(scroll(&app, view), f32::INFINITY);
 }
+
+/// The size a splitter is dragged to is saved in the configuration
+/// folder's `docks.toml` when the drag ends (not while it goes on), and
+/// an editor started again with that folder starts with it.
+#[test]
+fn a_docks_size_is_kept_for_the_next_start() {
+    let (mut app, left, _) = docked("saved", 1.0);
+    let config = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ui-saved/config");
+    let file = config.join(oxeon_editor_app::docks::DOCKS_FILE);
+    assert!(!file.exists(), "nothing dragged, nothing saved");
+    cursor_to(&mut app, 302.0, 300.0);
+    app.update();
+    left_button(&mut app, ButtonState::Pressed);
+    app.update();
+    cursor_to(&mut app, 362.0, 300.0);
+    app.update();
+    assert_eq!(dock_width(&app, left), Val::Px(360.0));
+    assert!(!file.exists(), "not saved while dragging");
+    left_button(&mut app, ButtonState::Released);
+    app.update();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("left = 360\n"), "{text}");
+    assert!(!text.contains("right"), "{text}");
+    drop(app);
+
+    let (again, _, _) = start(Editor::with_config(&config), 1);
+    let sizes = *again.world().resource::<DockSizes>();
+    assert_eq!(
+        sizes,
+        DockSizes {
+            left: Some(360.0),
+            right: None,
+            bottom: None
+        }
+    );
+}
+
+/// A `docks.toml` that's wrong never stops the editor: the docks keep
+/// their first sizes, and the file is left as it is until a drag.
+#[test]
+fn a_wrong_docks_file_starts_with_the_first_sizes() {
+    let root = folder("bad-docks");
+    let config = root.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let file = config.join(oxeon_editor_app::docks::DOCKS_FILE);
+    std::fs::write(&file, "left = [\n").unwrap();
+    let (app, _, _) = start(Editor::with_config(&config), 2);
+    assert_eq!(*app.world().resource::<DockSizes>(), DockSizes::default());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "left = [\n");
+}
+
+/// A `docks.toml` that's a folder: the editor starts with the first
+/// sizes, and saving after a drag fails with a warning, not a panic.
+#[test]
+fn a_docks_file_thats_a_folder_starts_and_runs() {
+    let root = folder("docks-folder");
+    let config = root.join("config");
+    let file = config.join(oxeon_editor_app::docks::DOCKS_FILE);
+    std::fs::create_dir_all(&file).unwrap();
+    let (mut app, _, _) = start(Editor::with_config(&config), 2);
+    assert_eq!(*app.world().resource::<DockSizes>(), DockSizes::default());
+    for size in [300.0, 400.0] {
+        app.world_mut().resource_mut::<DockSizes>().left = Some(size);
+        app.update();
+    }
+    assert_eq!(app.world().resource::<DockSizes>().left, Some(400.0));
+    assert!(file.is_dir());
+}

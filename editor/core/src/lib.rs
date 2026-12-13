@@ -223,6 +223,13 @@ impl Editor {
         }
     }
 
+    /// The configuration folder (`--config`, by default
+    /// `$OXEON_HOME/editor`): `Plugins.lock`, the git cache, and the
+    /// app's `docks.toml`. None: nothing is installed or saved.
+    pub fn config_folder(&self) -> Option<&Path> {
+        self.config.as_deref()
+    }
+
     /// The ports its sessions and its plugins' listeners hold, which the
     /// app shares with its plugins' runtime: a plugin never listens on a
     /// session's port, and `session.attach` refuses a plugin's

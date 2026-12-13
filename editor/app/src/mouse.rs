@@ -44,7 +44,8 @@ pub struct KeepsEnd;
 /// The docks' sizes the user dragged them to, in logical pixels (widths,
 /// the bottom one's height); `None` while a dock keeps its first size (the
 /// side ones a fifth of the width, the bottom one at most two fifths of
-/// the height). Not saved yet: each start begins with the first sizes.
+/// the height). Saved in the configuration folder's `docks.toml` when a
+/// drag ends, and read back at the next start (`docks.rs`).
 /// These are the sizes wanted: a dock is shown at its wanted size fitted to
 /// the window ([`fitted`]), so a window made smaller and then larger again
 /// gives it back.
@@ -64,7 +65,7 @@ impl DockSizes {
         }
     }
 
-    fn set(&mut self, dock: Dock, size: f32) {
+    pub(crate) fn set(&mut self, dock: Dock, size: f32) {
         match dock {
             Dock::Left => self.left = Some(size),
             Dock::Right => self.right = Some(size),
@@ -159,7 +160,10 @@ pub(crate) fn build(app: &mut App) {
         .add_message::<MouseButtonInput>()
         .init_resource::<Mouse>()
         .init_resource::<DockSizes>()
-        .add_systems(Update, (pointer, wheel, size_docks).chain());
+        .add_systems(
+            Update,
+            (pointer, wheel, size_docks, crate::docks::save).chain(),
+        );
 }
 
 /// A node's rectangle in logical pixels contains `point`, and it's shown.

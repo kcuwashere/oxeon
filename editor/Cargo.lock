@@ -4538,6 +4538,7 @@ dependencies = [
  "oxeon-package",
  "oxeon-runtime",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
