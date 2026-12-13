@@ -1634,3 +1634,92 @@ pub fn plugin(app: &mut App) {
         "{reports:?} {logs:?}"
     );
 }
+
+/// A plugin polling a UDP socket it made non-blocking, with nothing to
+/// read, gets `WouldBlock` at once, as rustc's build does: the call isn't
+/// suspended, so the system runs every frame (`poll N` each frame).
+#[cfg(unix)]
+#[test]
+fn a_non_blocking_poll_answers_in_its_frame() {
+    let root = folder("net-nonblocking");
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let dir = root.join("net_polling");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Oxeon.toml"),
+        format!(
+            "[package]\nname = \"net_polling\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\nnet = {{ listen = [\"127.0.0.1:{port}\"] }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.ox"),
+        r#"use bevy::prelude::*;
+use std::net::UdpSocket;
+
+#[derive(Resource, Default)]
+struct Polled {
+    runs: u32,
+    socket: Option<UdpSocket>,
+}
+
+fn poll(mut polled: ResMut<Polled>) {
+    polled.runs += 1;
+    if polled.socket.is_none() {
+        let socket = UdpSocket::bind("127.0.0.1:PORT").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        polled.socket = Some(socket);
+    }
+    let mut bytes = [0u8; 8];
+    let got = match polled.socket.as_ref().unwrap().recv_from(&mut bytes) {
+        Ok((n, _)) => format!("{n}"),
+        Err(e) => format!("{:?}", e.kind()),
+    };
+    info!("poll {}: {}", polled.runs, got);
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Polled>();
+    app.add_systems(Update, poll);
+}
+"#
+        .replace("PORT", &port.to_string()),
+    )
+    .unwrap();
+    let mut editor = Editor::with_config(root.join("config"));
+    editor
+        .run_line(&format!(":install \"{}\" net", dir.display()))
+        .unwrap();
+    let mut app = started(editor);
+    // Up to its first poll, then ten frames.
+    let mut before: Vec<(String, String)> = Vec::new();
+    for warm in 0.. {
+        if before.iter().any(|(_, t)| t.starts_with("poll 1:")) {
+            break;
+        }
+        assert!(warm < 1000, "{before:?}");
+        let (r, l) = frames(&mut app, 1);
+        assert!(
+            !r.iter().any(|r| matches!(r, ModReport::Failed(_))),
+            "{r:?}"
+        );
+        before.extend(l);
+    }
+    let (reports, logs) = frames(&mut app, 10);
+    let all = format!("{before:?} {reports:?} {logs:?}");
+    let polls: Vec<&str> = logs
+        .iter()
+        .map(|(_, t)| t.as_str())
+        .filter(|t| t.starts_with("poll "))
+        .collect();
+    assert_eq!(polls.len(), 10, "{all}");
+    assert!(polls.iter().all(|t| t.ends_with(": WouldBlock")), "{all}");
+    assert!(
+        !reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{all}"
+    );
+}

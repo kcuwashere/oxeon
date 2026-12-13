@@ -502,6 +502,12 @@ fn wait_ready<S: Waits, T>(
             Err(e) => break Err(e),
         }
     };
+    // Put back even once cancelled: a call dropped at the pending limit
+    // leaves its plugin loaded, and a socket left non-blocking would
+    // answer its later reads `WouldBlock` as if the program had chosen it
+    // ([`now`]). A frame's quick path racing a cancelled wait's last
+    // instants can find it blocking for its `op`, bounded by the socket's
+    // timeout.
     let _ = s.set_nonblocking(false);
     done
 }
@@ -1248,13 +1254,32 @@ fn received_written(
 
 /// What `op` done at once ([`Wait::Now`]) gave, unless it would have
 /// waited (`would_wait`, its error then): a plugin's read or write that
-/// needn't wait doesn't suspend its call, which costs a frame.
+/// needn't wait doesn't suspend its call, which costs a frame. On a
+/// socket the program made non-blocking (`chose`), `would_wait` is the
+/// answer, as `std::net` gives it at once.
 #[cfg(unix)]
-fn now<T, E: PartialEq>(done: Result<T, E>, would_wait: E) -> Option<Result<T, E>> {
+fn now<T, E: PartialEq>(
+    done: Result<T, E>,
+    would_wait: E,
+    chose: impl FnOnce() -> bool,
+) -> Option<Result<T, E>> {
     match done {
-        Err(e) if e == would_wait => None,
+        Err(e) if e == would_wait && !chose() => None,
         done => Some(done),
     }
+}
+
+/// Whether the program made the connection or UDP socket `s`
+/// non-blocking (for [`now`]).
+#[cfg(unix)]
+fn chose_nonblocking(s: &Socket) -> bool {
+    use std::os::fd::AsRawFd;
+    let fd = match s {
+        Socket::Stream(s) => s.as_raw_fd(),
+        Socket::Udp(s, _) => s.as_raw_fd(),
+        _ => return false,
+    };
+    nonblocking(fd).unwrap_or(false)
 }
 
 /// Whether `text` is an address (`ip:port`), which nothing looks up.
@@ -1307,7 +1332,9 @@ pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::R
                     return read_written(&mut caller, got, buf, out);
                 }
                 #[cfg(unix)]
-                if let Some(got) = now(read(&net, &s, size, Wait::Now), EAGAIN) {
+                if let Some(got) = now(read(&net, &s, size, Wait::Now), EAGAIN, || {
+                    chose_nonblocking(&s)
+                }) {
                     return read_written(&mut caller, got, buf, out);
                 }
                 let socket = s.clone();
@@ -1336,7 +1363,9 @@ pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::R
                     return count_written(&mut caller, written, out);
                 }
                 #[cfg(unix)]
-                if let Some(written) = now(write(&net, &s, &bytes, Wait::Now), EAGAIN) {
+                if let Some(written) = now(write(&net, &s, &bytes, Wait::Now), EAGAIN, || {
+                    chose_nonblocking(&s)
+                }) {
                     return count_written(&mut caller, written, out);
                 }
                 let socket = s.clone();
@@ -1379,7 +1408,7 @@ pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::R
                 let net = caller.data().net.clone();
                 let at = [out, buf, len, out_len];
                 #[cfg(unix)]
-                if let Some(accepted) = now(accept(&net, &s, Wait::Now), ETIMEDOUT) {
+                if let Some(accepted) = now(accept(&net, &s, Wait::Now), ETIMEDOUT, || false) {
                     return accepted_written(&mut caller, accepted, at);
                 }
                 let accepted = on_machine(&mut caller, None, move |c| {
@@ -1458,6 +1487,7 @@ pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::R
                     && let Some(sent) = now(
                         udp_send(&net, &s, &heard, &bytes, to.clone(), Wait::Now),
                         EAGAIN,
+                        || chose_nonblocking(&s),
                     )
                 {
                     return count_written(&mut caller, sent, out);
@@ -1487,6 +1517,7 @@ pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::R
                 if let Some(sent) = now(
                     udp_send(&net, &s, &heard, &bytes, Some(Ok(to)), Wait::Now),
                     EAGAIN,
+                    || chose_nonblocking(&s),
                 ) {
                     return count_written(&mut caller, sent, out);
                 }
@@ -1514,6 +1545,7 @@ pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::R
                 if let Some(got) = now(
                     udp_recv(&net, &s, &heard, size, peek, Wait::Now),
                     (EAGAIN, None),
+                    || chose_nonblocking(&s),
                 ) {
                     return received_written(&mut caller, got, at);
                 }
