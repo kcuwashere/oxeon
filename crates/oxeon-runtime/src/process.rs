@@ -950,7 +950,7 @@ fn pipe_read(state: &ProcessState, pipe: i32, size: usize) -> Result<Vec<u8>, i3
         }
     };
     #[cfg(not(unix))]
-    let read = within(p.wait, move || read_from(&entry));
+    let read = within(p.wait, move || read_from(&entry)).and_then(|r| r);
     read.inspect_err(|e| {
         if *e == ETIMEDOUT {
             state.kill_owner(pipe);
@@ -999,7 +999,7 @@ fn pipe_write(state: &ProcessState, pipe: i32, bytes: Vec<u8>) -> Result<usize, 
         }
     };
     #[cfg(not(unix))]
-    let wrote = within(p.wait, move || write_to(&entry));
+    let wrote = within(p.wait, move || write_to(&entry)).and_then(|r| r);
     wrote.inspect_err(|e| {
         if *e == ETIMEDOUT {
             state.kill_owner(pipe);
@@ -1616,7 +1616,10 @@ mod tests {
             "sh",
             &[
                 "-c",
-                "readlink /proc/$$/fd/1 > where; readlink /proc/$$/fd/2 >> where",
+                // Read before redirecting: a shell may apply a command's
+                // redirection to itself first (dash does).
+                "o=$(readlink /proc/$$/fd/1); e=$(readlink /proc/$$/fd/2); \\
+                 printf '%s\\n%s\\n' \"$o\" \"$e\" > where",
             ],
             (1 << 2) | (1 << 4),
         );
