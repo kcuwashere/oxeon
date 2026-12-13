@@ -27,6 +27,8 @@ bevy_ui.workspace = true
 bevy_text.workspace = true
 bevy_color.workspace = true
 serde_json.workspace = true
+# The window (`window_app`), and the keys typed on the command line.
+bevy.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

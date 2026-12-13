@@ -1,4 +1,5 @@
-//! `oxeon-editor`: command lines on standard input, answers on standard
+//! `oxeon-editor` headless (`--headless`, or without a display): command
+//! lines on standard input, answers on standard
 //! output, errors on standard error, and the run goes on after one; the
 //! plugins it refuses at start, on standard error too.
 
@@ -14,9 +15,60 @@ fn folder(name: &str) -> PathBuf {
     dir
 }
 
+/// `oxeon-editor` without a window.
+fn headless() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxeon-editor"));
+    command.arg("--headless");
+    command
+}
+
+/// Without a display, `oxeon-editor` is headless though not told.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn without_a_display_it_is_headless() {
+    let output = Command::new(env!("CARGO_BIN_EXE_oxeon-editor"))
+        .env("OXEON_HOME", folder("no-display"))
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    // Standard input ended at once, so the run did too.
+    assert!(output.status.success(), "{output:?}");
+}
+
+/// When the window can't open (here, a display no server answers on), it
+/// runs headless, saying so.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn when_the_window_cant_open_it_is_headless() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oxeon-editor"))
+        .env("OXEON_HOME", folder("bad-display"))
+        .env("DISPLAY", ":7919")
+        .env_remove("WAYLAND_DISPLAY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b":help core.get\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stderr.contains("the window couldn't open"), "{stderr}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let help: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(help["name"], "core.get");
+}
+
 #[test]
 fn reads_lines_and_goes_on_after_an_error() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_oxeon-editor"))
+    let mut child = headless()
         // The default configuration folder, with no plugin installed.
         .env("OXEON_HOME", folder("home"))
         .stdin(Stdio::piped())
@@ -64,7 +116,7 @@ fn reports_refused_plugins() {
         .unwrap();
     std::fs::write(plugin.join("Oxeon.toml"), manifest("\"read\", \"scene\"")).unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_oxeon-editor"))
+    let mut child = headless()
         .arg("--config")
         .arg(&config)
         .stdin(Stdio::piped())
@@ -113,7 +165,7 @@ fn a_build_past_the_deadline_is_reported() {
         .run_line(&format!(":install \"{}\" read", plugin.display()))
         .unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_oxeon-editor"))
+    let mut child = headless()
         .arg("--config")
         .arg(&config)
         .args(["--build-deadline", "0.001"])

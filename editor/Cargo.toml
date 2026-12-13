@@ -40,6 +40,22 @@ bevy_time = "0.20"
 bevy_ui = { version = "0.20", default-features = false }
 bevy_text = { version = "0.20", default-features = false }
 bevy_color = { version = "0.20", default-features = false }
+# The editor's window: Bevy 2D with UI, its widgets and picking on UI
+# nodes (a click on a plugin's button is its `Activate`), as `oxeon-game`
+# has it, so dodge and the editor share one build of Bevy.
+bevy = { version = "0.20", default-features = false, features = [
+    "default_app",
+    "2d_bevy_render",
+    "ui_bevy_render",
+    "std",
+    "bevy_winit",
+    "x11",
+    "wayland",
+    "default_font",
+    "multi_threaded",
+    "bevy_ui_widgets",
+    "ui_picking",
+] }
 # Bevy UI's button and its press (`Activate`), which plugins' rows are.
 bevy_ui_widgets = { version = "0.20", default-features = false }
 # Handles in scene files: Bevy's own (de)serialization of them.

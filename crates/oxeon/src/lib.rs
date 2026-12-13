@@ -246,8 +246,8 @@ impl Plugin for OxeonPlugin {
             .get_resource::<methods::ExposedMethods>()
             .map(|m| m.0.clone())
             .unwrap_or_default();
-        if app.world().contains_resource::<bindings::ExposeBevy>() {
-            exposed = bindings::with_bevy_components(&registry.read(), exposed);
+        if let Some(bevy) = app.world().get_resource::<bindings::ExposeBevy>() {
+            exposed = bindings::with_bevy_components(&registry.read(), exposed, bevy.world);
         }
         let (mut bindings, problems) =
             bindings::generate(&registry.read(), &exposed, &messages, &events, &methods);
@@ -388,6 +388,17 @@ pub trait OxeonAppExt {
     /// ```
     fn expose_bevy_to_mods(&mut self) -> &mut Self;
 
+    /// Gives mods Bevy UI alone, of what [`Self::expose_bevy_to_mods`]
+    /// gives: `Node`, `Text`, `TextColor`, `TextFont`, `BackgroundColor`,
+    /// `BorderColor`, `ImageNode`, `ChildOf`, `Children`, `Button` and its
+    /// press `Activate`, and the types their fields use. Not `Transform`,
+    /// `Sprite`, `Camera2d` or `Text2d`, and no input: mods get no
+    /// `ButtonInput` (nor any keyboard or mouse message, as none is exposed
+    /// unless the app does it). For a host whose mods draw only in the
+    /// nodes it gives them, and mustn't read what its user types, as the
+    /// editor's plugins. (After `expose_bevy_to_mods`, it changes nothing.)
+    fn expose_bevy_ui_to_mods(&mut self) -> &mut Self;
+
     /// Gives mods Oxeon code of the game's: methods on its exposed types,
     /// constants, enums and functions. Mods are compiled with it, and
     /// editors see it with the bindings. For example:
@@ -458,13 +469,13 @@ impl OxeonAppExt for App {
         self
     }
 
-    fn expose_bevy_to_mods(&mut self) -> &mut Self {
-        use bevy_input::ButtonInput;
-        use bevy_input::keyboard::KeyCode;
-        use bevy_input::mouse::MouseButton;
+    fn expose_bevy_ui_to_mods(&mut self) -> &mut Self {
         // The components are found by type path when bindings are made,
         // once every plugin has registered its types.
-        self.world_mut().insert_resource(bindings::ExposeBevy);
+        if !self.world().contains_resource::<bindings::ExposeBevy>() {
+            self.world_mut()
+                .insert_resource(bindings::ExposeBevy { world: false });
+        }
         // (`ChildOf` puts UI nodes in panels; Bevy's UI plugin registers
         // the rest.)
         // Bevy UI's button, and its press (what Bevy's `ButtonPlugin`
@@ -472,10 +483,19 @@ impl OxeonAppExt for App {
         #[cfg(feature = "ui")]
         self.register_type::<bevy_ui_widgets::Button>()
             .expose_event_to_mods::<bevy_ui_widgets::Activate>();
-        self.register_type::<KeyCode>()
-            .register_type::<MouseButton>()
-            .register_type::<bevy_ecs::hierarchy::ChildOf>()
+        self.register_type::<bevy_ecs::hierarchy::ChildOf>()
             .register_type::<bevy_ecs::hierarchy::Children>()
+    }
+
+    fn expose_bevy_to_mods(&mut self) -> &mut Self {
+        use bevy_input::ButtonInput;
+        use bevy_input::keyboard::KeyCode;
+        use bevy_input::mouse::MouseButton;
+        self.world_mut()
+            .insert_resource(bindings::ExposeBevy { world: true });
+        self.expose_bevy_ui_to_mods()
+            .register_type::<KeyCode>()
+            .register_type::<MouseButton>()
             .expose_method_to_mods(
                 "pressed",
                 &["input"],

@@ -75,7 +75,7 @@ Not yet: `Visibility` (an enum, which can't be a component of its own yet), conv
 
 ## Bevy UI
 
-With Bevy's UI plugin in the game, `expose_bevy_to_mods` gives mods Bevy UI too, so a mod builds a panel as a Bevy system does:
+With Bevy's UI plugin in the game, `expose_bevy_to_mods` gives mods Bevy UI too, so a mod builds a panel as a Bevy system does (a host that wants its mods to have Bevy UI alone, without the keyboard, the mouse, `Transform`, `Sprite`, `Camera2d` or `Text2d`, as the editor gives its plugins, calls `expose_bevy_ui_to_mods` instead):
 
 - the components `Node`, `Text`, `TextFont` (its `font`, a `FontSource`; `font_size`, a `FontSize`; and `weight`), `ImageNode`, `BackgroundColor` and `BorderColor`, `TextColor`, `ChildOf`, which puts an entity under another, and `Children`, an entity's children in order;
 - images in nodes: `ImageNode::new(assets.load("icon.png"))`, `ImageNode::solid_color`, `with_color`, `with_flip_x`, `with_rect`, `with_mode` (`NodeImageMode::Stretch`, `Sliced`, `Tiled { .. }`), as in Bevy; `ImageNode::default()` holds Bevy UI's transparent image, as Bevy's does, so it compares equal to the game's default node's;
