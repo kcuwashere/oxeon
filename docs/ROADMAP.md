@@ -536,4 +536,4 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Examples, the rest: editing other values in the inspector (text entry, once mods have it); then the other panels it comes with, as plugins to copy and change
 - [ ] The `editor` library's JSON within one call's fuel for long lists: 1,000 rows cost about 11.9 million fuel, more than the 10 million a plugin's call gets (about 800 rows fit)
 - [ ] The oxeon.dev/editor/ section
-- [ ] Editor plugins' machine calls off the editor's frame: a slow read, a connection or a child a plugin waits for holds the frame until it returns; and TLS (`native_tls`) for plugins granted `net`
+- [ ] Editor plugins' machine calls off the editor's frame: a slow read, a connection or a child a plugin waits for holds the frame for up to 5 seconds (each wait is bounded, then `TimedOut`); and TLS (`native_tls`) for plugins granted `net`
