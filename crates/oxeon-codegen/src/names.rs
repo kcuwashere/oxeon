@@ -145,6 +145,12 @@ impl HostNames {
         names
     }
 
+    /// Whether `d` is one of the module's own structs or enums (not the
+    /// library's or the game's).
+    pub(crate) fn is_own(&self, d: DefId, res: &Resolution) -> bool {
+        self.own.contains_key(&d) || (res.def(d).name_span.start as usize) < self.own_len
+    }
+
     /// The name the host knows `ty` by: as [`Ty::display`] writes it, with
     /// the module's own structs and enums by their path from [`OWN_PREFIX`].
     pub(crate) fn name(&self, ty: &Ty, res: &Resolution) -> String {

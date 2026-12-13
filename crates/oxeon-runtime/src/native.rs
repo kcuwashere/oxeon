@@ -1723,6 +1723,7 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
                 entity,
                 observer,
                 captures,
+                relocs: Vec::new(),
             });
             Ok(())
         },

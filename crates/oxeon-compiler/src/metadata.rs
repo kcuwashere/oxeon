@@ -9,8 +9,8 @@
 //! methods it calls, log sites and types.
 
 use crate::{
-    Compiled, FieldLayout, FunctionInfo, Layout, MethodUse, QueryComponent, SystemInfo,
-    SystemParam, TypeInfo, VariantLayout, format,
+    Compiled, FieldLayout, FunctionInfo, HeapNode, HeapShape, Layout, MethodUse, QueryComponent,
+    SystemInfo, SystemParam, TypeInfo, VariantLayout, format,
 };
 use oxeon_diagnostics::Span;
 
@@ -18,7 +18,7 @@ use oxeon_diagnostics::Span;
 pub const SECTION: &str = "oxeon";
 
 /// The section's format; a module of another one isn't loaded.
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 
 /// `compiled`'s module with its metadata, for `bindings` (the host
 /// prelude it was compiled with), in a custom section at its end.
@@ -79,9 +79,11 @@ pub fn embed(compiled: &Compiled, bindings: &str) -> Vec<u8> {
                     w.str(ty);
                     w.u8(*lifecycle as u8);
                 }
-                SystemParam::Captures { size } => {
+                SystemParam::Captures { size, heap, drop } => {
                     w.u8(6);
                     w.u32(*size);
+                    w.heap(heap);
+                    w.opt_str(drop.as_deref());
                 }
             }
         }
@@ -209,7 +211,11 @@ pub fn load(wasm: &[u8], bindings: &str) -> Result<Compiled, String> {
                         ty: r.str()?,
                         lifecycle: r.u8()? != 0,
                     },
-                    6 => SystemParam::Captures { size: r.u32()? },
+                    6 => SystemParam::Captures {
+                        size: r.u32()?,
+                        heap: r.heap()?,
+                        drop: r.opt_str()?,
+                    },
                     _ => return None,
                 });
             }
@@ -453,6 +459,50 @@ impl Writer {
             self.str(s);
         }
     }
+    fn heap(&mut self, h: &HeapShape) {
+        self.len(h.nodes.len());
+        let pairs = |w: &mut Writer, fs: &[(u32, u32)]| {
+            w.len(fs.len());
+            for (offset, node) in fs {
+                w.u32(*offset);
+                w.u32(*node);
+            }
+        };
+        let opt = |w: &mut Writer, n: Option<u32>| w.u32(n.unwrap_or(u32::MAX));
+        for n in &h.nodes {
+            match n {
+                HeapNode::Fields(fs) => {
+                    self.u8(0);
+                    pairs(self, fs);
+                }
+                HeapNode::Array { stride, len, elem } => {
+                    self.u8(1);
+                    self.u32(*stride);
+                    self.u32(*len);
+                    self.u32(*elem);
+                }
+                HeapNode::Enum(vs) => {
+                    self.u8(2);
+                    self.len(vs.len());
+                    for v in vs {
+                        pairs(self, v);
+                    }
+                }
+                HeapNode::Vec { size, align, elem } => {
+                    self.u8(3);
+                    self.u32(*size);
+                    self.u32(*align);
+                    opt(self, *elem);
+                }
+                HeapNode::Box { size, align, inner } => {
+                    self.u8(4);
+                    self.u32(*size);
+                    self.u32(*align);
+                    opt(self, *inner);
+                }
+            }
+        }
+    }
     fn layout(&mut self, l: &Layout) {
         self.str(&l.name);
         self.u32(l.size);
@@ -517,6 +567,54 @@ impl Reader<'_> {
             v.push(self.str()?);
         }
         Some(v)
+    }
+    /// A [`HeapShape`]: its nodes name only nodes it has (the host
+    /// follows them).
+    fn heap(&mut self) -> Option<HeapShape> {
+        let n = self.len()?;
+        let node = |r: &mut Reader| r.u32().filter(|&i| (i as usize) < n);
+        let opt = |r: &mut Reader| match r.u32()? {
+            u32::MAX => Some(None),
+            i if (i as usize) < n => Some(Some(i)),
+            _ => None,
+        };
+        let pairs = |r: &mut Reader| {
+            let mut fs = Vec::new();
+            for _ in 0..r.len()? {
+                fs.push((r.u32()?, node(r)?));
+            }
+            Some(fs)
+        };
+        let mut nodes = Vec::new();
+        for _ in 0..n {
+            nodes.push(match self.u8()? {
+                0 => HeapNode::Fields(pairs(self)?),
+                1 => HeapNode::Array {
+                    stride: self.u32()?,
+                    len: self.u32()?,
+                    elem: node(self)?,
+                },
+                2 => {
+                    let mut vs = Vec::new();
+                    for _ in 0..self.len()? {
+                        vs.push(pairs(self)?);
+                    }
+                    HeapNode::Enum(vs)
+                }
+                3 => HeapNode::Vec {
+                    size: self.u32()?,
+                    align: self.u32()?,
+                    elem: opt(self)?,
+                },
+                4 => HeapNode::Box {
+                    size: self.u32()?,
+                    align: self.u32()?,
+                    inner: opt(self)?,
+                },
+                _ => return None,
+            });
+        }
+        Some(HeapShape { nodes })
     }
     fn layout(&mut self) -> Option<Layout> {
         let name = self.str()?;

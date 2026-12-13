@@ -3020,21 +3020,25 @@ pub fn plugin(app: &mut App) {
     );
 }
 
-/// A closure observer capturing what owns memory of the mod's (a
-/// `String`) isn't there yet: the compiler warns, and the host refuses
-/// the `observe`, adding nothing.
+/// A closure observer capturing a library type whose memory the host
+/// can't follow yet (a `HashMap`; `String`, `Vec`, `Box`, `Option` and the
+/// mod's own types it can) isn't compiled: the compiler warns, and the
+/// host refuses the `observe`, adding nothing.
 #[test]
-fn a_closure_observer_capturing_a_string_is_reported() {
+fn a_closure_observer_capturing_a_map_is_reported() {
     let mut app = pressing_game(None::<fn(On<Pressed>)>);
     let base = observers(&mut app);
     app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
     let mut seen = load(
         &mut app,
         r#"
+use std::collections::HashMap;
+
 fn setup(mut commands: Commands) {
-    let name = String::from("crate");
+    let mut names = HashMap::new();
+    names.insert(1u32, 2u32);
     commands.spawn(Health { hp: 1.0, hits: 0 }).observe(move |_p: On<Pressed>| {
-        info!("{name}");
+        info!("{}", names.len());
     });
 }
 
@@ -3053,7 +3057,8 @@ pub fn plugin(app: &mut App) {
     assert!(
         notes
             .iter()
-            .any(|n| n.contains("observes an entity but won't run") && n.contains("`String`")),
+            .any(|n| n.contains("observes an entity but won't run")
+                && n.contains("`HashMap<u32, u32>`")),
         "{seen:?}"
     );
     seen.extend(reports(&mut app));
@@ -3061,6 +3066,310 @@ pub fn plugin(app: &mut App) {
     assert_eq!(failed.len(), 1, "{failed:?}");
     assert_eq!(observers(&mut app), base);
     assert_eq!(healths(&mut app), 0, "nothing of the call applied");
+}
+
+/// Observes a new entity for each `Tally` asked for, with a closure
+/// owning a 4 KiB `Vec` and a `String` it says when dropped (`fill` up
+/// to 1000, `more` past it, 1000 less).
+const OWNED_CAPTURES: &str = r#"
+struct Loud { name: String, big: Vec<u32> }
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        info!("drop {} {}", self.name, self.big.len());
+    }
+}
+
+fn fill(mut commands: Commands, mut tally: ResMut<Tally>) {
+    if tally.n < 1000 {
+        observe(&mut commands, tally.n);
+        tally.n = 0;
+    }
+}
+
+fn more(mut commands: Commands, mut tally: ResMut<Tally>) {
+    if tally.n >= 1000 {
+        observe(&mut commands, tally.n - 1000);
+        tally.n = 0;
+    }
+}
+
+fn observe(commands: &mut Commands, n: u32) {
+    for i in 0..n {
+        let loud = Loud { name: format!("n{i}"), big: vec![7; 1024] };
+        commands.spawn(Health { hp: 1.0, hits: 0 }).observe(
+            move |p: On<Pressed>, mut q: Query<&mut Health>| {
+                let n = loud.big.len() as u32;
+                if let Ok(mut h) = q.get_mut(p.entity) {
+                    h.hits = n + loud.big[0];
+                }
+            },
+        );
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, (fill, more));
+}
+"#;
+
+/// Many closure observers owning memory: each one's captures are
+/// dropped exactly once, when its entity is despawned (by the game) or
+/// the mod reloads, and their room (`MAX_CAPTURE_BYTES`, 1 MiB, counting
+/// what the `Vec`s and `String`s hold) is free again after.
+#[test]
+fn many_closure_observers_drop_their_owned_captures_once() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let base = observers(&mut app);
+    let failed = load_failing(&mut app, OWNED_CAPTURES);
+    assert!(failed.is_empty(), "{failed:?}");
+    let fill = |app: &mut App, n: u32| {
+        app.world_mut().resource_mut::<Tally>().n = n;
+        app.update();
+        (observers(app), failures(app))
+    };
+    let (observing, failed) = fill(&mut app, 200);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(observing, base + 200);
+    assert!(logs(&mut app).is_empty());
+    // Past the room: each holds over 4 KiB.
+    let (observing, failed) = fill(&mut app, 1100);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0]
+            .error
+            .contains("more than 1048576 bytes of what closures observing entities capture"),
+        "{failed:?}"
+    );
+    assert_eq!(observing, base + 200, "nothing applied");
+    app.update();
+    // Pressed: the `Vec` is there, in the mod's memory, each time.
+    let mut q = app.world_mut().query::<(Entity, &Health)>();
+    let es: Vec<Entity> = q.iter(app.world()).map(|(e, _)| e).collect();
+    for _ in 0..2 {
+        app.world_mut().commands().trigger(Pressed {
+            entity: es[0],
+            by: es[0],
+            times: 1,
+        });
+        app.update();
+    }
+    assert_eq!(app.world().get::<Health>(es[0]).unwrap().hits, 1031);
+    assert!(failures(&mut app).is_empty());
+    // The game despawns 150 of them: dropped once each, as they go.
+    for e in &es[..150] {
+        app.world_mut().despawn(*e);
+    }
+    app.update();
+    let mut dropped = logs(&mut app);
+    dropped.sort();
+    let mut expected: Vec<String> = (0..150).map(|i| format!("drop n{i} 1024")).collect();
+    expected.sort();
+    assert_eq!(dropped, expected);
+    assert_eq!(observers(&mut app), base + 50);
+    // Their room is free: 150 more fit.
+    let (observing, failed) = fill(&mut app, 150);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(observing, base + 200);
+    app.update();
+    assert!(logs(&mut app).is_empty(), "none dropped twice");
+    // Reloaded: the other 200 are dropped, once.
+    let failed = load_failing(&mut app, &OWNED_CAPTURES.replace("vec![7;", "vec![8;"));
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(observers(&mut app), base);
+    let dropped = logs(&mut app);
+    assert_eq!(dropped.len(), 200, "{dropped:?}");
+    app.update();
+    app.update();
+    assert!(logs(&mut app).is_empty(), "none dropped twice");
+}
+
+/// A captured `Vec` that grows on each event counts against the room
+/// for captures as it grows: the event that takes it past 1 MiB fails,
+/// changing nothing, and the observer keeps the captures from before.
+#[test]
+fn growing_owned_captures_stay_within_the_limit() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let failed = load_failing(
+        &mut app,
+        r#"
+struct Loud(Vec<u32>);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        info!("drop {}", self.0.len());
+    }
+}
+
+fn setup(mut commands: Commands) {
+    let mut loud = Loud(Vec::new());
+    commands.spawn(Health { hp: 1.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        for i in 0..100000u32 {
+            loud.0.push(i);
+        }
+        info!("holds {}", loud.0.len());
+    });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#,
+    );
+    assert!(failed.is_empty(), "{failed:?}");
+    app.update();
+    let mut q = app.world_mut().query::<(Entity, &Health)>();
+    let e = q.iter(app.world()).next().unwrap().0;
+    let (mut failed, mut said) = (Vec::new(), Vec::new());
+    for _ in 0..3 {
+        app.world_mut().commands().trigger(Pressed {
+            entity: e,
+            by: e,
+            times: 1,
+        });
+        app.update();
+        failed.extend(failures(&mut app));
+        said.extend(logs(&mut app));
+    }
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0]
+            .error
+            .contains("more than 1048576 bytes of what closures observing entities capture"),
+        "{failed:?}"
+    );
+    assert_eq!(said, ["holds 100000", "holds 200000", "holds 300000"]);
+    app.world_mut().despawn(e);
+    app.update();
+    assert_eq!(logs(&mut app), ["drop 200000"], "the captures from before");
+}
+
+/// Dropping captures runs the mod's code under its limits: a `Drop`
+/// that never ends runs out of fuel and is reported, and the game runs
+/// on.
+#[test]
+fn a_captures_drop_runs_out_of_fuel() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let failed = load_failing(
+        &mut app,
+        r#"
+struct Spin(String);
+
+impl Drop for Spin {
+    fn drop(&mut self) {
+        let mut n = 0u64;
+        while self.0.len() > 0 {
+            n += 1;
+        }
+        info!("{n}");
+    }
+}
+
+fn setup(mut commands: Commands) {
+    let spin = Spin(String::from("x"));
+    commands.spawn(Health { hp: 1.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        info!("{}", spin.0);
+    });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#,
+    );
+    assert!(failed.is_empty(), "{failed:?}");
+    app.update();
+    let mut q = app.world_mut().query::<(Entity, &Health)>();
+    let e = q.iter(app.world()).next().unwrap().0;
+    app.world_mut().despawn(e);
+    app.update();
+    let failed = failures(&mut app);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].error.contains("fuel"), "{failed:?}");
+    app.update();
+}
+
+/// What a closure observer's captures own (`HeapShape`) and what drops
+/// them cross in a module compiled ahead of time: its metadata says so.
+#[test]
+fn owned_captures_cross_in_a_modules_metadata() {
+    let app = pressing_game(None::<fn(On<Pressed>)>);
+    let prelude = app
+        .world()
+        .resource::<oxeon::OxeonBindings>()
+        .prelude
+        .clone();
+    let source = r#"
+struct Loud(String);
+impl Drop for Loud {
+    fn drop(&mut self) { info!("{}", self.0); }
+}
+enum Held { None, Some(Box<Loud>) }
+
+fn setup(mut commands: Commands) {
+    let names = vec![String::from("a")];
+    let held = Held::Some(Box::new(Loud(String::from("b"))));
+    commands.spawn(Health { hp: 1.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        if let Held::Some(l) = &held {
+            info!("{} {}", names.len(), l.0);
+        }
+    });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#;
+    let compiled = oxeon_compiler::compile_with_prelude(source, &prelude).unwrap();
+    let module = oxeon_compiler::metadata::embed(&compiled, &prelude);
+    let loaded = oxeon_compiler::metadata::load(&module, &prelude).unwrap();
+    assert_eq!(loaded.systems, compiled.systems);
+    let captures = loaded
+        .systems
+        .iter()
+        .find_map(|s| match s.params.first() {
+            Some(oxeon_compiler::SystemParam::Captures { heap, drop, .. }) => Some((heap, drop)),
+            _ => None,
+        })
+        .expect("a closure observer");
+    assert!(!captures.0.is_plain(), "{captures:?}");
+    assert!(
+        captures.1.as_deref().is_some_and(|d| d.ends_with(" drop")),
+        "{captures:?}"
+    );
+}
+
+/// An observer runs more than once: a closure that moves out of what it
+/// captures (Rust's `FnOnce`) is refused, as rustc refuses it (E0525).
+#[test]
+fn a_closure_observer_moving_out_of_its_captures_is_refused_as_in_rust() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let seen = load(
+        &mut app,
+        r#"
+fn setup(mut commands: Commands) {
+    let name = String::from("x");
+    commands.spawn(Health { hp: 1.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        drop(name);
+    });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#,
+    );
+    let errors: Vec<&String> = seen
+        .iter()
+        .flat_map(|r| match r {
+            ModReport::CompileFailed { errors, .. } => errors.iter().collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert!(
+        errors.iter().any(|e| e.contains("error[E0525]: expected a closure that implements the `FnMut` trait, but this closure only implements `FnOnce`")),
+        "{seen:?}"
+    );
 }
 
 /// Bevy's own entities are out of a mod's reach, even named by their

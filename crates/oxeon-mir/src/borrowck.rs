@@ -1277,6 +1277,21 @@ impl Checker<'_> {
             let Some(info) = self.types.closures.get(id) else {
                 continue;
             };
+            // An observer runs for each event: Bevy takes an `FnMut`.
+            if (self.consumes)(*id, &[]) {
+                self.error(
+                    Diagnostic::error(
+                        "expected a closure that implements the `FnMut` trait, but this closure only implements `FnOnce`",
+                        Span::new(*id, *id + 1),
+                    )
+                    .with_code("E0525")
+                    .with_label(
+                        Span::new(*id, *id + 1),
+                        "this closure implements `FnOnce`, not `FnMut`",
+                    ),
+                );
+                continue;
+            }
             let Some(capture) = info
                 .captures
                 .iter()

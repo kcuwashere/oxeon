@@ -367,10 +367,13 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
         }
     }
     // `*r = x` (and `v[i] = x`), written by the user: the old value is
-    // always there, and dropped first.
+    // always there, and dropped first. So is a closure's capture's
+    // (`captured.f = x` in its body, the environment a parameter without
+    // a drop flag): one moved out of has a flag, and goes the flagged way.
     let through_ref = |body: &Body, place: &Place, sinfo: &StatementInfo| {
         sinfo.kind == StatementKind::User
-            && place.projection.contains(&Projection::Deref)
+            && (place.projection.contains(&Projection::Deref)
+                || (Some(place.local) == body.env && !place.projection.is_empty()))
             && dcx.needs_drop(&body.place_ty(place), false)
     };
     let assigns_through_ref = body.blocks.iter().any(|b| {

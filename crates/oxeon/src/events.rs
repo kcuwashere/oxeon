@@ -25,7 +25,13 @@ use crate::messages::ModMessages;
 pub(crate) struct EventFns {
     /// A mod's observer of this event type, to spawn, with what it
     /// captures (a closure's; empty for a function).
-    pub observe: fn(&mut World, &OxeonBindings, &Arc<LoadedMod>, &SystemInfo, Vec<u8>) -> Observer,
+    pub observe: fn(
+        &mut World,
+        &OxeonBindings,
+        &Arc<LoadedMod>,
+        &SystemInfo,
+        Option<crate::captures::Kept>,
+    ) -> Observer,
     /// Whether the event is about an entity (Bevy's `EntityEvent`), so an
     /// observer of one entity runs for it.
     pub about_entity: bool,
@@ -275,7 +281,7 @@ impl Observes {
     }
 
     /// The mod's observer `info` of it, to spawn, with what it captures
-    /// (a closure's, kept by the observer for its calls; empty for a
+    /// (a closure's, kept by the observer for its calls; `None` for a
     /// function).
     pub fn observer(
         &self,
@@ -283,7 +289,7 @@ impl Observes {
         bindings: &OxeonBindings,
         m: &Arc<LoadedMod>,
         info: &SystemInfo,
-        captures: Vec<u8>,
+        captures: Option<crate::captures::Kept>,
     ) -> Observer {
         use crate::systems::lifecycle_observer as o;
         let c = captures;
@@ -424,6 +430,26 @@ pub(crate) fn reserve_observers(
         c.add(*r, 1);
     }
     Ok(())
+}
+
+/// Takes `n` more bytes for what a closure observer captures (grown
+/// since its `observe`), or fails, taking nothing, past
+/// [`MAX_CAPTURE_BYTES`].
+pub(crate) fn take_bytes(counts: &SharedObserverCounts, n: usize) -> Result<(), String> {
+    let mut c = lock(counts);
+    if c.bytes.saturating_add(n) > MAX_CAPTURE_BYTES {
+        return Err(format!(
+            "observes entities with more than {MAX_CAPTURE_BYTES} bytes of what closures observing entities capture, at once"
+        ));
+    }
+    c.bytes += n;
+    Ok(())
+}
+
+/// Gives back `n` bytes [`take_bytes`] took.
+pub(crate) fn give_bytes(counts: &SharedObserverCounts, n: usize) {
+    let mut c = lock(counts);
+    c.bytes = c.bytes.saturating_sub(n);
 }
 
 /// Gives back the room reserved for one `observe`, its observer not

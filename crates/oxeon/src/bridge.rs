@@ -59,6 +59,9 @@ pub(crate) struct LoadedMod {
     /// Those of them still there, and those its calls will add, counted
     /// against the limits on them.
     pub observer_counts: crate::events::SharedObserverCounts,
+    /// What its closure observers captured, to drop in the mod: their
+    /// observers went (`crate::captures::run_drops`).
+    pub capture_drops: crate::captures::DropQueue,
     /// Those of them that are components, resolved when the mod loaded,
     /// so commands are checked without the world.
     pub components: HashMap<String, Result<ComponentRef, String>>,
@@ -281,10 +284,15 @@ fn observed_entities(calls: &[HostCall]) -> Vec<crate::events::Room> {
         .iter()
         .filter_map(|c| match c {
             HostCall::Observe {
-                entity, captures, ..
+                entity,
+                captures,
+                relocs,
+                ..
             } => Some(crate::events::Room {
                 key: *entity,
-                bytes: captures.len(),
+                bytes: captures
+                    .len()
+                    .saturating_add(relocs.len().saturating_mul(4)),
             }),
             _ => None,
         })
@@ -293,7 +301,10 @@ fn observed_entities(calls: &[HostCall]) -> Vec<crate::events::Room> {
 
 /// The observer `info` of an entity that `observe` names, and the size
 /// of what it captures (0 for a function's).
-fn entity_observer(m: &LoadedMod, observer: u32) -> Result<(&SystemInfo, usize), String> {
+pub(crate) fn entity_observer(
+    m: &LoadedMod,
+    observer: u32,
+) -> Result<(&SystemInfo, usize), String> {
     let name = m
         .observed
         .get(observer as usize)
@@ -304,7 +315,7 @@ fn entity_observer(m: &LoadedMod, observer: u32) -> Result<(&SystemInfo, usize),
         .find(|s| s.name == *name && s.schedule.as_deref() == Some(oxeon_compiler::ENTITY_OBSERVER))
         .ok_or_else(|| format!("`{name}` isn't compiled as an observer"))?;
     let size = match info.params.first() {
-        Some(oxeon_compiler::SystemParam::Captures { size }) => *size as usize,
+        Some(oxeon_compiler::SystemParam::Captures { size, .. }) => *size as usize,
         _ => 0,
     };
     Ok((info, size))
@@ -354,7 +365,11 @@ fn check_each_command(
                 // What a closure captures is its closure value, all of
                 // it (made up, in a module not compiled here).
                 let (info, size) = entity_observer(m, *observer)?;
-                if captures.len() != size {
+                let plain = match info.params.first() {
+                    Some(oxeon_compiler::SystemParam::Captures { heap, .. }) => heap.is_plain(),
+                    _ => true,
+                };
+                if captures.len() < size || (plain && captures.len() != size) {
                     return Err(format!(
                         "`{}` captures {size} bytes, but the command gives {}",
                         info.name,
@@ -821,12 +836,17 @@ pub(crate) fn apply_commands(
                 entity,
                 observer,
                 captures,
+                relocs,
             } => {
+                let image = crate::captures::Image {
+                    bytes: captures,
+                    relocs,
+                };
                 // (Its room, reserved by `check_commands`: given back
                 // here, and taken for its observer if one is spawned.)
                 let room = reserved.rooms.pop_front().unwrap_or(crate::events::Room {
                     key: entity,
-                    bytes: captures.len(),
+                    bytes: image.room(),
                 });
                 let give_back = || {
                     crate::events::give_back(&m.observer_counts, room);
@@ -865,9 +885,21 @@ pub(crate) fn apply_commands(
                         observing.retain(|o| world.get_entity(*o).is_ok());
                     }
                 }
+                // A closure's captures, kept by its observer (and dropped
+                // in the mod when it goes, if they do anything on drop).
+                let kept = match info.params.first() {
+                    Some(oxeon_compiler::SystemParam::Captures { drop, .. }) => {
+                        Some(crate::captures::Kept::new(
+                            image,
+                            m.observer_counts.clone(),
+                            drop.clone().map(|d| (d, m.capture_drops.clone())),
+                        ))
+                    }
+                    _ => None,
+                };
                 let observer =
                     world.resource_scope(|world, bindings: Mut<crate::OxeonBindings>| {
-                        observes.observer(world, &bindings, m, info, captures)
+                        observes.observer(world, &bindings, m, info, kept)
                     });
                 let slot = crate::events::take_reserved(&m.observer_counts, room, e);
                 let id = world.spawn((observer.with_entity(e), slot)).id();
@@ -1713,6 +1745,7 @@ fn spawn(mut commands: Commands) {
             observes: std::sync::OnceLock::new(),
             entity_observers: Mutex::new(Some(Vec::new())),
             observer_counts: Default::default(),
+            capture_drops: Default::default(),
             components,
             message_fns: HashMap::new(),
             message_types: HashMap::new(),
