@@ -117,10 +117,21 @@ pub(crate) enum Socket {
     /// for its `Drop`).
     Listener(TcpListener, #[allow(dead_code)] Option<PortHeld>),
     Udp(UdpSocket, Arc<Mutex<Heard>>),
-    /// TLS over a connection the program opened (`native_tls`): one
-    /// thread at a time reads or writes it.
+    /// TLS over a connection the program opened (`native_tls`).
     #[cfg(feature = "tls")]
-    Tls(Box<Mutex<crate::tls::Stream>>),
+    Tls(Box<TlsSocket>),
+}
+
+/// A TLS stream: one thread at a time reads or writes it.
+#[cfg(feature = "tls")]
+pub(crate) struct TlsSocket {
+    stream: Mutex<crate::tls::Stream>,
+    /// Its connection's descriptor, which `stream` holds open: whether
+    /// the program made it non-blocking is read without the lock
+    /// ([`chose_nonblocking`]), which a cancelled wait may still hold on
+    /// the machine thread.
+    #[cfg(unix)]
+    fd: std::os::fd::RawFd,
 }
 
 /// A port a plugin's listener took from the editor's
@@ -601,7 +612,11 @@ fn tls_read(
 
 /// Writes `bytes` to the TLS stream `s`, and sends them, as a
 /// connection's are sent as they're written (what an earlier write left
-/// unsent goes first): how many it took, and how sending them went.
+/// unsent goes first, and its failure fails the write): how many it took,
+/// and how sending them went. Bytes taken count as written however
+/// sending them went, as with `rustls::Stream::write`: the next write or
+/// flush reports a failure, and a write tried again after a `WouldBlock`
+/// never sends them twice.
 #[cfg(feature = "tls")]
 fn tls_write(
     net: &NetState,
@@ -649,9 +664,21 @@ fn send(conn: &mut rustls::ClientConnection, io: &mut Waiting<'_>) -> std::io::R
 #[cfg(feature = "tls")]
 fn tls_of(s: &Socket) -> &Mutex<crate::tls::Stream> {
     match s {
-        Socket::Tls(s) => s,
+        Socket::Tls(s) => &s.stream,
         _ => unreachable!("found as TLS"),
     }
+}
+
+/// Whether the program made the connection `s` non-blocking (off Unix,
+/// never known: false).
+#[cfg(all(feature = "tls", unix))]
+pub(crate) fn chose_nonblocking_tcp(s: &TcpStream) -> bool {
+    nonblocking(std::os::fd::AsRawFd::as_raw_fd(s)).unwrap_or(false)
+}
+
+#[cfg(all(feature = "tls", not(unix)))]
+pub(crate) fn chose_nonblocking_tcp(_: &TcpStream) -> bool {
+    false
 }
 
 /// Whether the socket `fd` doesn't block (the program asked).
@@ -980,7 +1007,7 @@ fn read(net: &NetState, s: &Socket, size: usize, wait: Wait<'_>) -> Result<Vec<u
     let read = match s {
         Socket::Stream(s) => net.wait_on(s, false, wait, || (&*s).read(&mut bytes)),
         #[cfg(feature = "tls")]
-        Socket::Tls(s) => tls_read(net, s, &mut bytes, wait),
+        Socket::Tls(s) => tls_read(net, &s.stream, &mut bytes, wait),
         _ => return Err(EBADF),
     };
     let n = read.map_err(|e| errno(&e))?;
@@ -993,7 +1020,7 @@ fn write(net: &NetState, s: &Socket, bytes: &[u8], wait: Wait<'_>) -> Result<usi
     let written = match s {
         Socket::Stream(s) => net.wait_on(s, true, wait, || (&*s).write(bytes)),
         #[cfg(feature = "tls")]
-        Socket::Tls(s) => tls_write(net, s, bytes, wait).and_then(|(n, sent)| sent.map(|()| n)),
+        Socket::Tls(s) => tls_write(net, &s.stream, bytes, wait).map(|(n, _)| n),
         _ => return Err(EBADF),
     };
     written.map_err(|e| errno(&e))
@@ -1083,7 +1110,7 @@ fn shutdown(caller: &Caller<'_, HostState>, h: i32, how: i32) -> i32 {
         && let Socket::Tls(s) = &*s
     {
         let net = &caller.data().net;
-        return tls_send(net, s, true, Wait::Here).map_or_else(|e| errno(&e), |()| 0);
+        return tls_send(net, &s.stream, true, Wait::Here).map_or_else(|e| errno(&e), |()| 0);
     }
     let how = match how {
         0 => Shutdown::Read,
@@ -1101,7 +1128,8 @@ fn shutdown(caller: &Caller<'_, HostState>, h: i32, how: i32) -> i32 {
 /// A plugin's [`tls_write`] to `s`: on Unix tried at once, and only what
 /// would wait goes to the machine thread, its call suspended: all of it,
 /// if what an earlier write left couldn't be sent, or else the sending of
-/// the bytes it took. A socket the program made non-blocking never waits.
+/// the bytes it took (which count as written however that goes). A socket
+/// the program made non-blocking never waits.
 #[cfg(feature = "tls")]
 async fn tls_write_waiting(
     caller: &mut Caller<'_, HostState>,
@@ -1114,11 +1142,11 @@ async fn tls_write_waiting(
         let would_wait =
             |e: &std::io::Error| e.kind() == ErrorKind::WouldBlock && !chose_nonblocking(&s);
         match tls_write(&net, tls_of(&s), &bytes, Wait::Now) {
-            Ok((n, Ok(()))) => return Ok(n),
             Ok((n, Err(e))) if would_wait(&e) => {
-                return tls_send_waiting(caller, net, s, false).await.map(|()| n);
+                let _ = tls_send_waiting(caller, net, s, false).await;
+                return Ok(n);
             }
-            Ok((_, Err(e))) => return Err(errno(&e)),
+            Ok((n, _)) => return Ok(n),
             Err(e) if would_wait(&e) => {}
             Err(e) => return Err(errno(&e)),
         }
@@ -1126,7 +1154,7 @@ async fn tls_write_waiting(
     let socket = s.clone();
     on_machine(caller, Some(&s), move |c| {
         tls_write(&net, tls_of(&socket), &bytes, Wait::Machine(c))
-            .and_then(|(n, sent)| sent.map(|()| n))
+            .map(|(n, _)| n)
             .map_err(|e| errno(&e))
     })
     .await
@@ -1157,7 +1185,13 @@ async fn tls_send_waiting(
 /// A new handle for the TLS stream `s`.
 #[cfg(feature = "tls")]
 pub(crate) fn add_tls(caller: &Caller<'_, HostState>, s: crate::tls::Stream) -> u32 {
-    caller.data().net.add(Socket::Tls(Box::new(Mutex::new(s))))
+    #[cfg(unix)]
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&s.sock);
+    caller.data().net.add(Socket::Tls(Box::new(TlsSocket {
+        stream: Mutex::new(s),
+        #[cfg(unix)]
+        fd,
+    })))
 }
 
 /// A copy of the connection `handle` (not a listener, a UDP socket or
@@ -1457,7 +1491,7 @@ fn chose_nonblocking(s: &Socket) -> bool {
         Socket::Stream(s) => s.as_raw_fd(),
         Socket::Udp(s, _) => s.as_raw_fd(),
         #[cfg(feature = "tls")]
-        Socket::Tls(s) => lock(s).sock.as_raw_fd(),
+        Socket::Tls(s) => s.fd,
         _ => return false,
     };
     nonblocking(fd).unwrap_or(false)
@@ -2439,5 +2473,101 @@ mod tests {
         assert!(began.elapsed() < Duration::from_millis(50));
         // Still non-blocking, as the program left it.
         assert!(nonblocking(std::os::fd::AsRawFd::as_raw_fd(&client)).unwrap());
+    }
+
+    /// A test certificate (`crates/oxeon-cli/tests/tls`): `localhost.pem`,
+    /// signed by `ca.pem`.
+    #[cfg(all(feature = "tls", unix))]
+    fn tls_file(name: &str) -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../oxeon-cli/tests/tls")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    /// A program's TLS write whose bytes rustls took but whose sending then
+    /// timed out (the server not reading, the socket's write timeout 200
+    /// ms) counts them as written, as `rustls::Stream::write` does: the
+    /// next write reports the timeout, and every byte taken arrives once
+    /// (a write failed after taking its bytes would send them twice when
+    /// tried again).
+    #[cfg(all(feature = "tls", unix))]
+    #[test]
+    fn a_tls_write_whose_send_stalls_counts_its_bytes() {
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let certs = CertificateDer::pem_slice_iter(&tls_file("localhost.pem"))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key = PrivateKeyDer::from_pem_slice(&tls_file("localhost.key")).unwrap();
+        let server = Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider.clone())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .unwrap(),
+        );
+        let mut roots = rustls::RootCertStore::empty();
+        for c in CertificateDer::pem_slice_iter(&tls_file("ca.pem")) {
+            roots.add(c.unwrap()).unwrap();
+        }
+        let client = Arc::new(
+            rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        let (go, read_now) = std::sync::mpsc::channel::<()>();
+        let reader = std::thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let conn = rustls::ServerConnection::new(server).unwrap();
+            let mut s = rustls::StreamOwned::new(conn, tcp);
+            while s.conn.is_handshaking() {
+                s.conn.complete_io(&mut s.sock).unwrap();
+            }
+            let _ = read_now.recv();
+            let (mut got, mut buf) = (0, vec![0u8; 1 << 16]);
+            while let Ok(n @ 1..) = s.read(&mut buf) {
+                got += n;
+            }
+            got
+        });
+        let mut tcp = TcpStream::connect(at).unwrap();
+        let mut conn =
+            rustls::ClientConnection::new(client, "localhost".try_into().unwrap()).unwrap();
+        while conn.is_handshaking() {
+            conn.complete_io(&mut tcp).unwrap();
+        }
+        tcp.set_write_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&tcp);
+        let socket = Socket::Tls(Box::new(TlsSocket {
+            stream: Mutex::new(rustls::StreamOwned::new(conn, tcp)),
+            fd,
+        }));
+        let net = NetState::new(Vec::new(), Vec::new(), Default::default());
+        let chunk = vec![7u8; 1 << 16];
+        let (mut taken, mut failed) = (0, None);
+        let began = std::time::Instant::now();
+        while failed.is_none() && began.elapsed() < Duration::from_secs(30) {
+            match write(&net, &socket, &chunk, Wait::Here) {
+                Ok(n) => taken += n,
+                Err(e) => failed = Some(e),
+            }
+        }
+        assert_eq!(failed, Some(EAGAIN), "{taken}");
+        go.send(()).unwrap();
+        let s = tls_of(&socket);
+        lock(s).sock.set_write_timeout(None).unwrap();
+        tls_send(&net, s, true, Wait::Here).unwrap();
+        lock(s).sock.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(reader.join().unwrap(), taken);
     }
 }

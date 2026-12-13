@@ -28,6 +28,8 @@ const EFAULT: i32 = 21;
 #[cfg(feature = "tls")]
 const EACCES: i32 = 2;
 #[cfg(feature = "tls")]
+const EAGAIN: i32 = 6;
+#[cfg(feature = "tls")]
 const EINVAL: i32 = 28;
 const EIO: i32 = 29;
 #[cfg(feature = "tls")]
@@ -40,6 +42,13 @@ const NO_BUILT_IN_ROOTS: i32 = 1;
 const ANY_CERTIFICATE: i32 = 2;
 #[cfg(feature = "tls")]
 const ANY_HOSTNAME: i32 = 4;
+
+/// The longest name `tls_connect` takes, a DNS name's longest (bytes).
+#[cfg(feature = "tls")]
+const MAX_DOMAIN: u32 = 253;
+/// The most root certificates `tls_connect` takes, all together (bytes).
+#[cfg(feature = "tls")]
+const MAX_ROOTS: u32 = 1 << 20;
 
 /// Why a connection failed: a WASI error number, and what to say (empty:
 /// the number's own message).
@@ -127,8 +136,11 @@ pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::R
                     Ok((mut conn, tcp, connection)) => {
                         let net = caller.data().net.clone();
                         let shaken = crate::net::on_machine(&mut caller, Some(&connection), move |c| {
-                            let done =
-                                handshake(&mut conn, &mut net.waiting(&tcp, crate::net::Wait::Machine(c)));
+                            let done = handshake(
+                                &mut conn,
+                                &tcp,
+                                &mut net.waiting(&tcp, crate::net::Wait::Machine(c)),
+                            );
                             Ok(done.map(|()| (conn, tcp)))
                         })
                         .await;
@@ -174,7 +186,11 @@ fn connect(
 ) -> Result<u32, Failure> {
     let (mut conn, tcp, _) = prepare(caller, h, domain, roots, flags)?;
     let net = caller.data().net.clone();
-    handshake(&mut conn, &mut net.waiting(&tcp, crate::net::Wait::Here))?;
+    handshake(
+        &mut conn,
+        &tcp,
+        &mut net.waiting(&tcp, crate::net::Wait::Here),
+    )?;
     Ok(crate::net::add_tls(
         caller,
         rustls::StreamOwned::new(conn, tcp),
@@ -208,6 +224,7 @@ fn prepare(
             "an editor plugin's TLS always checks the server's certificate and name: `danger_accept_invalid_certs` and `danger_accept_invalid_hostnames` aren't available to plugins".to_owned(),
         ));
     }
+    within_caps(len, roots_len)?;
     let domain = crate::net::read_bytes(caller, domain, len).ok_or((EFAULT, String::new()))?;
     let domain = String::from_utf8(domain).map_err(|_| (EINVAL, String::new()))?;
     let roots = crate::net::read_bytes(caller, roots, roots_len).ok_or((EFAULT, String::new()))?;
@@ -223,18 +240,49 @@ fn prepare(
     Ok((conn, tcp, connection))
 }
 
-/// The handshake, as `native_tls`'s `connect` does it, over `io`: for an
-/// editor plugin, waiting no longer than its bound in all, past which it
-/// fails as `TimedOut`.
+/// Whether `tls_connect`'s name (`len` bytes) and root certificates
+/// (`roots_len`) are within [`MAX_DOMAIN`] and [`MAX_ROOTS`], checked
+/// before either is read.
+#[cfg(feature = "tls")]
+fn within_caps(len: i32, roots_len: i32) -> Result<(), Failure> {
+    if len as u32 > MAX_DOMAIN {
+        return Err((
+            EINVAL,
+            format!("a server name longer than {MAX_DOMAIN} bytes"),
+        ));
+    }
+    if roots_len as u32 > MAX_ROOTS {
+        return Err((
+            EINVAL,
+            format!(
+                "root certificates of more than {} MiB in all",
+                MAX_ROOTS >> 20
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The handshake, as `native_tls`'s `connect` does it, over `io` (`tcp`):
+/// on a connection the program made non-blocking, one that would wait
+/// fails as `WouldBlock`, as `native_tls`'s mid-handshake error does; for
+/// an editor plugin, waiting no longer than its bound in all, past which
+/// it fails as `TimedOut`.
 #[cfg(feature = "tls")]
 fn handshake(
     conn: &mut rustls::ClientConnection,
+    tcp: &std::net::TcpStream,
     io: &mut crate::net::Waiting<'_>,
 ) -> Result<(), Failure> {
     while conn.is_handshaking() {
         if let Err(e) = conn.complete_io(io) {
-            if io.bounded() && e.kind() == std::io::ErrorKind::WouldBlock {
-                return Err((ETIMEDOUT, String::new()));
+            if e.kind() == std::io::ErrorKind::WouldBlock {
+                if crate::net::chose_nonblocking_tcp(tcp) {
+                    return Err((EAGAIN, String::new()));
+                }
+                if io.bounded() {
+                    return Err((ETIMEDOUT, String::new()));
+                }
             }
             return Err((EIO, e.to_string()));
         }
@@ -408,5 +456,57 @@ impl rustls::client::danger::ServerCertVerifier for Lenient {
         self.provider
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+#[cfg(all(test, feature = "tls"))]
+mod tests {
+    use super::*;
+
+    /// A name past 253 bytes or root certificates past 1 MiB in all are
+    /// refused before either is read.
+    #[test]
+    fn tls_connects_lengths_are_capped() {
+        assert!(within_caps(253, 1 << 20).is_ok());
+        assert_eq!(within_caps(254, 0).unwrap_err().0, EINVAL);
+        assert_eq!(within_caps(-1, 0).unwrap_err().0, EINVAL);
+        assert_eq!(within_caps(9, (1 << 20) + 1).unwrap_err().0, EINVAL);
+        assert_eq!(within_caps(9, -1).unwrap_err().0, EINVAL);
+    }
+
+    /// A handshake on a connection the program made non-blocking, with a
+    /// server that doesn't answer yet, fails at once as `WouldBlock`
+    /// (`EAGAIN`), a program's and an editor plugin's alike, not as a
+    /// timeout.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_blocking_handshake_would_block() {
+        use std::time::Duration;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        let program = crate::net::NetState::new(Vec::new(), Vec::new(), Default::default());
+        let mut plugin = crate::net::NetState::new(Vec::new(), Vec::new(), Default::default());
+        plugin.plugin = Some(Arc::new(crate::PluginWaits::new(crate::PluginBounds {
+            wait: Duration::from_secs(5),
+            call_wait: Duration::from_secs(30),
+            dir: std::env::temp_dir(),
+            reserved_ports: Vec::new(),
+            ports: None,
+        })));
+        for net in [program, plugin] {
+            let tcp = std::net::TcpStream::connect(at).unwrap();
+            let _server = listener.accept().unwrap();
+            tcp.set_nonblocking(true).unwrap();
+            let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+            let mut conn = rustls::ClientConnection::new(config(&[], 0).unwrap(), name).unwrap();
+            let began = std::time::Instant::now();
+            let done = handshake(
+                &mut conn,
+                &tcp,
+                &mut net.waiting(&tcp, crate::net::Wait::Here),
+            );
+            assert_eq!(done.unwrap_err().0, EAGAIN);
+            assert!(began.elapsed() < Duration::from_secs(2));
+        }
     }
 }
