@@ -346,6 +346,62 @@ pub struct OsGrants {
     /// runtime has them ([`Runtime::add_extension`]), and the program
     /// reaches each through its functions (`ext::<name>`).
     pub extensions: Vec<String>,
+    /// For an editor plugin's instance, what keeps its calls from holding
+    /// the editor ([`PluginBounds`]); `None` for a program, whose calls
+    /// wait as Rust's do.
+    pub plugin: Option<PluginBounds>,
+}
+
+/// What bounds an editor plugin's reach of the machine (docs/EDITOR.md,
+/// "Grants"): the editor runs it on its frame, and neither fuel nor the
+/// call's time limit stops a host call that waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginBounds {
+    /// How long one call may wait: connecting, accepting a connection,
+    /// reading or writing one (a timeout set longer is cut to this),
+    /// reading a child's output, or waiting for a child, which is killed
+    /// then. Past it, the call fails with `TimedOut` (`WouldBlock` for a
+    /// socket's read or write, as Rust's timeouts give).
+    pub wait: std::time::Duration,
+    /// Where a child runs when the plugin names no `current_dir`: its own
+    /// folder, not the editor's.
+    pub dir: std::path::PathBuf,
+    /// Ports it may never listen on, whatever its `listen` grants: the
+    /// editor's own (its BRP and companion ports).
+    pub reserved_ports: Vec<u16>,
+}
+
+/// Whether `host` (of a `host:port` grant) names this machine itself: a
+/// loopback address, or `localhost`.
+pub fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .to_ascii_lowercase()
+            .ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
+/// For a plugin's `connect` to `addr` (allowed by `grants`): whether it may
+/// reach `to`, one of the addresses `addr` was looked up as. A loopback
+/// address only through a grant naming this machine itself (`localhost`,
+/// `127.0.0.1`): a name granted (`example.com:*`) that a lookup turns into
+/// this machine reaches no program on it, the editor's and the game's among
+/// them.
+pub fn plugin_may_reach(addr: &str, grants: &[String], to: std::net::SocketAddr) -> bool {
+    if !(to.ip().is_loopback() || to.ip().is_unspecified()) {
+        return true;
+    }
+    let Some((host, port)) = split_host_port(addr) else {
+        return false;
+    };
+    grants.iter().any(|g| {
+        split_host_port(g).is_some_and(|(h, p)| {
+            h.eq_ignore_ascii_case(host) && (p == "*" || p == port) && is_loopback_host(h)
+        })
+    })
 }
 
 /// A program a program may run: the name it runs it by

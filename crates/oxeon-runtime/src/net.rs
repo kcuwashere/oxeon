@@ -44,6 +44,10 @@ pub(crate) struct NetState {
     /// program, which its threads share: by the index their functions
     /// were linked with (`extensions.rs`).
     pub(crate) extensions: Arc<Vec<(String, Mutex<oxeon_host::State>)>>,
+    /// An editor plugin's bounds: no call waits longer than they allow,
+    /// and a plugin reaches neither the editor's ports nor, through a name,
+    /// this machine (`None` for a program).
+    pub(crate) plugin: Option<Arc<crate::PluginBounds>>,
 }
 
 /// What a handle is: a connection, a socket listening for them, or a UDP
@@ -96,7 +100,48 @@ impl NetState {
             processes,
             terminal: Default::default(),
             extensions: Arc::default(),
+            plugin: None,
         }
+    }
+
+    /// The timeout a socket gets when the program asks for `asked`: for a
+    /// plugin, never longer than its bound (nor none).
+    fn timeout(&self, asked: Option<Duration>) -> Option<Duration> {
+        match &self.plugin {
+            None => asked,
+            Some(p) => Some(asked.map_or(p.wait, |t| t.min(p.wait))),
+        }
+    }
+
+    /// Of `addrs`, what `text` was looked up as to connect to, those the
+    /// program may reach: for a plugin, a loopback address only through a
+    /// grant naming this machine (`crate::plugin_may_reach`).
+    fn reachable(&self, text: &str, addrs: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, i32> {
+        if self.plugin.is_none() {
+            return Ok(addrs);
+        }
+        let kept: Vec<SocketAddr> = addrs
+            .into_iter()
+            .filter(|a| crate::plugin_may_reach(text, &self.connect, *a))
+            .collect();
+        if kept.is_empty() { Err(EACCES) } else { Ok(kept) }
+    }
+
+    /// Whether a plugin is refused listening at one of `addrs`: the
+    /// editor's own ports.
+    fn reserved(&self, addrs: &[SocketAddr]) -> bool {
+        self.plugin
+            .as_ref()
+            .is_some_and(|p| addrs.iter().any(|a| p.reserved_ports.contains(&a.port())))
+    }
+
+    /// A socket's timeouts as a plugin's start: its bound.
+    fn bound_stream(&self, s: &TcpStream) -> std::io::Result<()> {
+        if let Some(p) = &self.plugin {
+            s.set_read_timeout(Some(p.wait))?;
+            s.set_write_timeout(Some(p.wait))?;
+        }
+        Ok(())
     }
 
     fn table(&self) -> std::sync::MutexGuard<'_, Vec<Option<Arc<Socket>>>> {
@@ -250,14 +295,15 @@ fn lookup(text: &str, grants: &[String]) -> Result<Vec<SocketAddr>, i32> {
 /// Where a UDP socket may send to `text`: an address its grants' `connect`
 /// list, or one it has heard from (an address, not a name, so nothing is
 /// looked up for it).
-fn send_target(text: &str, grants: &[String], heard: &Mutex<Heard>) -> Result<SocketAddr, i32> {
+fn send_target(text: &str, net: &NetState, heard: &Mutex<Heard>) -> Result<SocketAddr, i32> {
     if let Ok(addr) = text.parse::<SocketAddr>() {
         let heard = heard.lock().unwrap_or_else(|e| e.into_inner());
         if heard.at.contains_key(&addr) {
             return Ok(addr);
         }
     }
-    lookup(text, grants).map(|a| a[0])
+    let addrs = lookup(text, &net.connect)?;
+    net.reachable(text, addrs).map(|a| a[0])
 }
 
 /// A socket address as the library passes it: its version (4 or 6), a
@@ -317,7 +363,7 @@ fn udp_send(
             }
             Some(addr)
         }
-        Some(Err(text)) => match send_target(&text, &caller.data().net.connect, &heard) {
+        Some(Err(text)) => match send_target(&text, &caller.data().net, &heard) {
             Ok(addr) => Some(addr),
             Err(e) => return e,
         },
@@ -354,6 +400,43 @@ pub(crate) fn tcp_copy(caller: &Caller<'_, HostState>, handle: i32) -> Result<Tc
 }
 
 /// The functions, added to a program's linker.
+/// Connects to the first of `addrs` that answers, as `TcpStream::connect`
+/// does, but waiting no longer than `wait` in all.
+fn connect_within(addrs: &[SocketAddr], wait: Duration) -> std::io::Result<TcpStream> {
+    let deadline = std::time::Instant::now() + wait;
+    let mut last = std::io::Error::new(ErrorKind::InvalidInput, "no address to connect to");
+    for addr in addrs {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        match TcpStream::connect_timeout(addr, left) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// Waits for a connection on `l` (which doesn't block) no longer than
+/// `wait`: `TimedOut` past it.
+fn accept_within(l: &TcpListener, wait: Duration) -> std::io::Result<(TcpStream, SocketAddr)> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match l.accept() {
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep((deadline - now).min(Duration::from_millis(5)));
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            other => return other,
+        }
+    }
+}
+
 pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     let m = crate::NET_MODULE;
     // `tcp_connect(addr, len, out)`: connects to `host:port` (the text at
@@ -377,7 +460,18 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                     Ok(a) => a.collect(),
                     Err(_) => return ELOOKUP,
                 };
-            let stream = match TcpStream::connect(&addrs[..]) {
+            let net = &caller.data().net;
+            let addrs = match net.reachable(&text, addrs) {
+                Ok(a) => a,
+                Err(e) => return e,
+            };
+            let stream = match &net.plugin {
+                None => TcpStream::connect(&addrs[..]),
+                // Each address in turn, as `connect` tries them, within
+                // the bound.
+                Some(p) => connect_within(&addrs, p.wait),
+            };
+            let stream = match stream.and_then(|s| net.bound_stream(&s).map(|()| s)) {
                 Ok(s) => s,
                 Err(e) => return errno(&e),
             };
@@ -468,7 +562,15 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                     Ok(a) => a.collect(),
                     Err(_) => return ELOOKUP,
                 };
-            let listener = match TcpListener::bind(&addrs[..]) {
+            let net = &caller.data().net;
+            if net.reserved(&addrs) {
+                return EACCES;
+            }
+            // A plugin's listener doesn't block: `tcp_accept` waits for it
+            // within the bound.
+            let listener = match TcpListener::bind(&addrs[..])
+                .and_then(|l| l.set_nonblocking(net.plugin.is_some()).map(|()| l))
+            {
                 Ok(l) => l,
                 Err(e) => return errno(&e),
             };
@@ -496,8 +598,14 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let Some(socket) = socket(&caller, h) else {
                 return EBADF;
             };
-            let accepted = match &*socket {
-                Socket::Listener(l) => l.accept(),
+            let net = &caller.data().net;
+            let accepted = match (&*socket, &net.plugin) {
+                (Socket::Listener(l), None) => l.accept(),
+                (Socket::Listener(l), Some(p)) => accept_within(l, p.wait).and_then(|(s, from)| {
+                    s.set_nonblocking(false)?;
+                    net.bound_stream(&s)?;
+                    Ok((s, from))
+                }),
                 _ => return EINVAL,
             };
             let (stream, from) = match accepted {
@@ -586,6 +694,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
         "tcp_set_timeout",
         |caller: Caller<'_, HostState>, h: i32, which: i32, nanos: i64| -> i32 {
             let timeout = (nanos != 0).then(|| Duration::from_nanos(nanos as u64));
+            let timeout = caller.data().net.timeout(timeout);
             let Some(s) = stream(&caller, h) else {
                 return EBADF;
             };
@@ -648,11 +757,21 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 Ok(t) => t,
                 Err(e) => return e,
             };
-            let addrs = match lookup(&text, &caller.data().net.listen) {
+            let net = &caller.data().net;
+            let addrs = match lookup(&text, &net.listen) {
                 Ok(a) => a,
                 Err(e) => return e,
             };
-            let socket = match UdpSocket::bind(&addrs[..]) {
+            if net.reserved(&addrs) {
+                return EACCES;
+            }
+            let bounded = |s: &UdpSocket| match &net.plugin {
+                None => Ok(()),
+                Some(p) => s
+                    .set_read_timeout(Some(p.wait))
+                    .and_then(|()| s.set_write_timeout(Some(p.wait))),
+            };
+            let socket = match UdpSocket::bind(&addrs[..]).and_then(|s| bounded(&s).map(|()| s)) {
                 Ok(s) => s,
                 Err(e) => return errno(&e),
             };
@@ -676,7 +795,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let Some((s, heard)) = udp(&caller, h) else {
                 return EBADF;
             };
-            let to = match send_target(&text, &caller.data().net.connect, &heard) {
+            let to = match send_target(&text, &caller.data().net, &heard) {
                 Ok(a) => a,
                 Err(e) => return e,
             };
@@ -799,6 +918,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             };
             let s = s.udp();
             let timeout = (value != 0).then(|| Duration::from_nanos(value as u64));
+            let timeout = caller.data().net.timeout(timeout);
             let set = match which {
                 0 => s.set_read_timeout(timeout),
                 1 => s.set_write_timeout(timeout),
