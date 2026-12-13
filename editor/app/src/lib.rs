@@ -10,7 +10,8 @@
 //! ([`Core`]'s [`EditorHost`]). Their observers hear the core's events
 //! ([`events`]). The UI is Bevy UI in the editor's world (`ui.rs`,
 //! [`Frame`]): the core's frame, and a node per panel, which its plugin
-//! fills.
+//! fills; the command line takes keys ([`command_line`]) and shows its
+//! answers in the centre, and [`window_app`] draws it all in a window.
 
 use std::collections::HashMap;
 
@@ -31,10 +32,13 @@ use oxeon::{
 use oxeon_editor::{ApiError, Editor, Plugin, PluginCode, PluginPackage};
 use oxeon_runtime::{Capabilities, RuntimeConfig};
 
+pub mod command_line;
 pub mod events;
 mod reload;
 mod theme;
 mod ui;
+mod window;
+pub use command_line::CommandLine;
 pub use reload::{MAX_BUILDS, MAX_WATCHED_DEPTH, MAX_WATCHED_ENTRIES, WATCH_EVERY};
 pub use theme::{Styled, Theme};
 pub use ui::Frame;
@@ -217,31 +221,54 @@ pub fn oxeon_plugin() -> OxeonPlugin {
 /// The editor's app around `editor`, headless: run it with [`App::run`], or
 /// step it with [`App::update`] after [`App::finish`] and
 /// [`App::cleanup`]. Its first frame loads the installed plugins.
-pub fn app(mut editor: Editor) -> App {
+pub fn app(editor: Editor) -> App {
     let mut app = App::new();
     app.add_plugins((
         TaskPoolPlugin::default(),
         TimePlugin,
         AssetPlugin::default(),
-        oxeon_plugin(),
-    ))
-    // Bevy UI for plugins (their panels' nodes), as a game gives mods.
-    .register_type::<bevy_ui::Node>()
-    .register_type::<bevy_ui::widget::Text>()
-    .register_type::<bevy_text::TextColor>()
-    .register_type::<bevy_text::TextFont>()
-    .register_type::<bevy_ui::BackgroundColor>()
-    .register_type::<bevy_ui::BorderColor>()
-    .expose_bevy_to_mods()
-    // The current theme, `Res<editor::Theme>`.
-    .expose_to_mods::<Theme>()
-    .init_resource::<LoadedPlugins>()
-    .init_resource::<PluginBuild>()
-    .add_message::<PluginRefused>()
-    .add_systems(Startup, load_plugins);
+    ));
+    editor_app(app, editor)
+}
+
+/// The editor's app around `editor` in a window ([`window`]): the frame
+/// drawn, keys typed on the command line, clicks on plugins' buttons.
+/// Otherwise as [`app`]; run it with [`App::run`].
+pub fn window_app(editor: Editor) -> App {
+    let mut app = App::new();
+    window::plugins(&mut app);
+    let mut app = editor_app(app, editor);
+    window::add(&mut app);
+    app
+}
+
+/// What [`app`] and [`window_app`] share, on `app`'s Bevy plugins.
+fn editor_app(mut app: App, mut editor: Editor) -> App {
+    app.add_plugins(oxeon_plugin())
+        // Bevy UI for plugins (their panels' nodes), as a game gives mods,
+        // but nothing else of Bevy's: no input (keys reach plugins as
+        // commands, never as `ButtonInput`: what the user types on the
+        // command line is theirs), and no sprites or cameras (plugins draw
+        // in their panels alone).
+        .register_type::<bevy_ui::Node>()
+        .register_type::<bevy_ui::widget::Text>()
+        .register_type::<bevy_text::TextColor>()
+        .register_type::<bevy_text::TextFont>()
+        .register_type::<bevy_ui::BackgroundColor>()
+        .register_type::<bevy_ui::BorderColor>()
+        .expose_bevy_ui_to_mods()
+        // The current theme, `Res<editor::Theme>`.
+        .expose_to_mods::<Theme>()
+        .init_resource::<LoadedPlugins>()
+        .init_resource::<PluginBuild>()
+        .add_message::<PluginRefused>()
+        .add_systems(Startup, load_plugins);
     events::add(&mut app);
     // Plugins' queries skip each other's panels, opened once they run.
     oxeon::OwnedByMod::isolate_queries(app.world_mut());
+    // And their entities stay in their panels: a root node, or one under
+    // a node of nobody's, would be laid out over the command line.
+    oxeon::OwnedByMod::confine(app.world_mut());
     let plugins = oxeon::editor::serve::<Core>(&mut app);
     editor.set_plugin_code(Arc::new(Handlers(plugins)));
     app.insert_resource(Core {
@@ -251,6 +278,7 @@ pub fn app(mut editor: Editor) -> App {
     });
     theme::build(&mut app);
     ui::build(&mut app);
+    command_line::build(&mut app);
     reload::add(&mut app);
     app
 }
