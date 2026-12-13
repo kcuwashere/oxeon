@@ -1,0 +1,1 @@
+- `oxeon check`, `oxeon build` and the language server give packages with `[editor]` the `editor` library, as the editor does, so a plugin's `editor::` calls are checked outside the editor (its `editor::Theme` and events still only in the editor).

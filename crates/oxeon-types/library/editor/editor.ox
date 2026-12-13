@@ -13,17 +13,6 @@ fn __editor_response(addr: usize, len: usize) -> u32;
 
 pub use json::Json;
 
-/// The current theme, a resource of the editor's world: a plugin's system
-/// takes `Res<editor::Theme>` and styles its nodes with its tokens
-/// (`BackgroundColor(theme.surface)`), never colours or sizes of its own.
-pub use Theme;
-
-/// The core's events, for a plugin's observers (`fn on_edit(e:
-/// On<editor::EditApplied>)`): ids only, read with a call. Observing one
-/// needs `read`, but `ThemeChanged` (read `Res<editor::Theme>`) none.
-/// (They're the editor's, given as a game gives its events.)
-pub use {EditApplied, EditReverted, EventsDropped, SelectionChanged, SessionAttached, SessionDetached, SessionLost, ThemeChanged};
-
 /// A call's error: `code` is stable, for matching (`not_granted`,
 /// `no_session`, ...); `message` is for people.
 #[derive(Debug, Clone, PartialEq)]

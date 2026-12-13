@@ -107,7 +107,7 @@ fn in_package(path: &Path, files: &Overlay) -> Option<View> {
         let Ok(specs) = project.crates(index, target) else {
             continue;
         };
-        let crates: Vec<sources::Crate> = specs
+        let mut crates: Vec<sources::Crate> = specs
             .into_iter()
             .map(|s| sources::Crate {
                 name: s.name,
@@ -119,6 +119,11 @@ fn in_package(path: &Path, files: &Overlay) -> Option<View> {
                 shared: s.shared,
             })
             .collect();
+        // An editor plugin (`[editor]`) gets the `editor` library, as the
+        // editor's app builds it.
+        if package.manifest.editor.is_some() {
+            sources::add_editor_library(&mut crates, false);
+        }
         let program = sources::load_with(&crates, files, Layout::Contiguous);
         if program.map.files.iter().any(|f| f.path == path) {
             let mut prelude = oxeon_types::prelude::core_prelude().to_owned();

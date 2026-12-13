@@ -418,7 +418,7 @@ fn load(project: &Project, index: usize, target: Target) -> Result<Program, Exit
         eprintln!("error: {e}");
         ExitCode::FAILURE
     })?;
-    let crates: Vec<sources::Crate> = specs
+    let mut crates: Vec<sources::Crate> = specs
         .into_iter()
         .map(|s| sources::Crate {
             name: s.name,
@@ -430,6 +430,11 @@ fn load(project: &Project, index: usize, target: Target) -> Result<Program, Exit
             shared: s.shared,
         })
         .collect();
+    // An editor plugin (`[editor]`) gets the `editor` library, as the
+    // editor's app builds it.
+    if project.packages[index].manifest.editor.is_some() {
+        sources::add_editor_library(&mut crates, false);
+    }
     Ok(sources::load(&crates, &Disk))
 }
 
