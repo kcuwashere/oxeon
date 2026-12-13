@@ -1,0 +1,60 @@
+# Writing editor plugins
+
+An editor plugin is an Oxeon package that the editor loads as a mod: it reaches nothing but through the editor's API and the grants you approve. The editor's own panels are plugins written the same way, so the examples are the best documentation.
+
+## The package
+
+A plugin is a package with `kind = "mod"`, the API level it was written for, and the grants it asks for:
+
+```toml
+[package]
+name = "hierarchy"
+version = "0.1.0"
+kind = "mod"
+
+[editor]
+api = 0
+
+[sandbox]
+editor = ["read"]
+```
+
+A plugin without `[editor]` is refused, as is one for a level the editor doesn't support. The grants are `read` (the attached games' worlds, their timing and the edit log), `edit` (changing a game: `world.set`, reverting and replaying edits; it gives `read` too), `sessions` (attaching and detaching), `scene` (naming and writing the scene file) and `full`. A panel and the theme need no grant. A plugin may also ask for the machine's `fs`, `net` and `process` grants in `[sandbox]`, as a program does. What a plugin may do is only what the user approved at install.
+
+## The `editor` library
+
+A package with `[editor]` gets a library crate named `editor`. Calls are `editor::call` (a JSON message) and typed functions such as `editor::ui::panel(name, title, dock)` and `editor::log::list_page(offset, limit)`. Calls are made from a plugin's systems and observers, not from its `plugin` function. A plugin has 64 calls a frame, each with a time limit, and a call needing a grant the plugin lacks fails with `not_granted`. The editor's events (`core.edit_applied`, `core.selection_changed`, `core.theme_changed`, ...) arrive as Bevy observers. Colours and sizes come from the theme's tokens (`Res<editor::Theme>`), never from the plugin, so every panel changes with the theme. The UI is Bevy UI.
+
+## The examples
+
+They are in `editor/examples/`, each small enough to read in one sitting:
+
+- `edit_log` (`read`): a panel in the bottom dock listing the session's edits, newest first. It shows how a panel is made with `editor::ui::panel`, and how observers of the log's events only mark it stale while a system makes the rows again once a frame.
+- `hierarchy` (`read`): the game's entities as a tree in the left dock, from `world.entities` read in pages of 500. A row is a button; pressing it sets the selection (`selection.set`).
+- `inspector` (`edit`): the selected entity's components in a panel, from `world.get`, following `core.selection_changed`. The `-` and `+` buttons change a number through `world.set`, and so through the edit log. With only `read` approved it shows the entity and refuses edits.
+- `light_theme` (no grant): defines a theme with `theme.define` and chooses it with `theme.set`. The editor checks contrast and refuses a theme with `low_contrast`, so a mistake in a copy can't make the editor unreadable. Back to the default with `:theme core.default`.
+
+Each has headless tests against the dodge game in `editor/dodge/tests/`. The examples are outside the API's stability promise: copy one and change it, rather than depending on it.
+
+## Install, reload, uninstall
+
+These commands are the user's: a plugin that runs them is refused.
+
+```text
+:inspect ../hierarchy
+:install ../hierarchy read
+:plugins
+:uninstall hierarchy
+```
+
+- `:inspect <source>` shows what the plugin asks for, and the `:install` line for it. `:install <source> <grant>..` installs it with the grants you name (none named: none approved). The approval is recorded in `Plugins.lock` in the configuration folder.
+- A source is a folder on this machine, or a git repository: `git+<url>` with `?branch=..`, `?tag=..` or `?rev=..`. A git plugin is pinned to a commit, so an update upstream changes nothing until you install again.
+- A plugin installed from a folder reloads when its files change. If the new version doesn't compile, the old one keeps running and the error shows in the centre. A plugin that asks for more than was approved is refused (`grants_grew`) until you install it again with the new grants.
+- `:uninstall <name>` removes the entry and closes the plugin's panels and commands at once. Its folder stays.
+- `:plugins` lists what is installed; a folder plugin whose files changed since install shows `changed`.
+
+Start with `--no-plugins` if a plugin holds the editor up.
+
+## Next
+
+The [API page](/editor/api/) lists every call, command and event a plugin can use.

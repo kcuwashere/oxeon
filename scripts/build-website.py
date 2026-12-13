@@ -259,7 +259,7 @@ def include_code(path: str, anchor: str | None) -> str:
 
 # ---- Page template ----
 
-NAV = [("/docs/latest/", "Docs"), ("/book/", "Book"), ("/learn/", "Learn"), ("/examples/", "Examples"), ("/play/", "Playground"), ("/#roadmap", "Roadmap")]
+NAV = [("/docs/latest/", "Docs"), ("/book/", "Book"), ("/learn/", "Learn"), ("/examples/", "Examples"), ("/editor/", "Editor"), ("/play/", "Playground"), ("/#roadmap", "Roadmap")]
 
 
 def page(path: str, title: str, description: str, body: str, section: str, canonical: str | None = None, script: str | None = None) -> str:
@@ -455,6 +455,47 @@ def build_learn(text: str, title: str, description: str) -> str:
       </article>
       <p class="pager"><a class="btn btn-primary" href="/examples/">See the examples &rarr;</a></p>"""
     return page("/learn/", title, description, content, "Learn")
+
+
+EDITOR_PAGES = [("", "The editor", "index.md"), ("plugins/", "Plugins", "plugins.md"), ("api/", "API", None)]
+
+
+def editor_api_markdown() -> str:
+    """docs/editor/API.md as the page's Markdown: the file itself, so the
+    page can't drift. Relative links point at the repository; a nested
+    list is flattened and an italic `*Why ..*` note made bold, as the page's
+    Markdown has neither."""
+    out = []
+    for line in (ROOT / "docs" / "editor" / "API.md").read_text().split("\n"):
+        line = re.sub(r"\]\((?!https?:|#|/)([^)\s]+)\)", lambda m: f"]({SOURCE}/docs/editor/{m.group(1)})", line)
+        line = re.sub(r"^\s+\*(Why [^*]+)\*", r"**\1**", line)
+        line = re.sub(r"^\s+- ", "- ", line)
+        out.append(line)
+    return "\n".join(out)
+
+
+def build_editor(slug: str, title: str, source: str | None) -> str:
+    text = (CONTENT / "editor" / source).read_text() if source else editor_api_markdown()
+    heading = re.match(r"# (.*)", text).group(1)
+    lede, _, rest = text.split("\n", 1)[1].strip().partition("\n\n")
+    body, toc = markdown(rest)
+    description = re.sub(r"\[([^\]]+)\]\([^)]+\)|`", lambda m: m.group(1) or "", lede)
+    description = description.split(". ")[0].rstrip(".") + "."
+    tabs = " &middot; ".join(
+        f'<a href="/editor/{s}"{" aria-current=\"page\"" if s == slug else ""}>{t}</a>' for s, t, _ in EDITOR_PAGES
+    )
+    toc_html = "".join(f'<li><a href="#{a}">{t}</a></li>' for a, t in toc)
+    toc_block = f'<nav class="toc" aria-label="On this page"><p>On this page</p><ul>{toc_html}</ul></nav>' if len(toc) > 2 else ""
+    crumbs = '<a href="/">Oxeon</a> / ' + ("Editor" if not slug else f'<a href="/editor/">Editor</a> / {html.escape(title)}')
+    content = f"""      <p class="crumbs">{crumbs}</p>
+      <h1>{inline(heading)}</h1>
+      <p class="doc-lede">{inline(lede)}</p>
+      <p class="pager-links">{tabs}</p>
+      {toc_block}
+      <article class="prose">
+{body}
+      </article>"""
+    return page(f"/editor/{slug}", heading, description, content, "Editor")
 
 
 def example_files(ex: dict) -> list[str]:
@@ -1080,6 +1121,7 @@ def main() -> int:
     out = {
         "learn/index.html": build_learn(guide, title, description),
         "examples/index.html": build_example_index(examples),
+        **{f"editor/{slug}index.html": build_editor(slug, title, src) for slug, title, src in EDITOR_PAGES},
         "llms.txt": build_llms_txt(examples, description, docs),
         "llms-full.txt": build_llms_full(guide, examples, docs, book),
         "sitemap.xml": build_sitemap(
@@ -1088,6 +1130,9 @@ def main() -> int:
                 ("/learn/", last_changed("website/content/guide.md")),
                 ("/examples/", last_changed("website/content/examples")),
                 ("/play/", last_changed("playground")),
+                ("/editor/", last_changed("website/content/editor/index.md")),
+                ("/editor/plugins/", last_changed("website/content/editor/plugins.md")),
+                ("/editor/api/", last_changed("docs/editor/API.md")),
             ]
             + [
                 (f"/examples/{e['slug']}/", last_changed(f"website/content/examples/{e['slug']}.toml", *example_files(e), *filter(None, (game_of(e, f) for f in example_files(e)))))
