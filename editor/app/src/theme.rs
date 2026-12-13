@@ -82,6 +82,8 @@ pub enum Styled {
     Answer,
     /// A command's error in the centre: `error` at `font_size`.
     Error,
+    /// A splitter between a dock and the centre: `border`.
+    Splitter,
 }
 
 /// The core's theme generation [`Theme`] was last written at.
@@ -118,6 +120,9 @@ pub(crate) fn style(world: &mut World, entity: Entity, role: Styled) {
     match role {
         Styled::Surface => {
             node.insert((role, BackgroundColor(theme.surface)));
+        }
+        Styled::Splitter => {
+            node.insert((role, BackgroundColor(theme.border)));
         }
         Styled::Raised => {
             node.insert((

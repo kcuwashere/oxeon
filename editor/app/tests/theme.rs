@@ -270,6 +270,11 @@ fn only_the_cores_nodes_are_styled_by_the_core() {
         frame.cursor,
         frame.after_cursor,
     );
+    let splitters = [
+        frame.left_splitter,
+        frame.right_splitter,
+        frame.bottom_splitter,
+    ];
     let mut styled: Vec<(Entity, Styled)> = app
         .world_mut()
         .query::<(Entity, &Styled)>()
@@ -283,6 +288,7 @@ fn only_the_cores_nodes_are_styled_by_the_core() {
         (cursor, Styled::Cursor),
         (after, Styled::AfterCursor),
     ];
+    want.extend(splitters.map(|s| (s, Styled::Splitter)));
     want.sort_by_key(|(e, _)| *e);
     assert_eq!(styled, want);
     assert!(app.world().get::<ChildOf>(root).is_none());

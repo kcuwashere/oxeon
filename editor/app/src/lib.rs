@@ -34,11 +34,13 @@ use oxeon_runtime::{Capabilities, RuntimeConfig};
 
 pub mod command_line;
 pub mod events;
+mod mouse;
 mod reload;
 mod theme;
 mod ui;
 mod window;
 pub use command_line::CommandLine;
+pub use mouse::{DockSizes, LINE_HEIGHT, MIN_CENTRE, MIN_DOCK, Mouse, SPLITTER};
 pub use reload::{MAX_BUILDS, MAX_WATCHED_DEPTH, MAX_WATCHED_ENTRIES, WATCH_EVERY};
 pub use theme::{Styled, Theme};
 pub use ui::Frame;
@@ -293,6 +295,7 @@ fn editor_app(mut app: App, mut editor: Editor) -> App {
     theme::build(&mut app);
     ui::build(&mut app);
     command_line::build(&mut app);
+    mouse::build(&mut app);
     reload::add(&mut app);
     app
 }

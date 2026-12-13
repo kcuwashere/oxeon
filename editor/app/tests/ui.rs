@@ -5,15 +5,20 @@
 
 use std::path::{Path, PathBuf};
 
+use bevy::input::ButtonState;
+use bevy::input::mouse::{MouseButton, MouseButtonInput, MouseScrollUnit, MouseWheel};
+use bevy::input::touch::TouchPhase;
+use bevy::math::Vec2;
+use bevy::window::CursorMoved;
 use bevy_app::App;
 use bevy_ecs::hierarchy::{ChildOf, Children};
 use bevy_ecs::message::{Message, Messages};
 use bevy_ecs::prelude::*;
 use bevy_ui::widget::Text;
-use bevy_ui::{Display, Node};
+use bevy_ui::{ComputedNode, Display, Node, ScrollPosition, UiGlobalTransform, Val};
 use oxeon::{HiddenFromMods, ModLog, ModReport, OwnedByMod};
 use oxeon_editor::{ApiError, Editor};
-use oxeon_editor_app::{Core, Frame};
+use oxeon_editor_app::{Core, DockSizes, Frame};
 use serde_json::Value;
 
 fn folder(name: &str) -> PathBuf {
@@ -473,5 +478,177 @@ fn a_panels_outer_node_clips() {
     let entity = panel(&mut app, "alpha.main").unwrap_or_else(|| panic!("{reports:?}"));
     let outer = app.world().get::<ChildOf>(entity).unwrap().parent();
     let node = app.world().get::<Node>(outer).unwrap();
-    assert_eq!(node.overflow, bevy_ui::Overflow::clip());
+    // Clipped across, scrolled (so clipped too) down.
+    assert_eq!(node.overflow.x, bevy_ui::OverflowAxis::Clip);
+    assert_eq!(node.overflow.y, bevy_ui::OverflowAxis::Scroll);
+}
+
+/// Gives `entity` the layout Bevy UI would (headless, nothing lays out):
+/// its centre and size in the window, and its content's size, at a scale
+/// of 1.
+fn lay_out(app: &mut App, entity: Entity, centre: Vec2, size: Vec2, content: Vec2) {
+    app.world_mut().entity_mut(entity).insert((
+        ComputedNode {
+            size,
+            content_size: content,
+            inverse_scale_factor: 1.0,
+            ..ComputedNode::default()
+        },
+        UiGlobalTransform::from_translation(centre),
+    ));
+}
+
+fn cursor_to(app: &mut App, x: f32, y: f32) {
+    app.world_mut().write_message(CursorMoved {
+        window: Entity::PLACEHOLDER,
+        position: Vec2::new(x, y),
+        delta: None,
+    });
+}
+
+fn wheel(app: &mut App, unit: MouseScrollUnit, y: f32) {
+    app.world_mut().write_message(MouseWheel {
+        unit,
+        x: 0.0,
+        y,
+        window: Entity::PLACEHOLDER,
+        phase: TouchPhase::Moved,
+    });
+}
+
+fn left_button(app: &mut App, state: ButtonState) {
+    app.world_mut().write_message(MouseButtonInput {
+        button: MouseButton::Left,
+        state,
+        window: Entity::PLACEHOLDER,
+    });
+}
+
+fn scroll(app: &App, entity: Entity) -> f32 {
+    app.world().get::<ScrollPosition>(entity).unwrap().y
+}
+
+/// The wheel over the centre scrolls it back from its end (the newest
+/// line) and forth, by lines or pixels, no further than its content; back
+/// at the end it keeps the end in view. Elsewhere it scrolls nothing.
+#[test]
+fn the_wheel_scrolls_the_centre() {
+    let root = folder("wheel");
+    let (mut app, _, _) = start(Editor::with_config(root.join("config")), 1);
+    let view = app.world().resource::<Frame>().centre_view;
+    assert_eq!(scroll(&app, view), f32::INFINITY, "at the end");
+    // 600 high, its lines 1600: 1000 to scroll.
+    let (centre, size) = (Vec2::new(400.0, 300.0), Vec2::new(400.0, 600.0));
+    lay_out(&mut app, view, centre, size, Vec2::new(400.0, 1600.0));
+    cursor_to(&mut app, 400.0, 300.0);
+    wheel(&mut app, MouseScrollUnit::Line, 3.0);
+    app.update();
+    assert_eq!(
+        scroll(&app, view),
+        1000.0 - 3.0 * oxeon_editor_app::LINE_HEIGHT
+    );
+    wheel(&mut app, MouseScrollUnit::Pixel, 2000.0);
+    app.update();
+    assert_eq!(scroll(&app, view), 0.0, "no further than the top");
+    wheel(&mut app, MouseScrollUnit::Pixel, -25.0);
+    app.update();
+    assert_eq!(scroll(&app, view), 25.0);
+    wheel(&mut app, MouseScrollUnit::Line, -100.0);
+    app.update();
+    assert_eq!(scroll(&app, view), f32::INFINITY, "back at the end");
+    // Outside the centre: nothing scrolls.
+    cursor_to(&mut app, 700.0, 300.0);
+    wheel(&mut app, MouseScrollUnit::Line, 3.0);
+    app.update();
+    assert_eq!(scroll(&app, view), f32::INFINITY);
+}
+
+/// Dragging the splitter between a dock and the centre resizes the dock:
+/// no narrower than `MIN_DOCK`, leaving the centre `MIN_CENTRE`. A dock's
+/// panel scrolls under the wheel too.
+#[test]
+fn dragging_a_splitter_resizes_its_dock() {
+    let root = folder("splitter");
+    let mut editor = Editor::with_config(root.join("config"));
+    plugin(&mut editor, &root, "alpha", ALPHA);
+    let (mut app, _, reports) = start(editor, 2);
+    let entity = panel(&mut app, "alpha.main").unwrap_or_else(|| panic!("{reports:?}"));
+    let outer = app.world().get::<ChildOf>(entity).unwrap().parent();
+    let (left, splitter, view) = {
+        let frame = app.world().resource::<Frame>();
+        (frame.left, frame.left_splitter, frame.centre_view)
+    };
+    let shown = |app: &App, e: Entity| app.world().get::<Node>(e).unwrap().display;
+    assert_eq!(shown(&app, splitter), Display::Flex, "shown with its dock");
+    assert_eq!(
+        shown(&app, app.world().resource::<Frame>().right_splitter),
+        Display::None,
+        "hidden with its dock"
+    );
+    // The left dock 300 wide, the splitter, then the centre 500 wide.
+    let high = |w: f32| Vec2::new(w, 600.0);
+    lay_out(
+        &mut app,
+        left,
+        Vec2::new(150.0, 300.0),
+        high(300.0),
+        high(300.0),
+    );
+    lay_out(
+        &mut app,
+        splitter,
+        Vec2::new(302.0, 300.0),
+        high(4.0),
+        high(4.0),
+    );
+    lay_out(
+        &mut app,
+        view,
+        Vec2::new(554.0, 300.0),
+        high(500.0),
+        high(500.0),
+    );
+    // The panel: 1000 high in its 600.
+    lay_out(
+        &mut app,
+        outer,
+        Vec2::new(150.0, 300.0),
+        high(300.0),
+        Vec2::new(300.0, 1000.0),
+    );
+
+    cursor_to(&mut app, 302.0, 300.0);
+    app.update();
+    let mouse = |app: &App| app.world().resource::<oxeon_editor_app::Mouse>().splitter;
+    assert_eq!(mouse(&app), Some(oxeon_editor::Dock::Left));
+    left_button(&mut app, ButtonState::Pressed);
+    app.update();
+    cursor_to(&mut app, 352.0, 300.0);
+    app.update();
+    let width = |app: &App| app.world().get::<Node>(left).unwrap().width;
+    let sizes = |app: &App| *app.world().resource::<DockSizes>();
+    assert_eq!(sizes(&app).left, Some(350.0));
+    assert_eq!(width(&app), Val::Px(350.0));
+    cursor_to(&mut app, 2000.0, 300.0);
+    app.update();
+    assert_eq!(width(&app), Val::Px(800.0 - oxeon_editor_app::MIN_CENTRE));
+    cursor_to(&mut app, 0.0, 300.0);
+    app.update();
+    assert_eq!(width(&app), Val::Px(oxeon_editor_app::MIN_DOCK));
+    // Let go: moving no longer resizes.
+    left_button(&mut app, ButtonState::Released);
+    app.update();
+    cursor_to(&mut app, 200.0, 300.0);
+    app.update();
+    assert_eq!(width(&app), Val::Px(oxeon_editor_app::MIN_DOCK));
+    assert_eq!(mouse(&app), None);
+    assert_eq!(sizes(&app).right, None, "the other docks keep theirs");
+
+    // The wheel over the panel scrolls it (the layout above is stale, as
+    // it would be until Bevy lays out again).
+    cursor_to(&mut app, 100.0, 300.0);
+    wheel(&mut app, MouseScrollUnit::Line, -2.0);
+    app.update();
+    assert_eq!(scroll(&app, outer), 40.0);
+    assert_eq!(scroll(&app, view), f32::INFINITY);
 }

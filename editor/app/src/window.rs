@@ -7,7 +7,7 @@
 use bevy::DefaultPlugins;
 use bevy::app::PluginGroup;
 use bevy::camera::Camera2d;
-use bevy::window::{Window, WindowPlugin};
+use bevy::window::{CursorIcon, PrimaryWindow, SystemCursorIcon, Window, WindowPlugin};
 use bevy_app::{App, Update};
 use bevy_ecs::message::{MessageCursor, Messages};
 use bevy_ecs::prelude::*;
@@ -15,6 +15,7 @@ use oxeon::{HiddenFromMods, ModReport};
 
 use crate::PluginRefused;
 use crate::command_line::push;
+use crate::mouse::Mouse;
 use crate::theme::Styled;
 
 /// The window's title.
@@ -39,7 +40,7 @@ pub(crate) fn add(app: &mut App) {
     let world = app.world_mut();
     world.spawn((Camera2d, HiddenFromMods));
     push(world, vec![(HINT.to_owned(), Styled::Typed)]);
-    app.add_systems(Update, report);
+    app.add_systems(Update, (report, cursor_icon));
 }
 
 /// Refused plugins, compile errors and failures, as lines of the centre
@@ -80,5 +81,24 @@ fn report(
             world,
             lines.into_iter().map(|l| (l, Styled::Error)).collect(),
         );
+    }
+}
+
+/// A resize cursor over a splitter and while one is dragged.
+fn cursor_icon(
+    mouse: Res<Mouse>,
+    windows: Query<(Entity, Option<&CursorIcon>), With<PrimaryWindow>>,
+    mut commands: Commands,
+) {
+    let icon = match mouse.splitter {
+        None => SystemCursorIcon::Default,
+        Some(oxeon_editor::Dock::Bottom) => SystemCursorIcon::NsResize,
+        Some(_) => SystemCursorIcon::EwResize,
+    };
+    let icon = CursorIcon::System(icon);
+    for (window, now) in &windows {
+        if now != Some(&icon) {
+            commands.entity(window).insert(icon.clone());
+        }
     }
 }
