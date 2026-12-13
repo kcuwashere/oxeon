@@ -2021,3 +2021,522 @@ pub fn plugin(app: &mut App) {
     );
     write_fifo(&dir).join().unwrap();
 }
+
+/// The test certificates (`crates/oxeon-cli/tests/tls`): `localhost.pem`,
+/// for `localhost` and `127.0.0.1`, signed by `ca.pem`.
+fn tls_file(name: &str) -> Vec<u8> {
+    std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/oxeon-cli/tests/tls")
+            .join(name),
+    )
+    .unwrap()
+}
+
+/// The test certificate's server settings.
+fn server_config() -> std::sync::Arc<rustls::ServerConfig> {
+    use rustls::pki_types::pem::PemObject;
+    let certs = rustls::pki_types::CertificateDer::pem_slice_iter(&tls_file("localhost.pem"))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(&tls_file("localhost.key")).unwrap();
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+    std::sync::Arc::new(config)
+}
+
+/// An HTTPS server with the test certificate, each connection on a thread
+/// of its own: it waits `slow` before the handshake and again before
+/// answering a request with `HTTP/1.1 200 OK` and `hello`, then says it's
+/// done (`close_notify`) and sends on the channel whether the client said
+/// so too, as `TlsStream::shutdown` does. Its port.
+fn https_server(slow: std::time::Duration) -> (u16, std::sync::mpsc::Receiver<bool>) {
+    use std::io::{Read, Write};
+    let config = server_config();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (send, closed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for tcp in listener.incoming() {
+            let Ok(tcp) = tcp else { continue };
+            let (config, send) = (config.clone(), send.clone());
+            // A client that won't trust the certificate hangs up
+            // mid-handshake.
+            std::thread::spawn(move || {
+                std::thread::sleep(slow);
+                let conn = rustls::ServerConnection::new(config).unwrap();
+                let mut stream = rustls::StreamOwned::new(conn, tcp);
+                let mut request = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                std::thread::sleep(slow);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello");
+                stream.conn.send_close_notify();
+                let _ = stream.flush();
+                let _ = send.send(matches!(stream.read(&mut buf), Ok(0)));
+            });
+        }
+    });
+    (port, closed)
+}
+
+/// A plugin speaking HTTPS with the server on `PORT` at its third frame,
+/// and again at its fourth and fifth, `localhost` checked against the test
+/// CA (`trust`) or Mozilla's roots alone, or asking to accept any
+/// certificate (`lenient`), as `CASES` lists them: `tls N: <status line>`
+/// or `tls N failed: <why>` once each call ends.
+const TLS_CLIENT: &str = r#"use bevy::prelude::*;
+use std::io::{Read, Write};
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn count(mut seen: ResMut<Seen>) {
+    seen.0 += 1;
+    info!("count {}", seen.0);
+}
+
+const CA: &str = "CA_PEM";
+
+fn fetch(trust: bool, lenient: bool) -> Result<String, String> {
+    let tcp = std::net::TcpStream::connect("127.0.0.1:PORT")
+        .map_err(|e| format!("connect: {:?}", e.kind()))?;
+    let mut builder = native_tls::TlsConnector::builder();
+    if trust {
+        let ca = native_tls::Certificate::from_pem(CA.as_bytes()).map_err(|e| e.to_string())?;
+        builder.add_root_certificate(ca);
+    }
+    if lenient {
+        builder.danger_accept_invalid_certs(true);
+    }
+    let connector = builder.build().map_err(|e| e.to_string())?;
+    let mut tls = connector.connect("localhost", tcp).map_err(|e| e.to_string())?;
+    tls.write_all(b"GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .map_err(|e| format!("write: {:?}", e.kind()))?;
+    tls.flush().map_err(|e| format!("flush: {:?}", e.kind()))?;
+    let mut got = Vec::new();
+    tls.read_to_end(&mut got).map_err(|e| format!("read: {:?}", e.kind()))?;
+    tls.shutdown().map_err(|e| format!("shutdown: {:?}", e.kind()))?;
+    let text = String::from_utf8_lossy(&got).to_string();
+    Ok(text.lines().next().unwrap_or("").to_string())
+}
+
+fn tls(seen: Res<Seen>) {
+    let cases: [(u32, bool, bool); CASES_LEN] = CASES;
+    for (at, trust, lenient) in cases {
+        if seen.0 == at {
+            match fetch(trust, lenient) {
+                Ok(line) => info!("tls {}: {}", at, line),
+                Err(e) => info!("tls {} failed: {}", at, e),
+            }
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Update, (count, tls.after(count)));
+}
+"#;
+
+/// [`TLS_CLIENT`] with `cases` (frame, trust, lenient), connecting to
+/// `port`: the editor with it installed, granted `net`.
+fn with_tls_client(root: &Path, name: &str, port: u16, cases: &[(u32, bool, bool)]) -> Editor {
+    let list: Vec<String> = cases
+        .iter()
+        .map(|(at, trust, lenient)| format!("({at}, {trust}, {lenient})"))
+        .collect();
+    let source = TLS_CLIENT
+        .replace("CA_PEM", &String::from_utf8(tls_file("ca.pem")).unwrap())
+        .replace("CASES_LEN", &cases.len().to_string())
+        .replace("CASES", &format!("[{}]", list.join(", ")));
+    with_netter(root, name, port, &source)
+}
+
+/// A plugin granted `net` speaks TLS (`native_tls`) over a connection it
+/// opened, and its waits are on its machine thread: the handshake with a
+/// server that waits 1.5 s first, and the read of an answer that comes 1.5
+/// s after the request, leave the editor's frames going on; the call then
+/// goes on with the answer, and its `shutdown` says it's done, as rustc's
+/// build of the same code with the `native-tls` crate does.
+#[test]
+fn a_plugins_tls_doesnt_hold_the_frame() {
+    let root = folder("tls-slow");
+    let (port, closed) = https_server(std::time::Duration::from_millis(1500));
+    let mut app = started(with_tls_client(
+        &root,
+        "tls_slow",
+        port,
+        &[(3, true, false)],
+    ));
+    let started = std::time::Instant::now();
+    let w = wait_between(
+        &mut app,
+        "count 3",
+        "tls 3",
+        std::time::Duration::from_secs(30),
+    );
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    let texts: Vec<&str> = w.logs.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(texts.contains(&"tls 3: HTTP/1.1 200 OK"), "{all}");
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(3),
+        "{all}"
+    );
+    assert!(w.frames.len() >= 10, "{:?} {all}", w.frames);
+    let slowest = w.frames.iter().max().copied().unwrap_or_default();
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
+    assert!(
+        !w.reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{all}"
+    );
+    assert_eq!(
+        closed.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(true),
+        "the plugin's close_notify"
+    );
+}
+
+/// A plugin's TLS always checks the server's certificate: one no root it
+/// trusts signed fails the handshake, with rustls's reason, as a program's
+/// does; asking to accept any certificate (`danger_accept_invalid_certs`)
+/// is refused, where a program's is let through as `native-tls` does; and
+/// the plugin goes on, trusting the test CA the third time.
+#[test]
+fn a_plugins_tls_checks_the_certificate() {
+    let root = folder("tls-checked");
+    let (port, _) = https_server(std::time::Duration::ZERO);
+    let mut app = started(with_tls_client(
+        &root,
+        "tls_checked",
+        port,
+        &[(3, false, false), (4, true, true), (5, true, false)],
+    ));
+    let w = wait_between(
+        &mut app,
+        "count 3",
+        "tls 5",
+        std::time::Duration::from_secs(30),
+    );
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    let line = |at: &str| {
+        w.logs
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .find(|t| t.starts_with(at))
+            .unwrap_or_else(|| panic!("{at}: {all}"))
+            .to_owned()
+    };
+    assert_eq!(
+        line("tls 3"),
+        "tls 3 failed: invalid peer certificate: UnknownIssuer",
+        "{all}"
+    );
+    assert_eq!(
+        line("tls 4"),
+        "tls 4 failed: an editor plugin's TLS always checks the server's certificate and name: `danger_accept_invalid_certs` and `danger_accept_invalid_hostnames` aren't available to plugins",
+        "{all}"
+    );
+    assert_eq!(line("tls 5"), "tls 5: HTTP/1.1 200 OK", "{all}");
+}
+
+/// How much [`UPLOAD`] sends: more than a loopback connection's buffers
+/// hold, so its writes wait for the server to read.
+const UPLOADED: usize = 16 << 20;
+
+/// A plugin sending [`UPLOADED`] bytes (each 7) over TLS at its third
+/// frame, 64 KiB a `write_all`, then reading the answer: `upload: <it>`.
+const UPLOAD: &str = r#"use bevy::prelude::*;
+use std::io::{Read, Write};
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn count(mut seen: ResMut<Seen>) {
+    seen.0 += 1;
+    info!("count {}", seen.0);
+}
+
+const CA: &str = "CA_PEM";
+
+fn upload() -> Result<String, String> {
+    let tcp = std::net::TcpStream::connect("127.0.0.1:PORT")
+        .map_err(|e| format!("connect: {:?}", e.kind()))?;
+    let mut builder = native_tls::TlsConnector::builder();
+    let ca = native_tls::Certificate::from_pem(CA.as_bytes()).map_err(|e| e.to_string())?;
+    builder.add_root_certificate(ca);
+    let connector = builder.build().map_err(|e| e.to_string())?;
+    let mut tls = connector.connect("localhost", tcp).map_err(|e| e.to_string())?;
+    let chunk = vec![7u8; 65536];
+    let mut sent = 0;
+    while sent < UPLOADED {
+        tls.write_all(&chunk).map_err(|e| format!("write: {:?}", e.kind()))?;
+        sent += chunk.len();
+    }
+    tls.flush().map_err(|e| format!("flush: {:?}", e.kind()))?;
+    let mut got = String::new();
+    tls.read_to_string(&mut got).map_err(|e| format!("read: {:?}", e.kind()))?;
+    Ok(got)
+}
+
+fn send(seen: Res<Seen>) {
+    if seen.0 == 3 {
+        match upload() {
+            Ok(got) => info!("upload: {}", got),
+            Err(e) => info!("upload failed: {}", e),
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Update, (count, send.after(count)));
+}
+"#;
+
+/// A plugin's TLS writes that wait for the server to read (it starts 1.5
+/// s after the handshake) wait on its machine thread, the frames going
+/// on; and every byte arrives once, in order: a write tried at once whose
+/// bytes TLS took but couldn't send yet sends them later rather than
+/// taking them again. The server answers how many bytes of 7 it read
+/// (`upload: got 16777216`, as in rustc's build).
+#[test]
+fn a_plugins_tls_writes_dont_hold_the_frame() {
+    use std::io::{Read, Write};
+    let root = folder("tls-upload");
+    let config = server_config();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let Ok((tcp, _)) = listener.accept() else {
+            return;
+        };
+        let conn = rustls::ServerConnection::new(config).unwrap();
+        let mut stream = rustls::StreamOwned::new(conn, tcp);
+        let mut first = [0u8; 1];
+        // (The handshake, then the first byte.)
+        if stream.read_exact(&mut first).is_err() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let (mut got, mut sevens) = (1, first[0] == 7);
+        let mut buf = vec![0u8; 1 << 16];
+        while got < UPLOADED {
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    sevens &= buf[..n].iter().all(|b| *b == 7);
+                    got += n;
+                }
+            }
+        }
+        let answer = if sevens {
+            format!("got {got}")
+        } else {
+            "not all 7".to_owned()
+        };
+        let _ = stream.write_all(answer.as_bytes());
+        stream.conn.send_close_notify();
+        let _ = stream.flush();
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    });
+    let source = UPLOAD
+        .replace("CA_PEM", &String::from_utf8(tls_file("ca.pem")).unwrap())
+        .replace("UPLOADED", &UPLOADED.to_string());
+    let mut app = started(with_netter(&root, "tls_upload", port, &source));
+    let started = std::time::Instant::now();
+    let w = wait_between(
+        &mut app,
+        "count 3",
+        "upload",
+        std::time::Duration::from_secs(30),
+    );
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    let texts: Vec<&str> = w.logs.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(
+        texts.contains(&format!("upload: got {UPLOADED}").as_str()),
+        "{all}"
+    );
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(1500),
+        "{all}"
+    );
+    let slowest = w.frames.iter().max().copied().unwrap_or_default();
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
+    assert!(
+        !w.reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{all}"
+    );
+}
+
+/// A handshake with a server that never answers waits on the plugin's
+/// machine thread, the frames going on, and fails at the plugin's bound
+/// (`MACHINE_WAIT`, 5 s) with `TimedOut`'s message; the call goes on with
+/// the error. rustc's build waits for the server; the editor's bound has
+/// no rustc counterpart.
+#[test]
+fn a_stalled_tls_handshake_times_out_at_its_bound() {
+    let root = folder("tls-stalled");
+    let (port, accepted) = listener();
+    std::thread::spawn(move || {
+        let kept: Vec<_> = accepted.iter().collect();
+        drop(kept);
+    });
+    let mut app = started(with_tls_client(
+        &root,
+        "tls_stalled",
+        port,
+        &[(3, true, false)],
+    ));
+    let started = std::time::Instant::now();
+    let w = wait_between(
+        &mut app,
+        "count 3",
+        "tls 3",
+        std::time::Duration::from_secs(30),
+    );
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    // (`Connection timed out (os error 110)` on Linux, WSAETIMEDOUT's "did
+    // not properly respond after a period of time" on Windows: the message
+    // is the system's, as rustc's build gives it.)
+    assert!(
+        w.logs.iter().any(|(_, t)| t.starts_with("tls 3 failed: ")
+            && (t.to_lowercase().contains("timed out") || t.contains("after a period of time"))),
+        "{all}"
+    );
+    let took = started.elapsed();
+    assert!(
+        took >= std::time::Duration::from_millis(4500) && took < std::time::Duration::from_secs(15),
+        "{took:?}: {all}"
+    );
+    let slowest = w.frames.iter().max().copied().unwrap_or_default();
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
+    assert!(
+        !w.reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{all}"
+    );
+}
+
+/// Uninstalling a plugin in the middle of a TLS handshake ends the wait
+/// at once and lets the connection go: the server sees it closed well
+/// before the 5 s bound.
+#[cfg(unix)]
+#[test]
+fn uninstalling_during_a_tls_handshake_frees_the_plugin() {
+    let root = folder("tls-uninstall");
+    let (port, accepted) = listener();
+    let mut app = started(with_tls_client(
+        &root,
+        "tls_leaving",
+        port,
+        &[(3, true, false)],
+    ));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut logs = Vec::new();
+    // (A call's logs come when it ends: `count 3` is the frame it starts.)
+    while !logs.iter().any(|(_, t): &(String, String)| t == "count 3") {
+        logs.extend(frames(&mut app, 1).1);
+        assert!(std::time::Instant::now() < deadline, "{logs:?}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut peer = accepted
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    peer.set_nonblocking(true).unwrap();
+    let (reports, more) = frames(&mut app, 3);
+    logs.extend(more);
+    assert!(
+        !logs.iter().any(|(_, t)| t.starts_with("tls 3")),
+        "{logs:?}"
+    );
+    assert!(
+        !reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{reports:?}"
+    );
+    app.world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor
+        .run_line(":uninstall tls_leaving")
+        .unwrap();
+    let uninstalled = std::time::Instant::now();
+    loop {
+        let start = std::time::Instant::now();
+        frames(&mut app, 1);
+        assert!(
+            start.elapsed() < QUICK,
+            "a slow frame: {:?}",
+            start.elapsed()
+        );
+        // (The client's hello comes first.)
+        match std::io::Read::read(&mut peer, &mut [0u8; 4096]) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => break,
+        }
+        assert!(
+            uninstalled.elapsed() < std::time::Duration::from_secs(3),
+            "the connection is still open"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Installed without approving `net`, a plugin naming `native_tls` is a
+/// mod like any other: it doesn't compile.
+#[test]
+fn a_plugin_not_granted_net_is_refused_tls() {
+    let root = folder("tls-no-net");
+    let dir = root.join("tls_refused");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Oxeon.toml"),
+        "[package]\nname = \"tls_refused\"\nkind = \"mod\"\n\n[editor]\napi = 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.ox"),
+        r#"use bevy::prelude::*;
+
+fn tick() {
+    if native_tls::TlsConnector::new().is_ok() {
+        info!("built");
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, tick);
+}
+"#,
+    )
+    .unwrap();
+    let mut editor = Editor::with_config(root.join("config"));
+    editor
+        .run_line(&format!(":install \"{}\"", dir.display()))
+        .unwrap();
+    let (_, reports, logs) = run(editor, 4);
+    let errors = reports
+        .iter()
+        .find_map(|r| match r {
+            ModReport::CompileFailed { name, errors, .. } if name == "tls_refused" => Some(errors),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{reports:?}"));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("`native_tls` isn't available to mods")),
+        "{errors:?}"
+    );
+    assert!(logs.is_empty(), "{logs:?}");
+}

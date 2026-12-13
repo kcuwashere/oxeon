@@ -37,13 +37,14 @@ impl Target {
 /// machine's grants of an editor plugin the user approved (docs/EDITOR.md,
 /// "Grants"). The runtime checks each function it imports against the
 /// grants it runs with; every other part (the environment, threads,
-/// standard input and output, the clock, the terminal, TLS, host
-/// extensions) stays refused.
+/// standard input and output, the clock, the terminal, host extensions)
+/// stays refused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Reach {
     /// `std::fs`, and `Path`'s functions that read the file system.
     pub fs: bool,
-    /// `std::net`.
+    /// `std::net`, and TLS over its connections (`native_tls`, which
+    /// reaches nothing a connection doesn't).
     pub net: bool,
     /// `std::process`.
     pub process: bool,
@@ -55,12 +56,13 @@ impl Reach {
         self.fs || self.net || self.process
     }
 
-    /// Whether it lets a mod name `path` (under `std`).
+    /// Whether it lets a mod name `path` (under `std`, or a built-in
+    /// crate's).
     fn allows(self, path: &[&str]) -> bool {
         match path.first() {
             Some(&"fs") => self.fs,
             Some(&"path") => self.fs,
-            Some(&"net") => self.net,
+            Some(&"net") | Some(&"native_tls") => self.net,
             Some(&"process") => self.process,
             _ => false,
         }

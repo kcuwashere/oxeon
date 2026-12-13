@@ -16,7 +16,8 @@ oxeon-editor.workspace = true
 # `os`: plugins with the machine's grants load as a game's module does.
 oxeon = { workspace = true, features = ["os"] }
 oxeon-compiler.workspace = true
-oxeon-runtime.workspace = true
+# `tls`: plugins granted `net` speak TLS (`native_tls`), as programs do.
+oxeon-runtime = { workspace = true, features = ["tls"] }
 oxeon-package.workspace = true
 bevy_app.workspace = true
 bevy_ecs.workspace = true
@@ -38,6 +39,8 @@ arboard.workspace = true
 serde_json.workspace = true
 # A headless game to attach to, for the events' tests.
 oxeon-editor-companion.workspace = true
+# An HTTPS server for plugins' TLS (`tests/machine.rs`).
+rustls.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # A listener with a backlog of none (`tests/machine.rs`).

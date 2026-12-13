@@ -19,7 +19,7 @@ api = 0
 editor = ["read"]
 ```
 
-A plugin without `[editor]` is refused, as is one for a level the editor doesn't support. The grants are `read` (the attached games' worlds, their timing and the edit log), `edit` (changing a game: `world.set`, reverting and replaying edits; it gives `read` too), `sessions` (attaching and detaching), `scene` (naming and writing the scene file) and `full`. A panel and the theme need no grant. A plugin may also ask for the machine's `fs`, `net` and `process` grants in `[sandbox]`, as a program does. What a plugin may do is only what the user approved at install.
+A plugin without `[editor]` is refused, as is one for a level the editor doesn't support. The grants are `read` (the attached games' worlds, their timing and the edit log), `edit` (changing a game: `world.set`, reverting and replaying edits; it gives `read` too), `sessions` (attaching and detaching), `scene` (naming and writing the scene file) and `full`. A panel and the theme need no grant. A plugin may also ask for the machine's `fs`, `net` and `process` grants in `[sandbox]`, as a program does; with `net` it may use TLS (`native_tls`) over its connections, its certificates always checked (`danger_accept_invalid_certs` is refused). What a plugin may do is only what the user approved at install.
 
 ## The `editor` library
 

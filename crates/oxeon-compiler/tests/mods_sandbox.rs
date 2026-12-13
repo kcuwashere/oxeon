@@ -187,6 +187,8 @@ fn a_mod_reaches_only_what_it_was_granted() {
     let fs = "pub fn f() -> usize { std::fs::read_to_string(\"a\").map(|s| s.len()).unwrap_or(0) }";
     let net = "pub fn f() -> bool { std::net::TcpStream::connect(\"a:1\").is_ok() }";
     let process = "pub fn f() -> bool { std::process::Command::new(\"git\").status().is_ok() }";
+    // TLS wraps a connection: `net` lets a plugin name `native_tls` too.
+    let tls = "pub fn f() -> bool { match std::net::TcpStream::connect(\"a:1\") { Ok(s) => native_tls::TlsConnector::new().unwrap().connect(\"a\", s).is_ok(), Err(_) => false } }";
     let all = Reach {
         fs: true,
         net: true,
@@ -211,6 +213,13 @@ fn a_mod_reaches_only_what_it_was_granted() {
             process,
             Reach {
                 process: true,
+                ..Reach::default()
+            },
+        ),
+        (
+            tls,
+            Reach {
+                net: true,
                 ..Reach::default()
             },
         ),
