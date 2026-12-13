@@ -47,6 +47,16 @@ pub fn bevy_prelude() -> &'static str {
     )
 }
 
+/// The `editor` library editor plugins (packages with `[editor]`) are
+/// built with, a crate of its own named `editor`: the JSON value,
+/// `editor::call` and the typed calls (docs/editor/API.md).
+pub const EDITOR_LIBRARY: &str = include_str!("../library/editor/editor.ox");
+
+/// The `editor` library's re-exports of the editor app's own names (its
+/// `Theme` and events), which only the app's bindings define: appended to
+/// [`EDITOR_LIBRARY`] when the app builds a plugin.
+pub const EDITOR_APP_NAMES: &str = include_str!("../library/editor/app.ox");
+
 /// The methods mods get on the game's `Transform`, when the game exposes
 /// it: in the bindings the game generates, and in those editors generate
 /// from the game's source.

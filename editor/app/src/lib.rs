@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -121,7 +121,8 @@ impl Core {
 
 /// The source of the `editor` library plugins are built with (a crate of
 /// its own, `editor`): the JSON value, `editor::call` and the typed calls.
-pub const LIBRARY: &str = include_str!("../library/editor.ox");
+/// It's the compiler's, so `oxeon check` and the language server know it.
+pub const LIBRARY: &str = oxeon_compiler::sources::EDITOR_LIBRARY;
 
 impl EditorHost for Core {
     fn call(&mut self, plugin: &str, request: &[u8]) -> Vec<u8> {
@@ -621,19 +622,7 @@ pub fn build(
         .collect::<Vec<_>>();
     // The `editor` library, a crate of its own the plugin may use.
     let mut crates = crates;
-    crates.push(oxeon_compiler::sources::Crate {
-        name: "editor".to_owned(),
-        root: PathBuf::from("<editor>/lib.ox"),
-        dir: PathBuf::from("<editor>"),
-        deps: Vec::new(),
-        text: Some(LIBRARY.to_owned()),
-        modules: Vec::new(),
-        shared: None,
-    });
-    let library = crates.len() - 1;
-    if !crates[0].deps.iter().any(|(name, _)| name == "editor") {
-        crates[0].deps.push(("editor".to_owned(), library));
-    }
+    oxeon_compiler::sources::add_editor_library(&mut crates, true);
     let files = Confined(
         project
             .packages

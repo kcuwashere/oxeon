@@ -383,6 +383,40 @@ fn a_mod_package_is_refused_the_operating_system() {
     assert!(err.contains("plugin"), "{err}");
 }
 
+/// An editor plugin (a mod package with `[editor]`) is checked with the
+/// `editor` library, as the editor's app builds it: `editor::` resolves and
+/// every function compiles. Without `[editor]` it's an unresolved path, as
+/// `rustc` says of a crate that isn't a dependency.
+#[test]
+fn an_editor_plugin_is_checked_with_the_editor_library() {
+    let d = fresh("editor-library");
+    write(
+        &d.join("src/lib.ox"),
+        "pub fn plugin(_app: &mut App) {}\n\n\
+         pub fn entities(session: u32) -> usize {\n    \
+         match editor::world::entities(session) {\n        \
+         Ok(v) => v.len(),\n        \
+         Err(e) => e.code.len(),\n    }\n}\n\n\
+         pub fn ping() -> Result<editor::Json, editor::Error> {\n    \
+         editor::call_text(\"{\\\"call\\\": \\\"log.list\\\"}\")\n}\n",
+    );
+    write(
+        &d.join("Oxeon.toml"),
+        "[package]\nname = \"p\"\nkind = \"mod\"\n\n[editor]\napi = 0\n",
+    );
+    let (ok, _, err) = oxeon(&d, &["check"]);
+    assert!(ok, "{err}");
+    assert!(!err.contains("note: `"), "{err}");
+    write(
+        &d.join("Oxeon.toml"),
+        "[package]\nname = \"p\"\nkind = \"mod\"\n",
+    );
+    let (ok, _, err) = oxeon(&d, &["check"]);
+    assert!(!ok);
+    assert!(err.contains("error[E0433]"), "{err}");
+    assert!(err.contains("`editor`"), "{err}");
+}
+
 /// A mod package is a game's mod, as a Bevy plugin crate is a library: its
 /// `src/lib.ox` has `plugin(app)`, and sees Bevy's names and the game's
 /// types (the `oxeon-bindings.ox` the game writes, in the package's folder

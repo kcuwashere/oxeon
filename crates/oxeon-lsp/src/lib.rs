@@ -1544,6 +1544,47 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// An editor plugin (`[editor]`) is analyzed with the `editor`
+    /// library, as `oxeon check` checks it: `editor::` resolves. Without
+    /// `[editor]` it stays an unresolved path.
+    #[test]
+    fn an_editor_plugin_knows_the_editor_library() {
+        let dir = std::env::temp_dir().join(format!("oxeon-lsp-editor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let text = "pub fn plugin(_app: &mut App) {}\n\npub fn sessions() -> usize {\n    match editor::session::list() {\n        Ok(v) => v.len(),\n        Err(e) => e.code.len(),\n    }\n}\n";
+        std::fs::write(dir.join("src/lib.ox"), text).unwrap();
+        let dir = oxeon_package::canonical(&dir).unwrap();
+        let lib = program::file_uri(&dir.join("src/lib.ox"))
+            .unwrap()
+            .to_string();
+        for (manifest, errors) in [
+            (
+                "[package]\nname = \"p\"\nkind = \"mod\"\n\n[editor]\napi = 0\n",
+                false,
+            ),
+            ("[package]\nname = \"p\"\nkind = \"mod\"\n", true),
+        ] {
+            std::fs::write(dir.join("Oxeon.toml"), manifest).unwrap();
+            let mut server = LanguageServer::new();
+            send(
+                &mut server,
+                serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+            );
+            let by_file = diagnostics_by_file(&open(&mut server, &lib, text));
+            let messages: Vec<&String> = by_file.iter().flat_map(|(_, m)| m).collect();
+            assert_eq!(
+                messages.iter().any(|m| m.contains("`editor`")),
+                errors,
+                "{manifest}: {by_file:?}"
+            );
+            if !errors {
+                assert!(messages.is_empty(), "{by_file:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_package_is_analyzed_across_its_files() {
         let dir = package("across");

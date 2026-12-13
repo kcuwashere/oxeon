@@ -304,6 +304,38 @@ pub fn load_file_with(path: &Path, files: &dyn Files, layout: Layout) -> Program
     b.finish()
 }
 
+/// The `editor` library's source (`oxeon-types`' `library/editor/editor.ox`),
+/// without the editor app's own names ([`add_editor_library`]).
+pub const EDITOR_LIBRARY: &str = oxeon_types::prelude::EDITOR_LIBRARY;
+
+/// Adds the `editor` library ([`EDITOR_LIBRARY`]) to `crates` as a crate
+/// named `editor`, and makes it a dependency of `crates[0]` (unless it has
+/// one by that name): what an editor plugin, a package with `[editor]`, is
+/// built and checked with. `app_names` adds its re-exports of the editor
+/// app's own names (`editor::Theme`, its events), which only the app's
+/// bindings define: the app sets it, `oxeon check` and the language server
+/// don't.
+pub fn add_editor_library(crates: &mut Vec<Crate>, app_names: bool) {
+    let mut text = EDITOR_LIBRARY.to_owned();
+    if app_names {
+        text.push('\n');
+        text.push_str(oxeon_types::prelude::EDITOR_APP_NAMES);
+    }
+    crates.push(Crate {
+        name: "editor".to_owned(),
+        root: PathBuf::from("<editor>/lib.ox"),
+        dir: PathBuf::from("<editor>"),
+        deps: Vec::new(),
+        text: Some(text),
+        modules: Vec::new(),
+        shared: None,
+    });
+    let library = crates.len() - 1;
+    if library > 0 && !crates[0].deps.iter().any(|(name, _)| name == "editor") {
+        crates[0].deps.push(("editor".to_owned(), library));
+    }
+}
+
 /// `crates[0]` (a package's program or library) and its dependencies, each
 /// with the modules it declares with `mod name;`. Every crate it can use is
 /// in the list, so a name none of them defines is an error. A root file
