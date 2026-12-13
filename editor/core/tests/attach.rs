@@ -639,7 +639,22 @@ fn an_edit_of_a_field() {
         "no_component"
     );
     let log = editor.call_json(json!({ "call": "log.list" })).unwrap();
-    assert_eq!(log.as_array().unwrap().len(), 4, "{log}");
+    assert_eq!(log["entries"].as_array().unwrap().len(), 4, "{log}");
+    assert_eq!(log["truncated"], json!(0), "{log}");
+    // Paged: the newest two, as a panel showing the newest reads them.
+    let tail = editor
+        .call_json(json!({ "call": "log.list", "offset": 2, "limit": 5 }))
+        .unwrap();
+    assert_eq!(
+        tail["entries"],
+        Value::from(log["entries"].as_array().unwrap()[2..].to_vec())
+    );
+    assert_eq!(tail["truncated"], json!(0));
+    let first = editor
+        .call_json(json!({ "call": "log.list", "limit": 1 }))
+        .unwrap();
+    assert_eq!(first["entries"][0], log["entries"][0]);
+    assert_eq!(first["truncated"], json!(3));
 }
 
 #[test]
@@ -1331,7 +1346,7 @@ fn a_lost_session_queues_its_event_once() {
 fn a_lost_session_keeps_its_selection() {
     use oxeon_editor::Event;
     let mut editor = attached_to_a_game_that_goes();
-    let selected = json!({ "session": 1, "entities": [5] });
+    let selected = json!({ "session": 1, "entities": [5], "truncated": 0 });
     // Selecting sends nothing to the game.
     assert_eq!(
         editor
@@ -1657,11 +1672,11 @@ fn entities_without_bevys_filter_when_the_game_refuses_it() {
     }
 }
 
-/// `world.entities` gives at most `MAX_ENTITY_ROWS` rows, the lowest
-/// indices, and counts the rest in `truncated`.
+/// `world.entities` reads at most `MAX_ENTITY_ROWS` rows, the lowest
+/// indices, a page at a time, and counts the rest in `truncated`.
 #[test]
 fn entities_stop_at_the_row_cap() {
-    use oxeon_editor::MAX_ENTITY_ROWS;
+    use oxeon_editor::{MAX_ENTITY_ROWS, MAX_PAGE};
     let extra = 3;
     let (addr, _) = fake_game(move |_, _| {
         // Highest index first: the cap keeps the lowest, not the first given.
@@ -1672,16 +1687,110 @@ fn entities_stop_at_the_row_cap() {
     });
     let mut editor = Editor::new();
     editor.run_line(&format!(":attach {addr} {TOKEN}")).unwrap();
-    let entities = editor
-        .call_json(json!({ "call": "world.entities", "session": 1 }))
-        .unwrap();
-    assert_eq!(entities["truncated"], json!(extra));
-    let rows = entities["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), MAX_ENTITY_ROWS);
-    assert_eq!(rows[0]["display"], json!("0v0"));
+    let mut page = |offset: usize| {
+        editor
+            .call_json(
+                json!({ "call": "world.entities", "session": 1, "offset": offset, "limit": MAX_PAGE }),
+            )
+            .unwrap()
+    };
+    let first = page(0);
     assert_eq!(
-        rows[MAX_ENTITY_ROWS - 1]["display"],
-        json!(format!("{}v0", MAX_ENTITY_ROWS - 1))
+        first["truncated"],
+        json!(MAX_ENTITY_ROWS - MAX_PAGE + extra)
+    );
+    let rows = first["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), MAX_PAGE);
+    assert_eq!(rows[0]["display"], json!("0v0"));
+    // The last row the editor reads, then the rest only counted.
+    let last = page(MAX_ENTITY_ROWS - 1);
+    assert_eq!(last["truncated"], json!(extra));
+    assert_eq!(
+        last["rows"],
+        json!([{ "entity": bits(MAX_ENTITY_ROWS as u32 - 1), "display": format!("{}v0", MAX_ENTITY_ROWS - 1) }])
+    );
+    assert_eq!(
+        page(MAX_ENTITY_ROWS),
+        json!({ "rows": [], "truncated": extra })
+    );
+}
+
+/// `world.entities`, `log.list` and `selection.get` page alike: `offset`
+/// (0) and `limit` (`MAX_PAGE`, and at most it); `truncated` counts what
+/// comes after the page.
+#[test]
+fn long_lists_come_in_pages() {
+    use oxeon_editor::MAX_PAGE;
+    let total = 1_200u32;
+    let (addr, _) = fake_game(move |_, _| {
+        Ok((0..total)
+            .map(|i| json!({ "entity": bits(i), "components": {} }))
+            .collect())
+    });
+    let mut editor = Editor::new();
+    editor.run_line(&format!(":attach {addr} {TOKEN}")).unwrap();
+    let mut entities = |paging: Value| {
+        let mut call = json!({ "call": "world.entities", "session": 1 });
+        for (k, v) in paging.as_object().unwrap() {
+            call[k] = v.clone();
+        }
+        let answer = editor.call_json(call).unwrap();
+        let rows: Vec<u64> = answer["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["entity"].as_u64().unwrap())
+            .collect();
+        (rows, answer["truncated"].as_u64().unwrap())
+    };
+    let all: Vec<u64> = (0..total).map(bits).collect();
+    let max = MAX_PAGE as u64;
+    // Defaults: the first page.
+    assert_eq!(entities(json!({})), (all[..MAX_PAGE].to_vec(), 1_200 - max));
+    // Three pages make the whole list, the last one short.
+    let mut read = Vec::new();
+    let mut pages = 0;
+    loop {
+        let (rows, truncated) = entities(json!({ "offset": read.len(), "limit": 500 }));
+        read.extend(rows);
+        pages += 1;
+        if truncated == 0 {
+            break;
+        }
+    }
+    assert_eq!((pages, read), (3, all.clone()));
+    // A limit past the most is the most; 0 gives nothing, counting the rest.
+    assert_eq!(entities(json!({ "limit": 501 })).0.len(), MAX_PAGE);
+    assert_eq!(entities(json!({ "limit": u64::MAX })).0.len(), MAX_PAGE);
+    assert_eq!(
+        entities(json!({ "offset": 7, "limit": 0 })),
+        (vec![], 1_193)
+    );
+    assert_eq!(
+        entities(json!({ "offset": 1_199, "limit": 5 })),
+        (vec![all[1_199]], 0)
+    );
+    // At or past the end: nothing, nothing after.
+    assert_eq!(entities(json!({ "offset": 1_200 })), (vec![], 0));
+    assert_eq!(entities(json!({ "offset": u64::MAX })), (vec![], 0));
+    // A negative offset isn't one.
+    assert_eq!(
+        code(editor.call_json(json!({ "call": "world.entities", "session": 1, "offset": -1 }))),
+        "bad_call"
+    );
+
+    // The selection pages alike, and `selection.set` answers its first page.
+    let set = editor
+        .call_json(json!({ "call": "selection.set", "session": 1, "entities": all }))
+        .unwrap();
+    assert_eq!(set["entities"].as_array().unwrap().len(), MAX_PAGE);
+    assert_eq!(set["truncated"], json!(1_200 - max));
+    let last = editor
+        .call_json(json!({ "call": "selection.get", "offset": 1_000, "limit": 500 }))
+        .unwrap();
+    assert_eq!(
+        last,
+        json!({ "session": 1, "entities": all[1_000..], "truncated": 0 })
     );
 }
 
@@ -1695,11 +1804,12 @@ fn selecting_entities() {
     use oxeon_editor::Event;
     let (mut editor, game) = attached();
     let none = json!({ "entities": [] });
+    let none_page = json!({ "entities": [], "truncated": 0 });
     assert_eq!(
         editor
             .call_json(json!({ "call": "selection.get" }))
             .unwrap(),
-        none
+        none_page
     );
     editor.take_events(usize::MAX);
 
@@ -1718,17 +1828,18 @@ fn selecting_entities() {
         .unwrap();
     let both = json!({ "session": 1, "entities": [player_bits, other_bits] });
     assert_eq!(selected, both);
+    let both_page = json!({ "session": 1, "entities": [player_bits, other_bits], "truncated": 0 });
     assert_eq!(
         editor
             .call_json(json!({ "call": "selection.get" }))
             .unwrap(),
-        both
+        both_page
     );
     assert_eq!(editor.take_events(usize::MAX), [Event::SelectionChanged]);
     // The same selection, as a call: nothing changes.
     let same =
         json!({ "call": "selection.set", "session": 1, "entities": [player_bits, other_bits] });
-    assert_eq!(editor.call_json(same).unwrap(), both);
+    assert_eq!(editor.call_json(same).unwrap(), both_page);
     assert_eq!(editor.take_events(usize::MAX), []);
     // Setting sends nothing to the game: an entity it hasn't is selected.
     let gone = json!({ "call": "selection.set", "session": 1, "entities": [u64::MAX >> 1] });
@@ -1764,12 +1875,15 @@ fn selecting_entities() {
     many.pop();
     many[1] = 0;
     let at_cap = json!({ "call": "selection.set", "session": 1, "entities": many });
+    // Its answer is the first page.
+    let answer = editor.call_json(at_cap).unwrap();
     assert_eq!(
-        editor.call_json(at_cap).unwrap()["entities"]
-            .as_array()
-            .unwrap()
-            .len(),
-        oxeon_editor::MAX_SELECTION - 1
+        answer["entities"].as_array().unwrap().len(),
+        oxeon_editor::MAX_PAGE
+    );
+    assert_eq!(
+        answer["truncated"],
+        json!(oxeon_editor::MAX_SELECTION - 1 - oxeon_editor::MAX_PAGE)
     );
     editor.take_events(usize::MAX);
 
@@ -1788,7 +1902,7 @@ fn selecting_entities() {
         editor
             .call_json(json!({ "call": "selection.get" }))
             .unwrap(),
-        none
+        none_page
     );
     assert_eq!(code(editor.run_line("select")), "no_session");
 }
@@ -1809,13 +1923,13 @@ fn an_observer_cant_change_the_selection() {
     assert!(refused.message.contains("`selection.set`"), "{refused}");
     assert_eq!(
         editor.call_json_as(&reader, select(vec![1])).unwrap(),
-        json!({ "session": 1, "entities": [1] })
+        json!({ "session": 1, "entities": [1], "truncated": 0 })
     );
     assert_eq!(
         editor
             .call_json_as(&reader, json!({ "call": "selection.get" }))
             .unwrap(),
-        json!({ "session": 1, "entities": [1] })
+        json!({ "session": 1, "entities": [1], "truncated": 0 })
     );
     editor.set_delivering(false);
     assert_eq!(editor.take_events(usize::MAX), []);

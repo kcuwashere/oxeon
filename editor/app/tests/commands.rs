@@ -96,7 +96,7 @@ fn logged(logs: &[(String, String)], name: &str, text: &str) -> usize {
 
 /// A handler that replies with `"ok <entries>"` of the edit log (needs
 /// `read`), or fails with the error it got.
-const LOG_HANDLER: &str = "pub fn log_len() {\n    let _ = match editor::log::list() {\n        Ok(v) => command::reply(Json::Str(format!(\"ok {}\", v.len()))),\n        Err(e) => command::fail(&e.code, &e.message),\n    };\n}\n";
+const LOG_HANDLER: &str = "pub fn log_len() {\n    let _ = match editor::log::list() {\n        Ok(v) => command::reply(Json::Str(format!(\"ok {}\", v.get(\"entries\").map(|e| e.len()).unwrap_or(0)))),\n        Err(e) => command::fail(&e.code, &e.message),\n    };\n}\n";
 
 /// A plugin's command runs from the command line, by its full name or its
 /// name alone, with its arguments; `command.list` lists it.

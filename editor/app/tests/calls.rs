@@ -70,8 +70,9 @@ fn logged(logs: &[(String, String)], name: &str, text: &str) -> usize {
     logs.iter().filter(|(n, t)| n == name && t == text).count()
 }
 
-/// Logs the outcome of `call`: `ok <len>` or the error's code.
-const OUTCOME: &str = "match {call} {\n        Ok(value) => info!(\"ok {}\", value.len()),\n        Err(e) => info!(\"{}\", e.code),\n    }";
+/// Logs the outcome of `call`: `ok <len>` (of `log.list`'s `entries`) or
+/// the error's code.
+const OUTCOME: &str = "match {call} {\n        Ok(value) => info!(\"ok {}\", value.get(\"entries\").unwrap_or(&value).len()),\n        Err(e) => info!(\"{}\", e.code),\n    }";
 
 fn outcome(call: &str) -> String {
     format!("    {}", OUTCOME.replace("{call}", call))

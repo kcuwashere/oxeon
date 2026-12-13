@@ -11,7 +11,9 @@
 //!   `core.edit_reverted`, and `core.events_dropped` when some were lost)
 //!   and of `core.theme_changed` only mark the rows stale: events can come
 //!   64 a frame, and a plugin has 64 calls a frame, so the rows are made
-//!   again once, by a system, with one `log.list`;
+//!   again once, by a system, with two `log.list`s: one for the log's
+//!   length (`limit` 0), one for the newest page (the log comes in pages
+//!   of at most 500 entries, oldest first);
 //! - colours and sizes are the theme's tokens (`Res<editor::Theme>`),
 //!   never its own, and an entry's state is written out, not shown by its
 //!   colour alone.
@@ -79,8 +81,8 @@ fn refresh(mut log: ResMut<Log>, theme: Res<editor::Theme>, rows: Query<Entity, 
     if !log.stale {
         return;
     }
-    let entries = match editor::log::list() {
-        Ok(entries) => entries,
+    let (entries, count) = match newest() {
+        Ok(newest) => newest,
         Err(e) => {
             // Tried again next frame (a call over the frame's limits, say).
             warn!("edit log: {}: {}", e.code, e.message);
@@ -112,10 +114,9 @@ fn refresh(mut log: ResMut<Log>, theme: Res<editor::Theme>, rows: Query<Entity, 
         ))
         .id();
 
-    let count = entries.len();
     commands.spawn((Text::new(summary(count)), font.clone(), TextColor(theme.text_muted), ChildOf(container)));
-    let mut i = count;
-    while i > 0 && count - i < SHOWN {
+    let mut i = entries.len();
+    while i > 0 {
         i -= 1;
         if let Some(entry) = entries.at(i) {
             let state = entry.get("state").and_then(|s| s.as_str()).unwrap_or("");
@@ -135,6 +136,16 @@ fn refresh(mut log: ResMut<Log>, theme: Res<editor::Theme>, rows: Query<Entity, 
             ChildOf(container),
         ));
     }
+}
+
+/// The newest `SHOWN` entries of the log, oldest first, and the log's
+/// length: `truncated` past entry 0 of an empty page counts them all.
+fn newest() -> Result<(editor::Json, usize), editor::Error> {
+    let length = editor::log::list_page(0, 0)?;
+    let count = length.get("truncated").and_then(|t| t.as_u64()).unwrap_or(0) as usize;
+    let page = editor::log::list_page(count.saturating_sub(SHOWN) as u64, SHOWN as u64)?;
+    let entries = page.get("entries").cloned().unwrap_or(editor::Json::Array(Vec::new()));
+    Ok((entries, count))
 }
 
 fn summary(count: usize) -> String {

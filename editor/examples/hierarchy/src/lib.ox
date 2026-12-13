@@ -7,8 +7,10 @@
 //! and change. It shows how a panel follows a game:
 //!
 //! - `ui.panel` makes the panel, from a system, in the left dock;
-//! - one `world.entities` gives every entity with its name, stable id and
-//!   parent, in one frame of the game's, so the tree is never half old;
+//! - one `world.entities` gives the first page of the entities (500) with
+//!   their names, stable ids and parents, in one frame of the game's, so
+//!   the tree is never half old; the rest are counted, not shown (an
+//!   entity whose parent is past the page shows as a root);
 //!   `session.list` finds the game the command line works on (the newest
 //!   still attached);
 //! - the sessions' and the edit log's events, and `core.theme_changed`,
@@ -262,8 +264,7 @@ fn current() -> Result<Option<u32>, editor::Error> {
 
 /// The tree's lines, depth first, each entity under its parent, children
 /// in the list's order (by index). An entity whose parent isn't listed is
-/// a root. `truncated` counts the entities the editor left out of `rows`
-/// (past its cap of 10,000).
+/// a root. `truncated` counts the entities after `rows`' page.
 fn tree_lines(rows: &editor::Json, truncated: u64) -> Vec<Line> {
     let count = rows.len();
     let mut listed: HashMap<u64, usize> = HashMap::new();

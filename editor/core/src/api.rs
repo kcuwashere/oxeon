@@ -103,13 +103,41 @@ pub struct EntityRow {
     pub parent: Option<u64>,
 }
 
-/// `world.entities`' answer: the rows, by index, at most
+/// `world.entities`' answer: a page of the rows, by index, of the first
 /// [`crate::MAX_ENTITY_ROWS`], and how many more the game has.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entities {
     pub rows: Vec<EntityRow>,
-    /// The entities left out past the cap: 0 when `rows` is the whole list.
+    /// The entities after `rows`: 0 when `rows` is the last page.
     pub truncated: u64,
+}
+
+/// `log.list`'s answer: a page of the edit log, oldest first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LogPage {
+    pub entries: Vec<LogEntry>,
+    /// The entries after `entries`: 0 when it's the last page.
+    pub truncated: u64,
+}
+
+/// The most items one call's page of a long list (`world.entities`,
+/// `log.list`, `selection.get`) gives, and the default `limit`: about
+/// 6 million fuel of a plugin's 10 million per call for `world.entities`'
+/// rows, so a plugin reads a page and still has fuel to use it.
+pub const MAX_PAGE: usize = 500;
+
+/// `list`'s items from `offset` (default 0), at most `limit` of them
+/// (default and at most [`MAX_PAGE`]), and how many come after them.
+pub fn page<T>(mut list: Vec<T>, offset: Option<u64>, limit: Option<u64>) -> (Vec<T>, u64) {
+    let len = list.len();
+    let start = usize::try_from(offset.unwrap_or(0)).map_or(len, |o| o.min(len));
+    let limit = limit.map_or(MAX_PAGE, |l| {
+        usize::try_from(l).map_or(MAX_PAGE, |l| l.min(MAX_PAGE))
+    });
+    let end = start + limit.min(len - start);
+    list.truncate(end);
+    list.drain(..start);
+    (list, (len - end) as u64)
 }
 
 /// A resource, as `world.get_resource` reads it.
@@ -296,8 +324,16 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         components: Option<Vec<String>>,
     },
+    /// A page of the entities: `offset` (0) and `limit` ([`MAX_PAGE`]),
+    /// as for `log.list` and `selection.get`.
     #[serde(rename = "world.entities")]
-    WorldEntities { session: SessionId },
+    WorldEntities {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u64>,
+    },
     #[serde(rename = "world.get_resource")]
     WorldGetResource {
         session: SessionId,
@@ -318,7 +354,12 @@ pub enum Call {
         value: Value,
     },
     #[serde(rename = "log.list")]
-    LogList,
+    LogList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u64>,
+    },
     #[serde(rename = "log.revert")]
     LogRevert { n: u32 },
     #[serde(rename = "log.revert_all")]
@@ -388,7 +429,12 @@ pub enum Call {
         entities: Vec<u64>,
     },
     #[serde(rename = "selection.get")]
-    SelectionGet,
+    SelectionGet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u64>,
+    },
 }
 
 impl Call {
@@ -426,8 +472,8 @@ impl Call {
             | Call::WorldEntities { .. }
             | Call::WorldGetResource { .. }
             | Call::SelectionSet { .. }
-            | Call::SelectionGet
-            | Call::LogList
+            | Call::SelectionGet { .. }
+            | Call::LogList { .. }
             | Call::LogReplayState => &[Read],
             Call::WorldSet { .. }
             | Call::LogRevert { .. }

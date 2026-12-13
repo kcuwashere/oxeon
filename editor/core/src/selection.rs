@@ -6,14 +6,18 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ApiError, Editor, EditorGrant, Event, SessionId};
+use serde_json::Value;
+
+use crate::{ApiError, Editor, EditorGrant, Event, SessionId, page};
 
 /// The most entities selected at once: as many as `world.entities` lists.
 /// A request is checked against it before duplicates are dropped.
 pub const MAX_SELECTION: usize = crate::MAX_ENTITY_ROWS;
 
-/// `selection.get`'s answer: `entities` as `Entity::to_bits`, first the one
-/// a panel showing one entity shows; no `session` when none is selected.
+/// The selection: `entities` as `Entity::to_bits`, first the one a panel
+/// showing one entity shows; no `session` when none is selected.
+/// `selection.get` answers with a page of it, and `truncated`
+/// ([`Editor::selection_page`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -25,6 +29,20 @@ impl Editor {
     /// `selection.get`.
     pub fn selection(&self) -> &Selection {
         &self.selection
+    }
+
+    /// `selection.get`'s and `selection.set`'s answer: the selection with a
+    /// page of its entities ([`page`]), and `truncated`, how many come
+    /// after them.
+    pub fn selection_page(&self, offset: Option<u64>, limit: Option<u64>) -> Value {
+        let (entities, truncated) = page(self.selection.entities.clone(), offset, limit);
+        let mut answer = serde_json::to_value(Selection {
+            session: self.selection.session,
+            entities,
+        })
+        .unwrap_or_default();
+        answer["truncated"] = truncated.into();
+        answer
     }
 
     /// `selection.set` and `core.select`: `entities` of `session` become

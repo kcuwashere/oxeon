@@ -69,6 +69,14 @@ fn bad_response(why: &str) -> Error {
     }
 }
 
+/// A page's fields: `offset` and `limit`.
+fn paging(offset: u64, limit: u64) -> Vec<(String, Json)> {
+    vec![
+        ("offset".to_string(), Json::Number(offset.to_string())),
+        ("limit".to_string(), Json::Number(limit.to_string())),
+    ]
+}
+
 /// A call's message: `{ "call": name, ..fields }`.
 fn message(name: &str, mut fields: Vec<(String, Json)>) -> Json {
     fields.insert(0, ("call".to_string(), Json::Str(name.to_string())));
@@ -80,9 +88,20 @@ fn message(name: &str, mut fields: Vec<(String, Json)>) -> Json {
 pub mod log {
     use super::{Error, Json};
 
-    /// `log.list`: every entry of the edit log, oldest first. Needs `read`.
+    /// `log.list`: the edit log's first page, `{ entries, truncated }`:
+    /// at most 500 entries, oldest first; `truncated` counts the entries
+    /// after them ([`list_page`] reads those). Needs `read`.
     pub fn list() -> Result<Json, Error> {
         super::call(&super::message("log.list", Vec::new()))
+    }
+
+    /// `log.list` from entry `offset` (from 0, oldest first), at most
+    /// `limit` entries (at most 500): `{ entries, truncated }`, `truncated`
+    /// counting the entries after them; 0 on the last page. A `limit` of 0
+    /// gives no entries, and so the log's length past `offset`. Needs
+    /// `read`.
+    pub fn list_page(offset: u64, limit: u64) -> Result<Json, Error> {
+        super::call(&super::message("log.list", super::paging(offset, limit)))
     }
 
     /// `log.revert`: writes entry `n`'s old value back; the entry, now
@@ -200,16 +219,28 @@ pub mod session {
 pub mod world {
     use super::{Error, Json};
 
-    /// `world.entities`: the entities of the game attached as `session`,
-    /// `{ rows, truncated }`: `rows` by index, each with its `entity`,
-    /// `display` and, when it has them, its stable `id`, `name` and
-    /// `parent`, at most 10,000 of them; `truncated` counts the rest.
-    /// Needs `read`.
+    /// `world.entities`: the first page of the entities of the game
+    /// attached as `session`, `{ rows, truncated }`: `rows` by index, each
+    /// with its `entity`, `display` and, when it has them, its stable
+    /// `id`, `name` and `parent`, at most 500 of them; `truncated` counts
+    /// the entities after them ([`entities_page`] reads those). Needs
+    /// `read`.
     pub fn entities(session: u32) -> Result<Json, Error> {
         super::call(&super::message(
             "world.entities",
             vec![("session".to_string(), Json::Number(session.to_string()))],
         ))
+    }
+
+    /// `world.entities` from row `offset` (from 0, by index), at most
+    /// `limit` rows (at most 500): `{ rows, truncated }`, `truncated`
+    /// counting the entities after them; 0 on the last page. The editor
+    /// reads at most 10,000 of a game's entities; those past them are
+    /// only counted. Needs `read`.
+    pub fn entities_page(session: u32, offset: u64, limit: u64) -> Result<Json, Error> {
+        let mut fields = vec![("session".to_string(), Json::Number(session.to_string()))];
+        fields.extend(super::paging(offset, limit));
+        super::call(&super::message("world.entities", fields))
     }
 
     /// `world.get`: every component of `entity` (`Entity::to_bits`, as
@@ -312,17 +343,25 @@ pub mod scene {
 pub mod selection {
     use super::{Error, Json};
 
-    /// `selection.get`: `{ session, entities }`, `entities` as
+    /// `selection.get`: `{ session, entities, truncated }`, `entities` as
     /// `Entity::to_bits`, the first being the one a panel showing one
-    /// entity shows; `{ entities: [] }` when nothing is selected. Needs
-    /// `read`.
+    /// entity shows, at most 500 of them; `truncated` counts the selected
+    /// entities after them ([`get_page`] reads those); `{ entities: [],
+    /// truncated: 0 }` when nothing is selected. Needs `read`.
     pub fn get() -> Result<Json, Error> {
         super::call(&super::message("selection.get", Vec::new()))
     }
 
+    /// `selection.get` from entity `offset` (from 0), at most `limit` of
+    /// them (at most 500), `truncated` counting those after them. Needs
+    /// `read`.
+    pub fn get_page(offset: u64, limit: u64) -> Result<Json, Error> {
+        super::call(&super::message("selection.get", super::paging(offset, limit)))
+    }
+
     /// `selection.set`: `entities` (as `world.entities`' rows give them)
     /// of the game attached as `session` become the selection; none
-    /// selects nothing. Needs `read`; refused in an observer of the
+    /// selects nothing; the answer is `selection.get`'s. Needs `read`; refused in an observer of the
     /// editor's events (`in_event`) when it would change the selection.
     pub fn set(session: u32, entities: Vec<u64>) -> Result<Json, Error> {
         let mut list = Vec::new();

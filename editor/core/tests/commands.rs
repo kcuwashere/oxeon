@@ -42,7 +42,13 @@ impl PluginCode for Code {
                     line: line.to_owned(),
                 },
             ),
-            None => editor.call_as(plugin, Call::LogList),
+            None => editor.call_as(
+                plugin,
+                Call::LogList {
+                    offset: None,
+                    limit: None,
+                },
+            ),
         };
         let value = match outcome {
             Ok(value) => value,
@@ -92,7 +98,10 @@ fn a_plugin_registers_in_its_own_namespace() {
     let mut editor = editor();
     let tool = Plugin::new("my-tool", [EditorGrant::Read]);
     register(&mut editor, &tool, "log", "log").unwrap();
-    assert_eq!(editor.run_line(":my_tool.log"), Ok(json!([])));
+    assert_eq!(
+        editor.run_line(":my_tool.log"),
+        Ok(json!({ "entries": [], "truncated": 0 }))
+    );
     let core = Plugin::new("core", []);
     let refused = register(&mut editor, &core, "mine", "log").unwrap_err();
     assert_eq!(refused.code, "bad_name", "{refused}");

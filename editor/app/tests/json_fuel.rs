@@ -47,10 +47,35 @@ fn fuel_used(src: &str, budget: u64) -> u64 {
     used
 }
 
+/// `world.entities`' longest page, `MAX_PAGE` rows, parses within one call's
+/// fuel (`FUEL_PER_CALL`), with room left to use them: 5.9 million of 10.
+#[test]
+fn a_page_parses_within_one_calls_fuel() {
+    use oxeon_editor::MAX_PAGE;
+    let library = oxeon_editor_app::LIBRARY;
+    let json = &library[library.find("pub mod json {").unwrap()..];
+    let text = entities(MAX_PAGE as u64);
+    let src = format!(
+        r###"{json}
+
+const TEXT: &str = r##"{text}"##;
+
+fn main() {{
+    let v = json::parse(TEXT).unwrap();
+    assert_eq!(v.get("ok").unwrap().get("rows").unwrap().len(), {MAX_PAGE});
+}}
+"###
+    );
+    let used = fuel_used(&src, oxeon_editor_app::FUEL_PER_CALL);
+    eprintln!("fuel used: {used}");
+    assert!(used < oxeon_editor_app::FUEL_PER_CALL * 7 / 10, "{used}");
+}
+
 /// 1,000 rows (75 KB) parse within 15 million fuel: 11.9 million now, 23.1
 /// million before moves through temporaries were collapsed in MIR, 59.0
 /// million before the parser was rewritten for fuel. (A plugin's call gets
-/// 10 million: about 800 rows parse in one.)
+/// 10 million: about 800 rows parse in one, so `world.entities` gives
+/// pages of `MAX_PAGE`.)
 #[test]
 fn a_thousand_rows_parse_within_the_budget() {
     let library = oxeon_editor_app::LIBRARY;

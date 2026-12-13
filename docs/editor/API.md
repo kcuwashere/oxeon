@@ -72,15 +72,16 @@ EntityRow = { entity: u64, display: string, id?: string, name?: string, parent?:
 
 | Call | Request | Response | Errors |
 |---|---|---|---|
-| `world.entities` | `{ session }` | `Entities`, rows by index | `no_session`, `lost`, `game_error` |
+| `world.entities` | `{ session, offset?, limit? }` | `Entities`, a page of rows by index | `no_session`, `lost`, `game_error` |
 
 - Every entity of the game, each with what a hierarchy shows: its stable id (`id`), its `Name` (`name`, Bevy's `bevy_ecs::name::Name`) and its parent (`parent`, the entity its `ChildOf` names, as `Entity::to_bits`). `display` is the entity as Bevy displays it and the command line takes it (`12v0`): how an entity's bits hold its index differs between Bevy versions, which the core's adapter knows, so a plugin shows `display` and never decodes `entity`. A field the entity doesn't have is left out. Rows are in the order of the entities' index, as Bevy displays them (`0v0`, `1v0`, `2v3`, ...), mostly the order they were spawned; a parent's children are the rows naming it, in that order.
   *Why one call for all three:* a hierarchy needs every entity and its parent to draw the tree, and one BRP query gives them in one frame of the game's, so the tree is never half old. The exceptions: a game that hides one of the three types (below) is asked for each of them in a query of its own, and a game that refuses the `IsResource` filter is asked again without it; those queries may land in different frames, so a row's name or parent may be a frame older or newer than the list of entities (an entity spawned or despawned between them shows without them, or not at all).
 - **Bevy's own entities.** Bevy 0.20 keeps its resources as entities (`IsResource`); they're left out (in a game that registers `IsResource` for reflection, as Bevy's default plugins do), as they're no part of the game's world (`world.get_resource` reads them). Bevy's BRP ignores a type it doesn't register in a filter; one that refuses it instead (a `game_error`) is asked again without `IsResource`, keeping the companion's marker (below), and its resources are listed; only a game that refuses the marker too (an older companion's) is asked without a filter. Its observers and registered systems (one-shot systems, BRP's methods among them) are entities too, and are left out as well: their own markers (`Observer`, `SystemIdMarker`) aren't `Reflect`, so BRP can't filter by them, and the companion marks each of them with its `Internal` instead (see "The companion"), which the filter names. A game like `editor/dodge` has about 140 of them beside its own 8 entities. A game whose companion predates the marker lists them.
 - A type the game hides (see "The companion") is left out of every row, as if no entity had it; the call doesn't fail. A game that hides `ChildOf` shows a flat list; one that hides `Name`, ids and entities only.
 - It needs `read`, as `world.get`.
-- **At most 10,000 rows** (`MAX_ENTITY_ROWS`, about 1 MiB of JSON), the lowest indices; `truncated` counts the entities past them (0 when `rows` is the whole list), as the UI's rule on lists asks. The list is one response, well within a plugin's 4 MiB. Paging comes with the virtualized list (see "UI", "Lists"), when a game needs it. A plugin reading it pays fuel for each row it parses (the `editor` library's JSON, about 12,000 fuel a row): some 800 rows fit in one call's fuel now, fewer than the response allows.
-- **In the `editor` library**: `editor::world::entities(session)`, and `editor::session::list()` (`session.list`) to find the session.
+- **In pages.** The answer is a page of the rows: from row `offset` (default 0), at most `limit` (default and at most 500, `MAX_PAGE`; more is taken as 500, 0 gives no rows). `truncated` counts the entities after the page: 0 on the last one, so a plugin reads the next page at `offset + rows.len()` until `truncated` is 0, and an empty page (`limit: 0`, or an `offset` at or past the end) still says how many come after `offset`. Each call reads the game again, so pages read in different frames may disagree (an entity spawned between them shifts the rest by one); a plugin that needs one frame's list reads the pages in one system. Each page costs a whole read of the game's list (up to 10,000 rows), sliced afterwards: reading many pages spends the frame's calls and time. The editor reads at most 10,000 rows (`MAX_ENTITY_ROWS`), the lowest indices; entities past them are only counted in `truncated`, as the UI's rule on lists asks.
+  *Why pages:* a plugin pays fuel for each row it parses (the `editor` library's JSON, about 12,000 fuel a row), and a call gets 10 million: some 800 rows fit, so one answer of 10,000 couldn't be read. A page of 500 takes about 6 million, leaving the rest of the call to use them. Pages and not a cheaper parser, as a parser's cost still grows with the list, and a page bounds it whatever the game.
+- **In the `editor` library**: `editor::world::entities(session)` gives the first page, `editor::world::entities_page(session, offset, limit)` any; `editor::session::list()` (`session.list`) finds the session.
 - **The hierarchy panel** built on it is an example plugin (`editor/examples/hierarchy`, [EDITOR.md](../EDITOR.md), "Running in the editor"): the tree of the newest attached session's entities, each under its parent; a row pressed selects its entity ("The selection").
 
 ## The selection
@@ -88,18 +89,18 @@ EntityRow = { entity: u64, display: string, id?: string, name?: string, parent?:
 What the user works on: entities of one session, which panels follow (the inspector shows the first).
 
 ```text
-Selection = { session?: SessionId, entities: [u64] }
+Selection = { session?: SessionId, entities: [u64], truncated: u64 }
 ```
 
 | Call | Request | Response | Errors |
 |---|---|---|---|
-| `selection.set` | `{ session, entities: [u64] }` | `Selection` | `no_session`, `bad_argument`, `in_event` |
-| `selection.get` | `{}` | `Selection` | |
+| `selection.set` | `{ session, entities: [u64] }` | `Selection`, its first page | `no_session`, `bad_argument`, `in_event` |
+| `selection.get` | `{ offset?, limit? }` | `Selection`, a page of `entities` | |
 
 - `entities` are `Entity::to_bits`, as `world.entities`' rows give them, so a plugin compares a row with the selection as it is. In the order given, the first being the one a panel showing one entity shows; an entity given twice is kept once, the first time. `entities: []` selects nothing, and the answer leaves `session` out.
 - **The editor's state, not the game's.** Setting the selection sends nothing to the game, so an entity selected may be gone, or go on the game's next frame: reading it is `no_entity`, which a panel shows as such.
   *Why not check:* a check would cost a request to the game on every click, and would be stale a frame later all the same.
-- **At most 10,000 entities** (`MAX_SELECTION`, as many as `world.entities` lists); more is `bad_argument`, counted as given, before an entity given twice is dropped.
+- **At most 10,000 entities** (`MAX_SELECTION`, as many as `world.entities` lists); more is `bad_argument`, counted as given, before an entity given twice is dropped. The answers give them in pages as `world.entities` does (`offset`, `limit`, `truncated`); `selection.set`'s, the first. In the `editor` library, `editor::selection::get()` (the first page) and `editor::selection::get_page(offset, limit)`.
 - **Changing it** queues `core.selection_changed` (see "Events"); setting the selection it already is queues nothing. Detaching the selection's session selects nothing, with the event; a lost session keeps its selection (reading it is `lost`).
 - It needs `read`, as both name a game's entities. From an observer of the editor's events, a `selection.set` that would change it is refused with `in_event`, as it makes an event; a plugin selecting in answer to an event does it from a system.
 - **On the command line**, `:select <entity>*` selects entities of the current session (`12v0`, or `#id`, which the game is asked for, as `:get` does); none selects nothing.
@@ -149,7 +150,7 @@ LogEntry = { n: u32, session: SessionId, entity?: u64, id?: string, component?: 
 | Call | Request | Response | Errors |
 |---|---|---|---|
 | `world.set` | `{ session, entity: EntityRef, component: type path, field?: string, value }` or `{ session, resource: type path, field?: string, value }` | `LogEntry` | `no_session`, `lost`, `read_only`, `no_entity`, `ambiguous_id`, `hidden`, `no_component`, `no_resource`, `no_field`, `game_error` |
-| `log.list` | `{}` | `[LogEntry]`, oldest first | |
+| `log.list` | `{ offset?, limit? }` | `{ entries: [LogEntry], truncated: u64 }`, a page, oldest first | |
 | `log.revert` | `{ n }` | `LogEntry` | `no_edit`, `later_edit`, `overwritten`, `reverted`, and `world.set`'s |
 | `log.revert_all` | `{}` | `[LogEntry]`, the entries it changed, newest first | |
 
@@ -165,7 +166,7 @@ LogEntry = { n: u32, session: SessionId, entity?: u64, id?: string, component?: 
 - A read-only session refuses `world.set` (and reverting) with `read_only`, before anything is read or written. The companion refuses every write of a read-only game as well.
 - Pause and step (to come) set Bevy's virtual time. They are resource writes underneath but stay out of the log: "revert all" shouldn't unpause the game.
 - The log is in memory: it ends with the editor. An edit outlives it only kept, in the scene file (below).
-- **In the `editor` library**: `editor::world::set(session, entity, component, field, value)` (`entity` as `Entity::to_bits`, `component` a full type path, `field` an `Option<&str>`, `value` a `Json`) gives the entry, and `editor::world::set_resource(session, resource, field, value)` a resource's; `editor::log::list()`, `editor::log::revert(n)`, `editor::log::revert_all()`.
+- **In the `editor` library**: `editor::world::set(session, entity, component, field, value)` (`entity` as `Entity::to_bits`, `component` a full type path, `field` an `Option<&str>`, `value` a `Json`) gives the entry, and `editor::world::set_resource(session, resource, field, value)` a resource's; `editor::log::list()` (the first page of 500) and `editor::log::list_page(offset, limit)` (paged as `world.entities` is, "Listing entities"), `editor::log::revert(n)`, `editor::log::revert_all()`.
 
 ## Replaying the log, one edit at a time
 
@@ -402,8 +403,9 @@ A plugin makes calls with the `editor` library, which the compiler gives every p
 
 ```rust
 fn show() {
-    match editor::log::list() {
-        Ok(entries) => info!("{} edits", entries.len()),
+    // A page of no entries: `truncated` counts them all.
+    match editor::log::list_page(0, 0) {
+        Ok(log) => info!("{} edits", log.get("truncated").and_then(|t| t.as_u64()).unwrap_or(0)),
         Err(e) => info!("{}: {}", e.code, e.message),
     }
 }
@@ -510,7 +512,7 @@ Panel = { name: string, title: string, dock: Dock, entity: u64, shown: bool }
 - **Grants.** None: panels reach neither a game nor the machine.
 - **In the `editor` library**: `editor::ui::panel(name, title, dock)` gives an `editor::ui::Panel` whose `entity` is an `Entity`; `editor::ui::close(name)`, `editor::ui::panels()`.
 - **Tests** run the editor headless: a panel's nodes, their parents and their colours, and the centre's lines, are read from the world, and keys written as Bevy's `KeyboardInput` messages, without a window.
-- **The first panel** built on these is the edit log, an example plugin (`editor/examples/edit_log`, [EDITOR.md](../EDITOR.md), "Running in the editor"): `ui.panel`, rows remade with one `log.list` when the log's events or `core.theme_changed` come, styled from `editor::Theme`.
+- **The first panel** built on these is the edit log, an example plugin (`editor/examples/edit_log`, [EDITOR.md](../EDITOR.md), "Running in the editor"): `ui.panel`, rows remade with two `log.list`s (the log's length, then its newest page) when the log's events or `core.theme_changed` come, styled from `editor::Theme`.
 
 ## Theme
 
