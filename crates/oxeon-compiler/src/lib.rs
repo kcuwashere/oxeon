@@ -68,6 +68,34 @@ pub struct Compiled {
 /// [`Compiled::shared_crates`], with that dependency: a module may share
 /// only the types of the packages it was built with.
 pub fn undeclared_shared(compiled: &Compiled) -> Option<(String, String)> {
+    shared_uses(compiled)
+        .find(|(_, krate)| !compiled.shared_crates.iter().any(|c| c == krate))
+        .map(|(name, krate)| (name.to_owned(), krate.to_owned()))
+}
+
+/// The dependencies whose shared types `compiled` names (`common@0.1#..`),
+/// sorted: the shared names a game must allow for it
+/// ([`unallowed_shared`]).
+pub fn used_shared(compiled: &Compiled) -> Vec<String> {
+    let mut used: Vec<String> = shared_uses(compiled).map(|(_, k)| k.to_owned()).collect();
+    used.sort();
+    used.dedup();
+    used
+}
+
+/// The first dependency whose shared types `compiled` names that isn't one
+/// of `allowed`: the shared names a module compiled ahead of time may use
+/// come from whoever hands it over (`oxeon` for a game's module, the game
+/// for its mods), never from the module, which could list any.
+pub fn unallowed_shared<'c>(compiled: &'c Compiled, allowed: &[String]) -> Option<&'c str> {
+    shared_uses(compiled)
+        .map(|(_, krate)| krate)
+        .find(|krate| !allowed.iter().any(|a| a == krate))
+}
+
+/// Each type `compiled` names that's a dependency's shared type, with the
+/// dependency's shared name (`common@0.1#..::Score`, `common@0.1#..`).
+fn shared_uses(compiled: &Compiled) -> impl Iterator<Item = (&str, &str)> {
     let mut names: Vec<&str> = Vec::new();
     names.extend(compiled.layouts.iter().map(|l| l.name.as_str()));
     for t in &compiled.types {
@@ -99,14 +127,10 @@ pub fn undeclared_shared(compiled: &Compiled) -> Option<(String, String)> {
             }
         }
     }
-    names.into_iter().find_map(|name| {
-        if !is_shared_type(name) {
-            return None;
-        }
-        let krate = name.split("::").next().unwrap_or(name);
-        (!compiled.shared_crates.iter().any(|c| c == krate))
-            .then(|| (name.to_owned(), krate.to_owned()))
-    })
+    names
+        .into_iter()
+        .filter(|name| is_shared_type(name))
+        .map(|name| (name, name.split("::").next().unwrap_or(name)))
 }
 
 /// The names the dependencies in `items` are shared under (the loader's

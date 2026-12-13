@@ -148,6 +148,16 @@ pub struct OxeonPlugin {
     /// release builds do. On by default. Applies to mods compiled from now
     /// on, not to those compiled ahead of time.
     pub overflow_checks: bool,
+    /// The shared names (`common@0.1#9f3c..`, which `oxeon build` prints
+    /// for a mod package) whose resources and components mods compiled
+    /// ahead of time (`.wasm` files) may share with the other mods
+    /// depending on that package. The game's to give: a module could list
+    /// any name, to reach the values of the mods sharing it, so the names
+    /// it lists aren't taken from it. Empty by default: a module compiled
+    /// ahead of time using a dependency's shared types is refused. A game's
+    /// own module (`LoadGameModule::sharing`), or a module the game adds
+    /// itself ([`OxeonSource::shared`]), has its own list instead.
+    pub precompiled_shared: Vec<String>,
 }
 
 impl Default for OxeonPlugin {
@@ -160,6 +170,7 @@ impl Default for OxeonPlugin {
             fuel_per_frame: Some(100_000_000),
             instances_per_mod: 4,
             overflow_checks: true,
+            precompiled_shared: Vec::new(),
         }
     }
 }
@@ -200,7 +211,9 @@ impl Plugin for OxeonPlugin {
             .init_resource::<events::ModTriggers>()
             .init_resource::<SourceMods>()
             .init_asset::<OxeonSource>()
-            .register_asset_loader(OxeonSourceLoader)
+            .register_asset_loader(OxeonSourceLoader {
+                precompiled_shared: self.precompiled_shared.clone(),
+            })
             .register_type::<OxeonMod>()
             .add_message::<LoadModSource>()
             .add_message::<UnloadMod>()
@@ -700,6 +713,7 @@ pub struct LoadGameModule {
     pub module: Vec<u8>,
     pub os: oxeon_runtime::OsGrants,
     code: Option<Arc<[u8]>>,
+    shared: Vec<String>,
 }
 
 #[cfg(all(feature = "os", not(target_arch = "wasm32")))]
@@ -712,6 +726,19 @@ impl LoadGameModule {
             module,
             os,
             code: None,
+            shared: Vec::new(),
+        }
+    }
+
+    /// With `names`, the shared names (`common@0.1#9f3c..`) of the
+    /// dependencies whose resources and components the module shares with
+    /// mods depending on them: whoever compiled it says, as `oxeon` does
+    /// for a game it runs or builds (the module's own list isn't taken).
+    /// Without them, a module using a dependency's shared types is refused.
+    pub fn sharing(self, names: Vec<String>) -> Self {
+        LoadGameModule {
+            shared: names,
+            ..self
         }
     }
 
@@ -861,6 +888,7 @@ fn apply_mod_sources(
             source: source.clone(),
             module: None,
             name: Some(name.clone()),
+            shared: Vec::new(),
         });
         let entity = commands.spawn(OxeonMod(handle.clone())).id();
         mods.0.insert(name.clone(), (handle, entity));
@@ -888,6 +916,7 @@ fn apply_game_modules(
         module,
         os,
         code,
+        shared,
     } in loads.read()
     {
         let game = GameModule {
@@ -899,12 +928,14 @@ fn apply_game_modules(
         {
             grants.0.insert(handle.id(), game);
             existing.module = Some(module.clone());
+            existing.shared = shared.clone();
             continue;
         }
         let handle = sources.add(OxeonSource {
             source: String::new(),
             module: Some(module.clone()),
             name: Some(name.clone()),
+            shared: shared.clone(),
         });
         grants.0.insert(handle.id(), game);
         let entity = commands.spawn(OxeonMod(handle.clone())).id();
@@ -1023,6 +1054,31 @@ fn compile_mods(
                 oxeon_compiler::Span::default(),
             )]),
             None => Ok(c),
+        });
+        // And, for a module compiled ahead of time, only the dependencies
+        // whoever handed it over allows (`OxeonSource::shared`): the game
+        // for its mods, `oxeon` for the game's own module. (A source
+        // compiled here has only the loader's, which the compiler writes.)
+        let result = result.and_then(|c| {
+            if source.module.is_none() {
+                return Ok(c);
+            }
+            let by = if game.is_some() {
+                "whoever loaded the game's module didn't hand over with it (`LoadGameModule::sharing`)"
+            } else if source.name.is_none() {
+                "this game doesn't allow for mods compiled ahead of time (`OxeonPlugin::precompiled_shared`)"
+            } else {
+                "whoever added the module didn't allow (`OxeonSource::shared`)"
+            };
+            match oxeon_compiler::unallowed_shared(&c, &source.shared) {
+                Some(krate) => Err(vec![oxeon_compiler::Diagnostic::error(
+                    format!(
+                        "it uses the types shared by the mods depending on `{krate}`, which {by}"
+                    ),
+                    oxeon_compiler::Span::default(),
+                )]),
+                None => Ok(c),
+            }
         });
         let compiled = match result {
             Ok(compiled) => compiled,

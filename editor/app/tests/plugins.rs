@@ -115,7 +115,9 @@ fn a_locked_plugin_loads_and_its_system_runs() {
     .unwrap();
     std::fs::write(
         common.join("src/lib.ox"),
-        "pub fn greeting() -> String {\n    \"hello from common\".to_string()\n}\n",
+        // (A resource of its own: shared with the plugins depending on it,
+        // under the name the editor hands over, not the module's own list.)
+        "use bevy::prelude::*;\n\n#[derive(Resource, Default)]\npub struct Ticks(pub u32);\n\npub fn greeting() -> String {\n    \"hello from common\".to_string()\n}\n",
     )
     .unwrap();
     let dir = write_plugin(
@@ -123,7 +125,7 @@ fn a_locked_plugin_loads_and_its_system_runs() {
         "ticker",
         0,
         "\"read\"",
-        "use bevy::prelude::*;\n\nmod words;\n\nfn tick() {\n    info!(\"{} and {}\", words::word(), common::greeting());\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, tick);\n}\n",
+        "use bevy::prelude::*;\n\nmod words;\n\nfn tick() {\n    info!(\"{} and {}\", words::word(), common::greeting());\n}\n\npub fn plugin(app: &mut App) {\n    app.init_resource::<common::Ticks>();\n    app.add_systems(Update, tick);\n}\n",
     );
     std::fs::write(
         dir.join("src/words.ox"),

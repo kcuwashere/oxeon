@@ -634,7 +634,10 @@ pub fn build(
         bindings,
         |p, compiled| {
             let index = project.package(&p.name).expect("a package of the project");
+            // For a mod, the shared names a game must allow for it.
+            let mut sharing = Vec::new();
             let written = if is_mod(p) {
+                sharing = oxeon_compiler::used_shared(compiled);
                 // The module the game loads, with its dependencies' code, and
                 // the game's types it was compiled with.
                 let prelude = match compiler_target(p, Target::Lib, bindings, false) {
@@ -718,6 +721,14 @@ pub fn build(
             match written {
                 Ok(out) => {
                     eprintln!("{:>12} {}", "Wrote", shown(&out));
+                    if !sharing.is_empty() {
+                        let names: Vec<String> =
+                            sharing.iter().map(|n| format!("\"{n}\".into()")).collect();
+                        eprintln!(
+                            "note: it shares its dependencies' types with the mods depending on them; a game loading it allows that with `OxeonPlugin {{ precompiled_shared: vec![{}], .. }}`",
+                            names.join(", ")
+                        );
+                    }
                     true
                 }
                 Err(message) => {

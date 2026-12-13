@@ -312,7 +312,7 @@ fn load_plugins(world: &mut World) {
             }
         };
         let built = build(&package, &prelude, &how);
-        built_plugin(world, name, package.plugin, built);
+        built_plugin(world, name, package, built);
     }
 }
 
@@ -364,14 +364,18 @@ fn unload_uninstalled(world: &mut World) {
 }
 
 /// What a plugin's build gave, as the app takes it: a module, loaded as
-/// the plugin `name` with `plugin`'s grants (its new version, if it runs
-/// already); otherwise the failure reported, an old version left running.
+/// the plugin `name` with `package`'s grants (its new version, if it runs
+/// already), sharing the types of its dependencies, as `package` has them
+/// (not as the module lists them); otherwise the failure reported, an old
+/// version left running.
 fn built_plugin(
     world: &mut World,
     name: String,
-    plugin: Plugin,
+    package: PluginPackage,
     built: Result<Vec<u8>, BuildFailed>,
 ) {
+    let plugin = package.plugin;
+    let shared = shared_names(&package.project);
     let module = match built {
         Ok(module) => module,
         Err(BuildFailed::Refused(error)) => {
@@ -413,6 +417,7 @@ fn built_plugin(
         && let Some(mut source) = world.resource_mut::<Assets<OxeonSource>>().get_mut(&handle)
     {
         source.module = Some(module);
+        source.shared = shared;
         return;
     }
     let handle = world
@@ -421,6 +426,7 @@ fn built_plugin(
             source: String::new(),
             module: Some(module),
             name: Some(name.clone()),
+            shared,
         });
     world.spawn(OxeonMod(handle.clone()));
     reload::loaded(world, &name, handle);
@@ -466,6 +472,19 @@ impl CompileFailed {
             source: String::new(),
         }
     }
+}
+
+/// The names the types of the plugin's dependencies are shared under
+/// (`common@0.1#9f3c..`), from its project (the plugin is its first
+/// package), for the mods' plugin to let its module use.
+fn shared_names(project: &oxeon_package::Project) -> Vec<String> {
+    let mut names: Vec<String> = project
+        .crates(0, oxeon_package::Target::Lib)
+        .map(|crates| crates.into_iter().filter_map(|c| c.shared).collect())
+        .unwrap_or_default();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// The plugin `package` (as [`Editor::plugin_package`] checked it) built

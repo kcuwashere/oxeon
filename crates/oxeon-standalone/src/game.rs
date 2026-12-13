@@ -11,6 +11,7 @@
 //! MAGIC (8 bytes), format (u32 LE), the oxeon that wrote it,
 //! the game: its name, title, window size and assets folder,
 //! its sandbox's settings, what it may reach of the operating system,
+//! the shared names of its dependencies (as `oxeon` compiled it),
 //! the module (with its metadata), its native code (compiled ahead of time),
 //! the file's signature (HMAC-SHA256 of all of the above, 32 bytes)
 //! ```
@@ -34,7 +35,8 @@ use crate::{Reader, RunnerMarker, Writer, read_config, write_config};
 const MAGIC: &[u8; 8] = b"OXEONGAM";
 
 /// The file's format. 2: the native code, then the signature, at its end.
-pub const FORMAT: u32 = 2;
+/// 3: the shared names of its dependencies, before the module.
+pub const FORMAT: u32 = 3;
 
 /// What `oxeon-game` says it is, in its file, as `oxeon-standalone` says
 /// it with [`crate::MARKER`]: `oxeon build` reads it to put a game on it.
@@ -42,7 +44,7 @@ pub const FORMAT: u32 = 2;
 pub const MARKER: &str = concat!(
     "OXEON-GAME-RUNNER v",
     env!("CARGO_PKG_VERSION"),
-    " format 11 for ",
+    " format 12 for ",
     env!("OXEON_RUNNER_PLATFORM"),
     "\n"
 );
@@ -140,6 +142,10 @@ pub struct GameRun {
     /// What it may reach of the operating system, found as `oxeon run`
     /// finds a program's.
     pub os: OsGrants,
+    /// The names its dependencies' types are shared under
+    /// (`common@0.1#9f3c..`), from `oxeon`'s compile: the module may use
+    /// those, and no other (its own list isn't taken).
+    pub shared: Vec<String>,
     /// The game's module, with its metadata
     /// (`oxeon_compiler::metadata::embed`).
     pub module: Vec<u8>,
@@ -204,6 +210,7 @@ impl GameRun {
             }
         }
         strs(&mut w, &mut os.extensions.iter().map(String::as_str));
+        strs(&mut w, &mut self.shared.iter().map(String::as_str));
         w.bytes(&self.module);
         w.bytes(&self.code);
         let tag = key.sign(&w.0);
@@ -279,6 +286,7 @@ impl GameRun {
             process.push(ProcessGrant { name, path });
         }
         let extensions = strs(r)?;
+        let shared = strs(r)?;
         let module = r.bytes()?.to_vec();
         let code = r.bytes()?.to_vec();
         r.0.is_empty().then_some(GameRun {
@@ -302,6 +310,7 @@ impl GameRun {
                 process,
                 extensions,
             },
+            shared,
             module,
             code,
         })
@@ -385,6 +394,7 @@ mod tests {
                 }],
                 extensions: Vec::new(),
             },
+            shared: vec!["common@0.1#3fa0c1d2e4b5a697".to_owned()],
             module: vec![0, 97, 115, 109],
             code: vec![1, 2, 3],
         }

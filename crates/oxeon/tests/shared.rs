@@ -46,9 +46,19 @@ fn say(s: String) {
     SAID.lock().unwrap_or_else(|e| e.into_inner()).push(s);
 }
 
-/// The game, with `plugins` (the mods compiled by rustc) added.
+/// The game, with `plugins` (the mods compiled by rustc) added. Its mods,
+/// compiled ahead of time, may share the types of `common@0.1` and
+/// `common@0.2` (the names these tests build `common` under).
 fn game(assets: &Path, plugins: impl FnOnce(&mut App)) -> App {
-    game_with(assets, OxeonPlugin::default(), plugins)
+    game_with(assets, sharing(&["common@0.1", "common@0.2"]), plugins)
+}
+
+/// The plugin, letting mods compiled ahead of time share `names`' types.
+fn sharing(names: &[&str]) -> OxeonPlugin {
+    OxeonPlugin {
+        precompiled_shared: names.iter().map(|n| n.to_string()).collect(),
+        ..Default::default()
+    }
 }
 
 fn game_with(assets: &Path, oxeon: OxeonPlugin, plugins: impl FnOnce(&mut App)) -> App {
@@ -453,7 +463,7 @@ fn reloading_or_unloading_one_mod_keeps_the_shared_resource_for_the_other() {
         let dir = scratch(&format!("reload-{restart}"));
         let oxeon = OxeonPlugin {
             restart_on_reload: restart,
-            ..Default::default()
+            ..sharing(&["common@0.1"])
         };
         let mut app = game_with(&dir, oxeon, |_| {});
         let go = |app: &mut App, on: bool| app.world_mut().resource_mut::<Go>().0 = on;
@@ -646,6 +656,43 @@ fn a_mod_cant_claim_a_shared_name() {
         )),
         "{reports:?}"
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The shared names a module compiled ahead of time may use are the
+/// game's to give, never the module's: one listing `common@0.1#..` (as a
+/// hand-made module could, to reach the values of the mods sharing it)
+/// is refused unless the game allows that name, and a game allowing none
+/// refuses every module using shared types.
+#[test]
+fn a_precompiled_mod_shares_only_what_the_game_allows() {
+    let dir = scratch("allowed");
+    let real = "common@0.1#3fa0c1d2e4b5a697";
+    let forged = "common@0.1#0000000000000000";
+    // A game allowing no shared names.
+    let mut app = game_with(&dir, OxeonPlugin::default(), |_| {});
+    build(&app, &dir, "a", &as_mod(A), COMMON, real);
+    let reports = load(&mut app, "a");
+    let refused = format!(
+        "it uses the types shared by the mods depending on `{real}`, which this game doesn't allow for mods compiled ahead of time"
+    );
+    assert!(
+        errors(&reports).iter().any(|e| e.contains(&refused)),
+        "{reports:?}"
+    );
+    // A game allowing the real one: a module claiming another source's
+    // name is refused, one with the real one loads.
+    let mut app = game_with(&dir, sharing(&[real]), |_| {});
+    build(&app, &dir, "claim", &as_mod(A), COMMON, forged);
+    let reports = load(&mut app, "claim");
+    assert!(
+        errors(&reports).iter().any(|e| e.contains(&format!(
+            "depending on `{forged}`, which this game doesn't allow"
+        ))),
+        "{reports:?}"
+    );
+    let reports = load(&mut app, "a");
+    assert!(loaded(&reports), "{reports:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

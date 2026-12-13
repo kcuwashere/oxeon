@@ -38,8 +38,9 @@ const MAGIC: &[u8; 8] = b"OXEONRUN";
 /// may start, after that. 9: last, the files bundled with it. 10: last,
 /// the host extensions it's granted, then those it was compiled with, then
 /// a test executable's tests. 11: last, a game's window and assets (it
-/// runs on `oxeon-game`).
-pub const VERSION: u32 = 11;
+/// runs on `oxeon-game`). 12: after a game's assets, the shared names of
+/// its dependencies.
+pub const VERSION: u32 = 12;
 const TRAILER: u64 = 8 + 4 + 8;
 
 /// What a runner says it is, in its file: `oxeon build` reads it without
@@ -48,7 +49,7 @@ const TRAILER: u64 = 8 + 4 + 8;
 pub const MARKER: &str = concat!(
     "OXEON-STANDALONE-RUNNER v",
     env!("CARGO_PKG_VERSION"),
-    " format 11 for ",
+    " format 12 for ",
     env!("OXEON_RUNNER_PLATFORM"),
     "\n"
 );
@@ -180,6 +181,10 @@ pub struct GameInfo {
     /// The files of its `assets` folder, by their paths in it, which
     /// `AssetServer::load` reads.
     pub assets: Bundle,
+    /// The names its dependencies' types are shared under
+    /// (`common@0.1#9f3c..`), from `oxeon`'s compile: its module may use
+    /// those, and no other (the module's own list isn't taken).
+    pub shared: Vec<String>,
 }
 
 /// A test executable's tests: what they're from (`src/main.ox`), and each.
@@ -1672,6 +1677,10 @@ fn encode(p: &Payload) -> Vec<u8> {
                 w.str(path);
                 w.bytes(bytes);
             }
+            w.u32(game.shared.len() as u32);
+            for name in &game.shared {
+                w.str(name);
+            }
         }
     }
     w.0
@@ -1798,11 +1807,13 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
                 let bytes = r.bytes()?;
                 assets.push((path, bytes.to_vec()));
             }
+            let shared = (0..r.u32()?).map(|_| r.str()).collect::<Option<_>>()?;
             Some(GameInfo {
                 title,
                 width,
                 height,
                 assets,
+                shared,
             })
         }
         _ => return None,
@@ -2246,6 +2257,7 @@ mod tests {
                 width: 800,
                 height: 600,
                 assets: vec![("ship.png".to_owned(), vec![137, 80, 78, 71])],
+                shared: vec!["common@0.1#3fa0c1d2e4b5a697".to_owned()],
             }),
         };
         let encoded = encode(&payload);

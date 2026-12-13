@@ -1018,9 +1018,10 @@ impl PackageInfo {
     /// (`0.1.4` is `common@0.1`, `1.2.0` is `common@1`, `0.0.3` is
     /// `common@0.0.3`, a pre-release whole; no version is `0.0.0`), as
     /// Cargo resolves compatible versions of a dependency to one crate, and
-    /// where it's from ([`PackageInfo::source_hash`]): `common@0.1#9f3c..`,
-    /// as Cargo keeps packages of one name from two sources apart.
-    pub fn shared_name(&self) -> String {
+    /// where it's from ([`PackageInfo::source_hash`], for a project in the
+    /// folder `root`): `common@0.1#9f3c..`, as Cargo keeps packages of one
+    /// name from two sources apart.
+    pub fn shared_name(&self, root: &Path) -> String {
         let version = self
             .manifest
             .package
@@ -1042,18 +1043,40 @@ impl PackageInfo {
                 format!("0.0.{}", part(2))
             }
         };
-        format!("{}@{compatible}#{}", self.crate_name(), self.source_hash())
+        format!(
+            "{}@{compatible}#{}",
+            self.crate_name(),
+            self.source_hash(root)
+        )
     }
 
-    /// Where it's from, hashed (FNV-1a, the same on every machine): a git
-    /// dependency by its repository's URL and commit, any other by its
-    /// folder (canonical, so two mods reaching one folder by two paths
-    /// agree). A registry's would go by the registry's name and version,
-    /// once registries are supported.
-    pub fn source_hash(&self) -> String {
+    /// Where it's from, hashed (FNV-1a, the same on every machine), for a
+    /// project in the folder `root` ([`Project::root`]): a git dependency
+    /// by its repository's URL and commit; a path dependency inside `root`
+    /// by its path from there (`common`, `/` between parts), so every
+    /// checkout of the project agrees; one outside it by its absolute
+    /// folder, which differs between machines and checkouts. Folders are
+    /// canonical, so two mods reaching one by two paths agree. A
+    /// registry's would go by the registry's name and version, once
+    /// registries are supported. The hash only keeps sources apart: which
+    /// shared names a mod compiled ahead of time may use is the game's to
+    /// say, not the hash's.
+    pub fn source_hash(&self, root: &Path) -> String {
         let source = match &self.git {
             Some(git) => format!("git+{}#{}", git.url, git.commit),
-            None => format!("path+{}", self.dir.display()),
+            None => match self
+                .dir
+                .strip_prefix(canonical(root).unwrap_or_else(|_| root.to_owned()))
+            {
+                Ok(inside) => {
+                    let parts: Vec<String> = inside
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect();
+                    format!("path+./{}", parts.join("/"))
+                }
+                Err(_) => format!("path+{}", self.dir.display()),
+            },
         };
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for b in source.bytes() {
@@ -1560,7 +1583,7 @@ impl Project {
             modules: Vec::new(),
             // A program's own library is its own; a dependency's types are
             // shared with the other mods depending on it.
-            shared: (index != path[0]).then(|| package.shared_name()),
+            shared: (index != path[0]).then(|| package.shared_name(&self.root)),
         });
         let me = crates.len() - 1;
         path.push(index);
@@ -2000,7 +2023,8 @@ mod tests {
                 ),
                 ("src/lib.ox", "pub fn f() {}\n"),
             ]);
-            let name = Project::find(&dir).unwrap().packages[0].shared_name();
+            let p = Project::find(&dir).unwrap();
+            let name = p.packages[0].shared_name(&p.root);
             // (Where it's from comes after the `#`.)
             name.split('#').next().unwrap().to_owned()
         };
@@ -2053,17 +2077,89 @@ mod tests {
         assert!(c.starts_with("common@0.1#"), "{c}");
         // From git, by the repository and commit.
         let mut p = Project::find(&dir.join("common")).unwrap().packages[0].clone();
-        let path = p.shared_name();
+        let path = p.shared_name(&dir);
         p.git = Some(GitOrigin {
             url: "https://example.com/common".to_owned(),
             commit: "a".repeat(40),
         });
-        let git = p.shared_name();
+        let git = p.shared_name(&dir);
         p.dir = dir.join("other/common");
-        assert_eq!(p.shared_name(), git);
+        assert_eq!(p.shared_name(&dir), git);
         assert_ne!(git, path);
         p.git.as_mut().unwrap().commit = "b".repeat(40);
-        assert_ne!(p.shared_name(), git);
+        assert_ne!(p.shared_name(&dir), git);
+    }
+
+    /// A path dependency inside the project's folder (the workspace's, or
+    /// the package's) is hashed by its path from there, so every checkout
+    /// of the project shares one name; one outside it by its absolute
+    /// folder, which another checkout doesn't have.
+    #[test]
+    fn shared_names_are_the_same_in_every_checkout() {
+        let files = |outside: &str| {
+            vec![
+                (
+                    "game/Oxeon.toml".to_owned(),
+                    "[workspace]\nmembers = [\"a\", \"b\"]\n".to_owned(),
+                ),
+                (
+                    "game/common/Oxeon.toml".to_owned(),
+                    "[package]\nname = \"common\"\nversion = \"0.1.0\"\n".to_owned(),
+                ),
+                ("game/common/src/lib.ox".to_owned(), String::new()),
+                (
+                    "game/far/Oxeon.toml".to_owned(),
+                    "[package]\nname = \"far\"\n".to_owned(),
+                ),
+                ("game/far/src/lib.ox".to_owned(), String::new()),
+                (
+                    "game/a/Oxeon.toml".to_owned(),
+                    format!(
+                        "[package]\nname = \"a\"\nkind = \"mod\"\n[dependencies]\ncommon = {{ path = \"../common\" }}\nfar = {{ path = \"{outside}\" }}\n"
+                    ),
+                ),
+                ("game/a/src/lib.ox".to_owned(), String::new()),
+                (
+                    "game/b/Oxeon.toml".to_owned(),
+                    "[package]\nname = \"b\"\nkind = \"mod\"\n[dependencies]\ncommon = { path = \"../x/../common\" }\n".to_owned(),
+                ),
+                ("game/b/src/lib.ox".to_owned(), String::new()),
+                ("game/x/.keep".to_owned(), String::new()),
+                (
+                    "elsewhere/far/Oxeon.toml".to_owned(),
+                    "[package]\nname = \"far\"\n".to_owned(),
+                ),
+                ("elsewhere/far/src/lib.ox".to_owned(), String::new()),
+            ]
+        };
+        // `far` from inside the workspace, then from outside it.
+        let names = |outside: &str| {
+            let files = files(outside);
+            let files: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(p, t)| (p.as_str(), t.as_str()))
+                .collect();
+            let dir = tree(&files);
+            let p = Project::find(&dir.join("game")).unwrap();
+            let shared = |member: usize| -> Vec<String> {
+                let crates = p.crates(member, Target::Lib).unwrap();
+                crates.iter().filter_map(|c| c.shared.clone()).collect()
+            };
+            (shared(0), shared(1))
+        };
+        let (a1, b1) = names("../far");
+        let (a2, _) = names("../far");
+        // One checkout and another agree, by path from the workspace.
+        assert_eq!(a1, a2);
+        assert!(a1[0].starts_with("common@0.1#"), "{a1:?}");
+        // One folder by two paths is one.
+        assert_eq!(b1, a1[..1]);
+        // Outside the workspace: by absolute folder, so two checkouts differ.
+        let (a3, _) = names("../../elsewhere/far");
+        let (a4, _) = names("../../elsewhere/far");
+        assert_eq!(a3[0], a1[0]);
+        assert_ne!(a3[1], a4[1]);
+        assert_ne!(a3[1], a1[1]);
     }
 
     #[test]
