@@ -1021,7 +1021,7 @@ impl PackageInfo {
     /// where it's from ([`PackageInfo::source_hash`], for a project in the
     /// folder `root`): `common@0.1#9f3c..`, as Cargo keeps packages of one
     /// name from two sources apart.
-    pub fn shared_name(&self, root: &Path) -> String {
+    pub fn shared_name(&self, root: Option<&Path>) -> String {
         let version = self
             .manifest
             .package
@@ -1051,7 +1051,8 @@ impl PackageInfo {
     }
 
     /// Where it's from, hashed (FNV-1a, the same on every machine), for a
-    /// project in the folder `root` ([`Project::root`]): a git dependency
+    /// project in the folder `root` ([`Project::root`], canonical; `None`
+    /// to hash every path dependency by its absolute folder): a git dependency
     /// by its repository's URL and commit; a path dependency inside `root`
     /// by its path from there (`common`, `/` between parts), so every
     /// checkout of the project agrees; one outside it by its absolute
@@ -1061,21 +1062,18 @@ impl PackageInfo {
     /// registries are supported. The hash only keeps sources apart: which
     /// shared names a mod compiled ahead of time may use is the game's to
     /// say, not the hash's.
-    pub fn source_hash(&self, root: &Path) -> String {
+    pub fn source_hash(&self, root: Option<&Path>) -> String {
         let source = match &self.git {
             Some(git) => format!("git+{}#{}", git.url, git.commit),
-            None => match self
-                .dir
-                .strip_prefix(canonical(root).unwrap_or_else(|_| root.to_owned()))
-            {
-                Ok(inside) => {
+            None => match root.and_then(|root| self.dir.strip_prefix(root).ok()) {
+                Some(inside) => {
                     let parts: Vec<String> = inside
                         .components()
                         .map(|c| c.as_os_str().to_string_lossy().into_owned())
                         .collect();
                     format!("path+./{}", parts.join("/"))
                 }
-                Err(_) => format!("path+{}", self.dir.display()),
+                None => format!("path+{}", self.dir.display()),
             },
         };
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1112,6 +1110,12 @@ pub struct Project {
     pub members: usize,
     /// The root's `[sandbox]`... and the rest of its `Oxeon.toml`.
     pub manifest: Manifest,
+    /// Whether its path dependencies' shared names hash their absolute
+    /// folders, not their paths from [`Project::root`]
+    /// ([`PackageInfo::source_hash`]): for projects that aren't one
+    /// game's, such as the editor's plugins, each its own root, whose
+    /// bundled `common/` folders would otherwise share one name.
+    pub shared_paths_absolute: bool,
 }
 
 /// What to compile of a package.
@@ -1250,6 +1254,7 @@ impl Project {
             packages: Vec::new(),
             members: 0,
             manifest: manifest.clone(),
+            shared_paths_absolute: false,
         };
         for d in &dirs {
             let m = if d == root {
@@ -1538,6 +1543,18 @@ impl Project {
     /// Adds package `index`'s library and its dependencies to `crates`
     /// (once), and returns its crate index. `path` is the chain of packages
     /// that led here, for finding cycles.
+    /// The folder path dependencies' shared names are hashed from
+    /// ([`PackageInfo::source_hash`]): the root, canonical (refused if it
+    /// can't be), or none with [`Project::shared_paths_absolute`].
+    fn shared_root(&self) -> Result<Option<PathBuf>, Error> {
+        if self.shared_paths_absolute {
+            return Ok(None);
+        }
+        canonical(&self.root)
+            .map(Some)
+            .map_err(|e| Error::at(&self.root, format!("could not open it: {e}")))
+    }
+
     fn lib_crate(
         &self,
         index: usize,
@@ -1583,7 +1600,10 @@ impl Project {
             modules: Vec::new(),
             // A program's own library is its own; a dependency's types are
             // shared with the other mods depending on it.
-            shared: (index != path[0]).then(|| package.shared_name(&self.root)),
+            shared: match index != path[0] {
+                true => Some(package.shared_name(self.shared_root()?.as_deref())),
+                false => None,
+            },
         });
         let me = crates.len() - 1;
         path.push(index);
@@ -2024,7 +2044,7 @@ mod tests {
                 ("src/lib.ox", "pub fn f() {}\n"),
             ]);
             let p = Project::find(&dir).unwrap();
-            let name = p.packages[0].shared_name(&p.root);
+            let name = p.packages[0].shared_name(Some(&p.root));
             // (Where it's from comes after the `#`.)
             name.split('#').next().unwrap().to_owned()
         };
@@ -2077,17 +2097,46 @@ mod tests {
         assert!(c.starts_with("common@0.1#"), "{c}");
         // From git, by the repository and commit.
         let mut p = Project::find(&dir.join("common")).unwrap().packages[0].clone();
-        let path = p.shared_name(&dir);
+        let path = p.shared_name(Some(&dir));
         p.git = Some(GitOrigin {
             url: "https://example.com/common".to_owned(),
             commit: "a".repeat(40),
         });
-        let git = p.shared_name(&dir);
+        let git = p.shared_name(Some(&dir));
         p.dir = dir.join("other/common");
-        assert_eq!(p.shared_name(&dir), git);
+        assert_eq!(p.shared_name(Some(&dir)), git);
         assert_ne!(git, path);
         p.git.as_mut().unwrap().commit = "b".repeat(40);
-        assert_ne!(p.shared_name(&dir), git);
+        assert_ne!(p.shared_name(Some(&dir)), git);
+    }
+
+    /// With `shared_paths_absolute` (the editor's plugins), a path
+    /// dependency is hashed by its absolute folder even inside the root.
+    #[test]
+    fn shared_names_by_absolute_folder_when_asked() {
+        let checkout = || {
+            let dir = tree(&[
+                (
+                    "p/Oxeon.toml",
+                    "[package]\nname = \"p\"\nkind = \"mod\"\n[dependencies]\ncommon = { path = \"common\" }\n",
+                ),
+                ("p/src/lib.ox", ""),
+                (
+                    "p/common/Oxeon.toml",
+                    "[package]\nname = \"common\"\nversion = \"0.1.0\"\n",
+                ),
+                ("p/common/src/lib.ox", ""),
+            ]);
+            let mut p = Project::find(&dir.join("p")).unwrap();
+            let relative = p.crates(0, Target::Lib).unwrap()[1].shared.clone();
+            p.shared_paths_absolute = true;
+            let absolute = p.crates(0, Target::Lib).unwrap()[1].shared.clone();
+            (relative, absolute)
+        };
+        let ((r1, a1), (r2, a2)) = (checkout(), checkout());
+        assert_eq!(r1, r2);
+        assert_ne!(a1, a2);
+        assert_ne!(a1, r1);
     }
 
     /// A path dependency inside the project's folder (the workspace's, or

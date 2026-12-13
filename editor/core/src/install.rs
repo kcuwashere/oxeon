@@ -369,8 +369,11 @@ pub(crate) fn load(config: &Path, name: &str) -> Result<Plugin, ApiError> {
 pub(crate) fn package(config: &Path, name: &str) -> Result<PluginPackage, ApiError> {
     let checked = check(config, name)?;
     // Its git dependencies as cached: loading a plugin fetches nothing.
-    let project = Project::load(&checked.dir, checked.manifest)
+    let mut project = Project::load(&checked.dir, checked.manifest)
         .map_err(|e| ApiError::new("bad_dependency", format!("plugin `{name}`: {e}")))?;
+    // Each plugin is a project of its own: two bundling a `common/` at the
+    // same path share its types only if it's the same folder.
+    project.shared_paths_absolute = true;
     confined(&checked.dir, &project)?;
     Ok(PluginPackage {
         plugin: checked.plugin,

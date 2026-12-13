@@ -156,6 +156,63 @@ fn a_locked_plugin_loads_and_its_system_runs() {
     assert_eq!(loaded[0].grants(), [EditorGrant::Read]);
 }
 
+/// Two plugins each bundling a `common/` of their own, at the same path in
+/// their folders: two folders, so two crates, as for two Rust plugins with
+/// two path dependencies. Each has its own `Ticks`, counting its own frames
+/// (shared, the second would count on from the first's).
+#[test]
+fn plugins_bundling_their_own_common_dont_share_it() {
+    let root = folder("own-common");
+    let mut editor = Editor::with_config(root.join("config"));
+    for name in ["one", "two"] {
+        let dir = write_plugin(
+            &root,
+            name,
+            0,
+            "",
+            &format!(
+                "use bevy::prelude::*;\n\nfn tick(mut t: ResMut<common::Ticks>) {{\n    t.0 += 1;\n    info!(\"{name} {{}}\", t.0);\n}}\n\npub fn plugin(app: &mut App) {{\n    app.init_resource::<common::Ticks>();\n    app.add_systems(Update, tick);\n}}\n"
+            ),
+        );
+        let common = dir.join("common");
+        std::fs::create_dir_all(common.join("src")).unwrap();
+        std::fs::write(
+            common.join("Oxeon.toml"),
+            "[package]\nname = \"common\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            common.join("src/lib.ox"),
+            "use bevy::prelude::*;\n\n#[derive(Resource, Default)]\npub struct Ticks(pub u32);\n",
+        )
+        .unwrap();
+        let manifest = std::fs::read_to_string(dir.join("Oxeon.toml")).unwrap();
+        std::fs::write(
+            dir.join("Oxeon.toml"),
+            format!("{manifest}\n[dependencies]\ncommon = {{ path = \"common\" }}\n"),
+        )
+        .unwrap();
+        install(&mut editor, &dir, "");
+    }
+    let (_, seen) = run(editor, 6);
+    assert!(seen.refused.is_empty(), "{seen:?}");
+    for name in ["one", "two"] {
+        assert!(seen.loaded(name), "{seen:?}");
+        let counts: Vec<&str> = seen
+            .logs
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, text)| text.as_str())
+            .collect();
+        assert!(counts.len() >= 2, "{seen:?}");
+        assert_eq!(
+            counts[..2],
+            [format!("{name} 1"), format!("{name} 2")],
+            "{seen:?}"
+        );
+    }
+}
+
 /// A plugin the core refuses at start (grants that grew since they were
 /// approved, an API level the editor doesn't support) isn't run, and the
 /// refusal is reported with its code; the others load.
