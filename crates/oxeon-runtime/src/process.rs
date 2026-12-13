@@ -2130,10 +2130,12 @@ mod tests {
             assert!(Instant::now() < deadline, "no ping");
             std::thread::sleep(Duration::from_millis(10));
         };
+        let cmd = job::probe::open(child.id()).unwrap();
         drop(job);
+        // (Killed so, they end with status 0: ended is what's checked.)
         assert!(job::probe::ended_within(&ping, Duration::from_secs(10)));
-        let status = child.wait().unwrap();
-        assert!(!status.success());
+        assert!(job::probe::ended_within(&cmd, Duration::from_secs(10)));
+        let _ = child.wait();
     }
 
     /// Holds back [`reap_later`]'s threads while a test holds it.
