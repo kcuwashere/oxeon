@@ -446,6 +446,8 @@ pub(crate) fn run_drops(world: &mut World, m: &LoadedMod) {
     // (The queue is kept if there's no instance to run them in.)
     let mut instance = match m.take_instance() {
         Ok(instance) => instance,
+        // (Its instance is a call's that waits on the machine: next frame.)
+        Err(e) if e == bridge::BUSY => return,
         Err(e) => {
             report(world, m, "a closure's captures", e.into());
             return;

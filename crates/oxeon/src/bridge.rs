@@ -100,11 +100,18 @@ pub(crate) struct LoadedMod {
     pub os: Option<std::sync::Arc<oxeon_runtime::OsGrants>>,
 }
 
+/// Why a plugin's other calls don't run while one waits on the machine.
+pub(crate) const BUSY: &str = "the plugin's instance is in a call waiting on the machine";
+
 /// A mod's instances: those free, and how many there are in all.
 #[derive(Default)]
 pub(crate) struct Pool {
     pub free: Vec<ModInstance>,
     pub made: usize,
+    /// Instances an editor plugin's suspended calls own (waiting on the
+    /// machine between frames, `ModInstance::call_async`): never waited
+    /// for here, as only the frame that waits would poll them.
+    pub suspended: usize,
 }
 
 /// How a mod is doing, as its systems run.
@@ -119,6 +126,9 @@ pub(crate) struct Health {
     pub failed_in: Option<u64>,
     /// Its failures so far: each stopped a system, or the mod.
     pub failures: Vec<crate::ModFailure>,
+    /// Events its observers missed while one of its calls waited on the
+    /// machine (an editor plugin's).
+    pub missed_events: u64,
 }
 
 impl LoadedMod {
@@ -156,7 +166,8 @@ impl LoadedMod {
         }
     }
 
-    /// An instance for a call: a free one, or a new one.
+    /// An instance for a call: a free one, or a new one. (`BUSY` while an
+    /// editor plugin's only instance waits on the machine.)
     ///
     /// With [`LoadedMod::max_instances`] made and all busy, it waits for one
     /// to come back. That can't deadlock: a call holds one instance and
@@ -166,6 +177,9 @@ impl LoadedMod {
         loop {
             if let Some(instance) = pool.free.pop() {
                 return Ok(instance);
+            }
+            if pool.suspended > 0 && pool.made >= self.max_instances.max(1) {
+                return Err(BUSY.to_owned());
             }
             if pool.made < self.max_instances.max(1) {
                 pool.made += 1;
@@ -194,6 +208,38 @@ impl LoadedMod {
         }
     }
 
+    /// An instance taken for a call that suspends between frames: not in
+    /// the pool until [`LoadedMod::resumed`] gives it back.
+    pub fn suspended(&self) {
+        self.pool.lock().expect("not poisoned").suspended += 1;
+    }
+
+    /// The suspended call ended (or was dropped, `instance` with it).
+    pub fn resumed(&self, instance: Option<ModInstance>) {
+        let mut pool = self.pool.lock().expect("not poisoned");
+        pool.suspended -= 1;
+        match instance {
+            Some(i) => pool.free.push(i),
+            None => pool.made -= 1,
+        }
+        drop(pool);
+        self.pool_free.notify_one();
+    }
+
+    /// One of its calls waits on the machine (`suspended`): its other
+    /// systems and observers don't run meanwhile.
+    pub fn is_suspended(&self) -> bool {
+        self.pool.lock().expect("not poisoned").suspended > 0
+    }
+
+    /// One of its observers missed its event, as one of its calls waited
+    /// on the machine: counted in its [`crate::ModHealth`].
+    pub fn missed_event(&self) {
+        let mut health = self.health.lock().expect("not poisoned");
+        health.missed_events += 1;
+        self.publish(&health);
+    }
+
     pub fn give_back(&self, instance: ModInstance) {
         self.pool.lock().expect("not poisoned").free.push(instance);
         self.pool_free.notify_one();
@@ -217,6 +263,7 @@ impl LoadedMod {
                 running: !health.disabled,
                 disabled_systems,
                 failures: health.failures.clone(),
+                missed_events: health.missed_events,
             },
         );
     }

@@ -59,14 +59,29 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 let request = copy_out(&mut caller, ptr, len)?;
                 // Taken out for the call: what answers it can't reach the
                 // instance, and a call made while it runs finds none.
-                match caller.data_mut().editor.take() {
+                // (Or, for a call that suspends between frames, through
+                // its door, lent for each poll: `EditorDoor`.)
+                let door = caller.data().editor_door.clone();
+                let taken = match caller.data_mut().editor.take() {
+                    Some(editor) => Some((editor, None)),
+                    None => {
+                        let lent = door.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        lent.map(|e| (e, Some(door)))
+                    }
+                };
+                match taken {
                     None => crate::editor_error(
                         "unavailable",
                         "the editor's calls are made from a plugin's systems and observers, not here (its `plugin` function, say)",
                     ),
-                    Some(mut editor) => {
+                    Some((mut editor, door)) => {
                         let response = editor.call(&request);
-                        caller.data_mut().editor = Some(editor);
+                        match door {
+                            Some(door) => {
+                                *door.lock().unwrap_or_else(|e| e.into_inner()) = Some(editor)
+                            }
+                            None => caller.data_mut().editor = Some(editor),
+                        }
                         response
                     }
                 }

@@ -234,6 +234,10 @@ pub struct ModHealth {
     /// Its failures since it (re)loaded, in order: each stopped a system
     /// or the mod.
     pub failures: Vec<ModFailure>,
+    /// Events its observers missed (an editor plugin's): they don't run
+    /// while one of its calls waits on the machine, as its instance is
+    /// that call's.
+    pub missed_events: u64,
 }
 
 impl ModHealth {

@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use bevy_app::App;
+use bevy_ecs::change_detection::DetectChangesMut;
 use bevy_ecs::message::{Message, Messages};
 use oxeon::{ModLog, ModReport};
 use oxeon_editor::{Editor, PLUGINS_LOCK};
@@ -87,6 +88,28 @@ fn run(editor: Editor, frames: usize) -> (Vec<PluginRefused>, Vec<ModReport>, Ve
         refused.extend(drain::<PluginRefused>(&mut app));
         reports.extend(drain::<ModReport>(&mut app));
         logs.extend(drain::<ModLog>(&mut app).into_iter().map(|l| l.text));
+    }
+    (refused, reports, logs)
+}
+
+/// [`run`] until every one of `lines` was logged (or 30 s): a plugin's
+/// call waiting on a child ends in a later frame than it started.
+fn run_until(editor: Editor, lines: &[&str]) -> (Vec<PluginRefused>, Vec<ModReport>, Vec<String>) {
+    let mut app = oxeon_editor_app::app(editor);
+    app.finish();
+    app.cleanup();
+    let (mut refused, mut reports, mut logs) = (Vec::new(), Vec::new(), Vec::new());
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(30)
+        && !lines
+            .iter()
+            .all(|line| logs.iter().any(|l: &String| l == line))
+    {
+        app.update();
+        refused.extend(drain::<PluginRefused>(&mut app));
+        reports.extend(drain::<ModReport>(&mut app));
+        logs.extend(drain::<ModLog>(&mut app).into_iter().map(|l| l.text));
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
     (refused, reports, logs)
 }
@@ -220,9 +243,10 @@ pub fn plugin(app: &mut App) {{
         .run_line(&format!(":install \"{}\" net process", dir.display()))
         .unwrap();
 
-    let (refused, reports, logs) = run(editor, 2);
+    let lines = ["connect: ok", "other: refused", "git: true", "sh: refused"];
+    let (refused, reports, logs) = run_until(editor, &lines);
     assert!(refused.is_empty(), "{refused:?}");
-    for line in ["connect: ok", "other: refused", "git: true", "sh: refused"] {
+    for line in lines {
         assert!(
             logs.iter().any(|l| l == line),
             "{line}: {reports:?} {logs:?}"
@@ -381,16 +405,17 @@ pub fn plugin(app: &mut App) {
     editor
         .run_line(&format!(":install \"{}\" net process", dir.display()))
         .unwrap();
-    let mut app = started(editor);
-    let (reports, logs) = frames(&mut app, 2);
     let real = std::fs::canonicalize(&dir).unwrap();
-    for line in [
+    let lines = [
         "editor port: PermissionDenied".to_owned(),
         "any port: ok".to_owned(),
         format!("child: {}\ndone", real.display()),
-    ] {
+    ];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let (_, reports, logs) = run_until(editor, &lines);
+    for line in lines {
         assert!(
-            logs.iter().any(|(_, l)| *l == line),
+            logs.iter().any(|l| l == line),
             "{line}: {reports:?} {logs:?}"
         );
     }
@@ -659,25 +684,89 @@ pub fn plugin(app: &mut App) {
     gone(second);
 }
 
-/// A plugin's wait that would outlast its call's time limit
-/// (`CALL_TIME_LIMIT`, 250 ms) ends with the call, at the limit: the frame
-/// isn't held for `MACHINE_WAIT` (5 s). The call fails as one running too
-/// long does (`TimedOut`, the system disabled). rustc's build of the same
-/// program waits the 10 s and prints `child: true`; the editor's bound has
-/// no rustc counterpart.
-#[cfg(unix)]
-#[test]
-fn a_wait_past_the_call_limit_fails_within_it() {
-    let root = folder("call-limit");
-    let dir = root.join("waiter");
+/// Installs the plugin `name` granted `process` (`programs`), with
+/// `source` as its `src/lib.ox`: its folder.
+fn waiter(root: &Path, name: &str, programs: &str, source: &str) -> PathBuf {
+    let dir = root.join(name);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(
         dir.join("Oxeon.toml"),
-        "[package]\nname = \"waiter\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\nprocess = [\"sleep\"]\n",
+        format!(
+            "[package]\nname = \"{name}\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\nprocess = [{programs}]\n"
+        ),
     )
     .unwrap();
-    std::fs::write(
-        dir.join("src/lib.ox"),
+    std::fs::write(dir.join("src/lib.ox"), source).unwrap();
+    dir
+}
+
+/// The editor with the plugin in `dir` installed, granted `process`.
+fn with_waiter(root: &Path, dir: &Path) -> Editor {
+    let mut editor = Editor::with_config(root.join("config"));
+    editor
+        .run_line(&format!(":install \"{}\" process", dir.display()))
+        .unwrap();
+    editor
+}
+
+/// What frames ran while a plugin waited: each one's time, from the frame
+/// that logged `from` to the one that logged `to` (at most `max`), and
+/// what was reported and logged.
+struct Waited {
+    frames: Vec<std::time::Duration>,
+    reports: Vec<ModReport>,
+    logs: Vec<(String, String)>,
+}
+
+fn wait_between(app: &mut App, from: &str, to: &str, max: std::time::Duration) -> Waited {
+    let (mut reports, mut logs, mut frames) = (Vec::new(), Vec::new(), Vec::new());
+    let started = std::time::Instant::now();
+    // (`from` empty: already waiting.)
+    let mut waiting = from.is_empty();
+    while started.elapsed() < max {
+        let start = std::time::Instant::now();
+        let (r, l) = self::frames(app, 1);
+        let took = start.elapsed();
+        let (began, ended) = (
+            l.iter().any(|(_, t)| t == from),
+            l.iter().any(|(_, t)| t.starts_with(to)),
+        );
+        reports.extend(r);
+        logs.extend(l);
+        if waiting || began {
+            frames.push(took);
+        }
+        waiting |= began;
+        if waiting && ended {
+            break;
+        }
+        // (A frame or so a hundredth of a second, as an editor's are.)
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Waited {
+        frames,
+        reports,
+        logs,
+    }
+}
+
+/// A frame far below the plugin's wait (2 s and more), with room for a
+/// slow machine: the wait didn't hold it.
+const QUICK: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A plugin's wait for a child (`Command::status`) waits on the plugin's
+/// machine thread: its call is suspended and polled each frame, and the
+/// editor's frames go on meanwhile. Its other systems don't run until the
+/// call ends. As in rustc's build, the call then goes on with the
+/// child's status (`child: true`).
+#[cfg(unix)]
+#[test]
+fn a_plugins_child_wait_doesnt_hold_the_frame() {
+    let root = folder("child-wait");
+    let dir = waiter(
+        &root,
+        "child_waiter",
+        "\"sleep\"",
         r#"use bevy::prelude::*;
 
 #[derive(Resource, Default)]
@@ -685,6 +774,347 @@ struct Seen(u32);
 
 fn count(mut seen: ResMut<Seen>) {
     seen.0 += 1;
+    info!("count {}", seen.0);
+}
+
+fn child(seen: Res<Seen>) {
+    if seen.0 == 3 {
+        info!("waiting");
+        match std::process::Command::new("sleep").arg("2").status() {
+            Ok(status) => info!("child: {}", status.success()),
+            Err(e) => info!("child: {:?}", e.kind()),
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Update, (count, child.after(count)));
+}
+"#,
+    );
+    let mut app = started(with_waiter(&root, &dir));
+    let started = std::time::Instant::now();
+    let w = wait_between(
+        &mut app,
+        "count 3",
+        "child:",
+        std::time::Duration::from_secs(30),
+    );
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    let texts: Vec<&str> = w.logs.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(texts.contains(&"child: true"), "{all}");
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(2),
+        "{all}"
+    );
+    // Frames went on through the wait, none held by it.
+    assert!(w.frames.len() >= 5, "{:?} {all}", w.frames);
+    let slowest = w.frames.iter().max().copied().unwrap_or_default();
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
+    // `count` didn't run meanwhile: the plugin's instance was the call's.
+    let at = |t: &str| texts.iter().position(|x| *x == t);
+    assert_eq!(at("count 4"), None, "{all}");
+    assert!(
+        !w.reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{all}"
+    );
+}
+
+/// While a plugin's call waits on the machine, its other systems don't
+/// run, and its observers miss their events: counted in its
+/// `ModHealth::missed_events`. Once the call ends, both run again.
+#[cfg(unix)]
+#[test]
+fn a_pending_plugin_skips_its_other_systems_and_counts_events() {
+    let root = folder("skips");
+    let dir = waiter(
+        &root,
+        "skipper",
+        "\"sleep\"",
+        r#"use bevy::prelude::*;
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn count(mut seen: ResMut<Seen>) {
+    seen.0 += 1;
+    info!("count {}", seen.0);
+}
+
+fn wait(seen: Res<Seen>) {
+    if seen.0 == 3 {
+        info!("waiting");
+        match std::process::Command::new("sleep").arg("2").status() {
+            Ok(status) => info!("child: {}", status.success()),
+            Err(e) => info!("child: {:?}", e.kind()),
+        }
+    }
+}
+
+fn tick() {
+    info!("tick");
+}
+
+fn heard(_e: On<editor::ThemeChanged>) {
+    info!("heard");
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Update, (count, wait.after(count), tick));
+    app.add_observer(heard);
+}
+"#,
+    );
+    let mut app = started(with_waiter(&root, &dir));
+    let (mut reports, mut logs) = (Vec::new(), Vec::new());
+    for _ in 0..200 {
+        let (r, l) = frames(&mut app, 1);
+        let began = l.iter().any(|(_, t)| t == "count 3");
+        reports.extend(r);
+        logs.extend(l);
+        if began {
+            break;
+        }
+    }
+    assert!(
+        logs.iter().any(|(_, t)| t == "count 3"),
+        "{reports:?} {logs:?}"
+    );
+    let name = logs[0].0.clone();
+    logs.clear();
+    // The theme changes while the plugin waits: its observer misses it.
+    let editor = &mut app
+        .world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor;
+    let theme = editor
+        .call_json(serde_json::json!({ "call": "theme.get" }))
+        .unwrap();
+    editor
+        .call_json(
+            serde_json::json!({ "call": "theme.define", "name": "mine.wait", "tokens": theme["tokens"] }),
+        )
+        .unwrap();
+    editor.run_line(":theme mine.wait").unwrap();
+    let w = wait_between(&mut app, "", "child:", std::time::Duration::from_secs(30));
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    let texts: Vec<&str> = w.logs.iter().map(|(_, t)| t.as_str()).collect();
+    let ended = texts
+        .iter()
+        .position(|t| *t == "child: true")
+        .unwrap_or_else(|| panic!("{all}"));
+    // Nothing else of the plugin's ran while it waited.
+    assert!(
+        texts[..ended].iter().all(|t| *t != "tick" && *t != "heard"),
+        "{all}"
+    );
+    let health = app
+        .world()
+        .resource::<oxeon::ModStatus>()
+        .get(&name)
+        .unwrap_or_else(|| panic!("no `{name}`"));
+    assert_eq!(health.missed_events, 1, "{health:?}");
+    // And after it, it runs again.
+    let (_, after) = frames(&mut app, 2);
+    assert!(after.iter().any(|(_, t)| t == "tick"), "{after:?}");
+}
+
+/// A plugin uninstalled while its call waits on the machine: the call is
+/// dropped, and the child it waits for killed at once (not at the wait's
+/// bound, 5 s).
+#[cfg(target_os = "linux")]
+#[test]
+fn uninstalling_during_a_wait_ends_the_child() {
+    let root = folder("uninstall-wait");
+    let dir = waiter(
+        &root,
+        "leaving",
+        "\"sh\"",
+        r#"use bevy::prelude::*;
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn wait(mut seen: ResMut<Seen>) {
+    seen.0 += 1;
+    if seen.0 == 3 {
+        info!("waiting");
+        let script = "echo $$ > child; exec sleep 30";
+        match std::process::Command::new("sh").arg("-c").arg(script).status() {
+            Ok(status) => info!("child: {}", status.success()),
+            Err(e) => info!("child: {:?}", e.kind()),
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Update, wait);
+}
+"#,
+    );
+    let mut app = started(with_waiter(&root, &dir));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let pid: u32 = loop {
+        frames(&mut app, 1);
+        if let Ok(text) = std::fs::read_to_string(dir.join("child"))
+            && let Ok(pid) = text.trim().parse()
+        {
+            break pid;
+        }
+        assert!(std::time::Instant::now() < deadline, "no child");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let runs = |pid: u32| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            !stat
+                .rsplit_once(") ")
+                .is_some_and(|(_, s)| s.starts_with('Z'))
+        })
+    };
+    assert!(runs(pid));
+    app.world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor
+        .run_line(":uninstall leaving")
+        .unwrap();
+    let uninstalled = std::time::Instant::now();
+    while runs(pid) {
+        frames(&mut app, 1);
+        assert!(
+            uninstalled.elapsed() < std::time::Duration::from_secs(3),
+            "{pid} still runs"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// A call that waited on the machine across frames doesn't write over
+/// what changed meanwhile: its change to the resource is refused, and the
+/// call changes nothing (it fails, saying so). Without a wait (or in
+/// rustc's build, where nothing runs meanwhile) the counter would be 7.
+#[cfg(unix)]
+#[test]
+fn a_write_back_over_changed_data_changes_nothing() {
+    let root = folder("write-back");
+    let dir = waiter(
+        &root,
+        "writer",
+        "\"sleep\"",
+        r#"use bevy::prelude::*;
+
+#[derive(Resource, Default)]
+struct Counter(u32);
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn count(mut seen: ResMut<Seen>) {
+    seen.0 += 1;
+    info!("count {}", seen.0);
+}
+
+fn bump(mut counter: ResMut<Counter>, seen: Res<Seen>) {
+    if seen.0 == 3 {
+        info!("waiting");
+        let ok = std::process::Command::new("sleep").arg("1").status().is_ok();
+        counter.0 = 7;
+        info!("bumped: {}", ok);
+    }
+}
+
+fn show(counter: Res<Counter>, seen: Res<Seen>) {
+    if seen.0 == 5 {
+        info!("counter: {}", counter.0);
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Counter>();
+    app.init_resource::<Seen>();
+    app.add_systems(Update, (count, bump.after(count), show.after(bump)));
+}
+"#,
+    );
+    let mut app = started(with_waiter(&root, &dir));
+    let (mut reports, mut logs) = (Vec::new(), Vec::new());
+    for _ in 0..200 {
+        let (r, l) = frames(&mut app, 1);
+        let began = l.iter().any(|(_, t)| t == "count 3");
+        reports.extend(r);
+        logs.extend(l);
+        if began {
+            break;
+        }
+    }
+    assert!(
+        logs.iter().any(|(_, t)| t == "count 3"),
+        "{reports:?} {logs:?}"
+    );
+    // The game changes the counter while the call waits.
+    let world = app.world_mut();
+    let id = world
+        .components()
+        .iter_registered()
+        .find(|(_, c)| format!("{:?}", c.name()).contains("Counter"))
+        .map(|(id, _)| id)
+        .expect("the plugin's `Counter`");
+    let entity = world
+        .query::<bevy_ecs::world::EntityRef>()
+        .iter(world)
+        .find(|e| e.contains_id(id))
+        .map(|e| e.id())
+        .expect("its resource");
+    world
+        .entity_mut(entity)
+        .get_mut_by_id(id)
+        .expect("there")
+        .set_changed();
+    let w = wait_between(&mut app, "", "counter:", std::time::Duration::from_secs(30));
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    let failed: Vec<_> = w
+        .reports
+        .iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f.error.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        failed.iter().any(|m| m.contains(
+            "`Counter` changed while the call waited on the machine: the call's change to it is refused, and the call changes nothing"
+        )),
+        "{all}"
+    );
+    // What it logged before is still shown; the counter stayed 0.
+    assert!(w.logs.iter().any(|(_, t)| t == "bumped: true"), "{all}");
+    assert!(w.logs.iter().any(|(_, t)| t == "counter: 0"), "{all}");
+}
+
+/// A plugin's wait past its bound (`MACHINE_WAIT`, 5 s) ends there: the
+/// child is killed and `status` gives `TimedOut`, logged; the call goes
+/// on (its 250 ms limit counts only its own code) and doesn't fail, and
+/// no frame waited meanwhile. rustc's build of the same program waits the
+/// 10 s and prints `child: true`; the editor's bound has no rustc
+/// counterpart.
+#[cfg(unix)]
+#[test]
+fn a_wait_past_its_bound_times_out_without_holding_the_frame() {
+    let root = folder("call-limit");
+    let dir = waiter(
+        &root,
+        "waiter",
+        "\"sleep\"",
+        r#"use bevy::prelude::*;
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn count(mut seen: ResMut<Seen>) {
+    seen.0 += 1;
+    info!("count {}", seen.0);
 }
 
 fn child(seen: Res<Seen>) {
@@ -702,49 +1132,82 @@ pub fn plugin(app: &mut App) {
     app.add_systems(Update, (count, child.after(count)));
 }
 "#,
-    )
-    .unwrap();
-    let mut editor = Editor::with_config(root.join("config"));
-    editor
-        .run_line(&format!(":install \"{}\" process", dir.display()))
-        .unwrap();
-    let mut app = started(editor);
-    let (mut reports, mut logs) = (Vec::new(), Vec::new());
-    let mut waited = None;
-    for _ in 0..20 {
-        let start = std::time::Instant::now();
-        let (r, l) = frames(&mut app, 1);
-        if l.iter().any(|(_, l)| l == "waiting") {
-            waited = Some(start.elapsed());
-        }
-        reports.extend(r);
-        logs.extend(l);
-        if waited.is_some() {
-            break;
-        }
+    );
+    let mut app = started(with_waiter(&root, &dir));
+    let started = std::time::Instant::now();
+    let w = wait_between(
+        &mut app,
+        "count 3",
+        "child:",
+        std::time::Duration::from_secs(60),
+    );
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    assert!(w.logs.iter().any(|(_, t)| t == "child: TimedOut"), "{all}");
+    // Killed at the bound, not at the child's end.
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(9), "{took:?}: {all}");
+    let slowest = w.frames.iter().max().copied().unwrap_or_default();
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
+    assert!(
+        !w.reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{all}"
+    );
+}
+
+/// An observer's call runs to its end on the frame (it runs once, when its
+/// event comes): its wait isn't suspended, and still ends with the call's
+/// time limit (250 ms), the call failing as one running too long does
+/// (`TimedOut`), so it holds the frame no longer than that. rustc's build
+/// waits the 10 s; the editor's limit has no rustc counterpart.
+#[cfg(unix)]
+#[test]
+fn an_observers_wait_still_ends_with_its_call() {
+    let root = folder("observer-wait");
+    let dir = waiter(
+        &root,
+        "observing",
+        "\"sleep\"",
+        r#"use bevy::prelude::*;
+
+fn heard(_e: On<editor::ThemeChanged>) {
+    match std::process::Command::new("sleep").arg("10").status() {
+        Ok(status) => info!("child: {}", status.success()),
+        Err(e) => info!("child: {:?}", e.kind()),
     }
-    let waited = waited.unwrap_or_else(|| panic!("never waited: {reports:?} {logs:?}"));
-    // One call of 250 ms, with room for a slow machine; before, 5 s.
-    assert!(
-        waited < std::time::Duration::from_secs(2),
-        "{waited:?}: {reports:?} {logs:?}"
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(heard);
+}
+"#,
     );
-    let timed_out: Vec<_> = reports
-        .iter()
-        .filter_map(|r| match r {
-            ModReport::Failed(f) if f.kind == oxeon::ModFailureKind::TimedOut => {
-                Some(f.system.as_str())
-            }
-            _ => None,
-        })
-        .collect();
+    let mut app = started(with_waiter(&root, &dir));
+    frames(&mut app, 2);
+    let editor = &mut app
+        .world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor;
+    let theme = editor
+        .call_json(serde_json::json!({ "call": "theme.get" }))
+        .unwrap();
+    editor
+        .call_json(
+            serde_json::json!({ "call": "theme.define", "name": "mine.slow", "tokens": theme["tokens"] }),
+        )
+        .unwrap();
+    editor.run_line(":theme mine.slow").unwrap();
+    let start = std::time::Instant::now();
+    let (reports, logs) = frames(&mut app, 1);
+    let took = start.elapsed();
     assert!(
-        timed_out.iter().any(|s| s.contains("child")),
+        took < std::time::Duration::from_secs(2),
+        "{took:?}: {reports:?} {logs:?}"
+    );
+    assert!(
+        reports.iter().any(|r| matches!(
+            r,
+            ModReport::Failed(f) if f.kind == oxeon::ModFailureKind::TimedOut
+        )),
         "{reports:?} {logs:?}"
-    );
-    // The call ends there: it never goes on to see the wait's error.
-    assert!(
-        !logs.iter().any(|(_, l)| l.starts_with("child:")),
-        "{logs:?}"
     );
 }

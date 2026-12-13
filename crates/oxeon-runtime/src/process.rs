@@ -1207,6 +1207,119 @@ fn ready(fds: &mut [(std::os::fd::RawFd, libc::c_short)], deadline: Instant) -> 
 }
 
 /// The functions, added to a program's linker.
+/// A child's entry, to kill should a plugin's call waiting on it be
+/// dropped (the plugin unloaded): with what it started.
+fn killer(entry: Option<&Arc<Entry>>) -> impl FnOnce() + Send + 'static {
+    let entry = entry.map(Arc::downgrade);
+    move || {
+        if let Some(entry) = entry.and_then(|e| e.upgrade())
+            && let Entry::Child(c) = &*entry
+        {
+            let _ = stop(&mut c.lock().unwrap_or_else(|e| e.into_inner()), true);
+        }
+    }
+}
+
+/// An editor plugin's `wait`, `wait_output`, `read` and `write`, in place
+/// of [`add_to_linker`]'s: each waits on the plugin's machine thread
+/// (`crate::machine`), its call suspended, so the editor's frame goes on;
+/// still within `PluginBounds::wait`, past which the child is killed. That
+/// thread also reaps a child killed there.
+pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
+    use crate::native::on_machine;
+    let m = crate::PROCESS_MODULE;
+    linker.func_wrap_async(
+        m,
+        "wait",
+        |mut caller: Caller<'_, HostState>, (child, out): (i32, i32)| {
+            Box::new(async move {
+                let state = caller.data().net.processes.clone();
+                let Some(p) = state.plugin.clone() else {
+                    return EBADF;
+                };
+                let Some(entry) = state.get(child) else {
+                    return EBADF;
+                };
+                let cancel = killer(Some(&entry));
+                let job = move || wait_within(&entry, p.wait());
+                match on_machine(&mut caller, job, cancel).await {
+                    Some(Ok(s)) if write_u32s(&mut caller, out, &status_words(s)) => 0,
+                    Some(Ok(_)) => EFAULT,
+                    Some(Err(e)) => e,
+                    None => EAGAIN,
+                }
+            })
+        },
+    )?;
+    linker.func_wrap_async(
+        m,
+        "read",
+        |mut caller: Caller<'_, HostState>, (pipe, buf, len, out): (i32, i32, i32, i32)| {
+            Box::new(async move {
+                let state = caller.data().net.processes.clone();
+                let size = (len as u32 as usize).min(64 << 10);
+                let owner = state.clone();
+                let job = move || pipe_read(&state, pipe, size);
+                let cancel = move || owner.kill_owner(pipe);
+                match on_machine(&mut caller, job, cancel).await {
+                    Some(Ok(bytes))
+                        if write_bytes(&mut caller, buf, &bytes)
+                            && write_u32s(&mut caller, out, &[bytes.len() as u32]) =>
+                    {
+                        0
+                    }
+                    Some(Ok(_)) => EFAULT,
+                    Some(Err(e)) => e,
+                    None => EAGAIN,
+                }
+            })
+        },
+    )?;
+    linker.func_wrap_async(
+        m,
+        "write",
+        |mut caller: Caller<'_, HostState>, (pipe, buf, len, out): (i32, i32, i32, i32)| {
+            Box::new(async move {
+                let Some(bytes) = read_bytes(&mut caller, buf, len) else {
+                    return EFAULT;
+                };
+                let state = caller.data().net.processes.clone();
+                let owner = state.clone();
+                let job = move || pipe_write(&state, pipe, bytes);
+                let cancel = move || owner.kill_owner(pipe);
+                match on_machine(&mut caller, job, cancel).await {
+                    Some(Ok(n)) if write_u32s(&mut caller, out, &[n as u32]) => 0,
+                    Some(Ok(_)) => EFAULT,
+                    Some(Err(e)) => e,
+                    None => EAGAIN,
+                }
+            })
+        },
+    )?;
+    linker.func_wrap_async(
+        m,
+        "wait_output",
+        |mut caller: Caller<'_, HostState>, (child, out, err, result): (i32, i32, i32, i32)| {
+            Box::new(async move {
+                let state = caller.data().net.processes.clone();
+                let cancel = killer(state.get(child).as_ref());
+                let job = move || wait_output(&state, child, out, err);
+                match on_machine(&mut caller, job, cancel).await {
+                    Some(Ok(([a, b], o, e)))
+                        if write_u32s(&mut caller, result, &[a, b, o as u32, e as u32]) =>
+                    {
+                        0
+                    }
+                    Some(Ok(_)) => EFAULT,
+                    Some(Err(e)) => e,
+                    None => EAGAIN,
+                }
+            })
+        },
+    )?;
+    Ok(())
+}
+
 pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     let m = crate::PROCESS_MODULE;
     // `spawn(program, len, args, args_len, env, env_len, dir, dir_len,

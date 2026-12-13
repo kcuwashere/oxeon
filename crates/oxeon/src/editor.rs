@@ -14,7 +14,7 @@ use bevy_app::App;
 use bevy_ecs::component::{ComponentId, Mutable};
 use bevy_ecs::prelude::*;
 use bevy_ecs::world::FilteredEntityMut;
-use oxeon_runtime::{EditorCall, ModInstance, RuntimeError, Value};
+use oxeon_runtime::EditorCall;
 
 use crate::bridge::LoadedMod;
 
@@ -89,16 +89,16 @@ pub(crate) fn unloaded(world: &mut World, plugin: &str) {
     }
 }
 
-/// Runs a plugin's call (`f`) with the resource (in the entity) lent to
-/// it, as the plugin, within what it has left this frame; the stand-in is
-/// kept between calls (`Spare`).
-pub(crate) type Run = fn(
-    &mut FilteredEntityMut,
-    &mut Spare,
-    Plugin,
-    &mut ModInstance,
-    &mut dyn FnMut(&mut ModInstance) -> Result<Vec<Value>, RuntimeError>,
-) -> Result<Vec<Value>, RuntimeError>;
+/// Runs `f` (a plugin's call, or one poll of a call waiting on the
+/// machine) with the resource (in the entity) lent to it, as the plugin,
+/// within what it has left this frame: `f` gets it (`None` without one:
+/// the calls get `unavailable`) and gives it back. The stand-in is kept
+/// between calls (`Spare`).
+pub(crate) type Run = fn(&mut FilteredEntityMut, &mut Spare, Plugin, &mut Lend);
+
+/// What runs with the editor lent: gets it, gives it back.
+pub(crate) type Lend<'a> =
+    dyn FnMut(Option<Box<dyn EditorCall>>) -> Option<Box<dyn EditorCall>> + 'a;
 
 /// The plugin making the calls: its name, what it has used this frame, and
 /// the frame.
@@ -158,12 +158,12 @@ fn run_with<R: EditorHost>(
     entity: &mut FilteredEntityMut,
     spare: &mut Spare,
     plugin: Plugin,
-    instance: &mut ModInstance,
-    f: &mut dyn FnMut(&mut ModInstance) -> Result<Vec<Value>, RuntimeError>,
-) -> Result<Vec<Value>, RuntimeError> {
+    f: &mut Lend,
+) {
     // Without it, the calls get `unavailable` errors.
     let Some(mut host) = entity.get_mut::<R>() else {
-        return f(instance);
+        f(None);
+        return;
     };
     let stand_in = match spare.take().map(|s| s.downcast::<R>()) {
         Some(Ok(s)) => *s,
@@ -185,10 +185,13 @@ fn run_with<R: EditorHost>(
     // app (Bevy's systems don't catch them). (The plugin's systems that
     // make calls run one at a time, as each takes `R`: nothing else
     // changes `used` meanwhile.)
-    let (result, lent) = instance.with_editor(lent, f);
+    let back = f(Some(Box::new(lent)));
+    let back: Option<Box<dyn Any>> = back.map(|b| b as Box<dyn Any>);
+    let Some(Ok(lent)) = back.map(|b| b.downcast::<Lent<R>>()) else {
+        unreachable!("what was lent is given back")
+    };
     *plugin.used.lock().expect("not poisoned") = lent.used;
     *spare = Some(Box::new(std::mem::replace(&mut *host, lent.host)));
-    result
 }
 
 /// The plugins loaded with the editor's calls, by name, and the frame: for
