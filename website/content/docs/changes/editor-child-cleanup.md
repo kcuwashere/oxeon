@@ -1,0 +1,1 @@
+- On Unix, a program an editor plugin started ends with everything it started (its process group) when the plugin drops its `Child` before waiting for it, is unloaded, reloaded or uninstalled, or the editor ends; on Windows it still runs on.

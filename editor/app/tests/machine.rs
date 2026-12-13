@@ -552,3 +552,108 @@ fn no_plugins_starts_without_any() {
         .unwrap();
     assert!(plugins.to_string().contains("\"files\""), "{plugins}");
 }
+
+/// A program a plugin starts and keeps (its `Child` forgotten, so its
+/// handle stays open) ends with what it started once the plugin goes:
+/// uninstalled, or the editor ending (the app dropped).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plugins_children_end_with_it() {
+    let root = folder("children");
+    let dir = root.join("keeper");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Oxeon.toml"),
+        "[package]\nname = \"keeper\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\nprocess = [\"sh\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib.ox"),
+        r#"use bevy::prelude::*;
+
+fn start() {
+    let script = "echo $$ > child; sleep 30 & echo $! > grandchild; exec sleep 30";
+    match std::process::Command::new("sh").arg("-c").arg(script).spawn() {
+        Ok(child) => {
+            std::mem::forget(child);
+            info!("started");
+        }
+        Err(e) => info!("not started: {}", e),
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, start);
+}
+"#,
+    )
+    .unwrap();
+    let pids = |dir: &Path| -> [u32; 2] {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        ["child", "grandchild"].map(|file| {
+            loop {
+                if let Ok(text) = std::fs::read_to_string(dir.join(file))
+                    && let Ok(pid) = text.trim().parse()
+                {
+                    break pid;
+                }
+                assert!(std::time::Instant::now() < deadline, "no {file}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        })
+    };
+    // Running: not gone, nor ended and not yet reaped by whoever adopted it.
+    let runs = |pid: u32| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            !stat
+                .rsplit_once(") ")
+                .is_some_and(|(_, s)| s.starts_with('Z'))
+        })
+    };
+    let gone = |pids: [u32; 2]| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        for pid in pids {
+            while runs(pid) {
+                assert!(std::time::Instant::now() < deadline, "{pid} still runs");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    };
+    let spawned = |app: &mut App| {
+        let _ = std::fs::remove_file(dir.join("child"));
+        let _ = std::fs::remove_file(dir.join("grandchild"));
+        let (reports, logs) = frames(app, 2);
+        assert!(
+            logs.iter().any(|(_, l)| l == "started"),
+            "{reports:?} {logs:?}"
+        );
+        let pids = pids(&dir);
+        assert!(pids.iter().all(|&p| runs(p)), "{pids:?}");
+        pids
+    };
+    let editor = |config: &str| {
+        let mut editor = Editor::with_config(root.join(config));
+        editor
+            .run_line(&format!(":install \"{}\" process", dir.display()))
+            .unwrap();
+        editor
+    };
+
+    // Uninstalled.
+    let mut app = started(editor("config"));
+    let first = spawned(&mut app);
+    app.world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor
+        .run_line(":uninstall keeper")
+        .unwrap();
+    frames(&mut app, 3);
+    gone(first);
+    drop(app);
+
+    // The editor ending.
+    let mut app = started(editor("config-2"));
+    let second = spawned(&mut app);
+    drop(app);
+    gone(second);
+}

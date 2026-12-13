@@ -55,16 +55,47 @@ pub(crate) struct ProcessState {
     /// What children's output held here (`wait_output`, until `take`) may
     /// still grow by: all of it together is no more than its memory.
     room_held: Arc<AtomicUsize>,
-    /// By handle, less one: `None` once closed.
-    table: Arc<Mutex<Vec<Option<Arc<Entry>>>>>,
-    /// Children the program let go of that may still be running: they
-    /// count against [`MAX_CHILDREN`] until they end.
-    detached: Arc<Mutex<Vec<Child>>>,
+    /// Its handles and the children it let go of.
+    children: Arc<Children>,
     /// An editor plugin's bounds (`None` for a program).
     plugin: Option<Arc<crate::PluginBounds>>,
     /// For a plugin, the child each pipe's handle came from: killed when
     /// a wait on the pipe outlasts the bound.
     owners: Arc<Mutex<std::collections::HashMap<u32, Weak<Entry>>>>,
+}
+
+/// A program's handles and the children it let go of, shared by its
+/// threads. A plugin's (`groups`) children are ended with their process
+/// groups when the last of them goes: the plugin unloaded or reloaded, or
+/// the editor ending (see [`end`]).
+#[derive(Default)]
+struct Children {
+    /// By handle, less one: `None` once closed.
+    table: Mutex<Vec<Option<Arc<Entry>>>>,
+    /// Children the program let go of that may still be running: they
+    /// count against [`MAX_CHILDREN`] until they end.
+    detached: Mutex<Vec<Child>>,
+    /// Whether its children lead process groups of their own (a
+    /// plugin's: see `spawn`).
+    groups: bool,
+}
+
+impl Drop for Children {
+    fn drop(&mut self) {
+        if !self.groups {
+            return;
+        }
+        let table = self.table.get_mut().unwrap_or_else(|e| e.into_inner());
+        for entry in table.drain(..).flatten() {
+            if let Entry::Child(c) = &*entry {
+                end(&mut c.lock().unwrap_or_else(|e| e.into_inner()), true);
+            }
+        }
+        let detached = self.detached.get_mut().unwrap_or_else(|e| e.into_inner());
+        for mut c in detached.drain(..) {
+            end(&mut c, true);
+        }
+    }
 }
 
 /// How many children a program may have at once, running or not yet
@@ -135,8 +166,11 @@ impl ProcessState {
             stdin: grants.stdin,
             max_bytes,
             room_held: Arc::new(AtomicUsize::new(max_bytes)),
-            table: Arc::default(),
-            detached: Arc::default(),
+            children: Arc::new(Children {
+                table: Mutex::default(),
+                detached: Mutex::default(),
+                groups: grants.plugin.is_some(),
+            }),
             plugin: grants.plugin.clone().map(Arc::new),
             owners: Arc::default(),
         }
@@ -161,7 +195,11 @@ impl ProcessState {
     /// [`MAX_CHILDREN`], counting those it let go of that still run (the
     /// ones that have ended are reaped here).
     fn room(&self) -> bool {
-        let mut detached = self.detached.lock().unwrap_or_else(|e| e.into_inner());
+        let mut detached = self
+            .children
+            .detached
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         detached.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
         let held = self
             .table()
@@ -173,14 +211,24 @@ impl ProcessState {
     }
 
     /// Closes `handle`; a child goes on running, watched until it ends.
+    /// A plugin's not waited for is ended with its process group first
+    /// ([`end`]): nothing it started outlives the plugin's hold on it.
     fn close(&self, handle: i32) -> bool {
         let Some(entry) = self.take(handle) else {
             return false;
         };
+        // (Under the child's lock, so also when another thread still
+        // holds the entry, waiting for it.)
+        if self.children.groups
+            && let Entry::Child(child) = &*entry
+        {
+            end(&mut child.lock().unwrap_or_else(|e| e.into_inner()), false);
+        }
         if let Ok(Entry::Child(child)) = Arc::try_unwrap(entry) {
             let mut child = child.into_inner().unwrap_or_else(|e| e.into_inner());
             if matches!(child.try_wait(), Ok(None)) {
-                self.detached
+                self.children
+                    .detached
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push(child);
@@ -190,7 +238,10 @@ impl ProcessState {
     }
 
     fn table(&self) -> std::sync::MutexGuard<'_, Vec<Option<Arc<Entry>>>> {
-        self.table.lock().unwrap_or_else(|e| e.into_inner())
+        self.children
+            .table
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     fn add(&self, entry: Entry) -> u32 {
@@ -1038,6 +1089,21 @@ fn stop(c: &mut Child, tree: bool) -> std::io::Result<()> {
     c.kill()
 }
 
+/// Ends a plugin's child `c` the plugin no longer holds, on Unix with
+/// its process group ([`stop`], so only while it isn't reaped), and with
+/// `reap` waits for it; a closed one left running is reaped later
+/// ([`ProcessState::room`], or when the plugin's [`Children`] go).
+fn end(c: &mut Child, reap: bool) {
+    // On Windows it goes on running, with what it started: there's no
+    // job object yet to end them with (a known gap, in docs/editor/API.md).
+    #[cfg(unix)]
+    if stop(c, true).is_ok() && reap {
+        let _ = c.wait();
+    }
+    #[cfg(not(unix))]
+    let _ = (c, reap);
+}
+
 /// Whether the child `c` was reaped (by std's `wait` or `try_wait`):
 /// asked with `waitid`'s `WNOWAIT`, which leaves it to be reaped.
 #[cfg(unix)]
@@ -1706,6 +1772,29 @@ mod tests {
         let [child, ..] = start(&state, "sh", &["-c", "sleep 30 & echo $! > three; wait"], 0);
         let grandchild = pid("three");
         assert_eq!(kill(&state, child as i32), Ok(()));
+        gone(grandchild);
+        // Its handle closed before it was waited for.
+        let [child, ..] = start(
+            &state,
+            "sh",
+            &["-c", "echo $$ > four-sh; sleep 30 & echo $! > four; wait"],
+            0,
+        );
+        let (sh, grandchild) = (pid("four-sh"), pid("four"));
+        assert!(state.close(child as i32));
+        gone(sh);
+        gone(grandchild);
+        // The plugin's state dropped (unloaded, reloaded, the editor
+        // ending), its handle still open.
+        start(
+            &state,
+            "sh",
+            &["-c", "echo $$ > five-sh; sleep 30 & echo $! > five; wait"],
+            0,
+        );
+        let (sh, grandchild) = (pid("five-sh"), pid("five"));
+        drop(state);
+        gone(sh);
         gone(grandchild);
         let _ = std::fs::remove_dir_all(&dir);
     }
