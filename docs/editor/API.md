@@ -39,6 +39,7 @@ Session   = { id: SessionId, address: string, bevy: string, read_only: bool, sta
 - Detaching leaves the game running and changes nothing in it.
 - `scene` is the game's scene file, where kept edits go (see "Keeping edits"). The editor's user names it with `session.scene`, as a path on this machine (relative paths are the editor's); the game never does, so a game can't make the editor write anywhere. The name ends in `.scn.ron` or `.scn` (the extensions Bevy's scene loader takes), or it is `bad_argument`. Naming it reads nothing yet.
 - Every call that works on a game takes the `session` explicitly. Only the command line has a "current" session: the one attached last that is still attached.
+- **In the `editor` library**: `editor::session::attach(address, token)`, `editor::session::detach(session)`, `editor::session::list()`, `editor::session::scene(session, path)`.
 
 ## Reading an entity
 
@@ -60,6 +61,7 @@ EntityData = { entity: u64, display: string, id?: string, components: { <type pa
 - `ambiguous_id` means two entities carry the same stable id (the game spawned a copy); the message names both.
 - `display` is the entity as Bevy displays it (`12v0`), as `world.entities`' rows have it, so a plugin shows it without decoding `entity`.
 - A read sees the world between two frames: after all of the game's systems, before the next frame.
+- **In the `editor` library**: `editor::world::get(session, entity)` (`entity` as `Entity::to_bits`, every component). The typed functions name entities by their bits; a stable id (`{ id }`) or `components` goes through `editor::call`.
 
 ## Listing entities
 
@@ -116,6 +118,7 @@ ResourceData = { resource: string, value: <value> }
 | `world.get_resource` | `{ session, resource: type path }` | `ResourceData` | `no_session`, `lost`, `no_resource`, `hidden`, `game_error` |
 
 - `resource` is the resource's full type path; `value` is in the same JSON as a component's. A resource the game doesn't have, or didn't register for reflection, is `no_resource`; a hidden one, `hidden`.
+- **In the `editor` library**: `editor::world::get_resource(session, resource)`.
 
 ## The game's time per frame
 
@@ -131,6 +134,7 @@ Timing = { frames: u64, frame_us: u64, remote_us: u64, frame_total_us: u64, remo
 - `frame_us` is the last whole frame's wall-clock time, in microseconds: from the start of BRP's schedule in one frame to its start in the next. `remote_us` is the part of it BRP's schedule took (the editor's requests and BRP's own cleanup): the editor's cost to the game. The game's own time is the difference.
 - `frames` counts the frames measured; `frame_total_us` and `remote_total_us` add up their times. Two reads give the averages between them (`(total₂ − total₁) / (frames₂ − frames₁)`), with no state kept in the game for any reader. Before the first whole frame, every field is 0.
 - The call is answered between two frames like any other, so it describes the frame before the one it ran in.
+- **In the `editor` library**: `editor::session::timing(session)`.
 
 ## Editing the world: the edit log
 
@@ -161,7 +165,7 @@ LogEntry = { n: u32, session: SessionId, entity?: u64, id?: string, component?: 
 - A read-only session refuses `world.set` (and reverting) with `read_only`, before anything is read or written. The companion refuses every write of a read-only game as well.
 - Pause and step (to come) set Bevy's virtual time. They are resource writes underneath but stay out of the log: "revert all" shouldn't unpause the game.
 - The log is in memory: it ends with the editor. An edit outlives it only kept, in the scene file (below).
-- **In the `editor` library**: `editor::world::set(session, entity, component, field, value)` (`entity` as `Entity::to_bits`, `component` a full type path, `field` an `Option<&str>`, `value` a `Json`) gives the entry; `editor::log::list()`.
+- **In the `editor` library**: `editor::world::set(session, entity, component, field, value)` (`entity` as `Entity::to_bits`, `component` a full type path, `field` an `Option<&str>`, `value` a `Json`) gives the entry, and `editor::world::set_resource(session, resource, field, value)` a resource's; `editor::log::list()`, `editor::log::revert(n)`, `editor::log::revert_all()`.
 
 ## Replaying the log, one edit at a time
 
@@ -187,6 +191,7 @@ Skipped = { n: u32, code: string, message: string }
 - **Into the next run of the game.** A resource's entries of another session are replayed into `session`'s resource of the same type. Entries of another session (the game ran again and was attached anew, or another game) are replayed by stable id: the entity with the entry's id in `session`'s game. Their own game isn't changed: nothing is reverted there. An entry of another session whose entity has no stable id is live only: nothing names it in this run, so it's skipped with `no_stable_id`. A replayed entry becomes `session`'s, with its entity there.
 - **A replay runs alone in its game.** While it runs, `world.set`, `log.revert` and `log.revert_all` of its session's game are refused with `replaying` (`log.revert_all` everywhere), and so is a second `log.replay`: the game changes by the replay's steps only, so its edits undo in order. `log.keep` is allowed.
 - **Ending** leaves the game as it is, `edits[..at]` applied: step to the end first to have every edit back. The entries keep their states, so `log.revert` and `log.revert_all` work on them as before.
+- **In the `editor` library**: `editor::log::replay(session)`, `editor::log::step()`, `editor::log::back()`, `editor::log::replay_state()` (`Json::Null` when none runs) and `editor::log::replay_end()`.
 
 ## Keeping edits: the scene file
 
@@ -220,6 +225,7 @@ Moved = { session: SessionId, entity: u64, id: string, number: u64, components: 
 - **In the game,** the entity gets its `StableId` too, if it had none, so it's found by `#id` at once; the log's entries of the entity in this session name it by the id from then on, so they can be kept and replayed into the next run. Nothing else changes in the game. This is the editor's one write to the game outside `world.set`, and it isn't logged: the id is what the file now holds, and reverting the log doesn't take the entity out of the file.
 - **Then the user removes the code that spawns the entity.** Until they do, the next run has two: the code's and the file's. The editor doesn't merge them: a merge (the file's entity matched to the code's by stable id at load, its components put over the code's) would need the companion to change the world as the file loads, so a game would need the editor's code to read its own scene file, and the merged entity would hold values from two places. Removing the code keeps the file plain Bevy and the entity in one place. Where the code gave the entity its stable id, the next run's two copies show as `ambiguous_id` on `#id`.
 - The file is written as by `log.keep` (above): the same order, the same new file renamed over the old one; nothing is written when the call fails, and if the game refuses the id after the file is written, the call fails with the file written (`game_error`).
+- **In the `editor` library**: `editor::scene::move_entity(session, entity, id)` (`entity` as `Entity::to_bits`, `id` an `Option<&str>`; `move` is a keyword) and `editor::log::keep(n)`.
 
 ## Commands and the command line
 
