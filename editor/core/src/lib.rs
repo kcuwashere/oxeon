@@ -30,7 +30,10 @@ pub use api::*;
 use brp::{BrpFailure, Client};
 pub use events::Event;
 pub use grants::{EditorGrant, Plugin};
-pub use install::{Asks, GrantAsked, Installed, MIN_API_LEVEL, PLUGINS_LOCK, PluginPackage};
+pub use install::{
+    Asks, GrantAsked, Installed, MAX_PLUGIN_BYTES, MAX_PLUGIN_DEPTH, MAX_PLUGIN_ENTRIES,
+    MAX_PLUGIN_FILE_BYTES, MIN_API_LEVEL, PLUGINS_LOCK, PluginPackage, digest,
+};
 /// `session.timing`'s answer.
 pub use oxeon_editor_protocol::Timing;
 use oxeon_editor_protocol::{
@@ -146,6 +149,9 @@ pub struct Editor {
     themes: theme::Themes,
     /// The entities the user works on (`selection.get`).
     selection: Selection,
+    /// The plugins uninstalled since the app last took them
+    /// ([`Editor::take_uninstalled`]), to take out of its world.
+    uninstalled: Vec<String>,
 }
 
 /// A replay of the edit log: `edits[..at]` are applied, the rest reverted.
@@ -192,6 +198,7 @@ impl Editor {
             ui: ui::Ui::default(),
             themes: theme::Themes::default(),
             selection: Selection::default(),
+            uninstalled: Vec::new(),
         };
         core_commands(&mut editor);
         editor
@@ -1893,6 +1900,14 @@ impl Editor {
                 self.0.callers.pop();
             }
         }
+        if self.uninstalling(plugin.name()) {
+            // Uninstalled, its module still in the app's world until the
+            // frame ends: nothing it does takes effect.
+            return Err(ApiError::new(
+                "not_granted",
+                format!("plugin `{}` was uninstalled", plugin.name()),
+            ));
+        }
         self.callers.push(plugin.clone());
         let editor = As(self);
         editor.0.call(call)
@@ -1950,10 +1965,49 @@ impl Editor {
         install::install(self.config()?, source, approved)
     }
 
-    /// `core.plugins`: the installed plugins, by name.
+    /// `core.uninstall`: removes the plugin `name` from `Plugins.lock`,
+    /// giving its entry as it was. Its panels close and its commands go
+    /// now, as when a reload unloads it ([`Editor::plugin_unloaded`]); the
+    /// app takes it out of its world ([`Editor::take_uninstalled`]). Only
+    /// the user's. Nothing depends on an installed plugin: one used as a
+    /// library is compiled into the plugin using it, from that plugin's
+    /// folder or a commit its `Oxeon.lock` names.
+    pub fn uninstall(&mut self, name: &str) -> Result<Installed, ApiError> {
+        self.user_only("`core.uninstall`")?;
+        let entry = install::uninstall(self.config()?, name)?;
+        self.plugin_unloaded(name);
+        if !self.uninstalled.iter().any(|n| n == name) {
+            self.uninstalled.push(name.to_owned());
+        }
+        Ok(entry)
+    }
+
+    /// Whether the plugin `name` was uninstalled since the app last took
+    /// the plugins uninstalled ([`Editor::take_uninstalled`]): its calls
+    /// are refused.
+    pub fn uninstalling(&self, name: &str) -> bool {
+        self.uninstalled.iter().any(|n| n == name)
+    }
+
+    /// The plugins uninstalled since the last time, for the app to stop
+    /// running and watching. Until it takes them, their calls are refused.
+    pub fn take_uninstalled(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.uninstalled)
+    }
+
+    /// The installed plugins, by name, as `Plugins.lock` has them: reads
+    /// only the lockfile.
     pub fn installed(&self) -> Result<Vec<Installed>, ApiError> {
         self.user_only("`core.plugins`")?;
         install::installed(self.config()?)
+    }
+
+    /// `core.plugins`: [`Editor::installed`], a folder plugin whose files
+    /// aren't the ones installed marked `changed` (each folder's files are
+    /// read for its digest).
+    pub fn plugins(&self) -> Result<Vec<Installed>, ApiError> {
+        self.user_only("`core.plugins`")?;
+        install::plugins(self.config()?)
     }
 
     /// The installed plugin `name`, with the grants the user approved that
@@ -2404,7 +2458,7 @@ fn core_needs(name: &str) -> &'static [EditorGrant] {
         "move" => &[Edit, Scene],
         "scene" => &[Scene],
         // Only the user's, whatever a plugin's grants.
-        "help" | "inspect" | "install" | "plugins" | "hide" | "show" => &[],
+        "help" | "inspect" | "install" | "uninstall" | "plugins" | "hide" | "show" => &[],
         // As `ui.panels`, and `theme.set`.
         "panels" | "theme" => &[],
         _ => unreachable!("the core's command `{name}` has no grants listed"),
@@ -2417,7 +2471,7 @@ fn core_commands(editor: &mut Editor) {
         summary: summary.to_owned(),
         args,
     };
-    let core: [(CommandSpec, Handler); 28] = [
+    let core: [(CommandSpec, Handler); 29] = [
         (
             command(
                 "attach",
@@ -2720,11 +2774,22 @@ fn core_commands(editor: &mut Editor) {
         ),
         (
             command(
+                "uninstall",
+                "Remove an installed plugin: it stops running, its panels close and its commands go.",
+                vec![ArgSpec::new("plugin", ArgKind::String)],
+            ),
+            Box::new(|editor, args| {
+                let name = args[0].as_str().unwrap_or_default().to_owned();
+                Ok(to_json(editor.uninstall(&name)?))
+            }),
+        ),
+        (
+            command(
                 "plugins",
-                "The installed plugins, with their approved grants.",
+                "The installed plugins, with their approved grants (`changed`: a folder's files aren't the ones installed).",
                 vec![],
             ),
-            Box::new(|editor, _| Ok(to_json(editor.installed()?))),
+            Box::new(|editor, _| Ok(to_json(editor.plugins()?))),
         ),
         (
             command(

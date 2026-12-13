@@ -13,6 +13,7 @@
 //! installing again changes. Each round the app reads `Plugins.lock`
 //! again: a plugin installed again from another folder is watched there
 //! (and reloaded from it), one installed from git or removed no longer is.
+//! One uninstalled with `:uninstall` is forgotten at once ([`forget`]).
 //!
 //! The files are looked at on a thread of their own, one round at a time,
 //! so a big folder never holds up the editor's frames; a round stops at
@@ -39,10 +40,12 @@ pub const WATCH_EVERY: Duration = Duration::from_millis(500);
 
 /// The most entries (files and folders, of any name) a round looks at in
 /// one plugin's folder: past them, the rest is left out of the comparison.
-pub const MAX_WATCHED_ENTRIES: usize = 4096;
+/// (The core's limit for a plugin's digest, which refuses a bigger folder.)
+pub const MAX_WATCHED_ENTRIES: usize = oxeon_editor::MAX_PLUGIN_ENTRIES;
 
-/// How many folders deep in a plugin's folder a round looks.
-pub const MAX_WATCHED_DEPTH: usize = 8;
+/// How many folders deep in a plugin's folder a round looks (as deep as
+/// its digest's files are read).
+pub const MAX_WATCHED_DEPTH: usize = oxeon_editor::MAX_PLUGIN_DEPTH;
 
 /// The most plugins built at once, on reloading.
 pub const MAX_BUILDS: usize = 2;
@@ -58,6 +61,10 @@ pub(crate) struct Watched {
     stamping: Option<Mutex<Receiver<Round>>>,
     /// The plugins changed, waiting for a build, oldest change first.
     queued: VecDeque<String>,
+    /// Builds of plugins no longer watched (uninstalled), under way: what
+    /// they give is dropped, but they count towards [`MAX_BUILDS`] until
+    /// they end.
+    dropped: Vec<Mutex<Receiver<Built>>>,
 }
 
 struct Watch {
@@ -103,6 +110,17 @@ pub(crate) fn watch(world: &mut World, name: &str, source: &str) {
         .insert(name.to_owned(), watch);
 }
 
+/// Stops watching the plugin `name` (uninstalled): a build under way is
+/// dropped as it finishes (counted towards [`MAX_BUILDS`] until then), and
+/// a change queued isn't built.
+pub(crate) fn forget(world: &mut World, name: &str) {
+    let mut watched = world.resource_mut::<Watched>();
+    if let Some(building) = watched.plugins.remove(name).and_then(|w| w.building) {
+        watched.dropped.push(building);
+    }
+    watched.queued.retain(|n| n != name);
+}
+
 /// The source of the plugin `name`'s module, if it's loaded.
 pub(crate) fn source(world: &World, name: &str) -> Option<Handle<OxeonSource>> {
     world
@@ -127,7 +145,17 @@ pub(crate) fn loaded(world: &mut World, name: &str, handle: Handle<OxeonSource>)
 /// starts a round.
 fn look(world: &mut World) {
     let mut finished = Vec::new();
-    for (name, watch) in &mut world.resource_mut::<Watched>().plugins {
+    let mut watched = world.resource_mut::<Watched>();
+    watched.dropped.retain(|building| {
+        matches!(
+            building
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .try_recv(),
+            Err(TryRecvError::Empty)
+        )
+    });
+    for (name, watch) in &mut watched.plugins {
         let Some(building) = &watch.building else {
             continue;
         };
@@ -146,7 +174,10 @@ fn look(world: &mut World) {
         watch.building = None;
     }
     for (name, (package, built)) in finished {
-        built_plugin(world, name, package.plugin, built);
+        // Uninstalled this frame: taken out of the world at its end.
+        if !world.resource::<Core>().editor.uninstalling(&name) {
+            built_plugin(world, name, package.plugin, built);
+        }
     }
 
     take_round(world.resource_mut::<Watched>().into_inner());
@@ -259,13 +290,19 @@ fn start_builds(world: &mut World) {
             .plugins
             .values()
             .filter(|w| w.building.is_some())
-            .count();
+            .count()
+            + watched.dropped.len();
         if building >= MAX_BUILDS {
             break;
         }
         let Some(name) = watched.queued.pop_front() else {
             break;
         };
+        if world.resource::<Core>().editor.uninstalling(&name) {
+            // Uninstalled, not forgotten yet (it is at the frame's end).
+            continue;
+        }
+        let watched = world.resource::<Watched>();
         match watched.plugins.get(&name) {
             // Installed from git or removed since.
             None => continue,
