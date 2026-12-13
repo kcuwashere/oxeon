@@ -4,6 +4,9 @@
 //! without the approval doesn't compile, as every mod is refused the
 //! operating system.
 
+// Helpers only the Unix tests (children, process groups) use.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
 use std::path::{Path, PathBuf};
 
 use bevy_app::App;
