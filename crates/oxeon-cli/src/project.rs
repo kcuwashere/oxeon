@@ -427,6 +427,7 @@ fn load(project: &Project, index: usize, target: Target) -> Result<Program, Exit
             deps: s.deps,
             text: s.text,
             modules: s.modules,
+            shared: s.shared,
         })
         .collect();
     Ok(sources::load(&crates, &Disk))

@@ -195,6 +195,7 @@ impl Plugin for OxeonPlugin {
             .init_resource::<OxeonBindings>()
             .init_resource::<LoadedMods>()
             .init_resource::<PendingMods>()
+            .init_resource::<components::SharedTypes>()
             .init_resource::<systems::ModFrame>()
             .init_resource::<messages::ModMessages>()
             .init_resource::<events::ModTriggers>()
@@ -922,6 +923,7 @@ fn compile_mods(
     runtime: Res<OxeonRuntime>,
     mods: Res<LoadedMods>,
     mut pending: ResMut<PendingMods>,
+    mut shared: ResMut<components::SharedTypes>,
     mut reports: MessageWriter<ModReport>,
     #[cfg_attr(not(feature = "compiler"), allow(unused_variables))] overflow: Res<OverflowChecks>,
     mut grants: Option<ResMut<GameGrants>>,
@@ -1128,6 +1130,22 @@ fn compile_mods(
                 continue;
             }
         };
+        // Its dependencies' types it shares with the other mods: laid out
+        // as theirs, or refused.
+        if let Err(e) = shared.take(&path, &layouts) {
+            bevy_log::error!("{path}: {e}");
+            reports.write(ModReport::CompileFailed {
+                name: path.clone(),
+                errors: vec![e.clone()],
+                diagnostics: vec![diagnostics::Diagnostic::error(
+                    e,
+                    diagnostics::Span::default(),
+                )],
+                source: source.source.clone(),
+                kept_previous: mods.0.contains_key(&id),
+            });
+            continue;
+        }
         bevy_log::info!("loaded {path} ({} system(s))", compiled.systems.len());
         reports.write(ModReport::Loaded {
             name: path.clone(),
@@ -1194,6 +1212,9 @@ fn install_mods(world: &mut World) {
                     } else {
                         components::remove_mod_resources(world, &old.m.path);
                     }
+                    world
+                        .resource_mut::<components::SharedTypes>()
+                        .release(&old.m.path);
                 }
             }
             Pending::Install {

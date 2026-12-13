@@ -69,7 +69,11 @@ fn report(
         return;
     };
     *n += 1;
-    let xs: Vec<String> = q
+    // By position: Bevy doesn't say in which order a query visits entities
+    // of different archetypes.
+    let mut ts: Vec<&Transform> = q.iter().collect();
+    ts.sort_by(|a, b| a.translation.x.total_cmp(&b.translation.x));
+    let xs: Vec<String> = ts
         .iter()
         .map(|t| format!("({:.1}, {:.1})", t.translation.x, t.translation.z))
         .collect();
@@ -96,8 +100,7 @@ fn main() -> AppExit {
     .expose_to_mods::<Health>()
     .expose_to_mods::<Transform>()
     .insert_resource(Frame(native.then_some(0)))
-    // Before the mod's `Startup` systems, so its unit is listed first
-    // either way the mod runs.
+    // Before the mod's `Startup` systems, either way the mod runs.
     .add_systems(PreStartup, setup)
     .add_systems(PostUpdate, report);
     if native {

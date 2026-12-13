@@ -26,7 +26,7 @@ pub const SOURCE_EXTENSION: &str = "ox";
 pub use oxeon_codegen::{
     ENTITY_OBSERVER, FieldLayout, FunctionInfo, HeapNode, HeapShape, Layout, MethodUse, OBSERVER,
     OWN_PREFIX, QueryComponent, SystemInfo, SystemParam, VariantLayout, capture_drop_name,
-    shown_type_names,
+    is_shared_type, shown_type_names,
 };
 
 pub struct Compiled {
@@ -83,6 +83,26 @@ impl TypeInfo {
     }
 }
 
+/// `#[oxeon_shared = "common@0.1"]`'s name, on a dependency's module.
+fn shared_crate(attrs: &[oxeon_syntax::ast::Attribute]) -> Option<String> {
+    use oxeon_syntax::ast::{AttrArgs, ExprKind, LitKind};
+    attrs.iter().find_map(|a| {
+        let name = a.path.segments.last()?;
+        if name.ident.name != sources::SHARED_ATTR {
+            return None;
+        }
+        match &a.args {
+            AttrArgs::Eq(e) => match &e.kind {
+                ExprKind::Lit(l) if l.kind == LitKind::Str => {
+                    Some(l.text.trim_matches('"').to_owned())
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    })
+}
+
 /// The structs declared in `items` (before `own_len`), with their layouts.
 fn declared_types(
     items: &[oxeon_syntax::ast::Item],
@@ -108,14 +128,24 @@ fn declared_types(
         match &item.kind {
             ItemKind::Mod(m) => {
                 if let Some(items) = &m.items {
-                    let prefix = format!("{prefix}{}::", m.name.name);
+                    // A dependency whose types mods share: by its name
+                    // (`common@0.1::Score`), as the host knows them.
+                    let prefix = match shared_crate(&item.attrs) {
+                        Some(shared) => format!("{shared}::"),
+                        None => format!("{prefix}{}::", m.name.name),
+                    };
                     declared_types(items, source, own_len, &prefix, layouts, out);
                 }
             }
             ItemKind::Struct(s) => {
                 // (Laid out under its path from `crate::`, as the host
                 // knows the module's own types.)
-                let host_name = format!("{}{prefix}{}", oxeon_codegen::OWN_PREFIX, s.name.name);
+                let path = format!("{prefix}{}", s.name.name);
+                let host_name = if is_shared_type(&path) {
+                    path
+                } else {
+                    format!("{}{path}", oxeon_codegen::OWN_PREFIX)
+                };
                 let Some(layout) = layouts.iter().find(|l| l.name == host_name) else {
                     continue;
                 };

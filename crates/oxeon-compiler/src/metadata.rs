@@ -316,7 +316,12 @@ fn validate(c: &Compiled) -> Result<(), String> {
     // The module's own types go by their path from `crate::`, which no
     // game's or library's type does: one named otherwise (`Health`) would
     // be taken for the game's.
+    // A dependency's shared ones by their shared name (`common@0.1::Score`,
+    // [`crate::is_shared_type`]), as the path and the layout's name both.
     for t in &c.types {
+        if crate::is_shared_type(&t.path) && t.layout.name == t.path {
+            continue;
+        }
         if t.layout.name.strip_prefix(crate::OWN_PREFIX) != Some(t.path.as_str()) {
             return wrong(format!(
                 "its own type `{}` is laid out as `{}`, not `{}{}`",

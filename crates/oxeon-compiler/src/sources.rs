@@ -40,6 +40,10 @@ pub const EXTERN_ATTR: &str = "oxeon_extern";
 /// The attribute on a dependency's root module, listing its own
 /// dependencies the same way: `#[oxeon_crate(alias = "module")]`.
 pub const CRATE_ATTR: &str = "oxeon_crate";
+/// The attribute on a dependency's root module whose types mods share:
+/// `#[oxeon_shared = "common@0.1"]`, the name the host knows them under
+/// ([`Crate::shared`]).
+pub const SHARED_ATTR: &str = "oxeon_shared";
 
 /// Reads source files: from disk, or with an editor's unsaved changes.
 pub trait Files {
@@ -91,6 +95,10 @@ pub struct Crate {
     /// Files for its root's `mod name;`s, instead of `name.ox` next to it:
     /// `ext`'s module for each extension is that extension's file.
     pub modules: Vec<(String, PathBuf)>,
+    /// What the host knows its types by, when they're shared between the
+    /// mods that depend on it (`common@0.1`: `oxeon_package::PackageInfo::shared_name`); `None` for
+    /// a crate whose types are the module's own (the root, a lone file).
+    pub shared: Option<String>,
 }
 
 impl Crate {
@@ -106,6 +114,7 @@ impl Crate {
             deps: Vec::new(),
             text: None,
             modules: Vec::new(),
+            shared: None,
         }
     }
 }
@@ -309,6 +318,9 @@ pub fn load_with(crates: &[Crate], files: &dyn Files, layout: Layout) -> Program
     ));
     for (i, c) in deps.iter().enumerate() {
         let own = attr_list(&c.deps, crates);
+        if let Some(shared) = &c.shared {
+            b.text.push_str(&format!("#[{SHARED_ATTR} = {shared:?}]\n"));
+        }
         b.text.push_str(&format!(
             "#[{CRATE_ATTR}({own})]\nmod {} {{\n",
             crate_module(i + 1, &c.name)

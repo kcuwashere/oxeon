@@ -1013,6 +1013,36 @@ impl PackageInfo {
         self.name.replace('-', "_")
     }
 
+    /// The name mods share this package's types under when they depend on
+    /// it: its crate name and the part of its version Cargo keeps
+    /// compatible (`0.1.4` is `common@0.1`, `1.2.0` is `common@1`, `0.0.3`
+    /// is `common@0.0.3`, a pre-release whole; no version is `0.0.0`), as
+    /// Cargo resolves compatible versions of a dependency to one crate.
+    pub fn shared_name(&self) -> String {
+        let version = self
+            .manifest
+            .package
+            .as_ref()
+            .and_then(|p| p.version.as_deref())
+            .unwrap_or("0.0.0");
+        let core = version.split('+').next().unwrap_or(version);
+        let compatible = if core.contains('-') {
+            core.to_owned()
+        } else {
+            let parts: Vec<&str> = core.split('.').collect();
+            let part = |i: usize| parts.get(i).copied().unwrap_or("0");
+            let zero = |s: &str| s.trim_start_matches('0').is_empty();
+            if !zero(part(0)) {
+                part(0).to_owned()
+            } else if !zero(part(1)) {
+                format!("0.{}", part(1))
+            } else {
+                format!("0.0.{}", part(2))
+            }
+        };
+        format!("{}@{compatible}", self.crate_name())
+    }
+
     /// Its `[game]`, if it's a game.
     pub fn game(&self) -> Option<&Game> {
         self.manifest.game.as_ref()
@@ -1066,6 +1096,10 @@ pub struct CrateSpec {
     /// Files of its root's modules that aren't next to it: `ext`'s module
     /// for each extension is the extension's own file.
     pub modules: Vec<(String, PathBuf)>,
+    /// For a dependency, the name mods share its types under
+    /// ([`PackageInfo::shared_name`]); `None` for the crate being built, whose
+    /// types are its own.
+    pub shared: Option<String>,
 }
 
 /// The name a package's code uses for its host extensions' crate:
@@ -1396,6 +1430,7 @@ impl Project {
             deps: Vec::new(),
             text: None,
             modules: Vec::new(),
+            shared: None,
         }];
         // Package index -> crate index, for libraries.
         let mut done: Vec<Option<usize>> = vec![None; self.packages.len()];
@@ -1444,6 +1479,7 @@ impl Project {
                 .iter()
                 .map(|e| (e.name.clone(), e.source()))
                 .collect(),
+            shared: None,
         });
         Some(crates.len() - 1)
     }
@@ -1502,6 +1538,9 @@ impl Project {
             deps: Vec::new(),
             text: None,
             modules: Vec::new(),
+            // A program's own library is its own; a dependency's types are
+            // shared with the other mods depending on it.
+            shared: (index != path[0]).then(|| package.shared_name()),
         });
         let me = crates.len() - 1;
         path.push(index);
@@ -1924,6 +1963,31 @@ mod tests {
         assert_eq!(crates[0].root, dir.join("src/main.ox"));
         assert_eq!(crates[0].deps, [("my_game".to_owned(), 1)]);
         assert_eq!(crates[1].root, dir.join("src/lib.ox"));
+        // Its own library's types are its own, not shared with mods.
+        assert_eq!(crates[1].shared, None);
+    }
+
+    /// A dependency's types are shared under its crate name and the part of
+    /// its version Cargo keeps compatible.
+    #[test]
+    fn shared_names_keep_the_compatible_version() {
+        let shared = |version: Option<&str>| {
+            let version = version.map_or(String::new(), |v| format!("version = \"{v}\"\n"));
+            let dir = tree(&[
+                (
+                    "Oxeon.toml",
+                    &format!("[package]\nname = \"my-lib\"\n{version}"),
+                ),
+                ("src/lib.ox", "pub fn f() {}\n"),
+            ]);
+            Project::find(&dir).unwrap().packages[0].shared_name()
+        };
+        assert_eq!(shared(Some("0.1.4")), "my_lib@0.1");
+        assert_eq!(shared(Some("1.2.0")), "my_lib@1");
+        assert_eq!(shared(Some("0.0.3")), "my_lib@0.0.3");
+        assert_eq!(shared(Some("1.0.0-beta.1")), "my_lib@1.0.0-beta.1");
+        assert_eq!(shared(Some("2.0.1+build.5")), "my_lib@2");
+        assert_eq!(shared(None), "my_lib@0.0.0");
     }
 
     #[test]
@@ -1958,6 +2022,9 @@ mod tests {
             [("math".to_owned(), 1), ("shapes".to_owned(), 2)]
         );
         assert_eq!(crates[2].deps, [("math".to_owned(), 1)]);
+        // Dependencies' types are shared between mods; the root's aren't.
+        let shared: Vec<Option<&str>> = crates.iter().map(|c| c.shared.as_deref()).collect();
+        assert_eq!(shared, [None, Some("math@0.0.0"), Some("shapes@0.0.0")]);
         assert_eq!(p.target_dir(), dir.join("target"));
     }
 

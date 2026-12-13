@@ -6,6 +6,11 @@
 //! laid out exactly as the mod lays it out, so its bytes are copied as they
 //! are. Reloading a mod with the same layout reuses the component, so the
 //! data survives hot reloads; a changed layout gets a new component.
+//!
+//! A dependency's type (`common@0.1::Score`, `oxeon_compiler::is_shared_type`)
+//! is shared: every mod depending on that package uses one component, or
+//! one resource, as plugins compiled into one Rust app would. Its layout,
+//! all the way down, must be the same in each ([`SharedTypes`]).
 
 use std::alloc::Layout as MemoryLayout;
 use std::any::TypeId;
@@ -22,9 +27,11 @@ use oxeon_compiler::layout::{LayoutRef, Layouts};
 
 use crate::bindings::OxeonBindings;
 
-/// Dynamic components registered for mods, by name and layout.
+/// Dynamic components registered for mods, by name, whether it's shared
+/// (kept apart, so no mod's path can make a name of its own match a shared
+/// one) and layout.
 #[derive(Resource, Default)]
-pub(crate) struct ModComponents(Vec<(String, Layout, ComponentId)>);
+pub(crate) struct ModComponents(Vec<(String, bool, Layout, ComponentId)>);
 
 #[cfg(test)]
 impl ModComponents {
@@ -77,7 +84,12 @@ impl ComponentRef {
             format!("`{name}` isn't one of the game's components or a struct the mod declares")
         })?;
         own_type(name, layout)?;
-        let id = mod_component(world, &qualified(mod_path, name), layout)?;
+        let id = mod_component(
+            world,
+            &qualified(mod_path, name),
+            oxeon_compiler::is_shared_type(name),
+            layout,
+        )?;
         Ok(ComponentRef::Mod {
             id,
             size: layout.size(),
@@ -99,19 +111,21 @@ pub(crate) fn own_type(name: &str, layout: LayoutRef<'_>) -> Result<(), String> 
 }
 
 /// The dynamic component for a mod's struct, registering it the first time.
+/// `shared` for a dependency's type ([`qualified`] leaves its name as it is).
 pub(crate) fn mod_component(
     world: &mut World,
     name: &str,
+    shared: bool,
     layout: LayoutRef<'_>,
 ) -> Result<ComponentId, String> {
     own_type(name, layout)?;
     let layout = layout.layout();
     world.init_resource::<ModComponents>();
-    if let Some((_, _, id)) = world
+    if let Some((.., id)) = world
         .resource::<ModComponents>()
         .0
         .iter()
-        .find(|(n, l, _)| n == name && l == layout)
+        .find(|(n, s, l, _)| n == name && *s == shared && l == layout)
     {
         return Ok(*id);
     }
@@ -136,7 +150,7 @@ pub(crate) fn mod_component(
     world
         .resource_mut::<ModComponents>()
         .0
-        .push((name.to_owned(), layout.clone(), id));
+        .push((name.to_owned(), shared, layout.clone(), id));
     Ok(id)
 }
 
@@ -341,8 +355,9 @@ pub(crate) fn insert_bundle(world: &mut World, entity: Entity, parts: Vec<Bundle
 pub(crate) struct ModResources(Vec<ModResource>);
 
 pub(crate) struct ModResource {
-    /// `{mod path}::{Name}`.
+    /// `{mod path}::{Name}`, or a shared one's name (`common@0.1::Score`).
     name: String,
+    shared: bool,
     pub id: ComponentId,
     pub size: usize,
     pub entity: Entity,
@@ -353,8 +368,12 @@ fn resource_name(mod_path: &str, name: &str) -> String {
 }
 
 /// The Bevy name of the mod `mod_path`'s own type `name` (as the compiler
-/// names it, `crate::enemy::Speed`): `{mod path}::enemy::Speed`.
+/// names it, `crate::enemy::Speed`): `{mod path}::enemy::Speed`. A
+/// dependency's shared type keeps its name (`common@0.1::Score`).
 pub(crate) fn qualified(mod_path: &str, name: &str) -> String {
+    if oxeon_compiler::is_shared_type(name) {
+        return name.to_owned();
+    }
     let path = name
         .strip_prefix(oxeon_compiler::OWN_PREFIX)
         .unwrap_or(name);
@@ -368,11 +387,12 @@ pub(crate) fn mod_resource<'w>(
     name: &str,
 ) -> Option<&'w ModResource> {
     let qualified = resource_name(mod_path, name);
+    let shared = oxeon_compiler::is_shared_type(name);
     world
         .get_resource::<ModResources>()?
         .0
         .iter()
-        .find(|r| r.name == qualified && world.get_entity(r.entity).is_ok())
+        .find(|r| r.name == qualified && r.shared == shared && world.get_entity(r.entity).is_ok())
 }
 
 /// Adds the mod's resource `name` (`init_resource` when `bytes` is
@@ -387,14 +407,15 @@ pub(crate) fn set_mod_resource(
 ) -> Result<(), String> {
     own_type(name, layout)?;
     let qualified = resource_name(mod_path, name);
+    let shared = oxeon_compiler::is_shared_type(name);
     // Named apart from a component of the same struct, which queries see.
-    let id = mod_component(world, &format!("{qualified} (resource)"), layout)?;
+    let id = mod_component(world, &format!("{qualified} (resource)"), shared, layout)?;
     world.init_resource::<ModResources>();
     let existing = world
         .resource::<ModResources>()
         .0
         .iter()
-        .position(|r| r.name == qualified);
+        .position(|r| r.name == qualified && r.shared == shared);
     if let Some(i) = existing {
         let (old_id, entity) = {
             let r = &world.resource::<ModResources>().0[i];
@@ -417,6 +438,7 @@ pub(crate) fn set_mod_resource(
     insert_bytes(world, entity, id, bytes.unwrap_or(&zeros));
     world.resource_mut::<ModResources>().0.push(ModResource {
         name: qualified,
+        shared,
         id,
         size: layout.size(),
         entity,
@@ -424,15 +446,26 @@ pub(crate) fn set_mod_resource(
     Ok(())
 }
 
-/// Removes a mod's resources, when the mod is removed.
+/// Removes a mod's resources, when the mod is removed (or restarted): its
+/// own, and the shared ones no other loaded mod uses ([`SharedTypes`]).
 pub(crate) fn remove_mod_resources(world: &mut World, mod_path: &str) {
+    let used: Vec<String> = world
+        .get_resource::<SharedTypes>()
+        .map(|s| s.used_by_others(mod_path))
+        .unwrap_or_default();
     let Some(mut resources) = world.get_resource_mut::<ModResources>() else {
         return;
     };
     let prefix = format!("{mod_path}::");
     let mut gone = Vec::new();
     resources.0.retain(|r| {
-        let keep = !r.name.starts_with(&prefix);
+        // (A shared one no mod uses any more, as when a reload drops the
+        // dependency, goes too.)
+        let keep = if r.shared {
+            used.contains(&r.name)
+        } else {
+            !r.name.starts_with(&prefix)
+        };
         if !keep {
             gone.push(r.entity);
         }
@@ -442,6 +475,78 @@ pub(crate) fn remove_mod_resources(world: &mut World, mod_path: &str) {
         if world.get_entity(entity).is_ok() {
             world.despawn(entity);
         }
+    }
+}
+
+/// The dependencies' types the loaded mods share (`common@0.1::Score`):
+/// each one's layout, all the way down, and the mods using it. A mod whose
+/// copy is laid out otherwise is refused while another mod uses it, so
+/// every mod reads and writes one value the same way.
+#[derive(Resource, Default)]
+pub(crate) struct SharedTypes(std::collections::HashMap<String, SharedType>);
+
+pub(crate) struct SharedType {
+    /// `ModMessages::key`: the name and every layout under it.
+    key: String,
+    /// The mods (by path) using it, the first first.
+    users: Vec<String>,
+}
+
+impl SharedTypes {
+    /// Checks the shared types in `layouts` (a module of the mod at
+    /// `mod_path`) against those the other loaded mods use, then makes
+    /// them the mod's (in place of an earlier version's).
+    pub fn take(&mut self, mod_path: &str, layouts: &Layouts) -> Result<(), String> {
+        let mine: Vec<(String, String)> = layouts
+            .iter()
+            .filter(|l| oxeon_compiler::is_shared_type(l.name()))
+            .map(|l| {
+                (
+                    l.name().to_owned(),
+                    crate::messages::ModMessages::key(l.name(), l),
+                )
+            })
+            .collect();
+        for (name, key) in &mine {
+            if let Some(t) = self.0.get(name)
+                && t.key != *key
+                && let Some(other) = t.users.iter().find(|u| *u != mod_path)
+            {
+                let shown = oxeon_compiler::shown_type_names(name);
+                let krate = name.split('@').next().unwrap_or(name);
+                return Err(format!(
+                    "`{shown}` is laid out differently than in the mod `{other}`, which uses it too: mods share `{krate}`'s types only when they're built with the same version of `{krate}` (`{}`)",
+                    name.split("::").next().unwrap_or(name)
+                ));
+            }
+        }
+        self.release(mod_path);
+        for (name, key) in mine {
+            let t = self.0.entry(name).or_insert_with(|| SharedType {
+                key: key.clone(),
+                users: Vec::new(),
+            });
+            t.key = key;
+            t.users.push(mod_path.to_owned());
+        }
+        Ok(())
+    }
+
+    /// The mod at `mod_path` no longer uses its shared types.
+    pub fn release(&mut self, mod_path: &str) {
+        self.0.retain(|_, t| {
+            t.users.retain(|u| u != mod_path);
+            !t.users.is_empty()
+        });
+    }
+
+    /// The shared types a mod other than `mod_path` uses.
+    fn used_by_others(&self, mod_path: &str) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(_, t)| t.users.iter().any(|u| u != mod_path))
+            .map(|(n, _)| n.clone())
+            .collect()
     }
 }
 
@@ -468,7 +573,7 @@ mod tests {
         };
         let layouts = Layouts::new([layout]).expect("valid");
         let layout = layouts.get("T").expect("there");
-        mod_component(world, &format!("test::T{size}x{align}"), layout).expect("registers")
+        mod_component(world, &format!("test::T{size}x{align}"), false, layout).expect("registers")
     }
 
     #[test]

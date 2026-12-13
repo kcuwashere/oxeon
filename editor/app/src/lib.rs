@@ -500,6 +500,7 @@ pub fn build(
             deps: s.deps,
             text: s.text,
             modules: s.modules,
+            shared: s.shared,
         })
         .collect::<Vec<_>>();
     // The `editor` library, a crate of its own the plugin may use.
@@ -511,6 +512,7 @@ pub fn build(
         deps: Vec::new(),
         text: Some(LIBRARY.to_owned()),
         modules: Vec::new(),
+        shared: None,
     });
     let library = crates.len() - 1;
     if !crates[0].deps.iter().any(|(name, _)| name == "editor") {

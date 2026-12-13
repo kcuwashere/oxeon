@@ -189,9 +189,19 @@ pub fn save_mods(world: &mut World) -> SavedMods {
         .map(|e| e.id())
         .collect();
     for entity in entities {
+        // A dependency's type mods share is one component: saved once,
+        // under the first mod declaring it.
+        let mut seen = Vec::new();
         let components = types
             .iter()
             .filter(|t| t.kind == ModTypeKind::Component)
+            .filter(|t| match t.component {
+                Some(c) if !seen.contains(&c) => {
+                    seen.push(c);
+                    true
+                }
+                _ => false,
+            })
             .filter_map(|t| {
                 Some(SavedComponent {
                     mod_path: t.mod_path.clone(),
@@ -205,7 +215,14 @@ pub fn save_mods(world: &mut World) -> SavedMods {
             components,
         });
     }
+    let mut seen = Vec::new();
     for t in types.iter().filter(|t| t.kind == ModTypeKind::Resource) {
+        // (A shared one once.)
+        let name = t.qualified_name();
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name);
         if let Some(value) = t.save_resource(world) {
             saved.resources.push(SavedComponent {
                 mod_path: t.mod_path.clone(),
@@ -234,10 +251,17 @@ pub fn load_mods(
             .or_insert_with(|| world.spawn_empty().id());
     }
     let mut report = LoadReport::default();
+    // A dependency's type mods share (`common@0.1::Score`) loads into
+    // whichever loaded mod declares it, if the one saved with it is gone.
     let find = |world: &World, c: &SavedComponent| {
-        world
-            .resource::<ModTypes>()
+        let types = world.resource::<ModTypes>();
+        types
             .get(&c.mod_path, &c.path)
+            .or_else(|| {
+                oxeon_compiler::is_shared_type(&c.path)
+                    .then(|| types.iter().find(|t| t.path == c.path))
+                    .flatten()
+            })
             .cloned()
     };
     for e in &saved.entities {
