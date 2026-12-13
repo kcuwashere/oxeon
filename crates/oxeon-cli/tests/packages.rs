@@ -413,6 +413,9 @@ fn an_editor_plugin_is_checked_with_the_editor_library() {
     let (ok, _, err) = oxeon(&d, &["check"]);
     assert!(ok, "{err}");
     assert!(!err.contains("note: `"), "{err}");
+    // A game's bindings don't apply to it: refused, not ignored.
+    let (ok, _, err) = oxeon(&d, &["build", "--bindings", "b.ox"]);
+    assert!(!ok && err.contains("`--bindings` doesn't apply"), "{err}");
     write(
         &d.join("Oxeon.toml"),
         "[package]\nname = \"p\"\nkind = \"mod\"\n",

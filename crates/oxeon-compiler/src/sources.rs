@@ -312,8 +312,9 @@ pub const EDITOR_LIBRARY: &str = oxeon_types::prelude::EDITOR_LIBRARY;
 /// Adds the `editor` library ([`EDITOR_LIBRARY`]) to `crates` as a crate
 /// named `editor`, and makes it a dependency of `crates[0]` (unless it has
 /// one by that name): what an editor plugin, a package with `[editor]`, is
-/// built and checked with, against the editor's bindings
-/// ([`crate::editor_prelude`]).
+/// built and checked with. Its re-exports (`pub use Theme;`, the events)
+/// resolve only against the editor's bindings: a caller compiles with
+/// [`crate::editor_prelude`] or the app's own `OxeonBindings.prelude`.
 pub fn add_editor_library(crates: &mut Vec<Crate>) {
     let text = EDITOR_LIBRARY.to_owned();
     crates.push(Crate {

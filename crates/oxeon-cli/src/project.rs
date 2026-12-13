@@ -463,7 +463,14 @@ fn compiler_target(
     note: bool,
 ) -> Result<(oxeon_compiler::Target, String), String> {
     Ok(if is_mod(package) && package.manifest.editor.is_some() {
-        // An editor plugin's host is the editor's app: its bindings.
+        // An editor plugin's host is the editor's app: its bindings, never
+        // a game's.
+        if bindings.is_some() {
+            return Err(format!(
+                "`--bindings` doesn't apply to `{}`: an editor plugin (`[editor]`) is checked with the editor's bindings",
+                package.name
+            ));
+        }
         (
             oxeon_compiler::Target::Mod,
             oxeon_compiler::editor_prelude(),
