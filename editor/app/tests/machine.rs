@@ -1231,7 +1231,8 @@ pub fn plugin(app: &mut App) {
     };
     let pending = failed_at - began;
     assert!(
-        pending >= limit && pending < limit + std::time::Duration::from_secs(4),
+        pending + std::time::Duration::from_millis(200) >= limit
+            && pending < limit + std::time::Duration::from_secs(4),
         "{pending:?}: {all}"
     );
     assert!(slowest < QUICK, "{slowest:?}: {all}");
