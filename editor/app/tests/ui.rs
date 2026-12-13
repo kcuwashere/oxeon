@@ -855,3 +855,21 @@ fn a_wrong_docks_file_starts_with_the_first_sizes() {
     assert_eq!(*app.world().resource::<DockSizes>(), DockSizes::default());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "left = [\n");
 }
+
+/// A `docks.toml` that's a folder: the editor starts with the first
+/// sizes, and saving after a drag fails with a warning, not a panic.
+#[test]
+fn a_docks_file_thats_a_folder_starts_and_runs() {
+    let root = folder("docks-folder");
+    let config = root.join("config");
+    let file = config.join(oxeon_editor_app::docks::DOCKS_FILE);
+    std::fs::create_dir_all(&file).unwrap();
+    let (mut app, _, _) = start(Editor::with_config(&config), 2);
+    assert_eq!(*app.world().resource::<DockSizes>(), DockSizes::default());
+    for size in [300.0, 400.0] {
+        app.world_mut().resource_mut::<DockSizes>().left = Some(size);
+        app.update();
+    }
+    assert_eq!(app.world().resource::<DockSizes>().left, Some(400.0));
+    assert!(file.is_dir());
+}

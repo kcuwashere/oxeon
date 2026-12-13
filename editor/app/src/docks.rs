@@ -15,6 +15,7 @@
 //! [`MAX_SAVED`]. The file is written to a temporary file beside it, then
 //! renamed over it, so a crash never leaves half of one.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use bevy_ecs::prelude::*;
@@ -30,6 +31,9 @@ pub const MIN_SAVED: f32 = MIN_DOCK;
 
 /// The largest size read back, in logical pixels.
 pub const MAX_SAVED: f32 = 10_000.0;
+
+/// The most of `docks.toml` read: a longer file is wrong.
+pub const MAX_FILE: u64 = 64 * 1024;
 
 const DOCKS: [(Dock, &str); 3] = [
     (Dock::Left, "left"),
@@ -87,7 +91,19 @@ pub fn render(sizes: &DockSizes) -> String {
 /// where there's no file, and with a warning where it's wrong.
 pub fn read(config: &Path) -> (DockSizes, Option<String>) {
     let path = config.join(DOCKS_FILE);
-    match std::fs::read_to_string(&path) {
+    let text = std::fs::File::open(&path).and_then(|file| {
+        let mut text = String::new();
+        file.take(MAX_FILE + 1).read_to_string(&mut text)?;
+        Ok(text)
+    });
+    match text {
+        Ok(text) if text.len() as u64 > MAX_FILE => (
+            DockSizes::default(),
+            Some(format!(
+                "{}: it's longer than {MAX_FILE} bytes: the docks keep their first sizes",
+                path.display()
+            )),
+        ),
         Ok(text) => {
             let (sizes, wrong) = parse(&text);
             (sizes, wrong.map(|w| format!("{}: {w}", path.display())))
@@ -205,6 +221,40 @@ mod tests {
         assert!(wrong.contains("`left` isn't a number"), "{wrong}");
         assert!(wrong.contains("`right` isn't a finite number"), "{wrong}");
         assert!(!wrong.contains('\n'), "one line: {wrong}");
+    }
+
+    #[test]
+    fn nan_falls_back_for_its_dock_alone() {
+        let (sizes, wrong) = parse("left = nan\nright = 250\n");
+        assert_eq!(sizes.left, None);
+        assert_eq!(sizes.right, Some(250.0));
+        assert!(wrong.unwrap().contains("`left` isn't a finite number"));
+    }
+
+    #[test]
+    fn a_file_too_long_or_a_folder_falls_back_and_isnt_written_over() {
+        let dir = std::env::temp_dir().join(format!("oxeon-docks-long-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(DOCKS_FILE);
+        let long = format!("left = 300\n{}", "#".repeat(MAX_FILE as usize));
+        std::fs::write(&file, long).unwrap();
+        let (sizes, wrong) = read(&dir);
+        assert_eq!(sizes, DockSizes::default());
+        assert!(wrong.unwrap().contains("longer than"));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let (sizes, wrong) = read(&dir);
+        assert_eq!(sizes, DockSizes::default());
+        assert!(wrong.unwrap().contains("could not read it"));
+        assert!(write(&dir, &DockSizes::default()).is_err());
+        assert!(file.is_dir());
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temporary file left"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
