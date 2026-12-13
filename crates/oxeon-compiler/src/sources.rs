@@ -304,23 +304,19 @@ pub fn load_file_with(path: &Path, files: &dyn Files, layout: Layout) -> Program
     b.finish()
 }
 
-/// The `editor` library's source (`oxeon-types`' `library/editor/editor.ox`),
-/// without the editor app's own names ([`add_editor_library`]).
+/// The `editor` library's source (`oxeon-types`' `library/editor/editor.ox`).
+/// Its re-exports of the editor app's own names (`editor::Theme`, its
+/// events) resolve against the app's bindings ([`crate::editor_prelude`]).
 pub const EDITOR_LIBRARY: &str = oxeon_types::prelude::EDITOR_LIBRARY;
 
 /// Adds the `editor` library ([`EDITOR_LIBRARY`]) to `crates` as a crate
 /// named `editor`, and makes it a dependency of `crates[0]` (unless it has
 /// one by that name): what an editor plugin, a package with `[editor]`, is
-/// built and checked with. `app_names` adds its re-exports of the editor
-/// app's own names (`editor::Theme`, its events), which only the app's
-/// bindings define: the app sets it, `oxeon check` and the language server
-/// don't.
-pub fn add_editor_library(crates: &mut Vec<Crate>, app_names: bool) {
-    let mut text = EDITOR_LIBRARY.to_owned();
-    if app_names {
-        text.push('\n');
-        text.push_str(oxeon_types::prelude::EDITOR_APP_NAMES);
-    }
+/// built and checked with. Its re-exports (`pub use Theme;`, the events)
+/// resolve only against the editor's bindings: a caller compiles with
+/// [`crate::editor_prelude`] or the app's own `OxeonBindings.prelude`.
+pub fn add_editor_library(crates: &mut Vec<Crate>) {
+    let text = EDITOR_LIBRARY.to_owned();
     crates.push(Crate {
         name: "editor".to_owned(),
         root: PathBuf::from("<editor>/lib.ox"),

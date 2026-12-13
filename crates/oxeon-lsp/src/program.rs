@@ -122,7 +122,7 @@ fn in_package(path: &Path, files: &Overlay) -> Option<View> {
         // An editor plugin (`[editor]`) gets the `editor` library, as the
         // editor's app builds it.
         if package.manifest.editor.is_some() {
-            sources::add_editor_library(&mut crates, false);
+            sources::add_editor_library(&mut crates);
         }
         let program = sources::load_with(&crates, files, Layout::Contiguous);
         if program.map.files.iter().any(|f| f.path == path) {
@@ -138,7 +138,12 @@ fn in_package(path: &Path, files: &Overlay) -> Option<View> {
             // bindings, found as `oxeon build` finds them (the bindings
             // file in its folder or the one above, not the game's Rust
             // source), or the games' common prelude without them.
-            let target = if is_mod {
+            let target = if is_mod && package.manifest.editor.is_some() {
+                // An editor plugin's host is the editor's app: its
+                // bindings, as `oxeon check` and the app use.
+                prelude.push_str(&oxeon_compiler::editor_prelude());
+                oxeon_compiler::Target::Mod
+            } else if is_mod {
                 let bindings = oxeon_package::package_bindings(&package.dir)
                     .and_then(|f| std::fs::read_to_string(f).ok());
                 match bindings {

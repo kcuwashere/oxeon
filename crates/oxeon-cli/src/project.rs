@@ -433,7 +433,7 @@ fn load(project: &Project, index: usize, target: Target) -> Result<Program, Exit
     // An editor plugin (`[editor]`) gets the `editor` library, as the
     // editor's app builds it.
     if project.packages[index].manifest.editor.is_some() {
-        sources::add_editor_library(&mut crates, false);
+        sources::add_editor_library(&mut crates);
     }
     Ok(sources::load(&crates, &Disk))
 }
@@ -451,7 +451,8 @@ pub(crate) fn compile(
 
 /// What a package's `target` is compiled as, and with what besides the
 /// language's prelude: a mod's (`[package] kind = "mod"`) reaches the
-/// game, not the system, with Bevy's types and the game's ([`mod_prelude`]);
+/// game, not the system, with Bevy's types and the game's ([`mod_prelude`]),
+/// an editor plugin's (a mod with `[editor]`) with the editor app's;
 /// a game's (`[game]`) has Bevy's types and built-ins bound, and reaches
 /// the system through its `[sandbox]`, and its program is the game's root
 /// module, with `plugin(app)`.
@@ -461,7 +462,20 @@ fn compiler_target(
     bindings: Option<&Path>,
     note: bool,
 ) -> Result<(oxeon_compiler::Target, String), String> {
-    Ok(if is_mod(package) {
+    Ok(if is_mod(package) && package.manifest.editor.is_some() {
+        // An editor plugin's host is the editor's app: its bindings, never
+        // a game's.
+        if bindings.is_some() {
+            return Err(format!(
+                "`--bindings` doesn't apply to `{}`: an editor plugin (`[editor]`) is checked with the editor's bindings",
+                package.name
+            ));
+        }
+        (
+            oxeon_compiler::Target::Mod,
+            oxeon_compiler::editor_prelude(),
+        )
+    } else if is_mod(package) {
         (
             oxeon_compiler::Target::Mod,
             mod_prelude(&package.dir, bindings, note)?,

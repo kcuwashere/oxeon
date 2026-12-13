@@ -878,3 +878,18 @@ pub mod json {
         }
     }
 }
+
+// The editor app's own names, which its bindings declare (the app's
+// resources and events, `bindings.gen.ox` for `oxeon check` and the
+// language server), re-exported here as `editor::`.
+
+/// The current theme, a resource of the editor's world: a plugin's system
+/// takes `Res<editor::Theme>` and styles its nodes with its tokens
+/// (`BackgroundColor(theme.surface)`), never colours or sizes of its own.
+pub use Theme;
+
+/// The core's events, for a plugin's observers (`fn on_edit(e:
+/// On<editor::EditApplied>)`): ids only, read with a call. Observing one
+/// needs `read`, but `ThemeChanged` (read `Res<editor::Theme>`) none.
+/// (They're the editor's, given as a game gives its events.)
+pub use {EditApplied, EditReverted, EventsDropped, SelectionChanged, SessionAttached, SessionDetached, SessionLost, ThemeChanged};
