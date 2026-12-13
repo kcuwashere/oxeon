@@ -1,0 +1,1 @@
+- The editor's hierarchy example pages through all of a game's entities, 500 a frame, and shows the tree once the last page is in (the last complete tree meanwhile), instead of the first 500 only.

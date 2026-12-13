@@ -7,10 +7,14 @@
 //! and change. It shows how a panel follows a game:
 //!
 //! - `ui.panel` makes the panel, from a system, in the left dock;
-//! - one `world.entities` gives the first page of the entities (500) with
-//!   their names, stable ids and parents, in one frame of the game's, so
-//!   the tree is never half old; the rest are counted, not shown (an
-//!   entity whose parent is past the page shows as a root);
+//! - `world.entities_page` reads the entities (names, stable ids, parents)
+//!   a page of 500 a frame, collecting them in the plugin; when the last
+//!   page has come (`truncated` 0) the selection is read the same way and
+//!   the tree is built once from all of them, so the panel shows the last
+//!   complete tree while a long read goes on, never a partial one. (Each
+//!   page is read from the game's list as it is then: entities spawned or
+//!   despawned between pages can shift the pages, so a tree of a game that
+//!   changes meanwhile can miss or repeat a row until the next read.)
 //!   `session.list` finds the game the command line works on (the newest
 //!   still attached);
 //! - the sessions' and the edit log's events, and `core.theme_changed`,
@@ -39,6 +43,8 @@ const PANEL: &str = "tree";
 const SHOWN: usize = 50;
 /// How often the tree is read again, in seconds, without an event.
 const EVERY: f32 = 1.0;
+/// Entities (and selected ones) read a page a frame: the most a call takes.
+const PAGE: u64 = 500;
 /// Deeper than this, lines are indented no further.
 const MAX_INDENT: usize = 8;
 
@@ -50,8 +56,26 @@ struct Tree {
     failed: bool,
     /// A session, an edit or the theme changed since the rows were made.
     stale: bool,
-    /// When the tree was last read, in seconds since the editor started.
+    /// When the last read began, in seconds since the editor started.
     read_at: f32,
+    /// A read is going on, a page a frame.
+    reading: bool,
+    /// The session being read, and whether its entities are all read (the
+    /// selection's pages come next).
+    session: u32,
+    entities_done: bool,
+    /// What the read has so far: entities in the game's order, selected ones.
+    pending: Vec<Row>,
+    selection: Vec<u64>,
+}
+
+/// An entity as listed. (`parent` is 0 for none: no entity's bits are 0.)
+struct Row {
+    entity: u64,
+    parent: u64,
+    name: String,
+    id: String,
+    display: String,
 }
 
 /// The node holding the rows, made again on each refresh.
@@ -162,16 +186,53 @@ fn refresh(
         }
     }
     let now = time.elapsed_secs();
-    if !tree.stale && now - tree.read_at < EVERY {
-        return;
+    if !tree.reading {
+        if !tree.stale && now - tree.read_at < EVERY {
+            return;
+        }
+        tree.stale = false;
+        tree.read_at = now;
+        tree.reading = true;
+        tree.entities_done = false;
+        tree.pending = Vec::new();
+        tree.selection = Vec::new();
+        match current() {
+            Ok(Some(session)) => tree.session = session,
+            Ok(None) => {
+                tree.reading = false;
+                tree.session = 0;
+            }
+            Err(e) => {
+                tree.reading = false;
+                tree.session = 0;
+                warn!("hierarchy: {}: {}", e.code, e.message);
+            }
+        }
     }
-    tree.stale = false;
-    tree.read_at = now;
-    // An error is shown in the panel, and the tree read again in a second
-    // (a game slow to answer, say), rather than logged every second.
-    let lines = match read() {
-        Ok(lines) => lines,
-        Err(e) => vec![line(format!("{}: {}", e.code, e.message), Tone::Warning)],
+    // One page a frame (the last entities' page and the first selection's
+    // together). An error is shown in the panel, and the tree read again
+    // in a second (a game slow to answer, say), rather than logged every
+    // second.
+    let lines = if tree.session == 0 {
+        tree.reading = false;
+        vec![line("No game attached".to_string(), Tone::Muted)]
+    } else {
+        match step(&mut tree) {
+            Ok(false) => return,
+            Ok(true) => {
+                tree.reading = false;
+                let rows = std::mem::take(&mut tree.pending);
+                let selected: HashSet<u64> = tree.selection.iter().copied().collect();
+                let lines = lines_of(&rows, &selected, tree.session);
+                tree.selection = Vec::new();
+                lines
+            }
+            Err(e) => {
+                tree.reading = false;
+                tree.pending = Vec::new();
+                vec![line(format!("{}: {}", e.code, e.message), Tone::Warning)]
+            }
+        }
     };
     for old in &rows {
         commands.entity(old).despawn();
@@ -214,37 +275,57 @@ fn refresh(
     }
 }
 
-/// The panel's lines: a summary, then the tree.
-fn read() -> Result<Vec<Line>, editor::Error> {
-    let session = match current()? {
-        Some(session) => session,
-        None => return Ok(vec![line("No game attached".to_string(), Tone::Muted)]),
-    };
-    let entities = editor::world::entities(session)?;
-    let empty = editor::Json::Array(Vec::new());
-    let rows = entities.get("rows").unwrap_or(&empty);
-    let truncated = entities.get("truncated").and_then(|t| t.as_u64()).unwrap_or(0);
-    let mut lines = tree_lines(rows, truncated);
-    // Each entity's line picks it; the selected ones (of this session)
-    // show as such.
-    let selection = editor::selection::get()?;
-    let mut selected: HashSet<u64> = HashSet::new();
-    if selection.get("session").and_then(|s| s.as_u64()) == Some(session as u64) {
-        if let Some(list) = selection.get("entities") {
-            for i in 0..list.len() {
-                if let Some(entity) = list.at(i).and_then(|e| e.as_u64()) {
-                    selected.insert(entity);
-                }
+/// One page more of the read: true when everything is read.
+fn step(tree: &mut Tree) -> Result<bool, editor::Error> {
+    if !tree.entities_done {
+        let offset = tree.pending.len() as u64;
+        let page = editor::world::entities_page(tree.session, offset, PAGE)?;
+        let empty = editor::Json::Array(Vec::new());
+        let rows = page.get("rows").unwrap_or(&empty);
+        for i in 0..rows.len() {
+            if let Some(row) = rows.at(i) {
+                tree.pending.push(Row {
+                    entity: entity(row).unwrap_or(0),
+                    parent: row.get("parent").and_then(|p| p.as_u64()).unwrap_or(0),
+                    name: row.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string(),
+                    id: row.get("id").and_then(|n| n.as_str()).unwrap_or("").to_string(),
+                    display: row.get("display").and_then(|d| d.as_str()).unwrap_or("?").to_string(),
+                });
             }
         }
+        let truncated = page.get("truncated").and_then(|t| t.as_u64()).unwrap_or(0);
+        if truncated != 0 && rows.len() > 0 {
+            return Ok(false);
+        }
+        tree.entities_done = true;
     }
+    let offset = tree.selection.len() as u64;
+    let page = editor::selection::get_page(offset, PAGE)?;
+    if page.get("session").and_then(|s| s.as_u64()) != Some(tree.session as u64) {
+        return Ok(true);
+    }
+    let empty = editor::Json::Array(Vec::new());
+    let list = page.get("entities").unwrap_or(&empty);
+    for i in 0..list.len() {
+        if let Some(e) = list.at(i).and_then(|e| e.as_u64()) {
+            tree.selection.push(e);
+        }
+    }
+    let truncated = page.get("truncated").and_then(|t| t.as_u64()).unwrap_or(0);
+    Ok(truncated == 0 || list.len() == 0)
+}
+
+/// The panel's lines: a summary, then the tree; the selected entities
+/// (of this session) show as such, each line picks its entity.
+fn lines_of(rows: &Vec<Row>, selected: &HashSet<u64>, session: u32) -> Vec<Line> {
+    let mut lines = tree_lines(rows);
     for l in lines.iter_mut() {
         if let Some((_, entity)) = l.pick {
             l.pick = Some((session, entity));
             l.selected = selected.contains(&entity);
         }
     }
-    Ok(lines)
+    lines
 }
 
 /// The game the command line works on: the newest session still attached.
@@ -264,28 +345,25 @@ fn current() -> Result<Option<u32>, editor::Error> {
 
 /// The tree's lines, depth first, each entity under its parent, children
 /// in the list's order (by index). An entity whose parent isn't listed is
-/// a root. `truncated` counts the entities after `rows`' page.
-fn tree_lines(rows: &editor::Json, truncated: u64) -> Vec<Line> {
+/// a root.
+fn tree_lines(rows: &Vec<Row>) -> Vec<Line> {
     let count = rows.len();
-    let mut listed: HashMap<u64, usize> = HashMap::new();
-    for i in 0..count {
-        if let Some(entity) = rows.at(i).and_then(|row| entity(row)) {
-            listed.insert(entity, i);
-        }
+    let mut listed: HashSet<u64> = HashSet::new();
+    for row in rows.iter() {
+        listed.insert(row.entity);
     }
     let mut children: HashMap<u64, Vec<usize>> = HashMap::new();
     let mut roots: Vec<usize> = Vec::new();
     for i in 0..count {
-        let parent = rows.at(i).and_then(|row| row.get("parent")).and_then(|p| p.as_u64());
-        match parent {
-            Some(parent) if listed.contains_key(&parent) => {
-                children.entry(parent).or_insert_with(Vec::new).push(i);
-            }
-            _ => roots.push(i),
+        let parent = rows[i].parent;
+        if parent != 0 && listed.contains(&parent) {
+            children.entry(parent).or_insert_with(Vec::new).push(i);
+        } else {
+            roots.push(i);
         }
     }
 
-    let total = count as u64 + truncated;
+    let total = count as u64;
     let mut lines = vec![line(summary(total), Tone::Muted)];
     // A stack of (row, depth), the next to show on top.
     let mut stack: Vec<(usize, usize)> = Vec::new();
@@ -298,13 +376,10 @@ fn tree_lines(rows: &editor::Json, truncated: u64) -> Vec<Line> {
             Some(next) => next,
             None => break,
         };
-        let row = match rows.at(i) {
-            Some(row) => row,
-            None => continue,
-        };
+        let row = &rows[i];
         lines.push(describe(row, depth));
         shown += 1;
-        if let Some(kids) = entity(row).and_then(|e| children.get(&e)) {
+        if let Some(kids) = children.get(&row.entity) {
             for &kid in kids.iter().rev() {
                 stack.push((kid, depth + 1));
             }
@@ -332,25 +407,24 @@ fn summary(count: u64) -> String {
 /// An entity's line, indented by its depth: its name, then how the
 /// command line names it, `#id` or `12v0` (`Score #score`,
 /// `Centre mark 5v0`). One with neither name nor stable id is muted.
-fn describe(row: &editor::Json, depth: usize) -> Line {
+fn describe(row: &Row, depth: usize) -> Line {
     let mut text = "  ".repeat(depth.min(MAX_INDENT));
-    let name = row.get("name").and_then(|n| n.as_str());
-    let id = row.get("id").and_then(|i| i.as_str());
-    if let Some(name) = name {
-        text.push_str(name);
+    let named = !row.name.is_empty();
+    let has_id = !row.id.is_empty();
+    if named {
+        text.push_str(&row.name);
         text.push(' ');
     }
-    match id {
-        Some(id) => {
-            text.push('#');
-            text.push_str(id);
-        }
-        None => text.push_str(row.get("display").and_then(|d| d.as_str()).unwrap_or("?")),
+    if has_id {
+        text.push('#');
+        text.push_str(&row.id);
+    } else {
+        text.push_str(&row.display);
     }
-    let tone = if name.is_none() && id.is_none() { Tone::Muted } else { Tone::Text };
+    let tone = if !named && !has_id { Tone::Muted } else { Tone::Text };
     let mut l = line(text, tone);
-    // The session is filled in by `read`.
-    l.pick = entity(row).map(|e| (0, e));
+    // The session is filled in by `lines_of`.
+    l.pick = Some((0, row.entity));
     l
 }
 
