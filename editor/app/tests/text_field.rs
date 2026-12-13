@@ -321,6 +321,21 @@ fn focus_goes_with_a_click_elsewhere_the_node_or_the_plugin() {
         "`q` typed nowhere"
     );
 
+    // Its panel hidden (an ancestor `Display::None`): the keys go to the
+    // command line again, not to a field no one sees.
+    let mut run = Run::start("hidden");
+    let field = run.field().unwrap();
+    assert!(text_field::focus(run.app.world_mut(), field));
+    let parent = run.app.world().get::<ChildOf>(field).unwrap().parent();
+    run.app
+        .world_mut()
+        .get_mut::<bevy::ui::Node>(parent)
+        .unwrap()
+        .display = bevy::ui::Display::None;
+    run.frame();
+    assert_eq!(run.focused(), None);
+    assert!(!run.app.world().get::<TextField>(field).unwrap().focused);
+
     // A plugin's field, its plugin uninstalled.
     let mut run = Run::start("uninstalled");
     let field = run.field().unwrap();

@@ -133,12 +133,19 @@ fn mark(world: &mut World, before: Option<Entity>, field: Entity) {
 }
 
 /// Drops the focus if its field went (despawned, or `TextField` taken
-/// off): the keys go to the command line again.
+/// off) or is no longer shown (its panel hidden): the keys go to the
+/// command line again, never to a field the user can't see.
 pub(crate) fn keep(world: &mut World) {
-    if let Some(field) = focused(world)
-        && world.get::<TextField>(field).is_none()
-    {
+    let Some(field) = focused(world) else {
+        return;
+    };
+    if world.get::<TextField>(field).is_none() {
         world.resource_mut::<Focus>().0 = None;
+    } else if !shown(world, field) {
+        world.resource_mut::<Focus>().0 = None;
+        if let Some(mut f) = world.get_mut::<TextField>(field) {
+            f.focused = false;
+        }
     }
 }
 
@@ -171,7 +178,13 @@ pub(crate) fn key(
             value.focused = false;
             world.trigger(TextSubmitted { entity: field });
         }
-        Key::Escape => focus.0 = None,
+        Key::Escape => {
+            let field = editing.field;
+            focus.0 = None;
+            if let Some(mut f) = world.get_mut::<TextField>(field) {
+                f.focused = false;
+            }
+        }
         _ => {
             command_line::edit(
                 &mut editing.text,

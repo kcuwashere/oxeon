@@ -196,12 +196,16 @@ impl Run {
         name: &str,
         done: impl Fn(&[(String, Color)]) -> bool,
     ) -> Vec<(String, Color)> {
-        for _ in 0..50 {
+        // (Bound by the clock, not a frame count: a panel's reads come
+        // on their own timers.)
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             let lines = self.lines(name);
             if done(&lines) {
                 return lines;
             }
             self.frames(1);
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!(
             "not shown: {:?} {:?} {:?} {:?}",
