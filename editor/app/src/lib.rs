@@ -62,7 +62,9 @@ pub const CALL_TIME_LIMIT: Duration = Duration::from_millis(250);
 /// The longest a plugin's call waits on the machine: a connection, a
 /// lookup, a read or write, accepting, or a child it runs (killed then).
 /// Past it the call fails with `TimedOut`, so a plugin never holds the
-/// editor's frame for longer (`oxeon_runtime::PluginBounds`).
+/// editor's frame for longer (`oxeon_runtime::PluginBounds`). No wait
+/// outlasts the call's [`CALL_TIME_LIMIT`] either: the call then fails as
+/// one running too long does, at once.
 pub const MACHINE_WAIT: Duration = Duration::from_secs(5);
 
 /// How long the editor's start waits for one plugin's build, by default

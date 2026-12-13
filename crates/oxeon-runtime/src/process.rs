@@ -18,8 +18,9 @@
 //!
 //! An editor plugin's children ([`crate::PluginBounds`]) are bounded: each
 //! wait for one (`wait`, `wait_output`, reading its output, writing its
-//! input) lasts at most the bound, past which the call fails with
-//! `TimedOut` and the child is killed (on Unix with its process group, so
+//! input) lasts at most the bound, and no longer than what's left of the
+//! plugin's call ([`crate::PluginWaits::wait`]), past which the call fails
+//! with `TimedOut` and the child is killed (on Unix with its process group, so
 //! what it started goes too; on Windows only the child); a child starts
 //! in the plugin's folder unless told otherwise, with no input, output or
 //! error of the editor's, and git never prompts (`GIT_TERMINAL_PROMPT=0`).
@@ -57,8 +58,9 @@ pub(crate) struct ProcessState {
     room_held: Arc<AtomicUsize>,
     /// Its handles and the children it let go of.
     children: Arc<Children>,
-    /// An editor plugin's bounds (`None` for a program).
-    plugin: Option<Arc<crate::PluginBounds>>,
+    /// An editor plugin's bounds (`None` for a program), shared with its
+    /// connections ([`crate::net::NetState::plugin`]).
+    pub(crate) plugin: Option<Arc<crate::PluginWaits>>,
     /// For a plugin, the child each pipe's handle came from: killed when
     /// a wait on the pipe outlasts the bound.
     owners: Arc<Mutex<std::collections::HashMap<u32, Weak<Entry>>>>,
@@ -85,16 +87,24 @@ impl Drop for Children {
         if !self.groups {
             return;
         }
+        // Each killed here, and reaped on a thread of its own: this runs on
+        // the editor's frame (a plugin unloaded or reloaded), and a killed
+        // child can take a while to end (one in the middle of a read from
+        // a slow disk).
+        let mut ended = Vec::new();
         let table = self.table.get_mut().unwrap_or_else(|e| e.into_inner());
         for entry in table.drain(..).flatten() {
             if let Entry::Child(c) = &*entry {
-                end(&mut c.lock().unwrap_or_else(|e| e.into_inner()), true);
+                end(&mut c.lock().unwrap_or_else(|e| e.into_inner()));
+                ended.push(entry);
             }
         }
         let detached = self.detached.get_mut().unwrap_or_else(|e| e.into_inner());
         for mut c in detached.drain(..) {
-            end(&mut c, true);
+            end(&mut c);
+            ended.push(Arc::new(Entry::Child(Mutex::new(c))));
         }
+        reap_later(ended);
     }
 }
 
@@ -171,7 +181,10 @@ impl ProcessState {
                 detached: Mutex::default(),
                 groups: grants.plugin.is_some(),
             }),
-            plugin: grants.plugin.clone().map(Arc::new),
+            plugin: grants
+                .plugin
+                .clone()
+                .map(|b| Arc::new(crate::PluginWaits::new(b))),
             owners: Arc::default(),
         }
     }
@@ -222,7 +235,7 @@ impl ProcessState {
         if self.children.groups
             && let Entry::Child(child) = &*entry
         {
-            end(&mut child.lock().unwrap_or_else(|e| e.into_inner()), false);
+            end(&mut child.lock().unwrap_or_else(|e| e.into_inner()));
         }
         if let Ok(Entry::Child(child)) = Arc::try_unwrap(entry) {
             let mut child = child.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -595,7 +608,7 @@ fn spawn(state: &ProcessState, request: Request) -> Result<[u32; 4], i32> {
         // A plugin's child starts in the plugin's folder, not the
         // editor's.
         (None, Some(p)) => {
-            command.current_dir(&p.dir);
+            command.current_dir(&p.bounds.dir);
         }
         (None, None) => {}
     }
@@ -710,7 +723,7 @@ fn wait_output(
     let ((out_bytes, out_fits), (err_bytes, err_fits)) = match &state.plugin {
         None => read_pipes(state, out_pipe, err_pipe),
         Some(p) => {
-            let deadline = Instant::now() + p.wait;
+            let deadline = Instant::now() + p.wait();
             match read_pipes_until(state, out_pipe, err_pipe, deadline) {
                 Ok(read) => {
                     let entry = state.get(child).ok_or(EBADF)?;
@@ -988,7 +1001,7 @@ fn pipe_read(state: &ProcessState, pipe: i32, size: usize) -> Result<Vec<u8>, i3
     // reads it, which the child's end ends.
     #[cfg(unix)]
     let read = {
-        let deadline = Instant::now() + p.wait;
+        let deadline = Instant::now() + p.wait();
         let fd = match &*entry {
             Entry::Stdout(p) => fd_of(&*p.lock().unwrap_or_else(|e| e.into_inner())),
             Entry::Stderr(p) => fd_of(&*p.lock().unwrap_or_else(|e| e.into_inner())),
@@ -1001,7 +1014,7 @@ fn pipe_read(state: &ProcessState, pipe: i32, size: usize) -> Result<Vec<u8>, i3
         }
     };
     #[cfg(not(unix))]
-    let read = within(p.wait, move || read_from(&entry)).and_then(|r| r);
+    let read = within(p.wait(), move || read_from(&entry)).and_then(|r| r);
     read.inspect_err(|e| {
         if *e == ETIMEDOUT {
             state.kill_owner(pipe);
@@ -1038,7 +1051,7 @@ fn pipe_write(state: &ProcessState, pipe: i32, bytes: Vec<u8>) -> Result<usize, 
     // Elsewhere a thread writes, which the child's end ends.
     #[cfg(unix)]
     let wrote = {
-        let deadline = Instant::now() + p.wait;
+        let deadline = Instant::now() + p.wait();
         let Entry::Stdin(pipe_in) = &*entry else {
             return Err(EBADF);
         };
@@ -1050,7 +1063,7 @@ fn pipe_write(state: &ProcessState, pipe: i32, bytes: Vec<u8>) -> Result<usize, 
         }
     };
     #[cfg(not(unix))]
-    let wrote = within(p.wait, move || write_to(&entry)).and_then(|r| r);
+    let wrote = within(p.wait(), move || write_to(&entry)).and_then(|r| r);
     wrote.inspect_err(|e| {
         if *e == ETIMEDOUT {
             state.kill_owner(pipe);
@@ -1090,18 +1103,45 @@ fn stop(c: &mut Child, tree: bool) -> std::io::Result<()> {
 }
 
 /// Ends a plugin's child `c` the plugin no longer holds, on Unix with
-/// its process group ([`stop`], so only while it isn't reaped), and with
-/// `reap` waits for it; a closed one left running is reaped later
-/// ([`ProcessState::room`], or when the plugin's [`Children`] go).
-fn end(c: &mut Child, reap: bool) {
+/// its process group ([`stop`], so only while it isn't reaped), without
+/// waiting for it: a closed one is reaped later ([`ProcessState::room`]),
+/// and those the plugin's [`Children`] held when they went by
+/// [`reap_later`].
+fn end(c: &mut Child) {
     // On Windows it goes on running, with what it started: there's no
     // job object yet to end them with (a known gap, in docs/editor/API.md).
     #[cfg(unix)]
-    if stop(c, true).is_ok() && reap {
-        let _ = c.wait();
-    }
+    let _ = stop(c, true);
     #[cfg(not(unix))]
-    let _ = (c, reap);
+    let _ = c;
+}
+
+/// Waits for the children `ended` (killed by [`end`]) on a thread of its
+/// own, so they don't stay zombies, without holding the thread that let
+/// them go.
+#[cfg(unix)]
+fn reap_later(ended: Vec<Arc<Entry>>) {
+    if ended.is_empty() {
+        return;
+    }
+    // (If no thread can start, they stay zombies until the editor ends.)
+    let _ = std::thread::Builder::new()
+        .name("oxeon-plugin-reap".to_owned())
+        .spawn(move || {
+            #[cfg(test)]
+            drop(tests::REAP_HELD.lock().unwrap_or_else(|e| e.into_inner()));
+            for entry in ended {
+                if let Entry::Child(c) = &*entry {
+                    let _ = c.lock().unwrap_or_else(|e| e.into_inner()).wait();
+                }
+            }
+        });
+}
+
+/// On Windows a child leaves no zombie: its handle closes when dropped.
+#[cfg(not(unix))]
+fn reap_later(ended: Vec<Arc<Entry>>) {
+    drop(ended);
 }
 
 /// Whether the child `c` was reaped (by std's `wait` or `try_wait`):
@@ -1252,7 +1292,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let waited = match &state.plugin {
                 None => with_child(&caller, child, |c| c.wait()),
                 Some(p) => match state.get(child) {
-                    Some(entry) => wait_within(&entry, p.wait),
+                    Some(entry) => wait_within(&entry, p.wait()),
                     None => Err(EBADF),
                 },
             };
@@ -1796,6 +1836,77 @@ mod tests {
         drop(state);
         gone(sh);
         gone(grandchild);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Holds back [`reap_later`]'s threads while a test holds it.
+    #[cfg(unix)]
+    pub(super) static REAP_HELD: Mutex<()> = Mutex::new(());
+
+    /// A plugin's wait for a child ends with its call: no later than the
+    /// call's time limit, though its bound is longer.
+    #[cfg(unix)]
+    #[test]
+    fn a_plugins_wait_ends_with_its_call() {
+        let dir = temp("plugin-call-limit");
+        let state = plugin_state(&dir, Duration::from_secs(20));
+        let plugin = state.plugin.clone().unwrap();
+        let [child, ..] = start(&state, "sleep", &["30"], 0);
+        let entry = state.get(child as i32).unwrap();
+        plugin.call_starts(Some(Duration::from_millis(200)));
+        let began = Instant::now();
+        assert_eq!(wait_within(&entry, plugin.wait()), Err(ETIMEDOUT));
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        // A wait past the call's end still gets a moment, not none.
+        assert_eq!(plugin.wait(), Duration::from_millis(1));
+        // Without a time limit, the bound.
+        plugin.call_starts(None);
+        assert_eq!(plugin.wait(), Duration::from_secs(20));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A plugin's children left running when it goes are killed at once,
+    /// and reaped on a thread of their own: dropping them never waits for
+    /// one to end.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_plugins_children_are_reaped_off_the_dropping_thread() {
+        let dir = temp("plugin-reap");
+        let state = plugin_state(&dir, Duration::from_secs(20));
+        let [child, ..] = start(&state, "sleep", &["30"], 0);
+        let pid = {
+            let entry = state.get(child as i32).unwrap();
+            let Entry::Child(c) = &*entry else { panic!() };
+            c.lock().unwrap().id()
+        };
+        let stat = || std::fs::read_to_string(format!("/proc/{pid}/stat")).ok();
+        let zombie = |stat: &str| {
+            stat.rsplit_once(") ")
+                .is_some_and(|(_, s)| s.starts_with('Z'))
+        };
+        let held = REAP_HELD.lock().unwrap();
+        drop(state);
+        // Killed, and not reaped while the reaper is held.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !stat().is_some_and(|s| zombie(&s)) {
+            assert!(
+                Instant::now() < deadline,
+                "{pid} isn't a zombie: {:?}",
+                stat()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(held);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while stat().is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "{pid} isn't reaped: {:?}",
+                stat()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

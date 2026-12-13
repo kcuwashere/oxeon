@@ -273,7 +273,9 @@ impl Runtime {
             crate::process::ProcessState::new(grants, process, self.config.max_memory_bytes);
         let mut net =
             crate::net::NetState::new(grants.connect.clone(), grants.listen.clone(), processes);
-        net.plugin = grants.plugin.clone().map(std::sync::Arc::new);
+        // (One for its connections and its children, which share its
+        // calls' ends.)
+        net.plugin = net.processes.plugin.clone();
         net.terminal = crate::term::TermState::new(grants);
         // The host extensions it uses, which it must be granted (checked
         // when it loaded) and this runtime must have.
@@ -415,6 +417,10 @@ impl Runtime {
             // Setting up its memory runs code too.
             store.set_epoch_deadline(deadline_ticks(limit));
         }
+        #[cfg(feature = "wasi")]
+        if let Some(p) = &store.data().net.plugin {
+            p.call_starts(self.config.call_time_limit);
+        }
         // Before instantiating: setting up memory can use fuel (on some
         // platforms, data segments are copied by compiled code).
         let backstop = self.config.fuel_per_instance.saturating_mul(BACKSTOP);
@@ -505,6 +511,10 @@ impl Runtime {
                 .define(&store, "env", "memory", memory)
                 .map_err(instantiate)?;
         }
+        #[cfg(feature = "wasi")]
+        if shared_memory.is_none() && store.data().net.plugin.is_some() {
+            plugin_hook(&mut store);
+        }
         let instance = linker
             .instantiate(&mut store, &module.module)
             .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
@@ -581,7 +591,11 @@ fn poll_oneoff(
     let soonest = due.iter().map(|d| d.1).min().expect("a subscription");
     let now = Instant::now();
     if soonest > now {
-        std::thread::sleep(soonest - now);
+        // An editor plugin's sleep ends with its call, which then fails
+        // (see `plugin_hook`): the rest would only hold the editor's frame.
+        let wanted = soonest - now;
+        let plugin = caller.data().net.plugin.clone();
+        std::thread::sleep(plugin.as_ref().map_or(wanted, |p| p.within(wanted)));
     }
     // An event for each subscription that's due: its user data, no error,
     // and the type 0 (a clock).
@@ -601,6 +615,22 @@ fn poll_oneoff(
         return EFAULT;
     }
     0
+}
+
+/// Ends an editor plugin's call as its time limit does when a host
+/// function returns past it: a wait the limit cut short
+/// ([`crate::PluginWaits::within`]) never lets the call run on, as the
+/// epoch's check would only come a tick or two later.
+#[cfg(feature = "wasi")]
+fn plugin_hook(store: &mut Store<HostState>) {
+    store.call_hook(|state, hook| {
+        if matches!(hook, wasmtime::CallHook::ReturningFromHost)
+            && state.data().net.plugin.as_ref().is_some_and(|p| p.ended())
+        {
+            return Err(Trap::Interrupt.into());
+        }
+        Ok(())
+    });
 }
 
 /// A module's exported memory: its own, or the one its threads share.
@@ -785,6 +815,11 @@ impl ModInstance {
         let mut results: Vec<Val> = ty.results().map(|_| Val::I32(0)).collect();
         if let Some(limit) = self.time_limit {
             self.store.set_epoch_deadline(deadline_ticks(limit));
+        }
+        // An editor plugin's waits end with the call ([`crate::PluginWaits`]).
+        #[cfg(feature = "wasi")]
+        if let Some(p) = &self.store.data().net.plugin {
+            p.call_starts(self.time_limit);
         }
         let stack = self.global_i32(crate::STACK_GLOBAL);
         if let Err(e) = func.call(&mut self.store, &args, &mut results) {

@@ -47,7 +47,50 @@ pub(crate) struct NetState {
     /// An editor plugin's bounds: no call waits longer than they allow,
     /// and a plugin reaches neither the editor's ports nor, through a name,
     /// this machine (`None` for a program).
-    pub(crate) plugin: Option<Arc<crate::PluginBounds>>,
+    /// Its children's too ([`crate::process::ProcessState::plugin`]).
+    pub(crate) plugin: Option<Arc<crate::PluginWaits>>,
+}
+
+/// A socket's read and write timeouts (`write` picks which).
+trait Timeouts {
+    fn timeout(&self, write: bool) -> std::io::Result<Option<Duration>>;
+    fn set_timeout(&self, write: bool, timeout: Option<Duration>) -> std::io::Result<()>;
+}
+
+impl Timeouts for TcpStream {
+    fn timeout(&self, write: bool) -> std::io::Result<Option<Duration>> {
+        if write {
+            self.write_timeout()
+        } else {
+            self.read_timeout()
+        }
+    }
+
+    fn set_timeout(&self, write: bool, timeout: Option<Duration>) -> std::io::Result<()> {
+        if write {
+            self.set_write_timeout(timeout)
+        } else {
+            self.set_read_timeout(timeout)
+        }
+    }
+}
+
+impl Timeouts for UdpSocket {
+    fn timeout(&self, write: bool) -> std::io::Result<Option<Duration>> {
+        if write {
+            self.write_timeout()
+        } else {
+            self.read_timeout()
+        }
+    }
+
+    fn set_timeout(&self, write: bool, timeout: Option<Duration>) -> std::io::Result<()> {
+        if write {
+            self.set_write_timeout(timeout)
+        } else {
+            self.set_read_timeout(timeout)
+        }
+    }
 }
 
 /// What a handle is: a connection, a socket listening for them, or a UDP
@@ -125,7 +168,7 @@ impl NetState {
     fn timeout(&self, asked: Option<Duration>) -> Option<Duration> {
         match &self.plugin {
             None => asked,
-            Some(p) => Some(asked.map_or(p.wait, |t| t.min(p.wait))),
+            Some(p) => Some(asked.map_or(p.bounds.wait, |t| t.min(p.bounds.wait))),
         }
     }
 
@@ -150,16 +193,18 @@ impl NetState {
     /// Whether a plugin is refused listening at one of `addrs`: the
     /// editor's own ports.
     fn reserved(&self, addrs: &[SocketAddr]) -> bool {
-        self.plugin
-            .as_ref()
-            .is_some_and(|p| addrs.iter().any(|a| p.reserved_ports.contains(&a.port())))
+        self.plugin.as_ref().is_some_and(|p| {
+            addrs
+                .iter()
+                .any(|a| p.bounds.reserved_ports.contains(&a.port()))
+        })
     }
 
     /// Takes `port` from the editor for a plugin's listener: `Ok(None)`
     /// for a program, or a plugin the editor shares no ports with; EACCES
     /// if one of the editor's sessions holds it.
     fn take_port(&self, port: u16) -> Result<Option<PortHeld>, i32> {
-        let Some(ports) = self.plugin.as_ref().and_then(|p| p.ports.as_ref()) else {
+        let Some(ports) = self.plugin.as_ref().and_then(|p| p.bounds.ports.as_ref()) else {
             return Ok(None);
         };
         if !ports.0.take(port) {
@@ -208,10 +253,33 @@ impl NetState {
     /// A socket's timeouts as a plugin's start: its bound.
     fn bound_stream(&self, s: &TcpStream) -> std::io::Result<()> {
         if let Some(p) = &self.plugin {
-            s.set_read_timeout(Some(p.wait))?;
-            s.set_write_timeout(Some(p.wait))?;
+            s.set_read_timeout(Some(p.bounds.wait))?;
+            s.set_write_timeout(Some(p.bounds.wait))?;
         }
         Ok(())
+    }
+
+    /// Runs `op`, reading (`write` false) or writing the socket `s`: for a
+    /// plugin, with the socket's timeout for it cut to what's left of the
+    /// call ([`crate::PluginWaits::wait`]) and put back after.
+    fn within_call<T>(
+        &self,
+        s: &impl Timeouts,
+        write: bool,
+        op: impl FnOnce() -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        let Some(p) = &self.plugin else {
+            return op();
+        };
+        let standing = s.timeout(write)?;
+        let cut = p.within(standing.unwrap_or(p.bounds.wait));
+        if standing == Some(cut) {
+            return op();
+        }
+        s.set_timeout(write, Some(cut))?;
+        let done = op();
+        let _ = s.set_timeout(write, standing);
+        done
     }
 
     fn table(&self) -> std::sync::MutexGuard<'_, Vec<Option<Arc<Socket>>>> {
@@ -351,7 +419,7 @@ fn read_text(caller: &mut Caller<'_, HostState>, at: i32, len: i32) -> Result<St
 fn lookup(
     text: &str,
     grants: &[String],
-    plugin: Option<&crate::PluginBounds>,
+    plugin: Option<&crate::PluginWaits>,
 ) -> Result<Vec<SocketAddr>, i32> {
     if !crate::connect_allowed(text, grants) {
         return Err(EACCES);
@@ -360,8 +428,9 @@ fn lookup(
 }
 
 /// What `text` (`host:port`) is looked up as: for a plugin, within its
-/// bound (a lookup can wait on a slow resolver), ETIMEDOUT past it.
-fn to_addrs(text: &str, plugin: Option<&crate::PluginBounds>) -> Result<Vec<SocketAddr>, i32> {
+/// bound and its call (a lookup can wait on a slow resolver), ETIMEDOUT
+/// past it.
+fn to_addrs(text: &str, plugin: Option<&crate::PluginWaits>) -> Result<Vec<SocketAddr>, i32> {
     let look = |text: String| -> Result<Vec<SocketAddr>, i32> {
         let addrs: Vec<SocketAddr> = std::net::ToSocketAddrs::to_socket_addrs(text.as_str())
             .map_err(|_| ELOOKUP)?
@@ -383,7 +452,7 @@ fn to_addrs(text: &str, plugin: Option<&crate::PluginBounds>) -> Result<Vec<Sock
             let _ = send.send(look(text));
         })
         .map_err(|_| EAGAIN)?;
-    recv.recv_timeout(p.wait).unwrap_or(Err(ETIMEDOUT))
+    recv.recv_timeout(p.wait()).unwrap_or(Err(ETIMEDOUT))
 }
 
 /// Where a UDP socket may send to `text`: an address its grants' `connect`
@@ -462,10 +531,10 @@ fn udp_send(
             Err(e) => return e,
         },
     };
-    let sent = match to {
+    let sent = caller.data().net.within_call(s.udp(), true, || match to {
         None => s.udp().send(bytes),
         Some(to) => s.udp().send_to(bytes, to),
-    };
+    });
     match sent {
         Ok(n) if write_u32(caller, out, n as u32) => 0,
         Ok(_) => EFAULT,
@@ -562,7 +631,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 None => TcpStream::connect(&addrs[..]),
                 // Each address in turn, as `connect` tries them, within
                 // the bound.
-                Some(p) => connect_within(&addrs, p.wait),
+                Some(p) => connect_within(&addrs, p.wait()),
             };
             let stream = match stream.and_then(|s| net.bound_stream(&s).map(|()| s)) {
                 Ok(s) => s,
@@ -585,10 +654,16 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let Some(s) = socket(&caller, h) else {
                 return EBADF;
             };
+            let net = &caller.data().net;
             let read = match &*s {
-                Socket::Stream(s) => (&*s).read(&mut bytes),
+                Socket::Stream(s) => net.within_call(s, false, || (&*s).read(&mut bytes)),
                 #[cfg(feature = "tls")]
-                Socket::Tls(s) => lock(s).read(&mut bytes),
+                Socket::Tls(s) => {
+                    let mut s = lock(s);
+                    s.sock
+                        .try_clone()
+                        .and_then(|sock| net.within_call(&sock, false, || s.read(&mut bytes)))
+                }
                 _ => return EBADF,
             };
             let n = match read {
@@ -614,13 +689,18 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let Some(s) = socket(&caller, h) else {
                 return EBADF;
             };
+            let net = &caller.data().net;
             let written = match &*s {
-                Socket::Stream(s) => (&*s).write(&bytes),
+                Socket::Stream(s) => net.within_call(s, true, || (&*s).write(&bytes)),
                 // Sent as it's written, as a connection's bytes are.
                 #[cfg(feature = "tls")]
                 Socket::Tls(s) => {
                     let mut s = lock(s);
-                    s.write(&bytes).and_then(|n| s.flush().map(|()| n))
+                    s.sock.try_clone().and_then(|sock| {
+                        net.within_call(&sock, true, || {
+                            s.write(&bytes).and_then(|n| s.flush().map(|()| n))
+                        })
+                    })
                 }
                 _ => return EBADF,
             };
@@ -678,7 +758,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let accepted = match (&*socket, &net.plugin) {
                 (Socket::Listener(l, _), None) => l.accept(),
                 (Socket::Listener(l, _), Some(p)) => {
-                    accept_within(l, p.wait).and_then(|(s, from)| {
+                    accept_within(l, p.wait()).and_then(|(s, from)| {
                         s.set_nonblocking(false)?;
                         net.bound_stream(&s)?;
                         Ok((s, from))
@@ -846,8 +926,8 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let bounded = |s: &UdpSocket| match &net.plugin {
                 None => Ok(()),
                 Some(p) => s
-                    .set_read_timeout(Some(p.wait))
-                    .and_then(|()| s.set_write_timeout(Some(p.wait))),
+                    .set_read_timeout(Some(p.bounds.wait))
+                    .and_then(|()| s.set_write_timeout(Some(p.bounds.wait))),
             };
             let socket = match UdpSocket::bind(&addrs[..]).and_then(|s| bounded(&s).map(|()| s)) {
                 Ok(s) => s,
@@ -953,11 +1033,13 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let Some((s, heard)) = udp(&caller, h) else {
                 return EBADF;
             };
-            let got = if peek == 1 {
-                s.udp().peek_from(&mut bytes)
-            } else {
-                s.udp().recv_from(&mut bytes)
-            };
+            let got = caller.data().net.within_call(s.udp(), false, || {
+                if peek == 1 {
+                    s.udp().peek_from(&mut bytes)
+                } else {
+                    s.udp().recv_from(&mut bytes)
+                }
+            });
             let (n, addr) = match got {
                 Ok(g) => g,
                 Err(e) => {
@@ -1049,12 +1131,12 @@ mod tests {
             vec!["127.0.0.1:*".to_owned()],
             Default::default(),
         );
-        net.plugin = Some(Arc::new(crate::PluginBounds {
+        net.plugin = Some(Arc::new(crate::PluginWaits::new(crate::PluginBounds {
             wait,
             dir: std::env::temp_dir(),
             reserved_ports: vec![15702, 4000],
             ports: None,
-        }));
+        })));
         net
     }
 
@@ -1167,9 +1249,9 @@ mod tests {
     fn a_plugins_listeners_take_their_ports_from_the_editor() {
         let ports = Arc::new(Ports::default());
         let mut net = plugin_net(&[], Duration::from_secs(1));
-        let mut bounds = (**net.plugin.as_ref().unwrap()).clone();
+        let mut bounds = net.plugin.as_ref().unwrap().bounds.clone();
         bounds.ports = Some(crate::SharedPorts(ports.clone()));
-        net.plugin = Some(Arc::new(bounds));
+        net.plugin = Some(Arc::new(crate::PluginWaits::new(bounds)));
         // A session's port, free on this machine (the game not started).
         let free = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = free.local_addr().unwrap().port();
@@ -1201,6 +1283,38 @@ mod tests {
         );
         program.listen("127.0.0.1:0").unwrap();
         assert!(ports.taken.lock().unwrap().is_empty());
+    }
+
+    /// A plugin's read waits no longer than what's left of its call,
+    /// though its bound is longer, and the socket keeps its timeout.
+    #[test]
+    fn a_plugins_read_ends_with_its_call() {
+        let net = plugin_net(&[], Duration::from_secs(20));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_server, _) = listener.accept().unwrap();
+        net.bound_stream(&client).unwrap();
+        net.plugin
+            .as_ref()
+            .unwrap()
+            .call_starts(Some(Duration::from_millis(200)));
+        let began = std::time::Instant::now();
+        let err = net
+            .within_call(&client, false, || (&client).read(&mut [0u8; 4]))
+            .unwrap_err();
+        assert!(
+            matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+            "{err}"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(
+            client.read_timeout().unwrap(),
+            Some(Duration::from_secs(20))
+        );
     }
 
     /// Accepting and connecting wait no longer than the bound; a socket's
