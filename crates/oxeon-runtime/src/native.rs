@@ -434,12 +434,20 @@ impl Runtime {
         // Only a program's instance links WASI.
         #[cfg(feature = "wasi")]
         if program {
-            wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |s: &mut HostState| {
+            fn wasi(s: &mut HostState) -> &mut wasmtime_wasi::p1::WasiP1Ctx {
                 s.wasi
                     .as_mut()
                     .expect("a program's instance has WASI")
                     .ctx()
-            })
+            }
+            // An editor plugin's file operations suspend its call while
+            // they wait (`Bounded`); a program's and a game's block.
+            let plugin = shared_memory.is_none() && net.plugin.is_some();
+            if plugin {
+                wasmtime_wasi::p1::add_to_linker_async(&mut linker, wasi)
+            } else {
+                wasmtime_wasi::p1::add_to_linker_sync(&mut linker, wasi)
+            }
             .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
             // Wasmtime's waits on a timer that ticks each millisecond: a
             // 1 ms sleep took 2 ms. This one sleeps the thread.
@@ -456,7 +464,7 @@ impl Runtime {
             crate::term::add_to_linker(&mut linker).map_err(instantiate)?;
             // An editor plugin's waits on the machine suspend its call
             // instead of holding the editor's frame (`crate::machine`).
-            if shared_memory.is_none() && net.plugin.is_some() {
+            if plugin {
                 linker.allow_shadowing(true);
                 crate::process::add_async_to_linker(&mut linker).map_err(instantiate)?;
                 crate::net::add_async_to_linker(&mut linker).map_err(instantiate)?;
@@ -639,6 +647,15 @@ pub(crate) async fn on_machine<T: Send + 'static>(
     cancel: impl FnOnce() + Send + 'static,
 ) -> Option<T> {
     let plugin = caller.data().net.plugin.clone()?;
+    // (Bounded by its job: not a file operation's wait, `Bounded`.)
+    struct Waits<'p>(&'p crate::PluginWaits);
+    impl Drop for Waits<'_> {
+        fn drop(&mut self) {
+            self.0.set_on_machine(false);
+        }
+    }
+    plugin.set_on_machine(true);
+    let _waits = Waits(&plugin);
     // A call run to its end on the frame (an observer's, a nested one)
     // isn't suspended: its wait still counts against its time limit
     // (`PluginWaits::wait`, what's left of it), as it holds the frame.
@@ -659,6 +676,146 @@ pub(crate) async fn on_machine<T: Send + 'static>(
             .set_epoch_deadline(deadline_ticks(left));
     }
     Some(value)
+}
+
+/// How long an editor plugin's file operation may wait on the frame before
+/// its call suspends: most end in microseconds, and cost no frame.
+#[cfg(feature = "wasi")]
+const QUICK_FILE_OP: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// An editor plugin's call (Wasmtime's `call_async`), its WASI file
+/// operations bounded. Wasmtime's WASI runs each on a blocking thread of
+/// the plugin's (`crate::machine::FileOps`, entered for each poll), and the
+/// call's fiber suspends until it returns. One that hasn't returned within
+/// [`QUICK_FILE_OP`] suspends the call, polled across frames, the wait not
+/// counted against its time limit ([`crate::PluginWaits::stall`]) and
+/// bound by [`crate::PluginBounds::wait`]; in a call that can't suspend (an
+/// observer's, a nested one), it holds the frame within what's left of the
+/// call. Past either, the operation is given up (its thread stays until
+/// the machine answers, `FileOps::abandon`) and the call fails with
+/// `TimedOut`; with too many stuck, one that would wait fails at once.
+#[cfg(feature = "wasi")]
+pub(crate) struct Bounded<F> {
+    plugin: Option<std::sync::Arc<crate::PluginWaits>>,
+    call: std::pin::Pin<Box<F>>,
+}
+
+#[cfg(feature = "wasi")]
+impl<F> Bounded<F> {
+    pub(crate) fn new(plugin: Option<std::sync::Arc<crate::PluginWaits>>, call: F) -> Bounded<F> {
+        Bounded {
+            plugin,
+            call: Box::pin(call),
+        }
+    }
+}
+
+/// Wakes the thread polling a call (as well as whoever polls it): a file
+/// operation's thread ended while it waited on the frame.
+#[cfg(feature = "wasi")]
+struct WakeHere {
+    thread: std::thread::Thread,
+    woke: std::sync::atomic::AtomicBool,
+    outer: std::task::Waker,
+}
+
+#[cfg(feature = "wasi")]
+impl std::task::Wake for WakeHere {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        self.woke.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.thread.unpark();
+        self.outer.wake_by_ref();
+    }
+}
+
+#[cfg(feature = "wasi")]
+impl<F, R> std::future::Future for Bounded<F>
+where
+    F: std::future::Future<Output = wasmtime::Result<R>>,
+{
+    type Output = wasmtime::Result<R>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<wasmtime::Result<R>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        use std::task::Poll;
+        use std::time::Instant;
+        let this = &mut *self;
+        let Some(p) = this.plugin.clone() else {
+            return this.call.as_mut().poll(cx);
+        };
+        let ops = p.files.handle();
+        let _entered = ops.as_ref().map(|(h, _)| h.enter());
+        let held = ops.as_ref().is_some_and(|(_, held)| *held);
+        // The operation's start on the frame, for each operation.
+        let mut since = Instant::now();
+        loop {
+            let here = std::sync::Arc::new(WakeHere {
+                thread: std::thread::current(),
+                woke: std::sync::atomic::AtomicBool::new(false),
+                outer: cx.waker().clone(),
+            });
+            let waker = std::task::Waker::from(here.clone());
+            if let Poll::Ready(r) = this
+                .call
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(&waker))
+            {
+                return Poll::Ready(r);
+            }
+            // A wait on the machine thread has its own bound.
+            if p.on_machine() {
+                return Poll::Pending;
+            }
+            // A file operation waits on its thread.
+            if held {
+                return Poll::Ready(Err(wasmtime::Error::msg(format!(
+                    "the plugin's file operation was refused: {} of its operations are still \
+                     stuck on the machine (a FIFO or device that doesn't answer, a hung disk), \
+                     each past its bound; more can run once one of them returns",
+                    crate::machine::STUCK_FILE_OPS
+                ))));
+            }
+            let given_up = || {
+                p.files.abandon();
+                p.unstall();
+                std::task::Poll::Ready(Err(wasmtime::Error::from(Trap::Interrupt)))
+            };
+            if let Some(stalled) = p.stalled_since() {
+                if stalled.elapsed() >= p.bounds.wait {
+                    return given_up();
+                }
+                return Poll::Pending;
+            }
+            // On the frame: within a moment if it may suspend after, else
+            // within what's left of the call.
+            let suspends = p.may_suspend();
+            let ends = if suspends {
+                since + QUICK_FILE_OP
+            } else {
+                p.ends().unwrap_or(since + p.bounds.wait)
+            };
+            while !here.woke.load(SeqCst) {
+                let now = Instant::now();
+                if now < ends {
+                    std::thread::park_timeout(ends - now);
+                } else if suspends {
+                    p.stall();
+                    return Poll::Pending;
+                } else {
+                    return given_up();
+                }
+            }
+            // It returned: the call goes on, to its next operation.
+            since = Instant::now();
+        }
+    }
 }
 
 /// `poll_oneoff`'s subscriptions at `subs`, `count` of them: each one's
@@ -754,12 +911,30 @@ fn poll_written(
 #[cfg(feature = "wasi")]
 fn plugin_hook(store: &mut Store<HostState>) {
     store.call_hook(|state, hook| {
-        if matches!(hook, wasmtime::CallHook::ReturningFromHost)
-            && state.data().net.plugin.as_ref().is_some_and(|p| p.ended())
-        {
+        if !matches!(hook, wasmtime::CallHook::ReturningFromHost) {
+            return Ok(());
+        }
+        let Some(p) = state.data().net.plugin.clone() else {
+            return Ok(());
+        };
+        // A file operation that suspended the call returns: the wait
+        // wasn't the plugin's code (`Bounded`), its end moves on.
+        p.unstall();
+        if p.ended() {
             return Err(Trap::Interrupt.into());
         }
         Ok(())
+    });
+    // The epoch's deadline, set when the call started, follows the call's
+    // end where a suspended wait moved it.
+    store.epoch_deadline_callback(|state| {
+        let now = std::time::Instant::now();
+        match state.data().net.plugin.as_ref().and_then(|p| p.ends()) {
+            Some(end) if end > now => Ok(wasmtime::UpdateDeadline::Continue(deadline_ticks(
+                end - now,
+            ))),
+            _ => Ok(wasmtime::UpdateDeadline::Interrupt),
+        }
     });
 }
 
@@ -967,7 +1142,9 @@ impl ModInstance {
         args: &[Value],
     ) -> Result<Vec<Value>, RuntimeError> {
         let (func, args, mut results, stack) = self.begin(name, args)?;
-        if let Err(e) = func.call_async(&mut self.store, &args, &mut results).await {
+        let plugin = self.store.data().net.plugin.clone();
+        let call = func.call_async(&mut self.store, &args, &mut results);
+        if let Err(e) = Bounded::new(plugin, call).await {
             let (overflowed, unwind) = self.unwinds(&e, stack);
             if let Some(unwind) = unwind {
                 let _ = unwind.call_async(&mut self.store, &[], &mut []).await;
@@ -1507,7 +1684,8 @@ where
         if let Some(p) = &plugin {
             p.nest(true);
         }
-        let result = crate::machine::block_on(func.call_async(&mut *caller, params));
+        let call = func.call_async(&mut *caller, params);
+        let result = crate::machine::block_on(Bounded::new(plugin.clone(), call));
         if let Some(p) = &plugin {
             p.nest(false);
         }

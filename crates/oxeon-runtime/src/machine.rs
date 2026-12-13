@@ -113,6 +113,124 @@ impl<T> Drop for Done<T> {
     }
 }
 
+/// How many of a plugin's file operations may be stuck at once: each holds
+/// a thread until the machine answers (a blocked open or read can't be
+/// cancelled). While this many are, its file operations that would wait
+/// are refused.
+pub(crate) const STUCK_FILE_OPS: usize = 4;
+
+/// Where an editor plugin's WASI file operations run. Wasmtime's WASI
+/// (its `p1`, linked async for a plugin) does each on a Tokio blocking
+/// thread, in the runtime entered while the call is polled: this one,
+/// with one thread, as the plugin's call does one operation at a time. An
+/// operation given up past its bound ([`FileOps::abandon`]) keeps its
+/// thread until the machine answers; its runtime is let go and counted
+/// as stuck until that thread ends, and the next operation gets a new
+/// one. With [`STUCK_FILE_OPS`] stuck, operations go to a runtime whose
+/// thread is held ([`FileOps::handle`]'s `true`): one that would wait is
+/// refused at once, and never starts.
+#[derive(Default)]
+pub(crate) struct FileOps {
+    state: Mutex<FileState>,
+}
+
+#[derive(Default)]
+struct FileState {
+    live: Option<Pool>,
+    full: Option<(Pool, Sender<()>)>,
+    /// The threads of runtimes given up, each still running its
+    /// operation while its count is above 0.
+    stuck: Vec<Arc<std::sync::atomic::AtomicUsize>>,
+}
+
+impl std::fmt::Debug for FileOps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FileOps")
+    }
+}
+
+/// A Tokio runtime with one blocking thread, and how many threads it has.
+struct Pool {
+    rt: Option<tokio::runtime::Runtime>,
+    threads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Pool {
+    fn new() -> Option<Pool> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let threads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (started, stopped) = (threads.clone(), threads.clone());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .thread_name("oxeon-plugin-files")
+            .on_thread_start(move || {
+                started.fetch_add(1, SeqCst);
+            })
+            .on_thread_stop(move || {
+                stopped.fetch_sub(1, SeqCst);
+            })
+            .build()
+            .ok()?;
+        Some(Pool {
+            rt: Some(rt),
+            threads,
+        })
+    }
+
+    fn handle(&self) -> Option<tokio::runtime::Handle> {
+        self.rt.as_ref().map(|rt| rt.handle().clone())
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        // Never waits: a thread stuck in an operation ends when it returns.
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+impl FileOps {
+    /// The runtime to enter for the plugin's call, and whether it's the
+    /// one whose thread is held (too many operations stuck: one that would
+    /// wait is refused). `None` if no runtime could start (Wasmtime's own
+    /// then runs them, still bounded).
+    pub(crate) fn handle(&self) -> Option<(tokio::runtime::Handle, bool)> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.stuck.retain(|t| t.load(SeqCst) > 0);
+        if s.stuck.len() >= STUCK_FILE_OPS {
+            if s.full.is_none() {
+                let pool = Pool::new()?;
+                let (hold, held) = std::sync::mpsc::channel::<()>();
+                // (Dropped unawaited: its thread waits until `hold` goes.)
+                drop(pool.rt.as_ref()?.spawn_blocking(move || {
+                    let _ = held.recv();
+                }));
+                s.full = Some((pool, hold));
+            }
+            return Some((s.full.as_ref()?.0.handle()?, true));
+        }
+        // (Its thread let go: the operations refused on it never run.)
+        s.full = None;
+        if s.live.is_none() {
+            s.live = Pool::new();
+        }
+        Some((s.live.as_ref()?.handle()?, false))
+    }
+
+    /// The running operation is given up (past its bound, or its call's
+    /// time limit): its runtime is let go, its thread counted as stuck
+    /// until the operation returns.
+    pub(crate) fn abandon(&self) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pool) = s.live.take() {
+            s.stuck.push(pool.threads.clone());
+        }
+    }
+}
+
 /// Runs `future` to its end on this thread, sleeping between polls: for
 /// a plugin's instance (whose store needs async calls) called where
 /// nothing else would poll it (setting it up, a drop's glue).

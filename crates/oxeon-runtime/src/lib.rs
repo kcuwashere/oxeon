@@ -440,6 +440,14 @@ pub(crate) struct PluginWaits {
     /// (`ModInstance::call`) or nested still counts against its time limit.
     off_frame: std::sync::atomic::AtomicBool,
     nested: std::sync::atomic::AtomicUsize,
+    /// Where its WASI file operations run (`crate::machine::FileOps`).
+    pub(crate) files: crate::machine::FileOps,
+    /// A file operation waits, the call suspended: since when, and what
+    /// was left of the call's time limit ([`PluginWaits::stall`]).
+    stalled: std::sync::Mutex<Option<(std::time::Instant, Option<std::time::Duration>)>>,
+    /// A wait on the machine thread runs (`native::on_machine`), bounded
+    /// by its own job.
+    on_machine: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
@@ -451,7 +459,58 @@ impl PluginWaits {
             machine: crate::machine::Machine::default(),
             off_frame: std::sync::atomic::AtomicBool::new(false),
             nested: std::sync::atomic::AtomicUsize::new(0),
+            files: crate::machine::FileOps::default(),
+            stalled: std::sync::Mutex::new(None),
+            on_machine: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// A wait on the machine thread starts (`true`) or ends.
+    pub(crate) fn set_on_machine(&self, waits: bool) {
+        self.on_machine
+            .store(waits, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether a wait on the machine thread runs.
+    pub(crate) fn on_machine(&self) -> bool {
+        self.on_machine.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A file operation goes on waiting, its call suspended: the wait
+    /// isn't counted against the call's time limit
+    /// ([`PluginWaits::suspends`]) until it returns
+    /// ([`PluginWaits::unstall`]).
+    pub(crate) fn stall(&self) {
+        let left = self.suspends();
+        *self.stalled.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((std::time::Instant::now(), left));
+    }
+
+    /// Since when a file operation waits with its call suspended.
+    pub(crate) fn stalled_since(&self) -> Option<std::time::Instant> {
+        self.stalled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|(since, _)| since)
+    }
+
+    /// The stalled file operation returned (or was given up): the call
+    /// resumes ([`PluginWaits::resumes`]) with what was left of its time
+    /// limit, given back for its epoch deadline.
+    pub(crate) fn unstall(&self) -> Option<Option<std::time::Duration>> {
+        let (_, left) = self
+            .stalled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()?;
+        self.resumes(left);
+        Some(left)
+    }
+
+    /// When the running call must end, if it has a time limit and isn't
+    /// suspended.
+    pub(crate) fn ends(&self) -> Option<std::time::Instant> {
+        *self.call_ends.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The call suspends to wait on the machine thread: what's left of its
@@ -2226,6 +2285,212 @@ mod tests {
             matches!(result, Err(RuntimeError::TimedOut(l)) if l == limit),
             "{result:?}"
         );
+    }
+
+    /// A plugin's module opening `pipe` (at 0) or `file` (at 4) in its
+    /// first folder, for reading: `open` gives WASI's errno (0: opened, and
+    /// closed again).
+    #[cfg(all(feature = "wasi", unix))]
+    const OPENER: &str = r#"(module
+        (import "wasi_snapshot_preview1" "path_open"
+          (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "fd_close" (func $close (param i32) (result i32)))
+        (memory (export "memory") 1 1)
+        (global (export "oxeon_fuel") (mut i64) (i64.const 1000000))
+        (data (i32.const 0) "pipefile")
+        (func (export "open") (param $at i32) (result i32)
+          (local $e i32)
+          (local.set $e (call $open (i32.const 3) (i32.const 0) (local.get $at) (i32.const 4)
+            (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 64)))
+          (if (i32.eqz (local.get $e))
+            (then (drop (call $close (i32.load (i32.const 64))))))
+          (local.get $e)))"#;
+
+    /// A plugin's instance of [`OPENER`] (call time limit 250 ms, its waits
+    /// bound by `wait`), granted a folder holding `file` and `pipe`, a FIFO
+    /// no one writes to.
+    #[cfg(all(feature = "wasi", unix))]
+    fn opener(name: &str, wait: std::time::Duration) -> (ModInstance, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("oxeon-runtime-files-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("file"), "hello").unwrap();
+        let pipe = std::ffi::CString::new(dir.join("pipe").to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let rt = Runtime::new(RuntimeConfig {
+            call_time_limit: Some(std::time::Duration::from_millis(250)),
+            ..Default::default()
+        })
+        .unwrap();
+        let grants = OsGrants {
+            dirs: vec![DirGrant {
+                host: dir.clone(),
+                guest: "data".to_owned(),
+                write: false,
+            }],
+            plugin: Some(PluginBounds {
+                wait,
+                call_wait: std::time::Duration::from_secs(30),
+                dir: dir.clone(),
+                reserved_ports: Vec::new(),
+                ports: None,
+            }),
+            ..Default::default()
+        };
+        let module = rt
+            .load_program(&wat::parse_str(OPENER).unwrap(), &grants)
+            .unwrap();
+        let instance = rt.instantiate_program(&module, &grants).unwrap();
+        assert!(instance.is_async());
+        (instance, dir)
+    }
+
+    /// The call polled once a frame (10 ms apart), as the mods' plugin
+    /// does: its result, the instance, and how long each poll took.
+    #[cfg(all(feature = "wasi", unix))]
+    fn polled(
+        instance: ModInstance,
+        at: i32,
+        mut between: impl FnMut(usize),
+    ) -> (
+        ModInstance,
+        Result<Vec<Value>, RuntimeError>,
+        Vec<std::time::Duration>,
+    ) {
+        let mut call = std::pin::pin!(instance.into_call("open".to_owned(), vec![Value::I32(at)]));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut polls = Vec::new();
+        loop {
+            let start = std::time::Instant::now();
+            let poll = call.as_mut().poll(&mut cx);
+            polls.push(start.elapsed());
+            if let std::task::Poll::Ready((instance, result)) = poll {
+                return (instance, result, polls);
+            }
+            assert!(polls.len() < 1000, "never ended");
+            between(polls.len());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// Opens the FIFO for writing, which frees every open of it waiting for
+    /// a writer.
+    #[cfg(all(feature = "wasi", unix))]
+    fn write_to(dir: &std::path::Path) {
+        let mut pipe = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("pipe"))
+            .unwrap();
+        // (Its readers may have gone already.)
+        let _ = std::io::Write::write_all(&mut pipe, b"hi");
+    }
+
+    /// An editor plugin's file operation that ends at once (a file's open)
+    /// costs no frame: the call polled once ends in that poll.
+    #[cfg(all(feature = "wasi", unix))]
+    #[test]
+    fn a_plugins_quick_file_op_ends_in_its_frame() {
+        let (instance, _dir) = opener("quick", std::time::Duration::from_secs(5));
+        let (_, result, polls) = polled(instance, 4, |_| ());
+        assert_eq!(polls.len(), 1, "{polls:?}");
+        assert!(
+            matches!(result.as_deref(), Ok([Value::I32(0)])),
+            "{result:?}"
+        );
+    }
+
+    /// An editor plugin's open of a FIFO with no writer (which blocks, as
+    /// in rustc's build) suspends its call, each poll quick; once written
+    /// to, frames later, it opens, the wait not counted against the call's
+    /// 250 ms limit.
+    #[cfg(all(feature = "wasi", unix))]
+    #[test]
+    fn a_plugins_blocked_open_suspends_and_ends_when_written_to() {
+        let (instance, dir) = opener("written", std::time::Duration::from_secs(5));
+        let mut writer = None;
+        let (_, result, polls) = polled(instance, 0, |n| {
+            if n == 40 {
+                let dir = dir.clone();
+                writer = Some(std::thread::spawn(move || write_to(&dir)));
+            }
+        });
+        writer.unwrap().join().unwrap();
+        assert!(
+            matches!(result.as_deref(), Ok([Value::I32(0)])),
+            "{result:?}"
+        );
+        assert!(polls.len() > 40, "{polls:?}");
+        let slowest = polls.iter().max().unwrap();
+        assert!(
+            *slowest < std::time::Duration::from_millis(100),
+            "{polls:?}"
+        );
+    }
+
+    /// Past its bound, a plugin's blocked open fails its call with
+    /// `TimedOut`, and its thread stays until the machine answers; with 4
+    /// stuck, its next file operation is refused at once (it never
+    /// starts), and once they return, operations run again. rustc's build
+    /// waits for a writer; the bound has no rustc counterpart.
+    #[cfg(all(feature = "wasi", unix))]
+    #[test]
+    fn a_plugins_blocked_opens_time_out_and_at_most_four_stay_stuck() {
+        let wait = std::time::Duration::from_millis(150);
+        let (mut instance, dir) = opener("stuck", wait);
+        for n in 0..crate::machine::STUCK_FILE_OPS {
+            let start = std::time::Instant::now();
+            let (back, result, polls) = polled(instance, 0, |_| ());
+            instance = back;
+            assert!(
+                matches!(result, Err(RuntimeError::TimedOut(_))),
+                "{n}: {result:?}"
+            );
+            assert!(start.elapsed() >= wait, "{n}");
+            assert!(polls.len() > 2, "{n}: {polls:?}");
+        }
+        // The fifth is refused at once: its open never starts.
+        let (back, result, polls) = polled(instance, 0, |_| ());
+        instance = back;
+        assert_eq!(polls.len(), 1, "{polls:?}");
+        assert!(
+            matches!(&result, Err(RuntimeError::Trap(m)) if m.contains("stuck")),
+            "{result:?}"
+        );
+        // A writer frees the four; then a file opens again.
+        write_to(&dir);
+        let start = std::time::Instant::now();
+        loop {
+            let (back, result, _) = polled(instance, 4, |_| ());
+            instance = back;
+            if matches!(result.as_deref(), Ok([Value::I32(0)])) {
+                break;
+            }
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "{result:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// A plugin's blocked open in a call run to its end on the frame (an
+    /// observer's) ends with what's left of the call's 250 ms, not its
+    /// bound, and the call fails as one running too long does.
+    #[cfg(all(feature = "wasi", unix))]
+    #[test]
+    fn a_plugins_blocked_open_on_the_frame_ends_with_its_call() {
+        let (mut instance, dir) = opener("frame", std::time::Duration::from_secs(10));
+        let start = std::time::Instant::now();
+        let result = instance.call("open", &[Value::I32(0)]);
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+        assert!(
+            matches!(result, Err(RuntimeError::TimedOut(_))),
+            "{result:?}"
+        );
+        write_to(&dir);
     }
 
     /// A module importing the editor's calls is refused where they aren't

@@ -17,6 +17,7 @@ wasmparser.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wasmtime.workspace = true
 wasmtime-wasi = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 crossterm = { workspace = true, optional = true }
 target-lexicon = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
@@ -44,8 +45,9 @@ cross = ["compiler", "wasmtime/all-arch"]
 # runtime can't link the operating system at all. Programs' threads share
 # memory (Wasmtime's `threads`), and share WASI's context behind a lock that
 # its call hook gives back (`call-hook`). An editor plugin's calls run on a
-# fiber (`async`), so its waits on the machine don't hold the editor's frame.
-wasi = ["dep:wasmtime-wasi", "dep:crossterm", "dep:libc", "dep:socket2", "wasmtime/threads", "wasmtime/call-hook", "wasmtime/async"]
+# fiber (`async`), so its waits on the machine don't hold the editor's frame;
+# its file operations run on a Tokio runtime of its own (`tokio`).
+wasi = ["dep:wasmtime-wasi", "dep:tokio", "dep:crossterm", "dep:libc", "dep:socket2", "wasmtime/threads", "wasmtime/call-hook", "wasmtime/async"]
 # TLS over programs' connections (`native_tls`), done by the host with
 # rustls (aws-lc-rs, which builds C: it needs a C compiler and CMake) and
 # Mozilla's roots. Without it, a program's `connect` is an error that says so.
