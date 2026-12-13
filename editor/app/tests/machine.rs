@@ -1930,9 +1930,14 @@ fn uninstalling_during_a_blocked_open_frees_the_plugin() {
     let root = folder("fifo-uninstall");
     let (editor, dir) = with_filer(&root, "fifo_leaving", FIFO_READER);
     let mut app = started(editor);
+    // Until it logs "count 3" (bound by the clock, not a frame count: a
+    // slow start would leave earlier logs to come after the uninstall),
+    // then a little longer so its read waits in the open.
+    let w = wait_between(&mut app, "", "count 3", std::time::Duration::from_secs(30));
+    assert!(w.logs.iter().any(|(_, t)| t == "count 3"), "{:?}", w.logs);
     wait_between(
         &mut app,
-        "count 3",
+        "",
         "count 4",
         std::time::Duration::from_millis(300),
     );
