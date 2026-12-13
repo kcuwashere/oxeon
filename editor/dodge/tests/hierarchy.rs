@@ -75,7 +75,10 @@ fn the_hierarchy_panel_shows_dodges_entities() {
     let count = lines.len() - 1;
     assert_eq!(lines[0].0, format!("{count} entities"), "{lines:?}");
     let core = entities.as_array().unwrap().len();
-    assert!(count.abs_diff(core) <= 2, "panel {count}, core {core}: {lines:?}");
+    assert!(
+        count.abs_diff(core) <= 2,
+        "panel {count}, core {core}: {lines:?}"
+    );
     assert_eq!(lines[0].1, theme.text_muted);
     // dodge's player, unnamed: as Bevy displays it, muted, a root.
     let player = entities
