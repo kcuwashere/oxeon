@@ -265,6 +265,8 @@ fn plugins_cannot_install() {
         format!(":install {} full", quoted(&plugin)),
         format!(":inspect {}", quoted(&plugin)),
         ":plugins".to_owned(),
+        ":uninstall inspector".to_owned(),
+        ":core.uninstall inspector".to_owned(),
     ] {
         let error = editor
             .call_json_as(&full, json!({ "call": "command.run", "line": line }))
@@ -442,9 +444,20 @@ fn bad_lock_entries() {
         )
     };
     let commit = format!("commit = \"{}\"\n", "a".repeat(40));
+    let digest = format!("digest = \"sha256:{}\"\n", "b".repeat(64));
+    let folder = format!("path+{}", root.display());
     for lock in [
         entry("git+https://example.com/x", ""),
-        entry(&format!("path+{}", root.display()), &commit),
+        entry(&folder, &commit),
+        // A git plugin's commit pins it; a digest is a folder's.
+        entry("git+https://example.com/x", &format!("{commit}{digest}")),
+        entry(&folder, "digest = \"md5:0123\"\n"),
+        entry(
+            &folder,
+            &format!("digest = \"sha256:{}\"\n", "B".repeat(64)),
+        ),
+        // `changed` is `core.plugins`' answer, never the file's.
+        entry(&folder, "changed = true\n"),
         "version = 2\n".to_owned(),
         "version = 1\n[[plugin]]\nname = \"inspector\"\n".to_owned(),
     ] {
@@ -512,4 +525,266 @@ fn one_plugin_per_namespace() {
         let refused = editor.plugin(name).unwrap_err();
         assert_eq!(refused.code, "namespace_taken", "{name}: {refused}");
     }
+}
+
+/// A plugin named `name` in `dir`, asking for `read`, with a source file.
+fn named_plugin(dir: &Path, name: &str) {
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("Oxeon.toml"),
+        format!(
+            "[package]\nname = \"{name}\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\neditor = [\"read\"]\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/lib.ox"), "pub fn plugin(app: &mut App) {}\n").unwrap();
+}
+
+/// `:uninstall` removes a plugin's entry, giving it, and nothing else; the
+/// app is told (`take_uninstalled`). A name not installed is refused.
+#[test]
+fn uninstall_removes_the_entry() {
+    let root = folder("uninstall");
+    let config = root.join("config");
+    let mut editor = Editor::with_config(&config);
+    for name in ["inspector", "hierarchy"] {
+        named_plugin(&root.join(name), name);
+        editor
+            .run_line(&format!(":install {} read", quoted(&root.join(name))))
+            .unwrap();
+    }
+    let before = editor.run_line(":plugins").unwrap();
+    let removed = editor.run_line(":uninstall inspector").unwrap();
+    assert_eq!(removed, before[1], "{before}");
+    assert_eq!(editor.take_uninstalled(), ["inspector"]);
+    assert_eq!(editor.take_uninstalled(), Vec::<String>::new());
+    assert_eq!(editor.run_line(":plugins").unwrap(), json!([before[0]]));
+    let lock = std::fs::read_to_string(config.join(PLUGINS_LOCK)).unwrap();
+    assert!(!lock.contains("inspector"), "{lock}");
+    assert_eq!(
+        editor.plugin("inspector").unwrap_err().code,
+        "not_installed"
+    );
+    assert!(editor.plugin("hierarchy").is_ok());
+    // Its folder stays.
+    assert!(root.join("inspector/Oxeon.toml").exists());
+
+    let error = editor.run_line(":uninstall inspector").unwrap_err();
+    assert_eq!(error.code, "not_installed");
+    assert!(error.message.contains(":plugins"), "{error}");
+
+    // Until the app takes it, an uninstalled plugin's calls are refused,
+    // even installed again; the others' aren't.
+    let hierarchy = editor.plugin("hierarchy").unwrap();
+    editor.run_line(":uninstall hierarchy").unwrap();
+    assert!(editor.uninstalling("hierarchy"));
+    editor
+        .run_line(&format!(
+            ":install {} read",
+            quoted(&root.join("hierarchy"))
+        ))
+        .unwrap();
+    let error = editor
+        .call_json_as(&hierarchy, json!({ "call": "ui.panels" }))
+        .unwrap_err();
+    assert_eq!(error.code, "not_granted");
+    assert!(error.message.contains("was uninstalled"), "{error}");
+    assert_eq!(editor.take_uninstalled(), ["hierarchy"]);
+    assert!(!editor.uninstalling("hierarchy"));
+    assert!(
+        editor
+            .call_json_as(&hierarchy, json!({ "call": "ui.panels" }))
+            .is_ok()
+    );
+    let error = editor.run_line(":uninstall inspector").unwrap_err();
+    assert_eq!(error.code, "not_installed");
+    assert!(error.message.contains(":plugins"), "{error}");
+    assert!(editor.take_uninstalled().is_empty());
+    // A new editor reads the lockfile without it; installing it again works.
+    assert_eq!(Editor::with_config(&config).installed().unwrap().len(), 1);
+    editor
+        .run_line(&format!(
+            ":install {} read",
+            quoted(&root.join("inspector"))
+        ))
+        .unwrap();
+    assert!(editor.plugin("inspector").is_ok());
+}
+
+/// A folder plugin's entry records a digest of the files it's built from,
+/// as `:inspect` shows it; files changed since don't stop it loading, with
+/// the grants approved, and `:plugins` marks it `changed` until it's
+/// installed again.
+#[test]
+fn a_folders_digest_records_its_files() {
+    let root = folder("digest");
+    let plugin = root.join("inspector");
+    named_plugin(&plugin, "inspector");
+    let config = root.join("config");
+    let mut editor = Editor::with_config(&config);
+    let asks = editor
+        .run_line(&format!(":inspect {}", quoted(&plugin)))
+        .unwrap();
+    let digest = asks["digest"].as_str().unwrap().to_owned();
+    assert!(digest.starts_with("sha256:"), "{digest}");
+    assert_eq!(digest.len(), "sha256:".len() + 64, "{digest}");
+    assert_eq!(oxeon_editor::digest(&plugin).unwrap(), digest);
+    let installed = editor
+        .run_line(&format!(":install {} read", quoted(&plugin)))
+        .unwrap();
+    assert_eq!(installed["digest"], digest.as_str());
+    let lock = std::fs::read_to_string(config.join(PLUGINS_LOCK)).unwrap();
+    assert!(
+        lock.lines().any(|l| l == format!("digest = \"{digest}\"")),
+        "{lock}"
+    );
+    let changed = |editor: &Editor| editor.plugins().unwrap()[0].changed;
+    // The lockfile as it is, never marked.
+    std::fs::write(plugin.join("src/lib.ox"), "").unwrap();
+    assert!(!editor.installed().unwrap()[0].changed);
+    assert!(changed(&editor));
+    std::fs::write(
+        plugin.join("src/lib.ox"),
+        "pub fn plugin(app: &mut App) {}\n",
+    )
+    .unwrap();
+    assert!(!changed(&editor));
+    assert!(
+        editor.run_line(":plugins").unwrap()[0]
+            .get("changed")
+            .is_none()
+    );
+
+    // What it isn't built from changes nothing: other files, hidden
+    // folders, `target`.
+    std::fs::write(plugin.join("README.md"), "hello").unwrap();
+    for sub in [".git", "target"] {
+        std::fs::create_dir_all(plugin.join(sub)).unwrap();
+        std::fs::write(plugin.join(sub).join("x.ox"), "fn f() {}").unwrap();
+    }
+    assert_eq!(oxeon_editor::digest(&plugin).unwrap(), digest);
+    assert!(!changed(&editor));
+
+    // A source file changed: it loads, with the grants approved, marked.
+    std::fs::write(
+        plugin.join("src/lib.ox"),
+        "pub fn plugin(app: &mut App) { }\n",
+    )
+    .unwrap();
+    assert!(changed(&editor));
+    assert_eq!(editor.run_line(":plugins").unwrap()[0]["changed"], true);
+    assert_eq!(
+        editor.plugin("inspector").unwrap().grants(),
+        [EditorGrant::Read]
+    );
+    // A new file is a change too, as is a renamed one.
+    std::fs::write(
+        plugin.join("src/lib.ox"),
+        "pub fn plugin(app: &mut App) {}\n",
+    )
+    .unwrap();
+    assert!(!changed(&editor));
+    std::fs::write(plugin.join("src/more.ox"), "").unwrap();
+    assert!(changed(&editor));
+    std::fs::remove_file(plugin.join("src/more.ox")).unwrap();
+    std::fs::rename(plugin.join("src/lib.ox"), plugin.join("src/main.ox")).unwrap();
+    assert!(changed(&editor));
+    // A changed folder asking for more is refused all the same.
+    std::fs::write(
+        plugin.join("Oxeon.toml"),
+        "[package]\nname = \"inspector\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\neditor = [\"edit\"]\n",
+    )
+    .unwrap();
+    assert_eq!(editor.plugin("inspector").unwrap_err().code, "grants_grew");
+
+    // Installed again, its digest is the files' now.
+    editor
+        .run_line(&format!(":install {} edit", quoted(&plugin)))
+        .unwrap();
+    assert!(!changed(&editor));
+    assert_ne!(
+        editor.installed().unwrap()[0].digest.as_deref(),
+        Some(digest.as_str())
+    );
+    // A folder gone is changed, not an error.
+    std::fs::remove_dir_all(&plugin).unwrap();
+    assert!(changed(&editor));
+}
+
+/// A folder of more files and folders than a plugin's files are read
+/// from can't be installed: its digest couldn't cover them.
+#[test]
+fn a_folder_too_big_for_a_digest_is_refused() {
+    let root = folder("digest-big");
+    let plugin = root.join("inspector");
+    named_plugin(&plugin, "inspector");
+    for i in 0..oxeon_editor::MAX_PLUGIN_ENTRIES {
+        std::fs::write(plugin.join(format!("{i}.txt")), "").unwrap();
+    }
+    let mut editor = Editor::with_config(root.join("config"));
+    let error = editor
+        .run_line(&format!(":install {} read", quoted(&plugin)))
+        .unwrap_err();
+    assert_eq!(error.code, "bad_plugin");
+    assert!(error.message.contains("more than"), "{error}");
+}
+
+/// A plugin's digest reads only regular files of a bounded size: a FIFO
+/// or a link to a device named as a source is refused (reading it would
+/// wait forever or never end), as is a file too large; a link to a file
+/// counts as the file, a link to a folder isn't followed.
+#[cfg(unix)]
+#[test]
+fn a_digest_reads_only_bounded_regular_files() {
+    use std::os::unix::fs::symlink;
+    let root = folder("digest-special");
+    let plugin = root.join("inspector");
+    named_plugin(&plugin, "inspector");
+    let refused = |what: &str| {
+        let error = oxeon_editor::digest(&plugin).unwrap_err();
+        assert_eq!(error.code, "bad_plugin", "{what}");
+        error.message
+    };
+    let plain = oxeon_editor::digest(&plugin).unwrap();
+
+    let fifo = plugin.join("pipe.ox");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert!(refused("fifo").contains("neither a file nor a folder"));
+    std::fs::remove_file(&fifo).unwrap();
+
+    symlink("/dev/zero", plugin.join("zero.ox")).unwrap();
+    assert!(refused("device").contains("neither a file nor a folder"));
+    std::fs::remove_file(plugin.join("zero.ox")).unwrap();
+
+    let big = plugin.join("big.ox");
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len(oxeon_editor::MAX_PLUGIN_FILE_BYTES + 1)
+        .unwrap();
+    assert!(refused("large").contains("larger than"));
+    std::fs::remove_file(&big).unwrap();
+
+    // Many files each within the limit, too much in all.
+    let each = oxeon_editor::MAX_PLUGIN_FILE_BYTES;
+    for i in 0..=(oxeon_editor::MAX_PLUGIN_BYTES / each) {
+        let file = std::fs::File::create(plugin.join(format!("part{i}.ox"))).unwrap();
+        file.set_len(each).unwrap();
+    }
+    assert!(refused("total").contains("in all"));
+    for i in 0..=(oxeon_editor::MAX_PLUGIN_BYTES / each) {
+        std::fs::remove_file(plugin.join(format!("part{i}.ox"))).unwrap();
+    }
+    assert_eq!(oxeon_editor::digest(&plugin).unwrap(), plain);
+
+    // A link to a folder isn't followed; a link to a file is read.
+    let outside = root.join("outside.ox");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("x.ox"), "fn x() {}").unwrap();
+    symlink(&outside, plugin.join("linked.ox")).unwrap();
+    assert_eq!(oxeon_editor::digest(&plugin).unwrap(), plain);
+    symlink(outside.join("x.ox"), plugin.join("x.ox")).unwrap();
+    assert_ne!(oxeon_editor::digest(&plugin).unwrap(), plain);
 }

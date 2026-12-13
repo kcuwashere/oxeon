@@ -24,6 +24,24 @@ pub const MIN_API_LEVEL: u32 = 0;
 /// The lockfile's format.
 const LOCK_VERSION: u32 = 1;
 
+/// The most entries (files and folders, of any name) a plugin's folder
+/// holds where its files are read for its digest, and the app looks for
+/// changes to reload it.
+pub const MAX_PLUGIN_ENTRIES: usize = 4096;
+
+/// How many folders deep in a plugin's folder its files are read.
+pub const MAX_PLUGIN_DEPTH: usize = 8;
+
+/// The largest file a plugin's digest reads (a `.ox` file, `Oxeon.toml`
+/// or `Oxeon.lock`): past it, the plugin is refused.
+pub const MAX_PLUGIN_FILE_BYTES: u64 = 4 << 20;
+
+/// The most bytes a plugin's digest reads in all.
+pub const MAX_PLUGIN_BYTES: u64 = 32 << 20;
+
+/// What a folder plugin's digest starts with.
+const DIGEST_PREFIX: &str = "sha256:";
+
 /// The name git plugins' cache folders start with: a plugin's name isn't
 /// known until it's fetched.
 const CACHE_NAME: &str = "plugin";
@@ -37,6 +55,9 @@ pub struct Asks {
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// A folder's digest ([`digest`]): what `core.install` would record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
     pub api: u32,
     pub grants: Vec<GrantAsked>,
     /// The source at what was read: a git source at its commit
@@ -67,6 +88,11 @@ pub struct Installed {
     /// The commit it loads from, for a git source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// A folder's files as installed (`sha256:<hex>`, [`digest`]); none
+    /// for a git source, which its commit pins, or a folder installed by
+    /// an editor before digests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
     /// The API level it targets.
     pub api: u32,
     /// The grants it asked for when installed.
@@ -77,6 +103,15 @@ pub struct Installed {
     /// when that was another. Never in the lockfile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced: Option<String>,
+    /// In `core.plugins`' answer: a folder whose files aren't the ones
+    /// installed now (its digest differs, or can't be taken). Never in the
+    /// lockfile.
+    #[serde(
+        default,
+        skip_deserializing,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub changed: bool,
 }
 
 #[derive(Deserialize)]
@@ -181,6 +216,10 @@ pub(crate) fn inspect(config: &Path, source: &str) -> Result<Asks, ApiError> {
         (Source::Folder(dir), _) => Source::Folder(dir.clone()),
         (Source::Git(_), None) => unreachable!("a git source is fetched at a commit"),
     };
+    let digest = match &source {
+        Source::Folder(dir) => Some(digest(dir)?),
+        Source::Git(_) => None,
+    };
     let mut install = format!(":install {}", pinned.typed());
     for grant in &declared.grants {
         install += &format!(" {grant}");
@@ -198,6 +237,7 @@ pub(crate) fn inspect(config: &Path, source: &str) -> Result<Asks, ApiError> {
         source: source.key(),
         version: declared.version,
         commit: fetched.commit,
+        digest,
         api: declared.api,
         pinned: pinned.typed(),
         install,
@@ -233,6 +273,10 @@ pub(crate) fn install(
             ));
         }
     }
+    let digest = match &source {
+        Source::Folder(dir) => Some(digest(dir)?),
+        Source::Git(_) => None,
+    };
     let mut lock = read_lock(config)?;
     same_namespace(&lock, &declared.name)?;
     let mut entry = Installed {
@@ -240,10 +284,12 @@ pub(crate) fn install(
         source: source.key(),
         version: declared.version,
         commit: fetched.commit,
+        digest,
         api: declared.api,
         asked: sorted(&declared.grants),
         grants: sorted(approved),
         replaced: None,
+        changed: false,
     };
     entry.replaced = lock
         .iter()
@@ -256,9 +302,40 @@ pub(crate) fn install(
     Ok(entry)
 }
 
-/// The installed plugins, by name.
+/// The installed plugins, by name, as `Plugins.lock` has them.
 pub(crate) fn installed(config: &Path) -> Result<Vec<Installed>, ApiError> {
     read_lock(config)
+}
+
+/// [`installed`], a folder whose files changed since it was installed
+/// marked `changed` (each folder's files read for its digest).
+pub(crate) fn plugins(config: &Path) -> Result<Vec<Installed>, ApiError> {
+    let mut lock = read_lock(config)?;
+    for entry in &mut lock {
+        if let (Some(dir), Some(recorded)) = (entry.source.strip_prefix("path+"), &entry.digest) {
+            entry.changed = digest(Path::new(dir)).ok().as_ref() != Some(recorded);
+        }
+    }
+    Ok(lock)
+}
+
+/// Removes the plugin `name`'s entry from `Plugins.lock` (`core.uninstall`),
+/// giving it. Its folder, or a git plugin's cache, stays.
+pub(crate) fn uninstall(config: &Path, name: &str) -> Result<Installed, ApiError> {
+    let mut lock = read_lock(config)?;
+    let Some(at) = lock.iter().position(|p| p.name == name) else {
+        return Err(not_installed(name));
+    };
+    let entry = lock.remove(at);
+    write_lock(config, &lock)?;
+    Ok(entry)
+}
+
+fn not_installed(name: &str) -> ApiError {
+    ApiError::new(
+        "not_installed",
+        format!("plugin `{name}` isn't installed: `:plugins` lists those that are"),
+    )
 }
 
 /// An installed plugin checked again ([`crate::Editor::plugin_package`]):
@@ -330,6 +407,19 @@ fn check(config: &Path, name: &str) -> Result<Checked, ApiError> {
         )
     };
     let source = Source::parse(&entry.source).map_err(|e| bad_lock(e.message))?;
+    match (&source, &entry.digest) {
+        (Source::Git(_), Some(_)) => {
+            return Err(bad_lock(
+                "a git plugin has no `digest`: its `commit` pins it".to_owned(),
+            ));
+        }
+        (Source::Folder(_), Some(digest)) if !is_digest(digest) => {
+            return Err(bad_lock(format!(
+                "`digest` is `{DIGEST_PREFIX}` and 64 hexadecimal digits"
+            )));
+        }
+        _ => {}
+    }
     let commit = match (&source, &entry.commit) {
         (Source::Git(_), Some(commit)) if git::is_commit_id(commit) => Some(commit.as_str()),
         (Source::Git(_), _) => return Err(bad_lock("a git plugin needs its `commit`".to_owned())),
@@ -381,6 +471,86 @@ fn check(config: &Path, name: &str) -> Result<Checked, ApiError> {
         dir: fetched.dir,
         text: declared.text,
         manifest: declared.manifest,
+    })
+}
+
+/// The digest of the plugin in `dir`: `sha256:` and the SHA-256 of the
+/// files it's built from (oxeon-package's `files_hash`), the files the app
+/// watches to reload it: its `.ox` files, `Oxeon.toml`s and `Oxeon.lock`s,
+/// outside hidden folders and `target` (links to files followed, links to
+/// folders not), at most [`MAX_PLUGIN_DEPTH`] folders deep. Refused,
+/// `bad_plugin`: a folder of more than [`MAX_PLUGIN_ENTRIES`] entries read
+/// (its files couldn't all be read, nor watched), a source that isn't a
+/// regular file once links are followed (a FIFO, a device: reading it could
+/// wait forever or never end), one past [`MAX_PLUGIN_FILE_BYTES`], or
+/// sources past [`MAX_PLUGIN_BYTES`] in all.
+pub fn digest(dir: &Path) -> Result<String, ApiError> {
+    let bad = |message: String| ApiError::new("bad_plugin", message);
+    let mut files = Vec::new();
+    let mut folders = vec![(dir.to_path_buf(), String::new(), 0)];
+    let mut entries_seen = 0;
+    while let Some((folder, rel, depth)) = folders.pop() {
+        let entries = std::fs::read_dir(&folder)
+            .map_err(|e| bad(format!("could not read `{}`: {e}", folder.display())))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|e| bad(format!("could not read `{}`: {e}", folder.display())))?;
+            entries_seen += 1;
+            if entries_seen > MAX_PLUGIN_ENTRIES {
+                return Err(bad(format!(
+                    "`{}` holds more than {MAX_PLUGIN_ENTRIES} files and folders: a plugin's folder is its package",
+                    dir.display()
+                )));
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            let rel = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            let kind = entry
+                .file_type()
+                .map_err(|e| bad(format!("could not read `{}`: {e}", path.display())))?;
+            if kind.is_dir() {
+                if depth < MAX_PLUGIN_DEPTH && !name.starts_with('.') && name != "target" {
+                    folders.push((path, rel, depth + 1));
+                }
+            } else if name.ends_with(".ox") || name == MANIFEST || name == LOCK {
+                // Links followed: what the build reads.
+                let meta = std::fs::metadata(&path)
+                    .map_err(|e| bad(format!("could not read `{}`: {e}", path.display())))?;
+                if meta.is_dir() {
+                    // A link to a folder: not followed, as the build doesn't.
+                    continue;
+                }
+                if !meta.is_file() {
+                    return Err(bad(format!(
+                        "`{}` is neither a file nor a folder: a plugin's sources are files",
+                        path.display()
+                    )));
+                }
+                if meta.len() > MAX_PLUGIN_FILE_BYTES {
+                    return Err(bad(format!(
+                        "`{}` is larger than {MAX_PLUGIN_FILE_BYTES} bytes",
+                        path.display()
+                    )));
+                }
+                files.push((rel, path));
+            }
+        }
+    }
+    // The sizes are checked again while reading: a file can grow, or be
+    // replaced, after it was listed.
+    let hash =
+        oxeon_package::extension::files_hash_within(files, MAX_PLUGIN_FILE_BYTES, MAX_PLUGIN_BYTES)
+            .map_err(bad)?;
+    Ok(format!("{DIGEST_PREFIX}{hash}"))
+}
+
+fn is_digest(text: &str) -> bool {
+    text.strip_prefix(DIGEST_PREFIX).is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     })
 }
 
@@ -675,6 +845,9 @@ fn write_lock(config: &Path, plugins: &[Installed]) -> Result<(), ApiError> {
         }
         if let Some(commit) = &p.commit {
             out += &format!("commit = {}\n", quoted(commit));
+        }
+        if let Some(digest) = &p.digest {
+            out += &format!("digest = {}\n", quoted(digest));
         }
         out += &format!(
             "api = {}\nasked = {}\ngrants = {}\n",
