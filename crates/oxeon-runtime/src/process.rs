@@ -39,6 +39,9 @@ use wasmtime::{Caller, Linker};
 
 use crate::native::{GuestMemory, HostState};
 
+#[cfg(windows)]
+mod job;
+
 /// A program's processes, and what it may run. Its threads share them (a
 /// clone is the same table), as they share connections.
 #[derive(Default, Clone)]
@@ -68,17 +71,17 @@ pub(crate) struct ProcessState {
 
 /// A program's handles and the children it let go of, shared by its
 /// threads. A plugin's (`groups`) children are ended with their process
-/// groups when the last of them goes: the plugin unloaded or reloaded, or
-/// the editor ending (see [`end`]).
+/// groups (on Windows their jobs) when the last of them goes: the plugin
+/// unloaded or reloaded, or the editor ending (see [`end`]).
 #[derive(Default)]
 struct Children {
     /// By handle, less one: `None` once closed.
     table: Mutex<Vec<Option<Arc<Entry>>>>,
     /// Children the program let go of that may still be running: they
     /// count against [`MAX_CHILDREN`] until they end.
-    detached: Mutex<Vec<Child>>,
-    /// Whether its children lead process groups of their own (a
-    /// plugin's: see `spawn`).
+    detached: Mutex<Vec<Proc>>,
+    /// Whether its children lead process groups (on Windows, jobs) of
+    /// their own (a plugin's: see `spawn`).
     groups: bool,
 }
 
@@ -113,10 +116,31 @@ impl Drop for Children {
 /// machine. One more is `WouldBlock`, as when the system refuses one.
 const MAX_CHILDREN: usize = 256;
 
+/// A child, and on Windows the job a plugin's runs in, with what it
+/// starts: closed with the record, which kills any of them still running.
+struct Proc {
+    child: Child,
+    #[cfg(windows)]
+    job: Option<job::Job>,
+}
+
+impl std::ops::Deref for Proc {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.child
+    }
+}
+
+impl std::ops::DerefMut for Proc {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.child
+    }
+}
+
 /// What a handle is: a child, one of its pipes, or what `wait_output`
 /// read from one, waiting to be taken.
 enum Entry {
-    Child(Mutex<Child>),
+    Child(Mutex<Proc>),
     Stdin(Mutex<ChildStdin>),
     Stdout(Mutex<ChildStdout>),
     Stderr(Mutex<ChildStderr>),
@@ -224,8 +248,9 @@ impl ProcessState {
     }
 
     /// Closes `handle`; a child goes on running, watched until it ends.
-    /// A plugin's not waited for is ended with its process group first
-    /// ([`end`]): nothing it started outlives the plugin's hold on it.
+    /// A plugin's not waited for is ended with its process group (on
+    /// Windows, its job) first ([`end`]): nothing it started outlives the
+    /// plugin's hold on it.
     fn close(&self, handle: i32) -> bool {
         let Some(entry) = self.take(handle) else {
             return false;
@@ -549,6 +574,14 @@ fn spawn(state: &ProcessState, request: Request) -> Result<[u32; 4], i32> {
             command.process_group(0);
         }
     }
+    // On Windows a plugin's child runs in a job of its own instead, put
+    // there before it runs anything: it starts suspended (no other
+    // creation flags are set), and [`job::confine`] lets it run.
+    #[cfg(windows)]
+    if state.plugin.is_some() {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(job::START_SUSPENDED);
+    }
     command.args(&request.args);
     // Its environment: the variables the program was granted, then the
     // program's changes, then the fixed `PATH` and on Windows `SystemRoot`.
@@ -623,6 +656,19 @@ fn spawn(state: &ProcessState, request: Request) -> Result<[u32; 4], i32> {
     command.stdout(stdio(state, (code >> 2) & 3, output_granted, p_out)?);
     command.stderr(stdio(state, (code >> 4) & 3, output_granted, p_err)?);
     let mut child = command.spawn().map_err(|e| errno(&e))?;
+    #[cfg(windows)]
+    let job = match state.plugin {
+        Some(_) => match job::confine(&child) {
+            Ok(job) => Some(job),
+            // Never run unconfined: killed while still suspended.
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(errno(&e));
+            }
+        },
+        None => None,
+    };
     let stdin = child
         .stdin
         .take()
@@ -635,7 +681,11 @@ fn spawn(state: &ProcessState, request: Request) -> Result<[u32; 4], i32> {
         .stderr
         .take()
         .map(|p| state.add(Entry::Stderr(Mutex::new(p))));
-    let handle = state.add(Entry::Child(Mutex::new(child)));
+    let handle = state.add(Entry::Child(Mutex::new(Proc {
+        child,
+        #[cfg(windows)]
+        job,
+    })));
     if state.plugin.is_some()
         && let Some(entry) = state.get(handle as i32)
     {
@@ -835,7 +885,7 @@ fn read_pipes(
 /// [`read_pipes`] for a plugin, ending by `deadline` (ETIMEDOUT past it).
 /// On Unix both pipes are read as `poll` finds them ready, so nothing is
 /// left blocked on a pipe a grandchild holds; elsewhere on a thread, which
-/// the child's end ends.
+/// the end of the child's job (on Windows) ends.
 #[allow(clippy::type_complexity)]
 fn read_pipes_until(
     state: &ProcessState,
@@ -998,7 +1048,7 @@ fn pipe_read(state: &ProcessState, pipe: i32, size: usize) -> Result<Vec<u8>, i3
     };
     // On Unix the read waits for the pipe to have something (or to end)
     // with `poll`, so nothing is left blocked on it; elsewhere a thread
-    // reads it, which the child's end ends.
+    // reads it, which the end of the child's job (on Windows) ends.
     #[cfg(unix)]
     let read = {
         let deadline = Instant::now() + p.wait();
@@ -1082,11 +1132,12 @@ fn kill(state: &ProcessState, handle: i32) -> Result<(), i32> {
     stop(&mut child, state.plugin.is_some()).map_err(|e| errno(&e))
 }
 
-/// Stops the child `c`; for a plugin's (`tree`), on Unix, with every
-/// process in its group (it leads one: see `spawn`), so what it started
-/// goes too and no grandchild keeps its pipes open. (On Windows only the
-/// child is stopped.)
-fn stop(c: &mut Child, tree: bool) -> std::io::Result<()> {
+/// Stops the child `c`; for a plugin's (`tree`) with every process in its
+/// group (it leads one: see `spawn`), on Windows in its job, so what it
+/// started goes too and no grandchild keeps its pipes open. (The job is
+/// the child's own, so it's ended even once the child is reaped; a group
+/// only while it isn't.)
+fn stop(c: &mut Proc, tree: bool) -> std::io::Result<()> {
     #[cfg(unix)]
     if tree && !reaped(c) {
         // SAFETY: `kill` reads and writes no memory of ours. The child
@@ -1097,23 +1148,22 @@ fn stop(c: &mut Child, tree: bool) -> std::io::Result<()> {
             libc::kill(-(c.id() as libc::pid_t), libc::SIGKILL);
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    if tree && let Some(job) = &c.job {
+        let _ = job.terminate();
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = tree;
     c.kill()
 }
 
-/// Ends a plugin's child `c` the plugin no longer holds, on Unix with
-/// its process group ([`stop`], so only while it isn't reaped), without
-/// waiting for it: a closed one is reaped later ([`ProcessState::room`]),
-/// and those the plugin's [`Children`] held when they went by
-/// [`reap_later`].
-fn end(c: &mut Child) {
-    // On Windows it goes on running, with what it started: there's no
-    // job object yet to end them with (a known gap, in docs/editor/API.md).
-    #[cfg(unix)]
+/// Ends a plugin's child `c` the plugin no longer holds, with its process
+/// group ([`stop`], on Unix only while it isn't reaped) or its job,
+/// without waiting for it: a closed one is reaped later
+/// ([`ProcessState::room`]), and those the plugin's [`Children`] held when
+/// they went by [`reap_later`].
+fn end(c: &mut Proc) {
     let _ = stop(c, true);
-    #[cfg(not(unix))]
-    let _ = c;
 }
 
 /// Waits for the children `ended` (killed by [`end`]) on a thread of its
@@ -1138,7 +1188,8 @@ fn reap_later(ended: Vec<Arc<Entry>>) {
         });
 }
 
-/// On Windows a child leaves no zombie: its handle closes when dropped.
+/// On Windows a child leaves no zombie: its handle closes when dropped
+/// (and its job's, which ends any of the job's processes left).
 #[cfg(not(unix))]
 fn reap_later(ended: Vec<Arc<Entry>>) {
     drop(ended);
@@ -1757,9 +1808,9 @@ mod tests {
         assert_eq!(room.load(Ordering::Relaxed), 10);
     }
 
-    /// A plugin's grants for `dir`, running `sh` and `sleep`, waiting at
-    /// most `wait`.
-    #[cfg(unix)]
+    /// A plugin's grants for `dir`, running `sh` and `sleep` (on Windows
+    /// `cmd`), waiting at most `wait`.
+    #[cfg(any(unix, windows))]
     fn plugin_state(dir: &Path, wait: Duration) -> ProcessState {
         let mut g = grants(&[], &[]);
         g.plugin = Some(crate::PluginBounds {
@@ -1769,7 +1820,12 @@ mod tests {
             reserved_ports: Vec::new(),
             ports: None,
         });
-        let found = ["sh", "sleep"]
+        let names: &[&str] = if cfg!(windows) {
+            &["cmd"]
+        } else {
+            &["sh", "sleep"]
+        };
+        let found = names
             .iter()
             .map(|n| ProcessGrant {
                 name: n.to_string(),
@@ -1779,7 +1835,7 @@ mod tests {
         ProcessState::new(&g, found, 1 << 20)
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn start(state: &ProcessState, program: &str, args: &[&str], stdio: i32) -> [u32; 4] {
         spawn(
             state,
@@ -1951,6 +2007,133 @@ mod tests {
         gone(sh);
         gone(grandchild);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// On Windows a plugin's child is stopped with what it started, its
+    /// job ended (as `a_plugins_child_is_killed_with_its_children` on
+    /// Linux): past the bound, killed, closed or dropped, `cmd` goes with
+    /// the `ping` it runs, and no wait outlasts the bound by much.
+    #[cfg(windows)]
+    #[test]
+    fn a_plugins_child_is_killed_with_its_job() {
+        use std::os::windows::io::OwnedHandle;
+        let dir = temp("plugin-job");
+        let wait = Duration::from_millis(300);
+        let state = plugin_state(&dir, wait);
+        let ping = ["/c", "ping", "-n", "30", "127.0.0.1"];
+        // The child `cmd`, and the `ping` it started (waited for).
+        let both = |state: &ProcessState, child: u32| -> [OwnedHandle; 2] {
+            let pid = {
+                let entry = state.get(child as i32).unwrap();
+                let Entry::Child(c) = &*entry else { panic!() };
+                c.lock().unwrap().id()
+            };
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(ping) = job::probe::children_named(pid, "ping.exe")
+                    .into_iter()
+                    .find_map(job::probe::open)
+                {
+                    return [job::probe::open(pid).expect("cmd ended"), ping];
+                }
+                assert!(Instant::now() < deadline, "no ping");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let gone = |what: &str, process: &OwnedHandle| {
+            assert!(
+                job::probe::ended_within(process, Duration::from_secs(10)),
+                "{what} still runs"
+            );
+        };
+        // `wait_output`, the grandchild holding the output.
+        let [child, _, out, _] = start(&state, "cmd", &ping, 2 << 2);
+        let [_, grandchild] = both(&state, child);
+        let began = Instant::now();
+        assert_eq!(
+            wait_output(&state, child as i32, out as i32, 0),
+            Err(ETIMEDOUT)
+        );
+        assert!(began.elapsed() < Duration::from_secs(5));
+        gone("wait_output's ping", &grandchild);
+        // Reading its output.
+        let [child, _, out, _] = start(&state, "cmd", &ping, 2 << 2);
+        let [cmd, grandchild] = both(&state, child);
+        let began = Instant::now();
+        assert_eq!(pipe_read(&state, out as i32, 16), Err(ETIMEDOUT));
+        assert!(began.elapsed() < Duration::from_secs(5));
+        gone("read's cmd", &cmd);
+        gone("read's ping", &grandchild);
+        // Killed by the plugin.
+        let [child, ..] = start(&state, "cmd", &ping, 0);
+        let [cmd, grandchild] = both(&state, child);
+        assert_eq!(kill(&state, child as i32), Ok(()));
+        gone("killed cmd", &cmd);
+        gone("killed ping", &grandchild);
+        // Its handle closed before it was waited for.
+        let [child, ..] = start(&state, "cmd", &ping, 0);
+        let [cmd, grandchild] = both(&state, child);
+        assert!(state.close(child as i32));
+        gone("closed cmd", &cmd);
+        gone("closed ping", &grandchild);
+        // Waited for, the grandchild left running: it goes when the
+        // handle is closed.
+        let [child, ..] = start(
+            &state,
+            "cmd",
+            &["/c", "start", "/b", "ping", "-n", "30", "127.0.0.1"],
+            0,
+        );
+        let [_, grandchild] = both(&state, child);
+        let entry = state.get(child as i32).unwrap();
+        assert!(
+            wait_within(&entry, Duration::from_secs(10))
+                .unwrap()
+                .success()
+        );
+        drop(entry);
+        assert!(!job::probe::ended_within(&grandchild, Duration::ZERO));
+        assert!(state.close(child as i32));
+        gone("waited for cmd's ping", &grandchild);
+        // The plugin's state dropped (unloaded, reloaded, the editor
+        // ending), its handle still open.
+        let [child, ..] = start(&state, "cmd", &ping, 0);
+        let [cmd, grandchild] = both(&state, child);
+        drop(state);
+        gone("dropped cmd", &cmd);
+        gone("dropped ping", &grandchild);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// On Windows a job's processes end when its handle closes, however
+    /// it closes (the editor crashing too): what `KILL_ON_JOB_CLOSE`
+    /// does, without `TerminateJobObject`.
+    #[cfg(windows)]
+    #[test]
+    fn a_jobs_processes_end_when_it_closes() {
+        use std::os::windows::process::CommandExt;
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .creation_flags(job::START_SUSPENDED)
+            .spawn()
+            .unwrap();
+        let job = job::confine(&child).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let ping = loop {
+            if let Some(ping) = job::probe::children_named(child.id(), "ping.exe")
+                .into_iter()
+                .find_map(job::probe::open)
+            {
+                break ping;
+            }
+            assert!(Instant::now() < deadline, "no ping");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        drop(job);
+        assert!(job::probe::ended_within(&ping, Duration::from_secs(10)));
+        let status = child.wait().unwrap();
+        assert!(!status.success());
     }
 
     /// Holds back [`reap_later`]'s threads while a test holds it.
