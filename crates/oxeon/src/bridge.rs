@@ -62,6 +62,8 @@ pub(crate) struct LoadedMod {
     /// What its closure observers captured, to drop in the mod: their
     /// observers went (`crate::captures::run_drops`).
     pub capture_drops: crate::captures::DropQueue,
+    /// What its resources own, kept by the host between calls.
+    pub kept_bytes: crate::components::KeptBytes,
     /// Those of them that are components, resolved when the mod loaded,
     /// so commands are checked without the world.
     pub components: HashMap<String, Result<ComponentRef, String>>,
@@ -493,8 +495,16 @@ pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFai
     // `app` is never read: `App`'s methods are host calls.
     let result = instance.call("plugin", &[Value::I32(0)]);
     let calls = instance.take_host_calls();
-    m.give_back(instance);
     let mut result = result.map_err(|e| failure(m, &e, &calls));
+    // The resources it inserts that own memory, copied whole with it
+    // while the call's memory is still there.
+    let mut kept = HashMap::new();
+    if result.is_ok()
+        && let Err(e) = keep_inserted(world, m, &calls, &mut instance, &mut kept)
+    {
+        result = Err(CallFailure::from(e));
+    }
+    m.give_back(instance);
     // Bevy's `App` gives no `Commands`: a mod triggers events from its
     // systems and observers, where the limits on triggers apply.
     if result.is_ok() && calls.iter().any(|c| matches!(c, HostCall::Trigger { .. })) {
@@ -517,7 +527,7 @@ pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFai
             }
         }
     }
-    for call in calls {
+    for (i, call) in calls.into_iter().enumerate() {
         let resource = |ty: u32| -> Result<(String, LayoutRef<'_>), String> {
             let name = m
                 .command_components
@@ -533,7 +543,11 @@ pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFai
             HostCall::InsertResource { ty, bytes } if result.is_ok() => {
                 let (name, layout) = resource(ty)?;
                 check_size(&name, layout, &bytes)?;
-                set_mod_resource(world, &m.path, &name, layout, Some(&bytes))?;
+                let value = match kept.remove(&i) {
+                    Some(image) => image,
+                    None => crate::captures::Image::plain(bytes),
+                };
+                set_mod_resource(world, &m.path, &name, layout, Some(value))?;
             }
             HostCall::Log { site, args } => {
                 if let Some(line) = log_line(m, site, &args) {
@@ -544,6 +558,51 @@ pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFai
         }
     }
     result.map(|_| ())
+}
+
+/// Copies whole the resources owning memory (a `String`, a `Vec`) that
+/// `plugin`'s `calls` insert, into `kept` by the call's index, and
+/// counts what they take ([`KeptBytes`](crate::components::KeptBytes)).
+fn keep_inserted(
+    world: &World,
+    m: &LoadedMod,
+    calls: &[HostCall],
+    instance: &mut ModInstance,
+    kept: &mut HashMap<usize, crate::captures::Image>,
+) -> Result<(), String> {
+    let memory = m.runtime.config().max_memory_bytes;
+    let cap = crate::components::KeptBytes::cap(memory);
+    m.kept_bytes.count(world, &m.path);
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let mut rooms = HashMap::new();
+    for (i, call) in calls.iter().enumerate() {
+        let HostCall::InsertResource { ty, bytes } = call else {
+            continue;
+        };
+        let name = m
+            .command_components
+            .get(*ty as usize)
+            .ok_or("a resource of an unknown type")?;
+        let layout = m.layout(name)?;
+        crate::components::own_resource_type(name, layout)?;
+        if !layout.has_heap() {
+            continue;
+        }
+        check_size(name, layout, bytes)?;
+        let shape = crate::captures::layout_shape(layout);
+        let mut mem = crate::heap::Live::new(instance, memory, &m.handles, &registry);
+        let image = crate::captures::save_within(&shape, bytes.clone(), &mut mem, cap, &|| {
+            crate::components::KeptBytes::too_much(cap)
+        })?;
+        rooms.insert(name.clone(), image.room());
+        kept.insert(i, image);
+    }
+    // (The last insert of each is the one kept.)
+    for (name, room) in rooms {
+        let qualified = crate::components::resource_name(&m.path, &name);
+        m.kept_bytes.set(&qualified, room, cap)?;
+    }
+    Ok(())
 }
 
 /// Why a call failed: its panic's message (`panicked at mods/x.ox:3:5:
@@ -1786,6 +1845,7 @@ fn spawn(mut commands: Commands) {
             entity_observers: Mutex::new(Some(Vec::new())),
             observer_counts: Default::default(),
             capture_drops: Default::default(),
+            kept_bytes: Default::default(),
             components,
             message_fns: HashMap::new(),
             message_types: HashMap::new(),

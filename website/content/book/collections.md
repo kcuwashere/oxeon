@@ -215,6 +215,6 @@ fn main() {
 6
 ```
 
-Memory comes from an arena that's freed when the call into the program ends: when `main` returns, or after each system a mod runs. A mod keeps lasting state in components and resources, not in a `Vec`.
+Memory comes from an arena that's freed when the call into the program ends: when `main` returns, or after each system a mod runs. A mod keeps lasting state in components and resources, not in a local `Vec`; a mod's own resource may hold a `Vec`, which the host keeps between calls.
 
 `std::collections` also has `BTreeMap` and `BTreeSet` (kept in order), `VecDeque` (a queue) and `BinaryHeap` (largest first), as in Rust.

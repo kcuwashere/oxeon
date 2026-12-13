@@ -24,6 +24,9 @@ pub(crate) struct Plan {
     /// the other. Each with the path and the span of the second `add_*`
     /// call.
     pub(crate) doubles: Vec<(String, Span)>,
+    /// Closures added as systems (`app.add_systems(Update, || ..)`): not
+    /// compiled as systems yet, so refused rather than left out.
+    pub(crate) closures: Vec<Span>,
     /// Plugins `add_plugins` adds a second time (Bevy panics: "plugin was
     /// already added in application"), each with its type, the call, and
     /// whether its `is_unique` is declared but isn't a constant `false`
@@ -405,6 +408,10 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                     // `run_if`, `in_set`, ...: the systems are the receiver.
                     _ => self.group(receiver),
                 },
+                ExprKind::Closure(_) => {
+                    self.plan.closures.push(e.span);
+                    Vec::new()
+                }
                 _ => Vec::new(),
             }
         }
@@ -652,6 +659,7 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
             added: Vec::new(),
             edges: Vec::new(),
             doubles: Vec::new(),
+            closures: Vec::new(),
             twice: Vec::new(),
             not_followed: Vec::new(),
             once: Vec::new(),
@@ -718,6 +726,11 @@ pub fn plan_errors(
         )
         .with_help("an observer takes `On<E>` and runs when its event is triggered; a system runs in a schedule: write another function for one of them")
     });
+    let closures = plan.closures.into_iter().map(|span| {
+        Diagnostic::error("a closure can't be added as a system yet", span).with_help(
+            "write a function, and keep what it needs between runs in a resource of the mod's (`ResMut<T>`)",
+        )
+    });
     let twice = plan.twice.into_iter().map(|(name, span, unclear)| {
         let why = if unclear {
             " (its `is_unique` isn't a constant `false`, so it's taken as unique)"
@@ -743,6 +756,7 @@ pub fn plan_errors(
             .with_help("what `plugin` adds is read before the mod runs, so each registration is made once; Bevy would make it each time the call runs")
     });
     doubles
+        .chain(closures)
         .chain(twice)
         .chain(not_followed)
         .chain(once)

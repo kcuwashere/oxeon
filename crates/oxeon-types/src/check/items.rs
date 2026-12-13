@@ -803,6 +803,45 @@ impl<'a> Tables<'a> {
         })
     }
 
+    /// Whether values of `ty` own memory (a `String`, `Vec` or `Box` in
+    /// them), and whether a type in them has an `impl Drop`. Enums are
+    /// followed through their type arguments (`Option<String>`).
+    fn owns_memory_and_drops(&self, ty: &Ty, seen: &mut HashSet<Ty>) -> (bool, bool) {
+        if !seen.insert(ty.clone()) {
+            return (false, false);
+        }
+        let both = |a: (bool, bool), b: (bool, bool)| (a.0 || b.0, a.1 || b.1);
+        match ty {
+            Ty::Box(inner) => both((true, false), self.owns_memory_and_drops(inner, seen)),
+            Ty::Tuple(tys) => tys.iter().fold((false, false), |acc, t| {
+                both(acc, self.owns_memory_and_drops(t, seen))
+            }),
+            Ty::Array(elem, _) => self.owns_memory_and_drops(elem, seen),
+            Ty::Adt(d, args) => {
+                let is = |l| self.res.lang(l) == Some(*d);
+                if is(LangItem::String) {
+                    return (true, false);
+                }
+                // (`Vec`'s own `impl Drop` only frees its memory.)
+                let mut out = (
+                    is(LangItem::Vec),
+                    !is(LangItem::Vec)
+                        && self.res.lang(LangItem::Drop).is_some_and(|tr| {
+                            self.trait_impls.iter().any(|i| {
+                                i.trait_ == tr && matches!(&i.self_ty, Ty::Adt(s, _) if *s == *d)
+                            })
+                        }),
+                );
+                let inside = self.struct_fields(*d, args).unwrap_or_else(|| args.clone());
+                for t in &inside {
+                    out = both(out, self.owns_memory_and_drops(t, seen));
+                }
+                out
+            }
+            _ => (false, false),
+        }
+    }
+
     /// Why `ty` can't be added as a resource by a mod (with `init_resource`
     /// if `init`): it must be a struct that derives `Resource`, and
     /// `Default` for `init_resource`. The span is set by the caller.
@@ -823,6 +862,16 @@ impl<'a> Tables<'a> {
                 Diagnostic::error(format!("`{name}` isn't a resource"), at)
                     .with_help(format!("add `#[derive(Resource)]` to `{name}`"))
                     .with_note("a mod adds its own resources; the game adds the game's"),
+            );
+        }
+        if let (true, true) = self.owns_memory_and_drops(ty, &mut HashSet::default()) {
+            return Some(
+                Diagnostic::error(
+                    format!("`{name}` holds a `String` or a `Vec` and has an `impl Drop`"),
+                    at,
+                )
+                .with_note("the host keeps a copy of a mod's resource owning memory between calls, and doesn't drop it in the mod yet")
+                .with_help("keep the `impl Drop` on a type the resource doesn't hold, or hold plain data"),
             );
         }
         if init && !self.res.default_types.contains(d) {

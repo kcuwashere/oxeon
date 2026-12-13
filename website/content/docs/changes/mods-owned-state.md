@@ -1,0 +1,2 @@
+- Mods: a mod's own resources can hold `String`s and `Vec`s and keep them from frame to frame, as in Bevy (`init_resource`, `insert_resource`, `Res`, `ResMut`). The host keeps them between calls, at most 16 MiB a mod (or its memory limit, if smaller); a call growing them past it fails and leaves them as they were. They aren't saved or shown in the inspector yet. A resource mods share, and one with `impl Drop`, still holds plain data only.
+- Mods: `add_systems` refuses a closure, naming it; before, the closure was dropped without a word.

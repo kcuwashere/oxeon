@@ -167,6 +167,15 @@ impl ModType {
         value: &SavedValue,
         entities: &HashMap<u64, Entity>,
     ) -> Result<LoadReport, String> {
+        if self
+            .layout(&Fit::of(world, &self.mod_path).layouts)
+            .is_some_and(|l| l.has_heap())
+        {
+            return Err(format!(
+                "`{}` holds a `String` or a `Vec`: a mod's resource that does isn't saved or loaded yet",
+                self.path
+            ));
+        }
         let mut bytes = mod_resource(world, &self.mod_path, &self.bevy_name())
             .and_then(|r| read_bytes(world, r.entity, r.id, r.size))
             .unwrap_or_else(|| vec![0; self.size]);
@@ -185,7 +194,7 @@ impl ModType {
             &self.mod_path,
             &self.bevy_name(),
             layout,
-            Some(&bytes),
+            Some(crate::captures::Image::plain(bytes)),
         )?;
         Ok(report)
     }

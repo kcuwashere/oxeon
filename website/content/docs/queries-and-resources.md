@@ -87,6 +87,30 @@ pub fn plugin(app: &mut App) {
 
 A hot reload keeps a resource that `init_resource` added and replaces one that `insert_resource` added, as Bevy's would. Only the mod that declares a resource sees it.
 
+### Resources that own memory
+
+A mod's own resource may hold `String`s and `Vec`s (in its fields, or in structs, enums and `Option`s it holds), and keeps them from frame to frame as in Bevy: a system that pushes to a `Vec` in a `ResMut` finds the new elements there the next frame.
+
+```oxeon
+#[derive(Resource, Default)]
+struct Journal {
+    lines: Vec<String>,
+}
+
+fn note(mut journal: ResMut<Journal>) {
+    let n = journal.lines.len();
+    journal.lines.push(format!("frame {n}"));
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Journal>().add_systems(Update, note);
+}
+```
+
+- **Where it lives:** the host keeps the value between calls. Each call that takes it (`Res` or `ResMut`) gets a copy placed in the mod's memory, and a `ResMut` system's copy is taken back after the call when it changed. That copying costs time in proportion to what the resource owns: a few hundred kilobytes each frame is fine; a resource of megabytes taken by a system every frame is slow, so keep large data in a few resources that only the systems needing them take.
+- **How much:** a mod's resources own at most 16 MiB together, counting what their `String`s and `Vec`s hold (or the mod's memory limit, if that's smaller). A call that would grow them past it fails and changes nothing: the resource stays as the last call left it, as it does when a call fails for any other reason.
+- **Not yet:** such a resource isn't saved with the game's state or shown in the inspector (both skip it), and its type can't have `impl Drop` (refused, as Bevy's would run it when the resource goes). A resource a dependency shares between mods holds plain data only (numbers, `bool`, `char`, and structs, enums and `Option`s of those). A mod's own components, messages and events can't hold a `String` or a `Vec` yet, and `add_systems` refuses a closure (write a `fn`).
+
 ## Time
 
 `Res<Time>` gives `delta_secs()` (seconds since the previous frame) and `elapsed_secs()`.
