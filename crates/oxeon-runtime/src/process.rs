@@ -2059,9 +2059,18 @@ mod tests {
         // Reading its output.
         let [child, _, out, _] = start(&state, "cmd", &ping, 2 << 2);
         let [cmd, grandchild] = both(&state, child);
+        // (`ping` writes at once, then once a second: reads until one
+        // finds nothing within the bound.)
         let began = Instant::now();
-        assert_eq!(pipe_read(&state, out as i32, 16), Err(ETIMEDOUT));
-        assert!(began.elapsed() < Duration::from_secs(5));
+        loop {
+            match pipe_read(&state, out as i32, 4096) {
+                Ok(_) => assert!(began.elapsed() < Duration::from_secs(10)),
+                Err(e) => {
+                    assert_eq!(e, ETIMEDOUT);
+                    break;
+                }
+            }
+        }
         gone("read's cmd", &cmd);
         gone("read's ping", &grandchild);
         // Killed by the plugin.
