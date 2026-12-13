@@ -57,7 +57,7 @@ mod threads;
 use candidates::*;
 use instances::*;
 pub use names::{OWN_PREFIX, shown as shown_type_names};
-pub use schedule::double_registrations;
+pub use schedule::plan_errors;
 use schedule::*;
 
 use layout::{Class, LayoutCx};
@@ -639,7 +639,7 @@ fn generate_once(
     collect_fns(&file.items, "", &fns_cx, &mut candidates, &mut generic_fns);
     // What `plugin` adds, each function by its definition (so `s::tick` is
     // never the root's `tick`).
-    let plan = plan(&file.items, res);
+    let plan = plan(&file.items, res, types);
     // The functions systems observe one entity with.
     let entity_observers = schedule::observed(&file.items, res);
     // The schedules `plugin` adds a compiled function to: only a function's

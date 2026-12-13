@@ -191,6 +191,141 @@ impl App {
     /// Bevy runs observers. The game's event types need
     /// `expose_event_to_mods`.
     pub fn add_observer<S>(&mut self, observer: S) -> &mut App { self }
+    /// Adds `plugins` (a plugin, a function taking the `App`, or a tuple
+    /// of these), building each in turn, now: what its `build` adds comes
+    /// before what follows the call. Adding the same plugin twice is
+    /// refused, as Bevy panics.
+    pub fn add_plugins<P: Plugins>(&mut self, plugins: P) -> &mut App {
+        plugins.add_to_app(self);
+        self
+    }
+}
+
+/// A part of a game (Bevy's `Plugin`): `app.add_plugins(MyPlugin)` runs
+/// its `build` with the `App`. A function taking `&mut App` is one too.
+#[lang = "plugin"]
+pub trait Plugin {
+    /// Adds the plugin's systems, observers, resources and messages.
+    fn build(&self, app: &mut App);
+    /// Whether the plugin can be added only once (Bevy's default). A
+    /// plugin returning the constant `false` can be added again.
+    fn is_unique(&self) -> bool {
+        true
+    }
+}
+
+impl<T: Fn(&mut App)> Plugin for T {
+    fn build(&self, app: &mut App) {
+        self(app);
+    }
+}
+
+/// What `App::add_plugins` takes: a plugin, or a tuple of plugins (up to
+/// 15, added in order), as Bevy's sealed `Plugins<Marker>` (without its
+/// marker, which tells Bevy's impls apart for the trait solver).
+pub trait Plugins {
+    #[doc(hidden)]
+    fn add_to_app(self, app: &mut App);
+}
+
+impl<P: Plugin> Plugins for P {
+    fn add_to_app(self, app: &mut App) {
+        self.build(app);
+    }
+}
+
+impl Plugins for () {
+    fn add_to_app(self, app: &mut App) {}
+}
+impl<P0: Plugins> Plugins for (P0,) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0,) = self;
+        p0.add_to_app(app);
+    }
+}
+impl<P0: Plugins, P1: Plugins> Plugins for (P0, P1) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0, p1) = self;
+        p0.add_to_app(app); p1.add_to_app(app);
+    }
+}
+impl<P0: Plugins, P1: Plugins, P2: Plugins> Plugins for (P0, P1, P2) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0, p1, p2) = self;
+        p0.add_to_app(app); p1.add_to_app(app); p2.add_to_app(app);
+    }
+}
+impl<P0: Plugins, P1: Plugins, P2: Plugins, P3: Plugins> Plugins for (P0, P1, P2, P3) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0, p1, p2, p3) = self;
+        p0.add_to_app(app); p1.add_to_app(app); p2.add_to_app(app); p3.add_to_app(app);
+    }
+}
+impl<P0: Plugins, P1: Plugins, P2: Plugins, P3: Plugins, P4: Plugins> Plugins for (P0, P1, P2, P3, P4) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0, p1, p2, p3, p4) = self;
+        p0.add_to_app(app); p1.add_to_app(app); p2.add_to_app(app); p3.add_to_app(app); p4.add_to_app(app);
+    }
+}
+impl<P0: Plugins, P1: Plugins, P2: Plugins, P3: Plugins, P4: Plugins, P5: Plugins> Plugins for (P0, P1, P2, P3, P4, P5) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0, p1, p2, p3, p4, p5) = self;
+        p0.add_to_app(app); p1.add_to_app(app); p2.add_to_app(app); p3.add_to_app(app); p4.add_to_app(app); p5.add_to_app(app);
+    }
+}
+impl<P0: Plugins, P1: Plugins, P2: Plugins, P3: Plugins, P4: Plugins, P5: Plugins, P6: Plugins> Plugins for (P0, P1, P2, P3, P4, P5, P6) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0, p1, p2, p3, p4, p5, p6) = self;
+        p0.add_to_app(app); p1.add_to_app(app); p2.add_to_app(app); p3.add_to_app(app); p4.add_to_app(app); p5.add_to_app(app); p6.add_to_app(app);
+    }
+}
+impl<P0: Plugins, P1: Plugins, P2: Plugins, P3: Plugins, P4: Plugins, P5: Plugins, P6: Plugins, P7: Plugins> Plugins for (P0, P1, P2, P3, P4, P5, P6, P7) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0, p1, p2, p3, p4, p5, p6, p7) = self;
+        p0.add_to_app(app); p1.add_to_app(app); p2.add_to_app(app); p3.add_to_app(app); p4.add_to_app(app); p5.add_to_app(app); p6.add_to_app(app); p7.add_to_app(app);
+    }
+}
+impl<P0: Plugins, P1: Plugins, P2: Plugins, P3: Plugins, P4: Plugins, P5: Plugins, P6: Plugins, P7: Plugins, P8: Plugins> Plugins for (P0, P1, P2, P3, P4, P5, P6, P7, P8) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0, p1, p2, p3, p4, p5, p6, p7, p8) = self;
+        p0.add_to_app(app); p1.add_to_app(app); p2.add_to_app(app); p3.add_to_app(app); p4.add_to_app(app); p5.add_to_app(app); p6.add_to_app(app); p7.add_to_app(app); p8.add_to_app(app);
+    }
+}
+impl<P0: Plugins, P1: Plugins, P2: Plugins, P3: Plugins, P4: Plugins, P5: Plugins, P6: Plugins, P7: Plugins, P8: Plugins, P9: Plugins> Plugins for (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0, p1, p2, p3, p4, p5, p6, p7, p8, p9) = self;
+        p0.add_to_app(app); p1.add_to_app(app); p2.add_to_app(app); p3.add_to_app(app); p4.add_to_app(app); p5.add_to_app(app); p6.add_to_app(app); p7.add_to_app(app); p8.add_to_app(app); p9.add_to_app(app);
+    }
+}
+impl<P0: Plugins, P1: Plugins, P2: Plugins, P3: Plugins, P4: Plugins, P5: Plugins, P6: Plugins, P7: Plugins, P8: Plugins, P9: Plugins, P10: Plugins> Plugins for (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10) = self;
+        p0.add_to_app(app); p1.add_to_app(app); p2.add_to_app(app); p3.add_to_app(app); p4.add_to_app(app); p5.add_to_app(app); p6.add_to_app(app); p7.add_to_app(app); p8.add_to_app(app); p9.add_to_app(app); p10.add_to_app(app);
+    }
+}
+impl<P0: Plugins, P1: Plugins, P2: Plugins, P3: Plugins, P4: Plugins, P5: Plugins, P6: Plugins, P7: Plugins, P8: Plugins, P9: Plugins, P10: Plugins, P11: Plugins> Plugins for (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11) = self;
+        p0.add_to_app(app); p1.add_to_app(app); p2.add_to_app(app); p3.add_to_app(app); p4.add_to_app(app); p5.add_to_app(app); p6.add_to_app(app); p7.add_to_app(app); p8.add_to_app(app); p9.add_to_app(app); p10.add_to_app(app); p11.add_to_app(app);
+    }
+}
+impl<P0: Plugins, P1: Plugins, P2: Plugins, P3: Plugins, P4: Plugins, P5: Plugins, P6: Plugins, P7: Plugins, P8: Plugins, P9: Plugins, P10: Plugins, P11: Plugins, P12: Plugins> Plugins for (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12) = self;
+        p0.add_to_app(app); p1.add_to_app(app); p2.add_to_app(app); p3.add_to_app(app); p4.add_to_app(app); p5.add_to_app(app); p6.add_to_app(app); p7.add_to_app(app); p8.add_to_app(app); p9.add_to_app(app); p10.add_to_app(app); p11.add_to_app(app); p12.add_to_app(app);
+    }
+}
+impl<P0: Plugins, P1: Plugins, P2: Plugins, P3: Plugins, P4: Plugins, P5: Plugins, P6: Plugins, P7: Plugins, P8: Plugins, P9: Plugins, P10: Plugins, P11: Plugins, P12: Plugins, P13: Plugins> Plugins for (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13) = self;
+        p0.add_to_app(app); p1.add_to_app(app); p2.add_to_app(app); p3.add_to_app(app); p4.add_to_app(app); p5.add_to_app(app); p6.add_to_app(app); p7.add_to_app(app); p8.add_to_app(app); p9.add_to_app(app); p10.add_to_app(app); p11.add_to_app(app); p12.add_to_app(app); p13.add_to_app(app);
+    }
+}
+impl<P0: Plugins, P1: Plugins, P2: Plugins, P3: Plugins, P4: Plugins, P5: Plugins, P6: Plugins, P7: Plugins, P8: Plugins, P9: Plugins, P10: Plugins, P11: Plugins, P12: Plugins, P13: Plugins, P14: Plugins> Plugins for (P0, P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13, P14) {
+    fn add_to_app(self, app: &mut App) {
+        let (p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14) = self;
+        p0.add_to_app(app); p1.add_to_app(app); p2.add_to_app(app); p3.add_to_app(app); p4.add_to_app(app); p5.add_to_app(app); p6.add_to_app(app); p7.add_to_app(app); p8.add_to_app(app); p9.add_to_app(app); p10.add_to_app(app); p11.add_to_app(app); p12.add_to_app(app); p13.add_to_app(app); p14.add_to_app(app);
+    }
 }
 
 /// The event an observer runs for (Bevy's `On`): it derefs to the event,

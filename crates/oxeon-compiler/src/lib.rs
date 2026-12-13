@@ -936,16 +936,8 @@ fn compile_file(
     // A function added as an observer and to a schedule would lose one.
     if matches!(options.target, Target::Mod | Target::Game) {
         // Wherever `plugin` adds it: in the mod, a dependency, or a library
-        // function it calls with the `App`.
-        for (name, span) in oxeon_codegen::double_registrations(&file.items, &resolution) {
-            diagnostics.push(
-                Diagnostic::error(
-                    format!("`{name}` is added both as an observer and to a schedule"),
-                    span,
-                )
-                .with_help("an observer takes `On<E>` and runs when its event is triggered; a system runs in a schedule: write another function for one of them"),
-            );
-        }
+        // function it calls with the `App`. A plugin added twice too.
+        diagnostics.extend(oxeon_codegen::plan_errors(&file.items, &resolution, &types));
     }
     // A game's root module is its `plugin`.
     if options.target == Target::Game {
