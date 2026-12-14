@@ -81,13 +81,15 @@ fn about_entity<E: Event>() -> bool {
 }
 
 /// An event a mod declared itself (`#[derive(Event)] struct Ping { .. }`),
-/// as it crosses: the mod's bytes, keyed as mods' own messages are
+/// as it crosses: the mod's value, keyed as mods' own messages are
 /// ([`crate::messages::ModMessages::key`]), so every mod that declares the
-/// same event, laid out the same, observes it.
+/// same event, laid out the same, observes it. What one owning memory
+/// owns counts against its trigger's room until its observers ran (the
+/// event is dropped then).
 #[derive(Event)]
 pub(crate) struct ModEvent {
     pub key: String,
-    pub bytes: Vec<u8>,
+    pub value: crate::messages::Sent,
 }
 
 /// How deep mods' triggers may nest: an observer triggering an event
@@ -262,7 +264,6 @@ impl Observes {
                 if !bindings.components.contains_key(ty) && !bindings.messages.contains_key(ty) =>
             {
                 let layout = m.layout(ty).map_err(|_| e)?;
-                crate::components::own_type(ty, layout)?;
                 Ok(Observes::Own(ModMessages::key(ty, layout)))
             }
             Err(e) => Err(e),

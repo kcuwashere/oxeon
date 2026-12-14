@@ -396,38 +396,322 @@ pub fn plugin(app: &mut App) {
     assert!(error.contains("impl Drop"), "{error}");
 }
 
+const NOTE_MESSAGES: &str = r#"
+#[derive(Message, Clone)]
+struct Note { text: String, nums: Vec<u32>, tags: Vec<String>, by: Option<String> }
+
+#[derive(Resource, Default)]
+struct Count { n: u32 }
+
+fn write(mut c: ResMut<Count>, mut w: MessageWriter<Note>) {
+    c.n += 1;
+    let mut nums = Vec::new();
+    for i in 0..c.n { nums.push(i * 10); }
+    let tags = vec![format!("t{}", c.n), String::from("x")];
+    w.write(Note { text: format!("note {}", c.n), nums, tags, by: Some(String::from("w")) });
+    if c.n == 2 {
+        w.write(Note { text: String::from("extra"), nums: Vec::new(), tags: Vec::new(), by: None });
+    }
+}
+
+fn first(mut r: MessageReader<Note>) {
+    for n in r.read() { println!("first {} {:?} {:?} {:?}", n.text, n.nums, n.tags, n.by); }
+}
+
+fn second(mut r: MessageReader<Note>) {
+    for n in r.read() {
+        let sum: u32 = n.nums.iter().sum();
+        println!("second {} {} {} {}", n.text.len(), n.nums.len(), sum, n.tags.len());
+    }
+}
+"#;
+
+static RUST_NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// [`NOTE_MESSAGES`], as Rust and Bevy run it.
+mod rust_notes {
+    use super::*;
+
+    #[derive(Message, Clone)]
+    pub struct Note {
+        text: String,
+        nums: Vec<u32>,
+        tags: Vec<String>,
+        by: Option<String>,
+    }
+
+    #[derive(Resource, Default)]
+    pub struct Count {
+        n: u32,
+    }
+
+    pub fn write(mut c: ResMut<Count>, mut w: MessageWriter<Note>) {
+        c.n += 1;
+        let nums = (0..c.n).map(|i| i * 10).collect();
+        let tags = vec![format!("t{}", c.n), String::from("x")];
+        w.write(Note {
+            text: format!("note {}", c.n),
+            nums,
+            tags,
+            by: Some(String::from("w")),
+        });
+        if c.n == 2 {
+            w.write(Note {
+                text: String::from("extra"),
+                nums: Vec::new(),
+                tags: Vec::new(),
+                by: None,
+            });
+        }
+    }
+
+    pub fn first(mut r: MessageReader<Note>) {
+        for n in r.read() {
+            RUST_NOTES.lock().unwrap().push(format!(
+                "first {} {:?} {:?} {:?}",
+                n.text, n.nums, n.tags, n.by
+            ));
+        }
+    }
+
+    pub fn second(mut r: MessageReader<Note>) {
+        for n in r.read() {
+            let sum: u32 = n.nums.iter().sum();
+            RUST_NOTES.lock().unwrap().push(format!(
+                "second {} {} {} {}",
+                n.text.len(),
+                n.nums.len(),
+                sum,
+                n.tags.len()
+            ));
+        }
+    }
+}
+
+/// A mod's own message holding `String`s and `Vec`s: written by one
+/// system, each reader gets its own copy, as in Bevy.
 #[test]
-fn messages_owning_memory_are_still_refused() {
-    let mut app = game();
+fn a_message_owning_memory_reaches_each_reader_as_in_bevy() {
+    let mut rust = App::new();
+    rust.add_message::<rust_notes::Note>()
+        .init_resource::<rust_notes::Count>()
+        .add_systems(
+            Update,
+            (rust_notes::write, rust_notes::first, rust_notes::second).chain(),
+        );
+    for _ in 0..3 {
+        rust.update();
+    }
+    let expected = RUST_NOTES.lock().unwrap().clone();
+    assert_eq!(
+        expected,
+        [
+            "first note 1 [0] [\"t1\", \"x\"] Some(\"w\")",
+            "second 6 1 0 2",
+            "first note 2 [0, 10] [\"t2\", \"x\"] Some(\"w\")",
+            "first extra [] [] None",
+            "second 6 2 10 2",
+            "second 5 0 0 0",
+            "first note 3 [0, 10, 20] [\"t3\", \"x\"] Some(\"w\")",
+            "second 6 3 30 2",
+        ]
+    );
+    let source = format!(
+        "{NOTE_MESSAGES}\npub fn plugin(app: &mut App) {{ app.add_message::<Note>(); app.init_resource::<Count>(); app.add_systems(Update, (write, first, second).chain()); }}"
+    );
+    let (said, failed) = load_and_run(&mut game(), &source, 2);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(said, expected);
+}
+
+/// An observer of a mod's own event holding a `String` (and a `Vec` of
+/// them) gets its own copy, as in Bevy.
+#[test]
+fn an_observer_gets_an_event_owning_memory() {
+    #[derive(Event)]
+    struct Said {
+        text: String,
+        words: Vec<String>,
+    }
+    static RUST: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut rust = App::new();
+    rust.add_observer(|s: On<Said>| {
+        RUST.lock()
+            .unwrap()
+            .push(format!("heard {} {:?}", s.text, s.words));
+    })
+    .add_observer(|s: On<Said>| {
+        RUST.lock().unwrap().push(format!("len {}", s.text.len()));
+    })
+    .add_systems(Update, |mut commands: Commands| {
+        commands.trigger(Said {
+            text: String::from("hello there"),
+            words: vec![String::from("hello"), String::from("there")],
+        });
+    });
+    rust.update();
+    let expected = RUST.lock().unwrap().clone();
+    assert_eq!(
+        expected,
+        ["heard hello there [\"hello\", \"there\"]", "len 11"]
+    );
+    let source = r#"
+#[derive(Event)]
+struct Said { text: String, words: Vec<String> }
+
+fn heard(s: On<Said>) { println!("heard {} {:?}", s.text, s.words); }
+fn len(s: On<Said>) { println!("len {}", s.text.len()); }
+
+fn say(mut commands: Commands) {
+    let words = vec![String::from("hello"), String::from("there")];
+    commands.trigger(Said { text: String::from("hello there"), words });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(heard);
+    app.add_observer(len);
+    app.add_systems(Update, say);
+}
+"#;
+    let (said, failed) = load_and_run(&mut game(), source, 0);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(said[..2], expected[..]);
+}
+
+/// What a message owns counts against its writer's room only while Bevy
+/// keeps the message (the frame it's written in and the next): 1 MiB a
+/// frame for 40 frames stays within 16 MiB. An event's, until its
+/// observers ran.
+#[test]
+fn messages_and_events_free_their_room() {
     let source = r#"
 #[derive(Message, Clone)]
-struct Note { name: String }
+struct Blob { data: Vec<u8> }
 
-fn go(mut w: MessageWriter<Note>) { w.write(Note { name: String::from("x") }); }
+#[derive(Event)]
+struct Shout { data: Vec<u8> }
 
-pub fn plugin(app: &mut App) { app.add_message::<Note>(); app.add_systems(Update, go); }
+fn write(mut w: MessageWriter<Blob>, mut commands: Commands) {
+    w.write(Blob { data: vec![7u8; 1 << 20] });
+    commands.trigger(Shout { data: vec![1u8; 1 << 20] });
+}
+
+fn read(mut r: MessageReader<Blob>) {
+    for b in r.read() { println!("{}", b.data.len()); }
+}
+
+fn heard(s: On<Shout>) { if s.data.len() != 1 << 20 { println!("short"); } }
+
+pub fn plugin(app: &mut App) {
+    app.add_message::<Blob>();
+    app.add_observer(heard);
+    app.add_systems(Update, (write, read).chain());
+}
 "#;
-    app.world_mut().write_message(LoadModSource {
-        name: "owned.ox".to_owned(),
-        source: source.to_owned(),
-    });
-    let mut all = Vec::new();
-    for _ in 0..5 {
-        app.update();
-        all.extend(reports(&mut app));
-    }
-    let failed: Vec<String> = all
-        .into_iter()
-        .filter_map(|r| match r {
-            ModReport::Failed(f) => Some(f.error),
-            _ => None,
-        })
-        .collect();
+    let (said, failed) = load_and_run(&mut game(), source, 40);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert!(said.len() >= 40, "{}", said.len());
+    assert!(said.iter().all(|l| l == "1048576"), "{said:?}");
+}
+
+/// Messages a mod writes owning more than the room left fail that call
+/// with the cap; its other systems keep running.
+#[test]
+fn messages_over_the_cap_fail_the_call_only() {
+    let source = r#"
+#[derive(Message, Clone)]
+struct Blob { data: Vec<u8> }
+
+#[derive(Resource, Default)]
+struct N { n: u32, ticks: u32 }
+
+fn write(mut c: ResMut<N>, mut w: MessageWriter<Blob>) {
+    c.n += 1;
+    for _ in 0..c.n { w.write(Blob { data: vec![7u8; 5 << 20] }); }
+}
+
+fn read(mut r: MessageReader<Blob>) {
+    for b in r.read() { println!("read {}", b.data.len()); }
+}
+
+fn tick(mut c: ResMut<N>) { c.ticks += 1; if c.ticks <= 5 { println!("tick {}", c.ticks); } }
+
+pub fn plugin(app: &mut App) {
+    app.add_message::<Blob>();
+    app.init_resource::<N>();
+    app.add_systems(Update, (write, read, tick).chain());
+}
+"#;
+    let (said, failed) = load_and_run(&mut game(), source, 5);
+    // 5 MiB, then 10 more beside it; 15 more beside the 10 would be 25.
+    assert_eq!(failed.len(), 1, "{failed:?}");
     assert!(
-        failed
-            .iter()
-            .any(|e| e.contains("holds a `String` or a `Vec`") && e.contains("messages")),
+        failed[0].contains("messages, events and systems' `Local`s would own more than 16 MiB"),
         "{failed:?}"
+    );
+    let reads = said.iter().filter(|l| l.starts_with("read ")).count();
+    assert_eq!(reads, 3, "{said:?}");
+    let ticks: Vec<&String> = said.iter().filter(|l| l.starts_with("tick ")).collect();
+    assert_eq!(ticks, ["tick 1", "tick 2", "tick 3", "tick 4", "tick 5"]);
+}
+
+/// A message or event owning memory with an `impl Drop` is refused, as
+/// for resources and components: the host keeps the copy, and doesn't
+/// drop it in the mod.
+#[test]
+fn a_message_or_event_owning_memory_with_a_drop_impl_is_refused() {
+    for derive in ["Message, Clone", "Event"] {
+        let mut app = game();
+        let error = load(
+            &mut app,
+            &format!(
+                r#"
+#[derive({derive})]
+struct Note {{ text: String }}
+
+impl Drop for Note {{
+    fn drop(&mut self) {{ println!("dropped"); }}
+}}
+
+pub fn plugin(app: &mut App) {{}}
+"#
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("`Note` holds a `String` or a `Vec` and has an `impl Drop`"),
+            "{error}"
+        );
+    }
+}
+
+/// Two mods declaring the same message, laid out the same all the way
+/// down, share it: one's reader gets the other's `String`s.
+#[test]
+fn mods_share_a_message_owning_memory() {
+    let decl = "#[derive(Message, Clone)]\nstruct Line { text: String, parts: Vec<String> }\n";
+    let mut app = game();
+    load_named(
+        &mut app,
+        "reader.ox",
+        &format!(
+            "{decl}\nfn read(mut r: MessageReader<Line>) {{ for l in r.read() {{ println!(\"got {{}} {{:?}}\", l.text, l.parts); }} }}\npub fn plugin(app: &mut App) {{ app.add_message::<Line>(); app.add_systems(Update, read); }}"
+        ),
+    )
+    .unwrap();
+    load_named(
+        &mut app,
+        "writer.ox",
+        &format!(
+            "{decl}\nfn write(mut w: MessageWriter<Line>) {{ w.write(Line {{ text: String::from(\"hi\"), parts: vec![String::from(\"a\")] }}); }}\npub fn plugin(app: &mut App) {{ app.add_message::<Line>(); app.add_systems(Update, write); }}"
+        ),
+    )
+    .unwrap();
+    let said = run(&mut app, 3);
+    assert!(
+        said.iter().filter(|l| *l == "got hi [\"a\"]").count() >= 2,
+        "{said:?} {:?}",
+        reports(&mut app)
     );
 }
 

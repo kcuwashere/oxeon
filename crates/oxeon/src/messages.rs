@@ -15,7 +15,10 @@ use bevy_ecs::message::{Message, MessageCursor, Messages};
 use bevy_ecs::prelude::*;
 use bevy_ecs::ptr::Ptr;
 use bevy_reflect::{FromReflect, PartialReflect, Reflect};
-use oxeon_compiler::layout::{FieldType, LayoutRef};
+use oxeon_compiler::layout::{FieldType, FieldView, LayoutRef};
+
+use crate::captures::Image;
+use crate::components::OwnedValue;
 
 /// A reader's position in the game's messages of one type.
 pub(crate) type Cursor = Box<dyn Any + Send + Sync>;
@@ -77,14 +80,133 @@ impl MessageFns {
 #[derive(Resource, Default)]
 pub(crate) struct MessageFnsMap(pub HashMap<TypeId, MessageFns>);
 
+/// A mod's own message or event as the host holds it: its bytes, or, for
+/// a type owning memory (a `String`, a `Vec`), the host's copy of the
+/// value with what it owns, counted against the writer's room until it's
+/// dropped ([`OwnedValue`]). Each reader gets it placed in its own memory
+/// ([`Sent::place`]); no address of the writer's crosses.
+#[derive(Debug)]
+pub(crate) enum Sent {
+    Plain(Vec<u8>),
+    Owned(OwnedValue),
+}
+
+impl Sent {
+    /// Puts it in `buf` at `at` (`size` bytes there, its layout's), what
+    /// it owns appended after `buf`'s end (8-aligned), the mod's address
+    /// `base` being `buf`'s start; within `limit` bytes.
+    pub fn place(
+        &self,
+        buf: &mut Vec<u8>,
+        at: usize,
+        size: usize,
+        base: usize,
+        limit: usize,
+    ) -> Result<(), String> {
+        match self {
+            Sent::Plain(bytes) => {
+                let to = buf
+                    .get_mut(at..at + size)
+                    .ok_or("a message's row is past the call's data")?;
+                to.copy_from_slice(
+                    bytes
+                        .get(..size)
+                        .ok_or("a message is smaller than its layout")?,
+                );
+            }
+            Sent::Owned(value) => {
+                let image = value.image();
+                if image.bytes.len() < size {
+                    return Err("a message is smaller than its layout".to_owned());
+                }
+                let from = crate::bridge::align(buf, 8);
+                if from + image.bytes.len() > limit {
+                    return Err("a message is larger than the mod's memory".to_owned());
+                }
+                image.place(buf, base)?;
+                buf.copy_within(from..from + size, at);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Checks that each `String` in `image` (a value of `layout`, its
+/// pointers offsets in it, as [`crate::captures::save_within`] copies one)
+/// is UTF-8, as a reader takes it to be: a message or an event may cross
+/// to another mod.
+pub(crate) fn check_text(layout: LayoutRef<'_>, image: &Image) -> Result<(), String> {
+    fn field(view: FieldView<'_, '_>, all: &[u8]) -> Result<(), String> {
+        match view {
+            FieldView::Scalar(..) | FieldView::Handle(..) => Ok(()),
+            FieldView::Struct(inner) => {
+                for (_, f) in inner.fields() {
+                    field(f, all)?;
+                }
+                Ok(())
+            }
+            FieldView::Enum(inner) => {
+                if let Some((_, fields)) = inner.variant_fields() {
+                    for (_, f) in fields {
+                        field(f, all)?;
+                    }
+                }
+                Ok(())
+            }
+            FieldView::String(parts) => {
+                let text = block(all, parts.ptr, parts.len as usize)?;
+                std::str::from_utf8(text).map_err(|_| "a `String` it holds isn't UTF-8")?;
+                Ok(())
+            }
+            FieldView::Vec(parts, elem) => {
+                if matches!(elem.ty(), FieldType::Scalar(_) | FieldType::Handle(_)) {
+                    return Ok(());
+                }
+                let size = elem.size();
+                let n = (parts.len as usize)
+                    .checked_mul(size)
+                    .ok_or("a `Vec` it holds is past its value")?;
+                let elems = block(all, parts.ptr, n)?;
+                for i in 0..parts.len as usize {
+                    let view = elem
+                        .view(&elems[i * size..(i + 1) * size])
+                        .ok_or("a `Vec` it holds is past its value")?;
+                    field(view, all)?;
+                }
+                Ok(())
+            }
+        }
+    }
+    fn block(all: &[u8], ptr: u32, len: usize) -> Result<&[u8], String> {
+        if len == 0 {
+            return Ok(&[]);
+        }
+        all.get(ptr as usize..)
+            .and_then(|b| b.get(..len))
+            .ok_or_else(|| "a value it holds is past it".to_owned())
+    }
+    let all = &image.bytes;
+    let root = layout
+        .view(all.get(..layout.size()).ok_or("smaller than its layout")?)
+        .ok_or("smaller than its layout")?;
+    let fields: Vec<_> = match root.variant_fields() {
+        Some((_, fields)) => fields.collect(),
+        None => root.fields().collect(),
+    };
+    for (_, f) in fields {
+        field(f, all)?;
+    }
+    Ok(())
+}
+
 /// Messages mods declared themselves. Like Bevy's, a message can be read
 /// during the frame it's sent and the next one.
 #[derive(Resource, Default)]
 pub(crate) struct ModMessages {
     frame: u64,
     next_id: u64,
-    /// By [`ModMessages::key`]: (id, frame sent, bytes).
-    queues: HashMap<String, Vec<(u64, u64, Vec<u8>)>>,
+    /// By [`ModMessages::key`]: (id, frame sent, the message).
+    queues: HashMap<String, Vec<(u64, u64, Sent)>>,
 }
 
 impl ModMessages {
@@ -139,20 +261,20 @@ impl ModMessages {
         }
     }
 
-    pub fn write(&mut self, key: String, bytes: Vec<u8>) {
+    pub fn write(&mut self, key: String, message: Sent) {
         self.next_id += 1;
-        let entry = (self.next_id, self.frame, bytes);
+        let entry = (self.next_id, self.frame, message);
         self.queues.entry(key).or_default().push(entry);
     }
 
     /// The messages after id `last`, and the newest id seen.
-    pub fn read_since(&self, key: &str, last: u64) -> (Vec<Vec<u8>>, u64) {
+    pub fn read_since(&self, key: &str, last: u64) -> (Vec<&Sent>, u64) {
         let Some(queue) = self.queues.get(key) else {
             return (Vec::new(), last);
         };
-        let new: Vec<&(u64, u64, Vec<u8>)> = queue.iter().filter(|(id, ..)| *id > last).collect();
+        let new: Vec<&(u64, u64, Sent)> = queue.iter().filter(|(id, ..)| *id > last).collect();
         let newest = new.last().map_or(last, |(id, ..)| *id);
-        (new.into_iter().map(|(_, _, b)| b.clone()).collect(), newest)
+        (new.into_iter().map(|(_, _, m)| m).collect(), newest)
     }
 }
 

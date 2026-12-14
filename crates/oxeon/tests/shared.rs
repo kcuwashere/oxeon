@@ -596,6 +596,44 @@ fn a_shared_component_owning_memory_is_refused() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A message from a dependency that owns memory crosses between the mods
+/// sharing it: `ModMessages::key` covers its layout all the way down, so
+/// both lay it out the same, and the reader gets its own copy.
+#[test]
+fn a_shared_message_owning_memory_crosses() {
+    let dir = scratch("owning-message");
+    let mut app = game(&dir, |_| {});
+    let common = format!(
+        "{COMMON}\n#[derive(Message, Clone)]\npub struct Said {{ pub text: String, pub parts: Vec<String> }}\n"
+    );
+    let writer = "use common::Said;\n\n\
+        fn write(mut w: MessageWriter<Said>) {\n    w.write(Said { text: String::from(\"hi\"), parts: vec![String::from(\"a\"), String::from(\"b\")] });\n}\n\n\
+        pub fn plugin(app: &mut App) {\n    app.add_message::<Said>();\n    app.add_systems(Update, write);\n}\n";
+    let reader = "use common::Said;\n\n\
+        fn read(mut r: MessageReader<Said>) {\n    for s in r.read() {\n        info!(\"got {} {:?}\", s.text, s.parts);\n    }\n}\n\n\
+        pub fn plugin(app: &mut App) {\n    app.add_message::<Said>();\n    app.add_systems(Update, read);\n}\n";
+    build(&app, &dir, "reader", reader, &common, "common@0.1");
+    build(&app, &dir, "writer", writer, &common, "common@0.1");
+    for name in ["reader", "writer"] {
+        let reports = load(&mut app, name);
+        assert!(loaded(&reports), "{reports:?}");
+    }
+    logs(&mut app);
+    let mut said = Vec::new();
+    for _ in 0..3 {
+        app.update();
+        said.extend(logs(&mut app));
+    }
+    assert!(
+        said.iter()
+            .filter(|l| *l == "got hi [\"a\", \"b\"]")
+            .count()
+            >= 2,
+        "{said:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The errors in `reports`.
 fn errors(reports: &[ModReport]) -> Vec<String> {
     reports

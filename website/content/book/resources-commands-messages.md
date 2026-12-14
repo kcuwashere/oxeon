@@ -23,7 +23,7 @@ pub fn plugin(app: &mut App) {
 }
 ```
 
-Only the mod that declares a component sees it. Its fields can be numbers, `bool`, `char`, `Entity`, structs and enums of those, and `Option`s of them; not `String`s or `Vec`s yet (the game's components can hold those, the mod's own can't).
+Only the mod that declares a component sees it. Its fields can be numbers, `bool`, `char`, `Entity`, `String`s, `Vec`s, structs and enums of those, and `Option`s of them; the host keeps what they own between calls, up to 16 MiB a mod with its resources.
 
 ## Commands
 
@@ -160,7 +160,7 @@ pub fn plugin(app: &mut App) {
 }
 ```
 
-A mod can declare its own message types with `#[derive(Message)]`. Mods that declare the same message the same way share it, so they can talk to each other.
+A mod can declare its own message types with `#[derive(Message)]`. Mods that declare the same message the same way share it, so they can talk to each other. A message (and a mod's own event) can hold `String`s and `Vec`s: each reader gets its own copy, and what it owns counts toward the writer's 16 MiB while the message is kept.
 
 ## Observers
 

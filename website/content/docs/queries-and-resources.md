@@ -133,7 +133,7 @@ pub fn plugin(app: &mut App) {
 ```
 
 - **Where it lives:** the host keeps the value between calls. Each call that takes it (`Res` or `ResMut`) gets a copy placed in the mod's memory, and a `ResMut` system's copy is taken back after the call when it changed. That copying costs time in proportion to what the resource owns: a few hundred kilobytes each frame is fine; a resource of megabytes taken by a system every frame is slow, so keep large data in a few resources that only the systems needing them take.
-- **How much:** a mod's resources (with its components, `Local`s and closure systems' captures) own at most 16 MiB together, counting what their `String`s and `Vec`s hold (or the mod's memory limit, if that's smaller). A call that would grow them past it fails and changes nothing: the resource stays as the last call left it, as it does when a call fails for any other reason.
+- **How much:** a mod's resources (with its components, messages and events still held, `Local`s and closure systems' captures) own at most 16 MiB together, counting what their `String`s and `Vec`s hold (or the mod's memory limit, if that's smaller). A call that would grow them past it fails and changes nothing: the resource stays as the last call left it, as it does when a call fails for any other reason.
 - **Not yet:** such a resource isn't saved with the game's state or shown in the inspector (both skip it), and its type can't have `impl Drop` (refused, as Bevy's would run it when the resource goes). A resource a dependency shares between mods holds plain data only (numbers, `bool`, `char`, and structs, enums and `Option`s of those). A mod's own messages and events can't hold a `String` or a `Vec` yet (its components can, below), and a closure system can't capture a value whose type has `impl Drop` (see below).
 
 ### State between calls
@@ -240,6 +240,9 @@ fn count_hits(mut hits: MessageReader<Hit>, mut score: ResMut<Score>) {
 }
 ```
 
+- **A mod's own message holding `String`s and `Vec`s** (`Option<String>`, `Vec<String>`, structs and enums holding them) works as in Bevy: the host copies the value when the writing call ends, and each reader gets its own copy in its memory, also in another mod that declares the message the same way (a dependency's included).
+- **How much:** what a message owns counts toward the writing mod's 16 MiB with its resources and components while Bevy keeps the message (the frame it's written in and the next), then frees. A call writing past it fails and changes nothing; the mod's other systems run on. Its type can't have `impl Drop` (refused, as for components).
+
 ## Events and observers
 
 A mod reacts to what the game reports with an observer, as in Bevy: a function whose first parameter is `On<E>`, added with `app.add_observer`. The game gives mods its event types with `expose_event_to_mods`, and triggers them as usual:
@@ -321,7 +324,7 @@ pub fn plugin(app: &mut App) {
 ```
 
 - **When its observers run:** when the system's commands are applied, in order with them (an entity spawned before the trigger is there), as in Rust.
-- **Who hears a mod's own event:** the observers of every mod that declares the same event the same way (its path in the mod and its layout, all the way down), as for a mod's own messages, so mods can talk to each other. A mod whose `Fainted` is laid out otherwise doesn't hear it. Like a mod's own components and messages, it holds numbers, `bool`, `char`, `Entity`, and structs, enums and `Option`s of those, but no `String` or `Vec` yet.
+- **Who hears a mod's own event:** the observers of every mod that declares the same event the same way (its path in the mod and its layout, all the way down), as for a mod's own messages, so mods can talk to each other. A mod whose `Fainted` is laid out otherwise doesn't hear it. Like a mod's own messages, it may hold `String`s and `Vec`s: copied when the trigger applies, each observer gets its own copy, and what it owns counts toward the triggering mod's 16 MiB until its observers ran (no `impl Drop` on it).
 - **A mod's own events are global:** every observer of the event runs, wherever its entity is. They don't propagate, and an `Entity` field is plain data, not a target Bevy routes by (no `EntityEvent` of a mod's own yet).
 - **The game's events about entities:** a mod triggers them at any entity in the world, as its `insert` and `despawn` reach any, not only ones it spawned. Every `Entity` in the event must be in the world when it's triggered: one despawned (by the same call's earlier commands, say) or `Entity::PLACEHOLDER` fails the trigger, reported, before any observer runs. The call's commands before it are applied.
 - **Limits:** observers triggering events nest at most 64 deep, a loop through the game's observers too (an observer triggering what it observes never ends; Rust's overflows the stack), and so do lifecycle observers whose commands set off what they observe (`On<Add<T>>` spawning a `T`): a call 64 deep that spawns, inserts, despawns, observes or sets a resource fails, and mods together trigger at most 10,000 events a frame. The limit counts triggers, not the work their observers do (each observer call has its own fuel). The call past either limit fails and changes nothing, reported as any failure.
