@@ -1109,16 +1109,32 @@ fn lock<T>(s: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(feature = "tls")]
 const TLS_FLUSH: i32 = 3;
 
+/// What `tcp_shutdown(h, how)` does on a TLS stream: send with
+/// `close_notify` (`Some(true)`, `how` 0..=2), send only what's held
+/// (`Some(false)`, [`TLS_FLUSH`]), or nothing: `EINVAL` (`None`), as a
+/// plain TCP stream answers an unknown `how`.
+#[cfg(feature = "tls")]
+fn tls_shutdown_close(how: i32) -> Option<bool> {
+    match how {
+        0..=2 => Some(true),
+        TLS_FLUSH => Some(false),
+        _ => None,
+    }
+}
+
 /// `tcp_shutdown(h, how)`: 0 reading, 1 writing, 2 both. On TLS, says
-/// it's done (`close_notify`), whatever `how`, but [`TLS_FLUSH`].
+/// it's done (`close_notify`), whatever `how` in 0..=2, but [`TLS_FLUSH`].
+/// Any other `how` is `EINVAL`, with nothing sent.
 fn shutdown(caller: &Caller<'_, HostState>, h: i32, how: i32) -> i32 {
     #[cfg(feature = "tls")]
     if let Some(s) = socket(caller, h)
         && let Socket::Tls(s) = &*s
     {
+        let Some(close) = tls_shutdown_close(how) else {
+            return EINVAL;
+        };
         let net = &caller.data().net;
-        return tls_send(net, &s.stream, how != TLS_FLUSH, Wait::Here)
-            .map_or_else(|e| errno(&e), |()| 0);
+        return tls_send(net, &s.stream, close, Wait::Here).map_or_else(|e| errno(&e), |()| 0);
     }
     let how = match how {
         0 => Shutdown::Read,
@@ -1605,11 +1621,10 @@ pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::R
         |caller: Caller<'_, HostState>, (h, how): (i32, i32)| {
             Box::new(async move {
                 let s = socket(&caller, h);
-                match s {
-                    Some(s) if matches!(*s, Socket::Tls(_)) => {
+                match (s, tls_shutdown_close(how)) {
+                    (Some(s), Some(close)) if matches!(*s, Socket::Tls(_)) => {
                         let mut caller = caller;
                         let net = caller.data().net.clone();
-                        let close = how != TLS_FLUSH;
                         let done = tls_send_waiting(&mut caller, net, s, close).await;
                         done.map_or_else(|e| e, |()| 0)
                     }
@@ -1916,7 +1931,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
         },
     )?;
     // `tcp_shutdown(h, how)`: 0 reading, 1 writing, 2 both. On TLS, says
-    // it's done (`close_notify`), whatever `how`.
+    // it's done (`close_notify`), `how` 0..=2 (3 flushes, others `EINVAL`).
     linker.func_wrap(
         m,
         "tcp_shutdown",
@@ -2586,5 +2601,20 @@ mod tests {
         tls_send(&net, s, true, Wait::Here).unwrap();
         lock(s).sock.shutdown(Shutdown::Write).unwrap();
         assert_eq!(reader.join().unwrap(), taken);
+    }
+
+    /// `tcp_shutdown` on TLS: 0..=2 say it's done (`close_notify`), 3 only
+    /// flushes, and any other `how` is `EINVAL` with nothing sent, as on
+    /// plain TCP.
+    #[cfg(feature = "tls")]
+    #[test]
+    fn a_tls_shutdown_with_an_unknown_how_sends_nothing() {
+        for how in 0..=2 {
+            assert_eq!(tls_shutdown_close(how), Some(true), "{how}");
+        }
+        assert_eq!(tls_shutdown_close(TLS_FLUSH), Some(false));
+        for how in [-1, 4, i32::MAX, i32::MIN] {
+            assert_eq!(tls_shutdown_close(how), None, "{how}");
+        }
     }
 }

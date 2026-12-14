@@ -204,16 +204,20 @@ impl Drop for Pool {
 impl FileOps {
     /// The runtime to enter for the plugin's call, and whether it's the
     /// one whose thread is held (too many operations stuck: one that would
-    /// wait is refused). `None` if no runtime could start: the call is
-    /// refused as with too many stuck (Wasmtime's own runtime would run
-    /// its operations, uncounted).
+    /// wait is refused). `None` if no runtime could start and none is
+    /// left: the call is refused as with too many stuck (Wasmtime's own
+    /// runtime would run its operations, uncounted). A runtime is let go
+    /// only once the next one has started, so a call already running keeps
+    /// one: where the held one can't start, the live one serves, held
+    /// (`true`); where a new live one can't, the held one goes on.
     pub(crate) fn handle(&self) -> Option<(tokio::runtime::Handle, bool)> {
         use std::sync::atomic::Ordering::SeqCst;
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.stuck.retain(|t| t.load(SeqCst) > 0);
         if s.stuck.len() >= STUCK_FILE_OPS {
-            if s.full.is_none() {
-                let pool = Pool::new()?;
+            if s.full.is_none()
+                && let Some(pool) = Pool::new()
+            {
                 let (hold, held) = std::sync::mpsc::channel::<()>();
                 // (Dropped unawaited: its thread waits until `hold` goes.)
                 drop(pool.rt.as_ref()?.spawn_blocking(move || {
@@ -221,14 +225,20 @@ impl FileOps {
                 }));
                 s.full = Some((pool, hold));
             }
-            return Some((s.full.as_ref()?.0.handle()?, true));
+            let pool = s.full.as_ref().map(|(p, _)| p).or(s.live.as_ref())?;
+            return Some((pool.handle()?, true));
         }
-        // (Its thread let go: the operations refused on it never run.)
-        s.full = None;
         if s.live.is_none() {
             s.live = Pool::new();
         }
-        Some((s.live.as_ref()?.handle()?, false))
+        match s.live.as_ref().and_then(Pool::handle) {
+            Some(live) => {
+                // (Its thread let go: the operations refused on it never run.)
+                s.full = None;
+                Some((live, false))
+            }
+            None => Some((s.full.as_ref()?.0.handle()?, true)),
+        }
     }
 
     /// The running operation is given up (past its bound, or its call's
@@ -286,5 +296,32 @@ mod tests {
         drop(go);
         // The thread is free again.
         assert_eq!(block_on(machine.run(|| 1, || ()).unwrap()), 1);
+    }
+
+    /// A runtime is let go only once the next one has started: with no new
+    /// one, the held one goes on serving (its waits refused), and a new
+    /// live one takes over once it can start.
+    #[test]
+    fn file_ops_keep_their_runtime_until_the_next_starts() {
+        let ops = FileOps::default();
+        let stuck: Vec<_> = (0..STUCK_FILE_OPS)
+            .map(|_| Arc::new(std::sync::atomic::AtomicUsize::new(1)))
+            .collect();
+        ops.state.lock().unwrap().stuck = stuck.clone();
+        assert!(matches!(ops.handle(), Some((_, true))));
+        for t in &stuck {
+            t.store(0, std::sync::atomic::Ordering::SeqCst);
+        }
+        NO_POOL.set(true);
+        let kept = ops.handle();
+        NO_POOL.set(false);
+        assert!(matches!(kept, Some((_, true))));
+        assert!(matches!(ops.handle(), Some((_, false))));
+        assert!(ops.state.lock().unwrap().full.is_none());
+        // Nothing to keep: refused.
+        NO_POOL.set(true);
+        let none = FileOps::default().handle();
+        NO_POOL.set(false);
+        assert!(none.is_none());
     }
 }

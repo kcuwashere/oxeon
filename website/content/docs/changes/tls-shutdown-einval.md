@@ -1,0 +1,1 @@
+- `TcpStream::shutdown` and the like on a TLS stream with a `how` the host doesn't know answer `EINVAL` and send nothing, as on plain TCP, instead of closing the stream.
