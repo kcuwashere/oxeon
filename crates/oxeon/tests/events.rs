@@ -1064,13 +1064,13 @@ pub fn plugin(app: &mut App) {
     assert_eq!(app.world().resource::<Tally>().n, 0);
 }
 
-/// A lifecycle event of the mod's own type that can't be a component is
-/// reported with the reason.
+/// A lifecycle event of the mod's own component owning memory: observed
+/// as any other's.
 #[test]
-fn a_lifecycle_event_of_a_type_that_cant_be_a_component_says_why() {
+fn a_lifecycle_event_of_a_component_owning_memory_is_observed() {
     let mut app = game();
     app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
-    let failed = failed(load(
+    let reports = load(
         &mut app,
         r#"
 #[derive(Component)]
@@ -1078,20 +1078,25 @@ struct Named {
     name: String,
 }
 
-fn on_named(_add: On<Add<Named>>) {}
+fn on_named(add: On<Add<Named>>, q: Query<&Named>) {
+    if let Ok(n) = q.get(add.entity) {
+        info!("added {}", n.name);
+    }
+}
+
+fn spawn(mut commands: Commands) {
+    commands.spawn(Named { name: String::from("ünï") });
+}
 
 pub fn plugin(app: &mut App) {
     app.add_observer(on_named);
+    app.add_systems(Startup, spawn);
 }
 "#,
-    ));
-    assert_eq!(failed.len(), 1, "{failed:?}");
-    assert!(
-        failed[0]
-            .error
-            .contains("`Named` holds a `String` or a `Vec`"),
-        "{failed:?}"
     );
+    assert!(failed(reports).is_empty());
+    app.update();
+    assert!(logs(&mut app).contains(&"added ünï".to_owned()));
 }
 
 const COUNT_ADDS: &str = r#"

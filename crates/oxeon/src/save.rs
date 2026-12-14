@@ -142,6 +142,15 @@ impl ModType {
         let id = self
             .component
             .ok_or_else(|| format!("`{}` isn't a component", self.path))?;
+        if world
+            .get_resource::<crate::components::ModComponents>()
+            .is_some_and(|c| c.is_owned(id))
+        {
+            return Err(format!(
+                "`{}` holds a `String` or a `Vec`: a mod's component that does isn't saved or loaded yet",
+                self.path
+            ));
+        }
         let existing = read_bytes(world, entity, id, self.size);
         let mut bytes = existing.clone().unwrap_or_else(|| vec![0; self.size]);
         let fit = Fit::of(world, &self.mod_path);

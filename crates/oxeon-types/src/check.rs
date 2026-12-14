@@ -920,6 +920,7 @@ fn check_bodies(
         let uses = std::mem::take(&mut bodies.uses);
         check_used_prelude(file, tables, &mut out, own_len, uses, library);
     }
+    out.diagnostics.extend(tables.component_problems(own_len));
     out.diagnostics.sort_by_key(|d| d.span.start);
     out
 }

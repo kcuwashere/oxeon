@@ -576,6 +576,26 @@ fn a_shared_value_is_saved_once() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A dependency's component holding a `String` or a `Vec` is refused:
+/// mods share plain data only (a mod's own components may own memory).
+#[test]
+fn a_shared_component_owning_memory_is_refused() {
+    let dir = scratch("owning");
+    let mut app = game(&dir, |_| {});
+    let common = format!("{COMMON}\n#[derive(Component)]\npub struct Tag(pub String);\n");
+    let user = "use common::Tag;\n\n\
+        fn spawn(mut commands: Commands) {\n    commands.spawn(Tag(String::from(\"x\")));\n}\n\n\
+        pub fn plugin(app: &mut App) {\n    app.add_systems(Startup, spawn);\n}\n";
+    build(&app, &dir, "owner", user, &common, "common@0.1");
+    let reports = load(&mut app, "owner");
+    let said = format!("{reports:?}");
+    assert!(
+        said.contains("`common::Tag` is a component mods share, and holds a `String` or a `Vec`"),
+        "{said}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The errors in `reports`.
 fn errors(reports: &[ModReport]) -> Vec<String> {
     reports

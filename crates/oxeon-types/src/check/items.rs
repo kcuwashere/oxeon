@@ -936,6 +936,36 @@ impl<'a> Tables<'a> {
         None
     }
 
+    /// The mod's own components (`#[derive(Component)]`, defined in its
+    /// first `own_len` bytes, all of them without) that own memory and have an `impl Drop`: the host keeps
+    /// their values between calls, as a resource's, and doesn't drop them
+    /// in the mod.
+    pub(super) fn component_problems(&self, own_len: Option<u32>) -> Vec<Diagnostic> {
+        let mut defs: Vec<DefId> = self
+            .res
+            .component_types
+            .iter()
+            .copied()
+            .filter(|d| own_len.is_none_or(|l| self.res.def(*d).name_span.start < l))
+            .collect();
+        defs.sort_by_key(|d| d.0);
+        defs.into_iter()
+            .filter(|d| {
+                self.owns_memory_and_drops(&Ty::Adt(*d, Vec::new()), &mut HashSet::default())
+                    == (true, true)
+            })
+            .map(|d| {
+                let def = self.res.def(d);
+                Diagnostic::error(
+                    format!("`{}` holds a `String` or a `Vec` and has an `impl Drop`", def.name),
+                    def.name_span,
+                )
+                .with_note("the host keeps a copy of a mod's component owning memory between calls, and doesn't drop it in the mod yet")
+                .with_help("keep the `impl Drop` on a type the component doesn't hold, or hold plain data")
+            })
+            .collect()
+    }
+
     /// The definition the prelude's `impl u32 { .. }` gives a primitive type.
     pub(super) fn primitive(&self, ty: &Ty) -> Option<DefId> {
         let name = match ty {

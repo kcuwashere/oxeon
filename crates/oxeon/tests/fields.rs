@@ -682,16 +682,13 @@ fn strings_and_vecs_cross_both_ways() {
     );
 }
 
-/// A mod's own components, resources and messages can't hold a `String`
-/// or a `Vec`: Bevy keeps them as their bytes, which would point into the
-/// mod's memory of one call. Each is refused when it's used, saying why.
+/// A mod's own messages can't hold a `String` or a `Vec`: Bevy keeps them
+/// as their bytes, which would point into the mod's memory of one call.
+/// Each is refused when it's used, saying why. (Its resources and
+/// components may: the host keeps them, `tests/owned_state.rs`.)
 #[test]
 fn mods_own_types_holding_strings_are_refused() {
     for (decl, use_it) in [
-        (
-            "#[derive(Component)] struct Tag { name: String }",
-            "fn go(mut commands: Commands) { commands.spawn(Tag { name: String::from(\"x\") }); }",
-        ),
         (
             "#[derive(Message, Clone)] struct Note { lines: Vec<u32> }",
             "fn go(mut w: MessageWriter<Note>) { w.write(Note { lines: vec![1] }); }",
@@ -724,7 +721,7 @@ fn mods_own_types_holding_strings_are_refused() {
         }
         assert!(
             seen.iter().any(|r| matches!(r, ModReport::Failed(f)
-                if f.error.contains("holds a `String` or a `Vec`, which only the game's types and a mod's resources can")
+                if f.error.contains("holds a `String` or a `Vec`, which only the game's types and a mod's resources and components can")
                     && f.error.starts_with('`') && !f.error.contains("fields.ox::"))),
             "{decl}: {seen:?}"
         );

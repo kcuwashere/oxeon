@@ -1339,6 +1339,17 @@ fn install_mods(world: &mut World) {
                     } else {
                         components::remove_mod_resources(world, &old.m.path);
                     }
+                    // (Not while another version under the same path is
+                    // loaded: an install may run before the old one's
+                    // removal, and shares its count.)
+                    let reloaded = world
+                        .resource::<LoadedMods>()
+                        .0
+                        .values()
+                        .any(|other| other.m.path == old.m.path);
+                    if !reloaded {
+                        components::KeptBytes::forget_mod(world, &old.m.path);
+                    }
                 }
             }
             Pending::Install {
@@ -1528,7 +1539,7 @@ fn install(
         observer_counts: Default::default(),
         capture_drops: Default::default(),
         system_captures: Default::default(),
-        kept_bytes: Default::default(),
+        kept_bytes: components::KeptBytes::of_mod(world, &path),
         components: components_used,
         message_fns,
         message_types,

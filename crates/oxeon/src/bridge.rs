@@ -323,12 +323,19 @@ pub(crate) fn check_commands(
     m: &LoadedMod,
     calls: &[HostCall],
     mem: &mut dyn Memory,
-) -> Result<(), String> {
-    check_each_command(registry, m, calls, mem)?;
+) -> Result<crate::components::OwnedImages, String> {
+    let owned = check_each_command(registry, m, calls, mem)?;
+    // What the components owning memory it spawns or inserts take, within
+    // the room the mod's kept values have: reserved now, as a mod's
+    // systems run at once (each `OwnedValue` as it applies, or given back
+    // when the returned `OwnedImages` is dropped).
+    let cap = crate::components::KeptBytes::cap(m.runtime.config().max_memory_bytes);
+    let owned = m.kept_bytes.reserve(owned, cap)?;
     // Last, as it reserves room for them: the observers it adds, within
     // the limits on them. (Given back as they apply, or by
     // [`release_observers`] if the call fails after all.)
-    crate::events::reserve_observers(&m.observer_counts, &observed_entities(calls))
+    crate::events::reserve_observers(&m.observer_counts, &observed_entities(calls))?;
+    Ok(owned)
 }
 
 /// The room each of `calls`' `observe`s takes, in order: its entity and
@@ -384,12 +391,17 @@ pub(crate) fn release_observers(m: &LoadedMod, calls: &[HostCall]) {
     });
 }
 
+/// [`check_commands`], but for the room: the values of the components
+/// owning memory that `calls` spawn or insert, copied whole, in order.
 fn check_each_command(
     registry: &TypeRegistry,
     m: &LoadedMod,
     calls: &[HostCall],
     mem: &mut dyn Memory,
-) -> Result<(), String> {
+) -> Result<Vec<crate::captures::Image>, String> {
+    let cap = crate::components::KeptBytes::cap(m.runtime.config().max_memory_bytes);
+    let mut owned = Vec::new();
+    let mut room = 0usize;
     // Entities the system spawns don't exist yet: a stand-in for each.
     let mut spawned: HashMap<u64, Entity> = HashMap::new();
     // The bundle being inserted: its entity and components so far.
@@ -434,7 +446,7 @@ fn check_each_command(
             HostCall::Insert {
                 entity,
                 component,
-                bytes,
+                bytes: given,
                 ..
             } => {
                 let name = m
@@ -448,9 +460,25 @@ fn check_each_command(
                 }
                 names.push(name);
                 let layout = m.layout(name)?;
-                let mut bytes = bytes.clone();
+                let mut bytes = given.clone();
                 let mut value = passed(name, layout, &mut bytes)?;
                 resolve_entities(&mut value, &spawned);
+                if let ComponentRef::Mod {
+                    owned: Some(shape),
+                    size,
+                    ..
+                } = m.component(name)?
+                {
+                    // Copied whole, within the room for them all: from the
+                    // bytes as given, as the entities it spawns are named
+                    // when it applies (`take_owned`).
+                    let image = owned_image(shape, given, *size, mem, cap)?;
+                    room = room.saturating_add(image.room());
+                    if room > cap {
+                        return Err(crate::components::KeptBytes::too_much(cap));
+                    }
+                    owned.push(image);
+                }
                 if let ComponentRef::Host { type_id, .. } = m.component(name)? {
                     let registration = registry
                         .get(*type_id)
@@ -533,7 +561,51 @@ fn check_each_command(
             _ => {}
         }
     }
-    Ok(())
+    Ok(owned)
+}
+
+/// The next of the values [`check_commands`] copied for the components
+/// owning memory a call inserts (in order), now the component's, with
+/// the entities the call spawned named in it (`spawned`, as
+/// [`resolve_entities`] names them in the bytes given).
+fn take_owned(
+    owned: &mut crate::components::OwnedImages,
+    layout: LayoutRef<'_>,
+    spawned: &HashMap<u64, Entity>,
+) -> Result<crate::components::OwnedValue, String> {
+    let mut value = owned
+        .next()
+        .ok_or("a component owning memory wasn't copied when the call returned")?;
+    if let Some(mut root) = layout.view_mut(&mut value.image_mut().bytes) {
+        resolve_entities(&mut root, spawned);
+    }
+    Ok(value)
+}
+
+/// Whether the mod's `component` (by its index in its commands) owns
+/// memory.
+fn is_owned(m: &LoadedMod, component: u32) -> bool {
+    m.command_components
+        .get(component as usize)
+        .and_then(|name| m.component(name).ok())
+        .is_some_and(|c| matches!(c, ComponentRef::Mod { owned: Some(_), .. }))
+}
+
+/// A component owning memory, its value `bytes` (of `size`, the rest
+/// read through `mem`), copied whole as the host keeps it.
+fn owned_image(
+    shape: &oxeon_compiler::HeapShape,
+    bytes: &[u8],
+    size: usize,
+    mem: &mut dyn Memory,
+    cap: usize,
+) -> Result<crate::captures::Image, String> {
+    let root = bytes
+        .get(..size)
+        .ok_or("a command gives a component fewer bytes than it holds")?;
+    crate::captures::save_within(shape, root.to_vec(), mem, cap, &|| {
+        crate::components::KeptBytes::too_much(cap)
+    })
 }
 
 /// Runs the mod's `plugin` function, which adds its resources (its
@@ -791,6 +863,7 @@ pub(crate) fn failure(m: &LoadedMod, error: &RuntimeError, calls: &[HostCall]) -
 /// mods' triggers the system ran ([`crate::events::ModTriggers`]).
 /// A component of a bundle a mod inserts, built from the `bytes` it
 /// passed, as [`apply_commands`] inserts one alone.
+#[allow(clippy::too_many_arguments)]
 fn bundle_part(
     world: &mut World,
     registry: &TypeRegistry,
@@ -799,6 +872,7 @@ fn bundle_part(
     bytes: &mut [u8],
     spawned: &HashMap<u64, Entity>,
     mem: &mut dyn Memory,
+    owned: &mut crate::components::OwnedImages,
 ) -> Result<crate::components::BundlePart, String> {
     use crate::components::BundlePart;
     let name = m
@@ -827,6 +901,12 @@ fn bundle_part(
                 type_id,
             }
         }
+        ComponentRef::Mod {
+            id, owned: Some(_), ..
+        } => BundlePart::Owned {
+            id,
+            value: take_owned(owned, layout, spawned)?,
+        },
         ComponentRef::Mod { id, .. } => BundlePart::Mod {
             id,
             bytes: bytes.to_vec(),
@@ -840,8 +920,12 @@ pub(crate) fn apply_commands(
     m: &std::sync::Arc<LoadedMod>,
     calls: Vec<HostCall>,
     mem: &mut dyn Memory,
+    mut owned: crate::components::OwnedImages,
     depth: u32,
 ) -> Result<(), String> {
+    // (`owned`: the values `check_commands` copied for its components
+    // owning memory, each the component's as it applies; the rest stop
+    // counting when it's dropped.)
     // The room `check_commands` reserved for its observers, each given
     // back as its `observe` applies (the rest if the call stops early).
     let mut reserved = crate::events::Reserved {
@@ -865,6 +949,7 @@ pub(crate) fn apply_commands(
         m,
         &mut calls,
         mem,
+        &mut owned,
         depth,
         &mut reserved,
         &engine,
@@ -886,6 +971,7 @@ fn apply_each(
     m: &std::sync::Arc<LoadedMod>,
     calls: &mut std::iter::Peekable<std::vec::IntoIter<HostCall>>,
     mem: &mut dyn Memory,
+    owned: &mut crate::components::OwnedImages,
     depth: u32,
     reserved: &mut crate::events::Reserved,
     engine: &[bevy_ecs::component::ComponentId],
@@ -934,8 +1020,14 @@ fn apply_each(
                     };
                     rest.push((component, bytes));
                 }
-                // A command for an entity that's gone does nothing, as in Bevy.
+                // A command for an entity that's gone does nothing, as in
+                // Bevy: its values owning memory are dropped.
                 let Some(e) = resolve(entity, &spawned, world) else {
+                    for c in std::iter::once(component).chain(rest.iter().map(|(c, _)| *c)) {
+                        if is_owned(m, c) {
+                            owned.next();
+                        }
+                    }
                     continue;
                 };
                 // Put under another entity: marked as it'll be there just
@@ -976,6 +1068,13 @@ fn apply_each(
                                 registry,
                             );
                         }
+                        ComponentRef::Mod {
+                            id, owned: Some(_), ..
+                        } => {
+                            let value = take_owned(owned, layout, &spawned)?;
+                            premark(world);
+                            crate::components::insert_owned(world, e, id, value);
+                        }
                         ComponentRef::Mod { id, .. } => {
                             premark(world);
                             insert_bytes(world, e, id, &bytes);
@@ -986,7 +1085,7 @@ fn apply_each(
                 let mut parts = Vec::with_capacity(1 + rest.len());
                 for (component, mut bytes) in std::iter::once((component, bytes)).chain(rest) {
                     parts.push(bundle_part(
-                        world, registry, m, component, &mut bytes, &spawned, mem,
+                        world, registry, m, component, &mut bytes, &spawned, mem, owned,
                     )?);
                 }
                 premark(world);
@@ -2036,6 +2135,7 @@ fn spawn(mut commands: Commands) {
                 joins: false,
             }],
             &mut NoMemory,
+            Default::default(),
             0,
         );
         (world, entity, result)
@@ -2094,8 +2194,8 @@ fn spawn(mut commands: Commands) {
             let e2 = world.spawn_empty().id().to_bits();
             let calls = calls(e1, e2, a, b);
             let registry = TypeRegistry::default();
-            check_commands(&registry, &m, &calls, &mut NoMemory)?;
-            apply_commands(&mut world, &registry, &m, calls, &mut NoMemory, 0)?;
+            let owned = check_commands(&registry, &m, &calls, &mut NoMemory)?;
+            apply_commands(&mut world, &registry, &m, calls, &mut NoMemory, owned, 0)?;
             world.flush();
             Ok::<u32, String>(world.resource::<Adds>().0)
         };
@@ -2155,7 +2255,8 @@ fn spawn(mut commands: Commands) {
                 joins: false,
             },
         ];
-        let checked = check_commands(&TypeRegistry::default(), &m, &calls, &mut NoMemory);
+        let checked =
+            check_commands(&TypeRegistry::default(), &m, &calls, &mut NoMemory).map(|_| ());
         assert_eq!(
             checked,
             Err("the mod passed 3 bytes for `crate::Pos`, which has 8".to_owned())
@@ -2168,7 +2269,8 @@ fn spawn(mut commands: Commands) {
             bytes: vec![0; 8],
             joins: false,
         };
-        let checked = check_commands(&TypeRegistry::default(), &m, &good, &mut NoMemory);
+        let checked =
+            check_commands(&TypeRegistry::default(), &m, &good, &mut NoMemory).map(|_| ());
         assert_eq!(checked, Ok(()));
     }
 

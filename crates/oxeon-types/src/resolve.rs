@@ -528,6 +528,8 @@ pub struct Resolution {
     pub clone_types: std::collections::HashSet<DefId>,
     /// The structs that derive `Resource`.
     pub resource_types: std::collections::HashSet<DefId>,
+    /// The structs and enums that derive `Component`.
+    pub component_types: std::collections::HashSet<DefId>,
     /// The structs and enums that derive `Reflect`: they have Bevy's
     /// reflection methods, which Oxeon doesn't model yet.
     pub reflect_types: std::collections::HashSet<DefId>,
@@ -1186,6 +1188,7 @@ fn record_derives(item: &Item, source: &str, out: &mut Resolution) {
         ("Hash", &mut out.hash_types),
         ("Default", &mut out.default_types),
         ("Resource", &mut out.resource_types),
+        ("Component", &mut out.component_types),
         ("Reflect", &mut out.reflect_types),
     ] {
         if derives(derive) {

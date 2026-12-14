@@ -433,6 +433,24 @@ fn migrate(world: &mut World, mod_path: &str, old_types: &[ModType], old_fit: &c
                     .filter(|e| e.contains_id(old_id))
                     .map(|e| e.id())
                     .collect();
+                // One owning memory, before or after, isn't moved yet: its
+                // values go (and stop counting against the mod's room).
+                let owned = world
+                    .get_resource::<crate::components::ModComponents>()
+                    .is_some_and(|c| c.is_owned(old_id) || c.is_owned(new_id));
+                if owned {
+                    for &e in &entities {
+                        world.entity_mut(e).remove_by_id(old_id);
+                    }
+                    if !entities.is_empty() {
+                        bevy_log::warn!(
+                            "{mod_path}: `{}` changed and owns a `String` or a `Vec`: its {} value(s) aren't moved to the new layout yet, and were removed",
+                            new.path,
+                            entities.len()
+                        );
+                    }
+                    continue;
+                }
                 for e in entities {
                     let Some(bytes) = read_bytes(world, e, old_id, old.size) else {
                         continue;

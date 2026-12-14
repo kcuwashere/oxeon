@@ -269,6 +269,14 @@ enum Write<'a> {
         id: ComponentId,
         image: crate::captures::Image,
     },
+    /// A component of the mod's owning memory: its new value (its room
+    /// counted already).
+    Owned {
+        query: usize,
+        entity: Entity,
+        id: ComponentId,
+        image: crate::captures::Image,
+    },
 }
 
 /// The component `name`, registered so it has an id.
@@ -296,7 +304,7 @@ pub(crate) fn registered(
                 id,
             )
         }
-        ComponentRef::Mod { id, size } => (ComponentRef::Mod { id, size }, id),
+        ComponentRef::Mod { id, size, owned } => (ComponentRef::Mod { id, size, owned }, id),
     })
 }
 
@@ -474,7 +482,11 @@ fn plan(
                             query: queries.len() - 1,
                             row_size: size,
                             columns: vec![Column::Component {
-                                component: ComponentRef::Mod { id, size },
+                                component: ComponentRef::Mod {
+                                    id,
+                                    size,
+                                    owned: None,
+                                },
                                 layout,
                                 mutable: *mutable,
                                 offset: 0,
@@ -1261,7 +1273,41 @@ impl Call<'_, '_, '_, '_, '_> {
                                             .map_err(host)?;
                                             buf[at..at + bytes.len()].copy_from_slice(&bytes);
                                         }
-                                        ComponentRef::Mod { id, size } => {
+                                        ComponentRef::Mod {
+                                            id,
+                                            size,
+                                            owned: Some(_),
+                                        } => {
+                                            let ptr = e.get_by_id(*id).ok_or_else(|| {
+                                                host("a component disappeared".into())
+                                            })?;
+                                            // SAFETY: a component owning
+                                            // memory holds an `OwnedValue`
+                                            // (checked when planned).
+                                            let image = unsafe {
+                                                ptr.deref::<crate::components::OwnedValue>()
+                                            }
+                                            .image();
+                                            if image.bytes.len() < *size || *size > layout.size() {
+                                                return Err(host(format!(
+                                                    "`{}` is smaller than its layout",
+                                                    layout.name()
+                                                )));
+                                            }
+                                            // Placed whole after the rows,
+                                            // its value then copied into
+                                            // the row (pointing after it).
+                                            let from = align(&mut buf, 8);
+                                            if from + image.bytes.len() > limit {
+                                                return Err(host(format!(
+                                                    "`{}` is larger than the mod's memory",
+                                                    layout.name()
+                                                )));
+                                            }
+                                            image.place(&mut buf, base).map_err(host)?;
+                                            buf.copy_within(from..from + *size, at);
+                                        }
+                                        ComponentRef::Mod { id, size, .. } => {
                                             let bytes =
                                                 mod_bytes(e, *id, *size).ok_or_else(|| {
                                                     host("a component disappeared".into())
@@ -1617,6 +1663,8 @@ impl Call<'_, '_, '_, '_, '_> {
             }
             // (Counted last, below, once every other check passed: a
             // call failing after this keeps the old copies.)
+            // What its components owning memory take more (or fewer).
+            let mut owned_more: isize = 0;
             for wb in write_backs {
                 let (component, layout) = wb.column(params);
                 let range = wb.offset..wb.offset + layout.size();
@@ -1671,7 +1719,49 @@ impl Call<'_, '_, '_, '_, '_> {
                             patches,
                         });
                     }
-                    ComponentRef::Mod { id, size } => {
+                    ComponentRef::Mod {
+                        id,
+                        size,
+                        owned: Some(shape),
+                    } => {
+                        // As the call left it, copied whole with what it
+                        // owns, within the room the mod's kept values have.
+                        let root = bytes.get(..*size).ok_or_else(|| {
+                            format!("`{}` is larger than its layout", layout.name())
+                        })?;
+                        let image = crate::captures::save_within(
+                            shape,
+                            root.to_vec(),
+                            &mut mem,
+                            cap,
+                            &|| crate::components::KeptBytes::too_much(cap),
+                        )?;
+                        // What it takes now, and whether it's the same.
+                        let current = queries[wb.query].get(wb.entity).ok().and_then(|e| {
+                            e.get_by_id(*id).map(|p| {
+                                // SAFETY: as when it was placed.
+                                let v = unsafe { p.deref::<crate::components::OwnedValue>() };
+                                (v.image().room(), v.image() == &image)
+                            })
+                        });
+                        // (Unchanged, it isn't written: it would count as
+                        // changed.)
+                        let Some((room, false)) = current else {
+                            continue;
+                        };
+                        let at = (wb.query, wb.entity, Some(*id));
+                        Self::stale(ticks, queries, started, at, layout.name())?;
+                        owned_more = owned_more
+                            .saturating_add(image.room() as isize)
+                            .saturating_sub(room as isize);
+                        writes.push(Write::Owned {
+                            query: wb.query,
+                            entity: wb.entity,
+                            id: *id,
+                            image,
+                        });
+                    }
+                    ComponentRef::Mod { id, size, .. } => {
                         // The copy below writes this many bytes into the
                         // component, which holds `size`.
                         if bytes.len() > *size {
@@ -1693,7 +1783,7 @@ impl Call<'_, '_, '_, '_, '_> {
                 }
             }
             mem.record = true;
-            bridge::check_commands(registry, m, &calls, &mut mem)?;
+            mem.snapshot.owned = bridge::check_commands(registry, m, &calls, &mut mem)?;
             // Last, as it counts them: its triggers, within the limits on
             // mods' triggers.
             let n = calls
@@ -1732,7 +1822,7 @@ impl Call<'_, '_, '_, '_, '_> {
             // Last, as they take room: the resources owning memory, as
             // the call left them, within the room the mod's resources
             // have, and the captures, within the mod's room for them.
-            let counted = match m.kept_bytes.set(&rooms, cap) {
+            let counted = match m.kept_bytes.set_with(&rooms, owned_more, cap) {
                 Ok(counted) => counted,
                 Err(e) => {
                     bridge::release_observers(m, &calls);
@@ -1806,6 +1896,26 @@ impl Call<'_, '_, '_, '_, '_> {
                         // `Image` (checked when the system was planned).
                         *unsafe { value.into_inner().deref_mut::<crate::captures::Image>() } =
                             image;
+                    }
+                }
+                Write::Owned {
+                    query,
+                    entity,
+                    id,
+                    image,
+                } => {
+                    if let Ok(mut e) = queries[query].get_mut(entity)
+                        && let Some(value) = e.get_mut_by_id(id)
+                    {
+                        // SAFETY: a component owning memory holds an
+                        // `OwnedValue` (checked when the system was
+                        // planned).
+                        unsafe {
+                            value
+                                .into_inner()
+                                .deref_mut::<crate::components::OwnedValue>()
+                        }
+                        .replace_counted(image);
                     }
                 }
                 Write::Mod {
@@ -2516,7 +2626,8 @@ fn apply(
     let outer = world
         .get_resource_mut::<ModTriggers>()
         .map(|mut t| std::mem::replace(&mut t.depth, depth + 1));
-    let result = bridge::apply_commands(world, &registry.read(), m, calls, snapshot, depth);
+    let owned = std::mem::take(&mut snapshot.owned);
+    let result = bridge::apply_commands(world, &registry.read(), m, calls, snapshot, owned, depth);
     if let (Some(outer), Some(mut t)) = (outer, world.get_resource_mut::<ModTriggers>()) {
         t.depth = outer;
     }

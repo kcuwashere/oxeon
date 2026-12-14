@@ -192,6 +192,9 @@ pub(crate) struct Snapshot {
     bytes: HashMap<(u32, usize), Vec<u8>>,
     /// Handles, by id and handle type.
     handles: HashMap<(u64, std::any::TypeId), (UntypedHandle, ReflectHandle)>,
+    /// The values the call's commands insert into components owning
+    /// memory, reserved by `bridge::check_commands` until they apply.
+    pub owned: crate::components::OwnedImages,
 }
 
 impl Memory for Snapshot {

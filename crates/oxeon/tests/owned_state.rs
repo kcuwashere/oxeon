@@ -397,15 +397,15 @@ pub fn plugin(app: &mut App) {
 }
 
 #[test]
-fn components_and_messages_owning_memory_are_still_refused() {
+fn messages_owning_memory_are_still_refused() {
     let mut app = game();
     let source = r#"
-#[derive(Component)]
-struct Tag { name: String }
+#[derive(Message, Clone)]
+struct Note { name: String }
 
-fn go(mut commands: Commands) { commands.spawn(Tag { name: String::from("x") }); }
+fn go(mut w: MessageWriter<Note>) { w.write(Note { name: String::from("x") }); }
 
-pub fn plugin(app: &mut App) { app.add_systems(Update, go); }
+pub fn plugin(app: &mut App) { app.add_message::<Note>(); app.add_systems(Update, go); }
 "#;
     app.world_mut().write_message(LoadModSource {
         name: "owned.ox".to_owned(),
@@ -426,7 +426,7 @@ pub fn plugin(app: &mut App) { app.add_systems(Update, go); }
     assert!(
         failed
             .iter()
-            .any(|e| e.contains("holds a `String` or a `Vec`") && e.contains("components")),
+            .any(|e| e.contains("holds a `String` or a `Vec`") && e.contains("messages")),
         "{failed:?}"
     );
 }
@@ -1475,4 +1475,438 @@ pub fn plugin(app: &mut App) { app.add_systems(Update, (big, tick)); }
     assert_eq!(failed.len(), 1, "{failed:?}");
     assert_eq!(failed[0].0, "big", "{failed:?}");
     assert!(failed[0].1.contains("16 MiB"), "{failed:?}");
+}
+
+static RUST_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Components owning memory, as Rust and Bevy run them.
+mod rust_names {
+    use super::*;
+
+    #[derive(Component)]
+    pub struct Name(String);
+
+    #[derive(Component)]
+    pub struct Seen {
+        ids: Vec<u32>,
+        tag: Option<String>,
+        notes: Vec<String>,
+    }
+
+    pub fn setup(mut commands: Commands) {
+        commands.spawn((
+            Name(String::from("a")),
+            Seen {
+                ids: vec![1],
+                tag: None,
+                notes: Vec::new(),
+            },
+        ));
+        commands.spawn((
+            Name(String::from("b")),
+            Seen {
+                ids: Vec::new(),
+                tag: Some(String::from("t")),
+                notes: vec![String::from("n")],
+            },
+        ));
+    }
+
+    pub fn grow(mut q: Query<(&mut Name, &mut Seen)>) {
+        for (mut name, mut seen) in &mut q {
+            name.0.push('+');
+            let n = seen.ids.len() as u32;
+            seen.ids.push(n * 10);
+            if let Some(t) = &mut seen.tag {
+                t.push('!');
+            }
+            let note = format!("{}{}", name.0, n);
+            seen.notes.push(note);
+        }
+    }
+
+    pub fn show(q: Query<(&Name, &Seen)>) {
+        for (name, seen) in &q {
+            RUST_NAMES.lock().unwrap().push(format!(
+                "{} {:?} {:?} {:?}",
+                name.0, seen.ids, seen.tag, seen.notes
+            ));
+        }
+    }
+}
+
+const NAMES: &str = r#"
+#[derive(Component)]
+struct Name(String);
+
+#[derive(Component)]
+struct Seen { ids: Vec<u32>, tag: Option<String>, notes: Vec<String> }
+
+fn setup(mut commands: Commands) {
+    commands.spawn((Name(String::from("a")), Seen { ids: vec![1], tag: None, notes: Vec::new() }));
+    commands.spawn((Name(String::from("b")), Seen { ids: Vec::new(), tag: Some(String::from("t")), notes: vec![String::from("n")] }));
+}
+
+fn grow(mut q: Query<(&mut Name, &mut Seen)>) {
+    for (mut name, mut seen) in &mut q {
+        name.0.push('+');
+        let n = seen.ids.len() as u32;
+        seen.ids.push(n * 10);
+        if let Some(t) = &mut seen.tag {
+            t.push('!');
+        }
+        let note = format!("{}{}", name.0, n);
+        seen.notes.push(note);
+    }
+}
+
+fn show(q: Query<(&Name, &Seen)>) {
+    for (name, seen) in &q {
+        println!("{} {:?} {:?} {:?}", name.0, seen.ids, seen.tag, seen.notes);
+    }
+}
+"#;
+
+/// A mod's own components holding `String`s, `Vec`s (of `String`s too)
+/// and `Option<String>`: each entity's kept apart, what a system changes
+/// kept from frame to frame, as in Bevy.
+#[test]
+fn components_keep_strings_and_vecs_across_frames_as_in_bevy() {
+    let mut bevy = App::new();
+    bevy.add_systems(bevy_app::Startup, rust_names::setup)
+        .add_systems(Update, (rust_names::grow, rust_names::show).chain());
+    for _ in 0..3 {
+        bevy.update();
+    }
+    let expected = RUST_NAMES.lock().unwrap().clone();
+    assert_eq!(expected.len(), 6, "{expected:?}");
+    assert_eq!(
+        expected[4],
+        r#"a+++ [1, 10, 20, 30] None ["a+1", "a++2", "a+++3"]"#
+    );
+
+    let mut app = game();
+    load(
+        &mut app,
+        &format!(
+            "{NAMES}\npub fn plugin(app: &mut App) {{ app.add_systems(Startup, setup); app.add_systems(Update, (grow, show).chain()); }}"
+        ),
+    )
+    .unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 2));
+    assert_eq!(said, expected, "{:?}", reports(&mut app));
+}
+
+/// A reload with the same types keeps what the components hold, as it
+/// keeps other components' fields.
+#[test]
+fn a_reload_keeps_components_owning_memory() {
+    let mut app = game();
+    let source = |version: &str| {
+        format!(
+            "{NAMES}\nfn tell() {{ println!(\"{version}\"); }}\npub fn plugin(app: &mut App) {{ app.add_systems(Startup, setup); app.add_systems(Update, (tell, grow, show).chain()); }}"
+        )
+    };
+    load(&mut app, &source("one")).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 1));
+    assert_eq!(
+        said.last().unwrap(),
+        r#"b++ [0, 10] Some("t!!") ["n", "b+0", "b++1"]"#
+    );
+    load(&mut app, &source("two")).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 1));
+    // (The first version's entities, carried over, among the lines.)
+    assert!(
+        said.contains(
+            &r#"a++++ [1, 10, 20, 30, 40] None ["a+1", "a++2", "a+++3", "a++++4"]"#.to_owned()
+        ),
+        "{said:?}"
+    );
+    assert!(said.contains(&"two".to_owned()), "{said:?}");
+}
+
+/// What a despawned entity's components owned stops counting against the
+/// mod's room: a mod spawning and despawning 1 MiB a frame runs on.
+#[test]
+fn despawned_components_free_their_room() {
+    let (said, failed) = load_and_run(
+        &mut game(),
+        r#"
+#[derive(Component)]
+struct Blob(Vec<u8>);
+
+fn churn(mut commands: Commands, q: Query<(Entity, &Blob)>) {
+    for (e, b) in &q {
+        println!("{}", b.0.len());
+        commands.entity(e).despawn();
+    }
+    commands.spawn(Blob(vec![0; 1 << 20]));
+}
+
+pub fn plugin(app: &mut App) { app.add_systems(Update, churn); }
+"#,
+        40,
+    );
+    assert!(failed.is_empty(), "{failed:?}");
+    assert!(said.len() >= 40, "{}", said.len());
+    assert!(said.iter().all(|l| l == "1048576"), "{said:?}");
+}
+
+/// Spawning past the mod's room fails that call, with the cap's message;
+/// the mod's other systems run on, and what it changes in place counts
+/// too.
+#[test]
+fn components_owning_more_than_the_room_fail_the_call() {
+    let mut app = game();
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    load(
+        &mut app,
+        r#"
+#[derive(Component)]
+struct Blob(Vec<u8>);
+
+fn pile(mut commands: Commands) {
+    commands.spawn(Blob(vec![0; 5 << 20]));
+}
+
+fn count(q: Query<&Blob>) {
+    let mut n = 0;
+    for b in &q {
+        n += b.0.len() >> 20;
+    }
+    println!("{n}");
+}
+
+pub fn plugin(app: &mut App) { app.add_systems(Update, (pile, count).chain()); }
+"#,
+    )
+    .unwrap();
+    let mut said = logs(&mut app);
+    let mut failed = Vec::new();
+    for _ in 0..6 {
+        // (`load` dropped the first frame's reports.)
+        app.update();
+        said.extend(logs(&mut app));
+        failed.extend(reports(&mut app).into_iter().filter_map(|r| match r {
+            ModReport::Failed(f) => Some((f.system, f.error)),
+            _ => None,
+        }));
+    }
+    // Three fit in 16 MiB, a fourth doesn't.
+    assert_eq!(
+        said.last().map(String::as_str),
+        Some("15"),
+        "{said:?} {failed:?}"
+    );
+    assert!(said.len() >= 6, "{said:?}");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed.iter().all(|(system, e)| system == "pile"
+            && e.contains("16 MiB")
+            && e.contains("components")),
+        "{failed:?}"
+    );
+}
+
+/// Systems of one mod running in one frame share the room: what each
+/// call spawns is reserved when it returns, before any applies, so two
+/// spawning 10 MiB each in one frame can't both have it, and the count
+/// never passes the cap.
+#[test]
+fn systems_spawning_in_one_frame_share_the_room() {
+    let (said, failed) = load_and_run(
+        &mut game(),
+        r#"
+#[derive(Component)]
+struct Blob(Vec<u8>);
+
+fn one(mut commands: Commands) { commands.spawn(Blob(vec![0; 10 << 20])); }
+
+fn two(mut commands: Commands) { commands.spawn(Blob(vec![0; 10 << 20])); }
+
+fn count(q: Query<&Blob>) {
+    let mut n = 0;
+    for b in &q {
+        n += b.0.len() >> 20;
+    }
+    println!("{n}");
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, (one, two));
+    app.add_systems(PostUpdate, count);
+}
+"#,
+        4,
+    );
+    // The first frame: one of them spawns, the other is refused; the next,
+    // the one left is refused too.
+    assert!(said.len() >= 3, "{said:?}");
+    assert!(said.iter().all(|l| l == "10"), "{said:?} {failed:?}");
+    assert_eq!(failed.len(), 2, "{failed:?}");
+    assert!(
+        failed
+            .iter()
+            .all(|e| e.contains("16 MiB") && e.contains("components")),
+        "{failed:?}"
+    );
+}
+
+/// Inserting over a value, or the game removing it, frees what the old
+/// one took: a mod doing either each frame runs on.
+#[test]
+fn replaced_and_removed_components_free_their_room() {
+    /// Marks what the game strips each frame.
+    #[derive(Component, bevy_reflect::Reflect, Default)]
+    #[reflect(Component)]
+    struct Doomed;
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        AssetPlugin::default(),
+        OxeonPlugin::default(),
+    ))
+    .register_type::<Doomed>()
+    .expose_to_mods::<Doomed>()
+    .add_systems(
+        PostUpdate,
+        |mut commands: Commands, q: Query<Entity, With<Doomed>>| {
+            for e in &q {
+                commands.entity(e).retain::<Doomed>();
+            }
+        },
+    );
+    app.finish();
+    app.cleanup();
+    let (said, failed) = load_and_run(
+        &mut app,
+        r#"
+#[derive(Component)]
+struct Kept(Vec<u8>);
+
+#[derive(Component)]
+struct Gone(Vec<u8>);
+
+fn setup(mut commands: Commands) { commands.spawn(Kept(Vec::new())); }
+
+fn churn(mut commands: Commands, q: Query<(Entity, &Kept)>) {
+    for (e, k) in &q {
+        println!("{}", k.0.len());
+        // Over the value it holds: 4 MiB each time.
+        commands.entity(e).insert(Kept(vec![1; 4 << 20]));
+    }
+    // Removed by the game after this frame: 4 MiB each time.
+    commands.spawn((Gone(vec![2; 4 << 20]), Doomed));
+}
+
+pub fn plugin(app: &mut App) { app.add_systems(Startup, setup); app.add_systems(Update, churn); }
+"#,
+        20,
+    );
+    assert!(failed.is_empty(), "{failed:?}");
+    assert!(said.len() >= 20, "{}", said.len());
+    assert!(said.iter().skip(1).all(|l| l == "4194304"), "{said:?}");
+}
+
+/// A reload that changes the layout of a component owning memory removes
+/// the old values (they aren't moved to the new layout yet), and what
+/// they took stops counting.
+#[test]
+fn a_reload_changing_an_owning_components_layout_removes_its_values() {
+    let mut app = game();
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    let source = |fields: &str, value: &str| {
+        format!(
+            r#"
+#[derive(Component)]
+struct Blob({fields});
+
+fn pile(mut commands: Commands, q: Query<&Blob>) {{
+    let mut n = 0;
+    for _ in &q {{
+        n += 1;
+    }}
+    println!("{{n}}");
+    if n == 0 {{
+        commands.spawn(Blob({value}));
+    }}
+}}
+
+pub fn plugin(app: &mut App) {{ app.add_systems(Update, pile); }}
+"#
+        )
+    };
+    load(&mut app, &source("Vec<u8>", "vec![0; 12 << 20]")).unwrap();
+    run(&mut app, 2);
+    load(&mut app, &source("Vec<u8>, u32", "vec![0; 12 << 20], 1")).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 3));
+    let failed: Vec<_> = reports(&mut app)
+        .into_iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f.error),
+            _ => None,
+        })
+        .collect();
+    // The old value went: the new version finds none, and its 12 MiB fit.
+    assert!(said.contains(&"0".to_owned()), "{said:?}");
+    assert_eq!(said.last().map(String::as_str), Some("1"), "{said:?}");
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// Growing a component in place past the room fails the call too, and
+/// keeps the value it had.
+#[test]
+fn a_component_growing_past_the_room_fails_the_call() {
+    let (said, failed) = load_and_run(
+        &mut game(),
+        r#"
+#[derive(Component)]
+struct Text(String);
+
+fn setup(mut commands: Commands) { commands.spawn(Text(String::from("x"))); }
+
+fn double(mut q: Query<&mut Text>) {
+    for mut t in &mut q {
+        let c = t.0.clone();
+        t.0.push_str(&c);
+        println!("{}", t.0.len());
+    }
+}
+
+pub fn plugin(app: &mut App) { app.add_systems(Startup, setup); app.add_systems(Update, double); }
+"#,
+        30,
+    );
+    assert!(failed.iter().any(|e| e.contains("16 MiB")), "{failed:?}");
+    assert!(said.contains(&"8388608".to_owned()), "{said:?}");
+    assert!(!said.contains(&"33554432".to_owned()), "{said:?}");
+}
+
+#[test]
+fn a_component_owning_memory_with_a_drop_impl_is_refused() {
+    let mut app = game();
+    let error = load(
+        &mut app,
+        r#"
+#[derive(Component)]
+struct Notes { lines: Vec<String> }
+
+impl Drop for Notes {
+    fn drop(&mut self) { println!("dropped"); }
+}
+
+fn show(q: Query<&Notes>) { for n in &q { println!("{}", n.lines.len()); } }
+
+pub fn plugin(app: &mut App) { app.add_systems(Update, show); }
+"#,
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("`Notes` holds a `String` or a `Vec` and has an `impl Drop`"),
+        "{error}"
+    );
 }
