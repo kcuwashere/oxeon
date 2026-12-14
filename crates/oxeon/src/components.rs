@@ -198,8 +198,10 @@ impl KeptBytes {
     fn add_components(&self, delta: isize) {
         let mut counted = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let n = counted.entry(COMPONENTS.to_owned()).or_default();
+        // (Not while unwinding: this runs in drops, and a second panic
+        // would abort.)
         debug_assert!(
-            n.checked_add_signed(delta).is_some(),
+            std::thread::panicking() || n.checked_add_signed(delta).is_some(),
             "components owning memory uncounted past 0 ({n} {delta:+})"
         );
         *n = n.saturating_add_signed(delta);

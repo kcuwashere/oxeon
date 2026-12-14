@@ -1339,7 +1339,17 @@ fn install_mods(world: &mut World) {
                     } else {
                         components::remove_mod_resources(world, &old.m.path);
                     }
-                    components::KeptBytes::forget_mod(world, &old.m.path);
+                    // (Not while another version under the same path is
+                    // loaded: an install may run before the old one's
+                    // removal, and shares its count.)
+                    let reloaded = world
+                        .resource::<LoadedMods>()
+                        .0
+                        .values()
+                        .any(|other| other.m.path == old.m.path);
+                    if !reloaded {
+                        components::KeptBytes::forget_mod(world, &old.m.path);
+                    }
                 }
             }
             Pending::Install {
