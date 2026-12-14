@@ -155,11 +155,13 @@ enum Param {
     /// `Local<T>`: a pointer to the system's own value, kept in
     /// [`SystemState::locals`] (by the parameter's index) as a closure
     /// observer's captures are, its first one written by the export
-    /// `default`.
+    /// `default`. `drop`, if `T` has an `impl Drop`, drops it in the mod
+    /// when the system goes (`captures::drop_locals`).
     Local {
         size: usize,
         heap: oxeon_compiler::HeapShape,
         default: String,
+        drop: Option<String>,
     },
     /// What the game can't give it: the call fails, saying why.
     Missing(String),
@@ -361,10 +363,11 @@ fn plan(
                 // A closure system's (`app.add_systems(Update, move ||
                 // ..)`): kept as its `Local`s are, from the value `plugin`
                 // gave (`Runner::new`), so no export starts them.
-                SystemParam::Captures { size, heap, .. } => Param::Local {
+                SystemParam::Captures { size, heap, drop } => Param::Local {
                     size: *size as usize,
                     heap: heap.clone(),
                     default: String::new(),
+                    drop: drop.clone(),
                 },
                 SystemParam::On { ty, .. }
                     if index
@@ -384,10 +387,12 @@ fn plan(
                     size,
                     heap,
                     default,
+                    drop,
                 } => Param::Local {
                     size: *size as usize,
                     heap: heap.clone(),
                     default: default.clone(),
+                    drop: drop.clone(),
                 },
                 SystemParam::On { ty, .. } => Param::Event {
                     layout: layout(ty)?,
@@ -699,9 +704,16 @@ struct SystemState {
 /// reload makes the system anew, so they start again), counted with the
 /// mod's resources ([`crate::components::KeptBytes`]) until the system
 /// goes.
+/// Those with an `impl Drop` are dropped in the mod when the system goes
+/// (its mod unloaded or reloaded: `captures::drop_locals`, or Bevy
+/// dropping the system), as Bevy drops a system's state.
 #[derive(Default)]
 struct Locals {
-    values: HashMap<usize, crate::captures::Image>,
+    /// Shared with the mod's list (`LoadedMod::locals`) when one has an
+    /// `impl Drop`.
+    values: Arc<std::sync::Mutex<crate::captures::LocalSet>>,
+    /// Each droppable one's parameter and export, in parameter order.
+    drops: Arc<[(usize, String)]>,
     /// Why a closure system's captures weren't kept, if they weren't.
     missing: Option<String>,
     /// The mod, and the system's number among all systems (what its
@@ -709,11 +721,23 @@ struct Locals {
     owner: Option<(Arc<LoadedMod>, u64)>,
 }
 
+impl Locals {
+    fn lock(&self) -> std::sync::MutexGuard<'_, crate::captures::LocalSet> {
+        self.values.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 impl Drop for Locals {
     fn drop(&mut self) {
         if let Some((m, runner)) = &self.owner {
+            let mut set = self.lock();
+            // (Those with an `impl Drop` not dropped yet: in the mod,
+            // with its other drops.)
+            if !set.gone && !self.drops.is_empty() {
+                crate::captures::queue_local_drops(m, *runner, &self.drops, &mut set);
+            }
             m.kept_bytes.forget(
-                self.values
+                set.values
                     .keys()
                     .map(|&p| crate::components::KeptBytes::local_name(*runner, p)),
             );
@@ -885,12 +909,16 @@ fn start_locals(
             size,
             heap,
             default,
+            ..
         } = param
         else {
             continue;
         };
-        if locals.values.contains_key(&index) {
+        if locals.lock().values.contains_key(&index) {
             continue;
+        }
+        if locals.lock().gone {
+            return Err(host("its mod was unloaded".into()));
         }
         // A closure system's captures, which `plugin` gives.
         if default.is_empty() {
@@ -942,7 +970,7 @@ fn start_locals(
             .kept_bytes
             .set(&[(name, image.room())], cap)
             .map_err(host)?;
-        locals.values.insert(index, image);
+        locals.lock().values.insert(index, image);
     }
     Ok(())
 }
@@ -1106,8 +1134,8 @@ impl Call<'_, '_, '_, '_, '_> {
                     args.push(Value::I32((base + at) as i32));
                 }
                 Param::Local { size, heap, .. } => {
-                    let image = state
-                        .locals
+                    let set = state.locals.lock();
+                    let image = set
                         .values
                         .get(&index)
                         .ok_or_else(|| host("a `Local` that wasn't started".into()))?;
@@ -1851,25 +1879,39 @@ impl Call<'_, '_, '_, '_, '_> {
             Ok((writes, captures, locals))
         })();
         let snapshot = std::mem::take(&mut mem.snapshot);
-        let writes = match checked {
-            Ok((writes, captures, locals)) => {
-                if let (Some(image), Some(kept)) = (captures, state.captures.as_mut()) {
-                    kept.image = image;
+        let writes =
+            match checked {
+                Ok((writes, captures, locals)) => {
+                    if let (Some(image), Some(kept)) = (captures, state.captures.as_mut()) {
+                        kept.image = image;
+                    }
+                    let mut set = state.locals.lock();
+                    if set.gone {
+                        // (A call that waited on the machine while its mod
+                        // was unloaded, which dropped its `Local`s: what it
+                        // left them as goes.)
+                        if let Some((_, runner)) = &state.locals.owner {
+                            m.kept_bytes.forget(locals.iter().map(|(p, _)| {
+                                crate::components::KeptBytes::local_name(*runner, *p)
+                            }));
+                        }
+                    } else {
+                        set.values.extend(locals);
+                    }
+                    drop(set);
+                    writes
                 }
-                state.locals.values.extend(locals);
-                writes
-            }
-            Err(e) => {
-                // (Another system of the mod, running at the same time, may
-                // have loaded the same path after this call added it, and
-                // found it already there: its values holding the id then
-                // fail as holding a handle the mod wasn't given, and its
-                // next call loads the path again. Rare, and no worse.)
-                m.handles.forget(&loads);
-                crate::captures::drop_unapplied(m, &mut calls);
-                return Err((e.into(), calls));
-            }
-        };
+                Err(e) => {
+                    // (Another system of the mod, running at the same time, may
+                    // have loaded the same path after this call added it, and
+                    // found it already there: its values holding the id then
+                    // fail as holding a handle the mod wasn't given, and its
+                    // next call loads the path again. Rare, and no worse.)
+                    m.handles.forget(&loads);
+                    crate::captures::drop_unapplied(m, &mut calls);
+                    return Err((e.into(), calls));
+                }
+            };
         // Nothing can fail from here: the system has these components to
         // itself while it runs, and no entity comes or goes meanwhile.
         for write in writes {
@@ -2199,10 +2241,32 @@ impl Runner {
                 });
             match kept {
                 Ok(image) => {
-                    state.locals.values.insert(0, image);
+                    state.locals.lock().values.insert(0, image);
                 }
                 Err(why) => state.locals.missing = Some(why),
             }
+        }
+        // Its `Local`s with an `impl Drop`, which the mod drops when
+        // the system goes.
+        let drops: Vec<(usize, String)> = params
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| match p {
+                Param::Local {
+                    drop: Some(export), ..
+                } => Some((i, export.clone())),
+                _ => None,
+            })
+            .collect();
+        if !drops.is_empty() {
+            state.locals.drops = drops.into();
+            m.locals.lock().unwrap_or_else(|e| e.into_inner()).push(
+                crate::captures::SystemLocals {
+                    runner: number,
+                    values: Arc::downgrade(&state.locals.values),
+                    drops: state.locals.drops.clone(),
+                },
+            );
         }
         let runner = Runner {
             m: m.clone(),

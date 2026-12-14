@@ -254,6 +254,11 @@ pub enum SystemParam {
         /// `Box`): empty for plain data.
         heap: HeapShape,
         default: String,
+        /// The export that drops a `T` at the address it's given
+        /// (`{local T} drop`), when `T` does anything on drop besides
+        /// freeing memory (an `impl Drop`): the host calls it when the
+        /// system goes (its mod unloaded or reloaded).
+        drop: Option<String>,
     },
 }
 
@@ -427,6 +432,12 @@ pub fn system_captures_name(closure: u32) -> String {
 /// ([`SystemParam::Local::default`]), `T` by its host name.
 pub fn local_default_name(ty: &str) -> String {
     format!("{{local {ty}}} default")
+}
+
+/// The export name of what drops a `Local<T>`'s value
+/// ([`SystemParam::Local::drop`]), `T` by its host name.
+pub fn local_drop_name(ty: &str) -> String {
+    format!("{{local {ty}}} drop")
 }
 
 /// The [`SystemInfo::schedule`] of a function `plugin` adds with
@@ -827,6 +838,31 @@ fn generate_once(
                     }),
                     None => Err("has a closure it can't find".to_owned()),
                 },
+                // `__dyn_drop_in_place::<T>` for a `Local<T>`, under the
+                // name the system gives it (its own instance: the mod's
+                // code may call the same function under its own name).
+                Callee::LocalDrop => res
+                    .lang(oxeon_types::LangItem::DynDropInPlace)
+                    .and_then(|def| generic_fns.get(&def))
+                    .ok_or_else(|| "needs `__dyn_drop_in_place`, which is missing".to_owned())
+                    .and_then(|g| {
+                        let subst: HashMap<DefId, Ty> = g
+                            .params
+                            .iter()
+                            .copied()
+                            .zip(key.1.iter().cloned())
+                            .collect();
+                        candidate(g.item, &g.prefix, res, types, &layouts, &lcx, &subst).map(
+                            |mut c| {
+                                if let [ty] = key.1.as_slice() {
+                                    c.export_name = local_drop_name(&lcx.host_name(ty));
+                                }
+                                c.type_args = key.1.clone();
+                                c.host_export = true;
+                                c
+                            },
+                        )
+                    }),
                 Callee::CaptureDrop(id) => res
                     .lang(oxeon_types::LangItem::DynDropInPlace)
                     .and_then(|def| generic_fns.get(&def))
@@ -893,6 +929,7 @@ fn generate_once(
                                         c.export_name = local_default_name(&lcx.host_name(ty));
                                         c.host_export = true;
                                     }
+
                                     c.type_args = key.1.clone();
                                     c
                                 },
@@ -918,8 +955,11 @@ fn generate_once(
                 // the host calls: compiled with it, or the system isn't.
                 if let Some(system) = &c.system {
                     for (p, ty) in system.iter().zip(&c.param_tys) {
-                        if let (SystemParam::Local { .. }, Ty::Ref(_, inner)) = (p, ty) {
+                        if let (SystemParam::Local { drop, .. }, Ty::Ref(_, inner)) = (p, ty) {
                             calls.borrow_mut().local_default(inner)?;
+                            if drop.is_some() {
+                                calls.borrow_mut().local_drop(inner)?;
+                            }
                         }
                     }
                 }
@@ -963,6 +1003,7 @@ fn generate_once(
                             | Callee::CaptureDrop(id) => {
                                 format!("closure {id}")
                             }
+                            Callee::LocalDrop => "a `Local`'s drop".to_owned(),
                         };
                         eprintln!("skipped `{name}` {:?}: {reason}", key.1);
                     }
@@ -1520,6 +1561,8 @@ fn generate_once(
                 ));
                 continue;
             }
+            // The system taking the `Local` isn't compiled: its note says why.
+            Callee::LocalDrop => continue,
             // A closure that can't be compiled: its caller's note says so too.
             Callee::Closure(id) | Callee::ClosurePointer(id) => {
                 notes.push(Diagnostic::note(

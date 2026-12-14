@@ -1424,7 +1424,9 @@ fn uninstall(world: &mut World, old: &Installed) {
             e.despawn();
         }
     }
-    // Their closures' captures, dropped in the old version.
+    // Their closures' captures, and its systems' `Local`s (Bevy keeps
+    // the systems until the app ends), dropped in the old version.
+    captures::drop_locals(&old.m);
     captures::run_drops(world, &old.m);
     for label in &old.schedules {
         let _ = world.try_schedule_scope(*label, |world, schedule| {
@@ -1539,6 +1541,7 @@ fn install(
         entity_observers: Mutex::new(Some(Vec::new())),
         observer_counts: Default::default(),
         capture_drops: Default::default(),
+        locals: Default::default(),
         system_captures: Default::default(),
         kept_bytes: components::KeptBytes::of_mod(world, &path),
         components: components_used,

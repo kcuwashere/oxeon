@@ -110,7 +110,7 @@ pub fn plugin(app: &mut App) {
 
 `init_resource` starts a resource at its default (all zeros, which is why `Kills` derives `Default`). `insert_resource` gives it a starting value.
 
-State that only one system needs can stay with that system, in a `Local<T>`, as in Bevy: it starts at `T::default()` and keeps what the system leaves in it from frame to frame. Each system (and each time a system is added) has its own.
+State that only one system needs can stay with that system, in a `Local<T>`, as in Bevy: it starts at `T::default()` and keeps what the system leaves in it from frame to frame. Each system (and each time a system is added) has its own. A `T` with an `impl Drop` is dropped when the system goes: when the mod unloads or reloads.
 
 ```oxeon
 fn waves(mut wave: Local<u32>, mut names: Local<Vec<String>>) {

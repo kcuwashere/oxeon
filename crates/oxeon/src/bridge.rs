@@ -62,6 +62,9 @@ pub(crate) struct LoadedMod {
     /// What its closure observers captured, to drop in the mod: their
     /// observers went (`crate::captures::run_drops`).
     pub capture_drops: crate::captures::DropQueue,
+    /// Its systems' `Local`s that have an `impl Drop`, dropped in the
+    /// mod when it's unloaded or reloaded (`crate::captures::drop_locals`).
+    pub locals: Mutex<Vec<crate::captures::SystemLocals>>,
     /// What the closures `plugin` added as systems captured
     /// (`app.add_systems(Update, move || ..)`), by system, as its run
     /// left them (or why they weren't kept): each system's first value,
@@ -2147,6 +2150,7 @@ fn spawn(mut commands: Commands) {
             entity_observers: Mutex::new(Some(Vec::new())),
             observer_counts: Default::default(),
             capture_drops: Default::default(),
+            locals: Default::default(),
             system_captures: Default::default(),
             kept_bytes: Default::default(),
             components,
