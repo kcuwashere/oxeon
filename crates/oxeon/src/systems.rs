@@ -837,6 +837,25 @@ struct Pending {
     /// When it may wait until, all frames together (`PluginBounds::
     /// call_wait`): dropped then, it fails with `TimedOut`.
     ends: Option<std::time::Instant>,
+    /// Marks the system's `Local`s as lent to it while it waits.
+    _in_call: InCall,
+}
+
+/// A waiting call's hold on its system's `Local`s
+/// ([`crate::captures::LocalSet::in_call`]), let go with the call.
+struct InCall(Arc<std::sync::Mutex<crate::captures::LocalSet>>);
+
+impl InCall {
+    fn new(values: &Arc<std::sync::Mutex<crate::captures::LocalSet>>) -> InCall {
+        values.lock().unwrap_or_else(|e| e.into_inner()).in_call = true;
+        InCall(values.clone())
+    }
+}
+
+impl Drop for InCall {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).in_call = false;
+    }
 }
 
 /// How long a call of `m`'s may stay suspended across frames, its waits
@@ -2412,6 +2431,7 @@ impl Runner {
                             door,
                             _writes: pending_writes.add(&m.path, writes.clone()),
                             ends: call_wait(m).map(|w| started_at + w),
+                            _in_call: InCall::new(&call.state.locals.values),
                         });
                         return;
                     }

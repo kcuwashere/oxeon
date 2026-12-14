@@ -408,6 +408,9 @@ impl Drop for PendingDrop {
 pub(crate) struct LocalSet {
     pub values: HashMap<usize, Image>,
     pub gone: bool,
+    /// A call of the system waits on the machine (an editor plugin's):
+    /// `values` are as it found them, not as it leaves them.
+    pub in_call: bool,
 }
 
 /// The `Local`s of one of a mod's systems, at least one of which has an
@@ -434,6 +437,19 @@ pub(crate) fn queue_local_drops(
     set: &mut LocalSet,
 ) {
     set.gone = true;
+    // A call waiting on the machine has them: what it may have dropped
+    // itself (an `Option::take()`n value) would drop twice from the
+    // images it started from, so they're let go without their `Drop`
+    // (the call's own changes go with it).
+    if set.in_call {
+        m.kept_bytes.forget(
+            drops
+                .iter()
+                .filter(|(param, _)| set.values.remove(param).is_some())
+                .map(|(param, _)| crate::components::KeptBytes::local_name(runner, *param)),
+        );
+        return;
+    }
     for (param, export) in drops {
         if let Some(image) = set.values.remove(param) {
             lock(&m.capture_drops).push(PendingDrop {
@@ -532,7 +548,8 @@ impl Drop for Kept {
 /// Drops the closure values `m`'s observers left (their captures'
 /// `Drop` impls run in the mod, each call under the mod's limits), what
 /// they log logged and a failure reported as a call's. Those the frame's
-/// fuel doesn't cover wait for the next frame.
+/// fuel doesn't cover wait for the next frame (or, their mod going, are
+/// let go: [`let_go_drops`]).
 pub(crate) fn run_drops(world: &mut World, m: &LoadedMod) {
     if lock(&m.capture_drops).is_empty() {
         return;
@@ -579,6 +596,29 @@ pub(crate) fn run_drops(world: &mut World, m: &LoadedMod) {
     for (export, e) in failed {
         report(world, m, &export, e);
     }
+}
+
+/// Lets go of the drops [`run_drops`] left in `m`'s queue (the frame's
+/// fuel used up, or its instance a call's that waits on the machine), `m`
+/// going (unloaded or reloaded): their room is freed without their `Drop`
+/// running, and one warning in `m`'s log says how many.
+pub(crate) fn let_go_drops(world: &mut World, m: &LoadedMod) {
+    let skipped = std::mem::take(&mut *lock(&m.capture_drops));
+    let n = skipped.len();
+    drop(skipped);
+    if n == 0 {
+        return;
+    }
+    let (s, were) = if n == 1 { ("", "was") } else { ("s", "were") };
+    let text = format!(
+        "{n} value{s} with `Drop` {were} let go without dropping as the mod went: the frame's fuel didn't cover them, or a call waited on the machine"
+    );
+    bevy_log::warn!("[{}] {text}", m.path);
+    world.write_message(crate::ModLog {
+        name: m.path.clone(),
+        level: crate::LogLevel::Warn,
+        text,
+    });
 }
 
 /// One drop: `Err(None)` if the frame's fuel is used up.

@@ -3045,3 +3045,100 @@ pub fn plugin(app: &mut App) {
         reports(&mut app)
     );
 }
+
+/// Drops at a reload share the frame's fuel with the old version: those
+/// it doesn't cover are let go without running (one warning says how
+/// many), and the room of every `Local` (dropped, failed or let go) is
+/// freed.
+#[test]
+fn drops_the_frames_fuel_doesnt_cover_are_let_go_and_freed() {
+    let source = r#"
+#[derive(Default)]
+struct Cheap { s: String }
+impl Drop for Cheap {
+    fn drop(&mut self) { println!("cheap {}", self.s); }
+}
+#[derive(Default)]
+struct Spin { n: u32 }
+impl Drop for Spin {
+    fn drop(&mut self) {
+        loop {
+            self.n = self.n.wrapping_add(1);
+            if self.n == 0 { break; }
+        }
+        println!("spun");
+    }
+}
+
+fn tick(
+    mut a: Local<Cheap>,
+    _b: Local<Spin>,
+    _c: Local<Spin>,
+    mut d: Local<Cheap>,
+    mut e: Local<Cheap>,
+    mut f: Local<Cheap>,
+) {
+    a.s.push('a');
+    d.s.push('d');
+    e.s.push('e');
+    f.s.push('f');
+}
+
+pub fn plugin(app: &mut App) { app.add_systems(Update, tick); }
+"#;
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        AssetPlugin::default(),
+        OxeonPlugin {
+            // One spinning drop's budget and a half: the second's runs out.
+            fuel_per_frame: Some(15_000_000),
+            ..Default::default()
+        },
+    ))
+    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        100,
+    )))
+    .insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    app.finish();
+    app.cleanup();
+    load(&mut app, source).unwrap();
+    run(&mut app, 2);
+    assert!(oxeon::reflect::kept_bytes(app.world(), "owned.ox") > 0);
+    app.world_mut().write_message(LoadModSource {
+        name: "owned.ox".to_owned(),
+        source: "pub fn plugin(app: &mut App) {}".to_owned(),
+    });
+    let mut said = Vec::new();
+    let mut reported = Vec::new();
+    for _ in 0..5 {
+        app.update();
+        said.extend(logs(&mut app));
+        reported.extend(reports(&mut app));
+    }
+    let failed: Vec<_> = reported
+        .iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f.kind),
+            _ => None,
+        })
+        .collect();
+    // The first spin uses its budget up, the second the frame's rest;
+    // `d`, `e` and `f` find none left.
+    assert_eq!(
+        failed,
+        [ModFailureKind::OutOfFuel, ModFailureKind::OutOfFuel],
+        "{reported:?}"
+    );
+    assert_eq!(
+        said,
+        [
+            "cheap aaaa",
+            "3 values with `Drop` were let go without dropping as the mod went: \
+             the frame's fuel didn't cover them, or a call waited on the machine"
+        ],
+        "{reported:?}"
+    );
+    assert_eq!(oxeon::reflect::kept_bytes(app.world(), "owned.ox"), 0);
+}

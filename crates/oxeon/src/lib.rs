@@ -1428,6 +1428,7 @@ fn uninstall(world: &mut World, old: &Installed) {
     // the systems until the app ends), dropped in the old version.
     captures::drop_locals(&old.m);
     captures::run_drops(world, &old.m);
+    captures::let_go_drops(world, &old.m);
     for label in &old.schedules {
         let _ = world.try_schedule_scope(*label, |world, schedule| {
             let _ = schedule.remove_systems_in_set(
