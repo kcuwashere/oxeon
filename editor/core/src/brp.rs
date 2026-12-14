@@ -1,5 +1,6 @@
 //! Bevy's remote protocol, as the companion serves it: JSON-RPC over HTTP
-//! on a loopback address, with the game's token.
+//! on a loopback address, each request and answer signed with the game's
+//! token ([`oxeon_editor_protocol::auth`]), which isn't sent.
 //!
 //! A small HTTP/1.1 client over `std::net`, one request per connection:
 //! the companion is always local and answers with a `Content-Length` body,
@@ -9,6 +10,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
+use oxeon_editor_protocol::auth;
 use serde_json::{Value, json};
 
 /// How long a game may take to answer the user's request, from connecting
@@ -31,6 +33,9 @@ pub enum BrpFailure {
     TimedOut(Duration),
     /// The companion refused the token.
     Refused,
+    /// An answer not signed with the token for this request: not the
+    /// game's (another program may hold its port). Nothing of it is read.
+    NotTheGame,
     /// The token isn't one ([`oxeon_editor_protocol::is_token`]): nothing
     /// was sent.
     BadToken,
@@ -60,12 +65,19 @@ impl Client {
     ) -> Result<Value, BrpFailure> {
         let body =
             json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
-        let (status, response) = self.post(&body, timeout)?;
-        match status {
+        let response = self.post(&body, timeout)?;
+        match response.status {
             200 => {}
             401 => return Err(BrpFailure::Refused),
             other => return Err(BrpFailure::Http(format!("HTTP {other}"))),
         }
+        // Before anything of the answer is read: a program on the game's
+        // port can't sign one, as it doesn't have the token.
+        let signature = response.signature.as_deref();
+        if !auth::answer_is_signed(&self.token, &response.nonce, signature, &response.body) {
+            return Err(BrpFailure::NotTheGame);
+        }
+        let response = response.body;
         let mut response: Value = serde_json::from_slice(&response)
             .map_err(|e| BrpFailure::Http(format!("not JSON: {e}")))?;
         if let Some(error) = response.get("error") {
@@ -77,7 +89,7 @@ impl Client {
         Ok(response["result"].take())
     }
 
-    fn post(&self, body: &str, timeout: Duration) -> Result<(u16, Vec<u8>), BrpFailure> {
+    fn post(&self, body: &str, timeout: Duration) -> Result<Answer, BrpFailure> {
         // `attach` refuses such a token first: this keeps any other caller
         // from writing its own bytes into the request.
         if !oxeon_editor_protocol::is_token(&self.token) {
@@ -102,10 +114,16 @@ impl Client {
         stream
             .set_write_timeout(Some(left()?))
             .map_err(unreachable)?;
+        // The token signs the request; only the nonce, the time and the
+        // MAC go over the wire.
+        let nonce = auth::nonce()
+            .ok_or_else(|| BrpFailure::Unreachable("no random source for a nonce".into()))?;
+        let now = auth::now_ms()
+            .ok_or_else(|| BrpFailure::Unreachable("the clock is before 1970".into()))?;
+        let authorization = auth::request_authorization(&self.token, &nonce, now, body.as_bytes());
         let request = format!(
-            "POST / HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST / HTTP/1.1\r\nHost: {}\r\nAuthorization: {authorization}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             self.addr,
-            self.token,
             body.len()
         );
         stream.write_all(request.as_bytes()).map_err(unreachable)?;
@@ -125,16 +143,44 @@ impl Client {
                 Err(e) => return Err(unreachable(e)),
             }
         }
-        parse_response(&response)
+        if response.len() as u64 >= MAX_RESPONSE {
+            return Err(BrpFailure::Http(format!(
+                "an answer of more than {} MiB",
+                MAX_RESPONSE >> 20
+            )));
+        }
+        parse_response(&response, nonce)
             .ok_or_else(|| BrpFailure::Unreachable("not an HTTP answer".into()))
     }
 }
 
-/// The status and the body of an HTTP/1.1 answer that ends with the
-/// connection.
-fn parse_response(response: &[u8]) -> Option<(u16, Vec<u8>)> {
+/// An HTTP answer, not yet checked.
+struct Answer {
+    status: u16,
+    /// Its [`auth::ANSWER_HEADER`], if it has one (and only one).
+    signature: Option<String>,
+    body: Vec<u8>,
+    /// The request's nonce, which the signature must be for.
+    nonce: String,
+}
+
+/// An HTTP/1.1 answer that ends with the connection.
+fn parse_response(response: &[u8], nonce: String) -> Option<Answer> {
     let end = response.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&response[..end]).ok()?;
     let status = head.strip_prefix("HTTP/1.1 ")?.get(..3)?.parse().ok()?;
-    Some((status, response[end + 4..].to_vec()))
+    // A header given twice signs nothing: which one counts is how checks
+    // get fooled.
+    let mut signatures = head.split("\r\n").skip(1).filter_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case(auth::ANSWER_HEADER)
+            .then(|| value.trim().to_owned())
+    });
+    let signature = signatures.next().filter(|_| signatures.next().is_none());
+    Some(Answer {
+        status,
+        signature,
+        body: response[end + 4..].to_vec(),
+        nonce,
+    })
 }

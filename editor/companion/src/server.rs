@@ -6,15 +6,17 @@
 //! with `Content-Length` bodies, enough for the editor, and small enough to
 //! read in one sitting: it runs on its own threads, never on the game's.
 
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_channel::{Sender, TryRecvError, TrySendError};
 use bevy_remote::{BrpError, BrpMessage, BrpRequest, BrpResponse, error_codes};
 use oxeon_editor_protocol::MAX_REQUEST;
+use oxeon_editor_protocol::auth::{self, MAX_SKEW_MS, RequestAuth};
 
 use crate::access::Access;
 use serde_json::Value;
@@ -31,6 +33,12 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 const REFUSED_DRAIN: Duration = Duration::from_millis(250);
 /// How often to look for the game's answer while it hasn't come.
 const ANSWER_POLL: Duration = Duration::from_millis(1);
+/// The most nonces kept: requests within [`MAX_SKEW_MS`] past this many
+/// are refused, not let in by forgetting one (only requests with the
+/// token's MAC are kept, so only the editor fills it).
+const MAX_NONCES: usize = 1 << 16;
+/// What a request in the old form (`Bearer <token>`) is told.
+const TOO_OLD: &str = "{\"error\":\"this game's Oxeon editor companion takes only signed requests (Oxeon-HMAC): the editor is older than the game's companion\"}";
 
 /// How long a connection may hold one of the [`MAX_CONNECTIONS`] slots.
 #[derive(Debug, Clone, Copy)]
@@ -58,6 +66,34 @@ struct Server {
     access: Access,
     sender: Sender<BrpMessage>,
     connections: AtomicUsize,
+    nonces: Mutex<Nonces>,
+}
+
+/// The nonces of the requests let in, each with its time, kept while a
+/// request with that time would be fresh: a request seen is refused again
+/// (a replay).
+#[derive(Default)]
+struct Nonces {
+    seen: BTreeSet<(u64, String)>,
+    /// Requests older than this are refused: their nonces may be
+    /// forgotten. It never goes back, also when the clock does.
+    floor: u64,
+}
+
+impl Nonces {
+    /// Keeps `auth`'s nonce, `now` being the companion's clock; whether it
+    /// is new, fresh and there is room for it.
+    fn admit(&mut self, auth: &RequestAuth, now: u64) -> bool {
+        self.floor = self.floor.max(now.saturating_sub(MAX_SKEW_MS));
+        // Forget what is older than the floor: such a request is refused
+        // by its time now.
+        let keep = self.seen.split_off(&(self.floor, String::new()));
+        self.seen = keep;
+        if auth.ts < self.floor || !auth.is_fresh(now) || self.seen.len() >= MAX_NONCES {
+            return false;
+        }
+        self.seen.insert((auth.ts, auth.nonce.clone()))
+    }
 }
 
 /// A stream whose reads all end by one deadline: each read waits only for
@@ -95,6 +131,7 @@ pub(crate) fn spawn(
         access,
         sender,
         connections: AtomicUsize::new(0),
+        nonces: Mutex::default(),
     });
     std::thread::Builder::new()
         .name("oxeon-editor-companion".into())
@@ -125,6 +162,20 @@ pub(crate) fn spawn(
     Ok(())
 }
 
+/// Why a request isn't served.
+enum Refusal {
+    /// An HTTP status, with no body.
+    Status(u16),
+    /// A request in protocol 0's form, `Bearer <token>`: 401, saying so.
+    TooOld,
+}
+
+impl From<u16> for Refusal {
+    fn from(status: u16) -> Refusal {
+        Refusal::Status(status)
+    }
+}
+
 /// A request's head, as far as the checks need it.
 struct Head {
     method: String,
@@ -143,11 +194,15 @@ impl Server {
             return;
         };
         let mut reader = BufReader::new(Deadline { stream, deadline });
-        let (status, body) = match self.handle(&mut reader) {
-            Ok(body) => (200, body),
-            Err(status) => (status, String::new()),
+        let (status, body, signature) = match self.handle(&mut reader) {
+            Ok((body, nonce)) => {
+                let signature = auth::answer_authorization(&self.token, &nonce, body.as_bytes());
+                (200, body, Some(signature))
+            }
+            Err(Refusal::TooOld) => (401, TOO_OLD.to_owned(), None),
+            Err(Refusal::Status(status)) => (status, String::new(), None),
         };
-        respond(write_half, status, &body);
+        respond(write_half, status, &body, signature.as_deref());
         // Read what the client still sends (a refused request's body)
         // before closing, so the close doesn't reset the connection before
         // the client reads the answer; by the same deadline as the request,
@@ -160,36 +215,53 @@ impl Server {
         let _ = io::copy(&mut reader.take(MAX_REQUEST as u64), &mut io::sink());
     }
 
-    /// The response body, or the status a refused request gets.
-    fn handle(&self, reader: &mut BufReader<Deadline>) -> Result<String, u16> {
+    /// The response body and the request's nonce, or why the request is
+    /// refused.
+    fn handle(&self, reader: &mut BufReader<Deadline>) -> Result<(String, String), Refusal> {
         let head = read_head(reader)?;
         if head.method != "POST" {
-            return Err(405);
+            return Err(Refusal::Status(405));
         }
         if head.origin || !self.host_is_mine(head.host.as_deref()) {
-            return Err(403);
+            return Err(Refusal::Status(403));
         }
-        if !self.authorized(head.authorization.as_deref()) {
-            return Err(401);
+        // The form and the time first, so a request that can't be let in
+        // is refused before its body is read; the MAC needs the body.
+        let authorization = head.authorization.as_deref().unwrap_or_default();
+        if authorization.starts_with("Bearer ") {
+            return Err(Refusal::TooOld);
         }
+        let now = auth::now_ms().ok_or(401u16)?;
+        let auth = RequestAuth::parse(authorization)
+            .filter(|auth| auth.is_fresh(now))
+            .ok_or(401u16)?;
         // Both, or neither, is how requests get smuggled past a check.
         if head.transfer_encoding {
-            return Err(400);
+            return Err(Refusal::Status(400));
         }
         // Digits only: `usize::from_str` also takes a leading `+`.
         let length: usize = match head.content_length.as_deref() {
-            None => return Err(411),
+            None => return Err(Refusal::Status(411)),
             Some(digits) if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => {
                 digits.parse().map_err(|_| 413u16)?
             }
-            Some(_) => return Err(400),
+            Some(_) => return Err(Refusal::Status(400)),
         };
         if length > MAX_REQUEST {
-            return Err(413);
+            return Err(Refusal::Status(413));
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body).map_err(|_| 400u16)?;
-        Ok(self.call(&body))
+        // Compared in constant time. The nonce is kept only for a request
+        // the token signed, and the clock read again: the body may have
+        // taken up to the request's time limit to come.
+        let now = auth::now_ms().ok_or(401u16)?;
+        if !auth.signs(&self.token, &body)
+            || !self.nonces.lock().is_ok_and(|mut n| n.admit(&auth, now))
+        {
+            return Err(Refusal::Status(401));
+        }
+        Ok((self.call(&body), auth.nonce))
     }
 
     /// Whether `Host` names this companion: a loopback name with its port.
@@ -200,16 +272,6 @@ impl Server {
             return false;
         };
         port.parse() == Ok(self.port) && matches!(name, "127.0.0.1" | "localhost" | "[::1]")
-    }
-
-    /// Whether `Authorization` is `Bearer <token>`, compared in constant
-    /// time.
-    fn authorized(&self, authorization: Option<&str>) -> bool {
-        let Some(given) = authorization.and_then(|a| a.strip_prefix("Bearer ")) else {
-            return false;
-        };
-        let (given, token) = (given.as_bytes(), self.token.as_bytes());
-        given.len() == token.len() && given.iter().zip(token).fold(0, |d, (a, b)| d | (a ^ b)) == 0
     }
 
     /// Runs one JSON-RPC request in the game, between two of its frames.
@@ -369,7 +431,9 @@ fn read_head(reader: &mut BufReader<Deadline>) -> Result<Head, u16> {
     }
 }
 
-fn respond(mut stream: TcpStream, status: u16, body: &str) {
+/// Answers `status` with `body`, signed by `signature` (the
+/// [`auth::ANSWER_HEADER`]) when the request was let in.
+fn respond(mut stream: TcpStream, status: u16, body: &str, signature: Option<&str>) {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
@@ -380,8 +444,11 @@ fn respond(mut stream: TcpStream, status: u16, body: &str) {
         413 => "Payload Too Large",
         _ => "Error",
     };
+    let signature = signature
+        .map(|s| format!("{}: {s}\r\n", auth::ANSWER_HEADER))
+        .unwrap_or_default();
     let response = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{signature}Connection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(response.as_bytes());

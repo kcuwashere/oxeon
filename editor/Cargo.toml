@@ -73,6 +73,10 @@ bevy_asset = { version = "0.20", default-features = false }
 bevy_remote = { version = "0.20", default-features = false }
 async-channel = "2"
 getrandom = "0.4"
+# Signing each BRP request and answer with the game's token
+# (`oxeon_editor_protocol::auth`): the token never goes over the wire.
+hmac = "0.12"
+sha2 = "0.10"
 
 [profile.dev.package."*"]
 # Bevy is much faster optimized, and its debuginfo is most of a test binary.

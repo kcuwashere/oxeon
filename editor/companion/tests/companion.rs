@@ -1,5 +1,5 @@
-//! The companion's checks, against a headless game: nothing runs without the
-//! token, from a foreign `Host` or with an `Origin`.
+//! The companion's checks, against a headless game: nothing runs without a
+//! request signed with the token, from a foreign `Host` or with an `Origin`.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -9,6 +9,7 @@ use bevy_app::{App, ScheduleRunnerPlugin, TaskPoolPlugin};
 use bevy_ecs::prelude::*;
 use bevy_reflect::Reflect;
 use oxeon_editor_companion::{CompanionAddress, OxeonEditorCompanion, StableId};
+use oxeon_editor_protocol::auth;
 use serde_json::{Value, json};
 
 const TOKEN: &str = "test-token-0123456789";
@@ -97,7 +98,14 @@ fn send(addr: SocketAddr, head: &str, body: &str) -> (u16, String) {
     send_raw(addr, &request)
 }
 
+/// Sends `request`, signed ([`signed`]); the status code and the body.
 fn send_raw(addr: SocketAddr, request: &str) -> (u16, String) {
+    let (status, _, body) = send_exactly(addr, &signed(request));
+    (status, body)
+}
+
+/// Sends `request` as it is; the status code, the head and the body.
+fn send_exactly(addr: SocketAddr, request: &str) -> (u16, String, String) {
     let mut stream = TcpStream::connect(addr).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
@@ -106,11 +114,42 @@ fn send_raw(addr: SocketAddr, request: &str) -> (u16, String) {
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     let status = response[9..12].parse().unwrap();
-    let body = response
-        .split_once("\r\n\r\n")
-        .map(|(_, b)| b.to_owned())
-        .unwrap_or_default();
-    (status, body)
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    (status, head.to_owned(), body.to_owned())
+}
+
+/// Where [`head`] puts the `Authorization` of a request signed with a
+/// token: `SIGN`, the token, then `END`.
+const SIGN: &str = "\u{1}sign:";
+const END: char = '\u{2}';
+
+/// `request` with its [`SIGN`] marker (if any) replaced by a signature of
+/// its body with the marker's token, a fresh nonce and the time now.
+fn signed(request: &str) -> String {
+    signed_at(request, auth::now_ms().unwrap()).0
+}
+
+/// [`signed`], with the time `ts`; also the nonce.
+fn signed_at(request: &str, ts: u64) -> (String, String) {
+    let nonce = auth::nonce().unwrap();
+    let Some((before, rest)) = request.split_once(SIGN) else {
+        return (request.to_owned(), nonce);
+    };
+    let (token, after) = rest.split_once(END).unwrap();
+    let body = after.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+    let value = auth::request_authorization(token, &nonce, ts, body.as_bytes());
+    (format!("{before}{value}{after}"), nonce)
+}
+
+/// `head` and `body` as a whole request, signed with the token at `ts`;
+/// also the nonce.
+fn request_at(addr: SocketAddr, body: &str, ts: u64) -> (String, String) {
+    let request = format!(
+        "{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        head(addr, Some(TOKEN), ""),
+        body.len()
+    );
+    signed_at(&request, ts)
 }
 
 fn rpc(method: &str, params: Value) -> String {
@@ -120,7 +159,7 @@ fn rpc(method: &str, params: Value) -> String {
 fn head(addr: SocketAddr, auth: Option<&str>, extra: &str) -> String {
     let mut head = format!("POST / HTTP/1.1\r\nHost: {addr}");
     if let Some(token) = auth {
-        head += &format!("\r\nAuthorization: Bearer {token}");
+        head += &format!("\r\nAuthorization: {SIGN}{token}{END}");
     }
     head + extra
 }
@@ -137,7 +176,7 @@ fn hello_with_the_token() {
     let body: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
         body["result"],
-        json!({ "protocol": 0, "bevy": "0.20", "read_only": false })
+        json!({ "protocol": 1, "bevy": "0.20", "read_only": false })
     );
 }
 
@@ -170,6 +209,88 @@ fn no_token_no_request() {
     // A token that starts like the right one isn't it.
     let prefix = &TOKEN[..TOKEN.len() - 1];
     assert_eq!(send(addr, &head(addr, Some(prefix), ""), &hello).0, 401);
+    // Signed for another body.
+    let now = auth::now_ms().unwrap();
+    let (request, _) = request_at(addr, &hello, now);
+    let changed = request.replace("oxeon.hello", "oxeon.hellp");
+    assert_eq!(send_exactly(addr, &changed).0, 401);
+    // The same refusal, with nothing in it, for each.
+    let (status, head, body) = send_exactly(addr, &changed);
+    assert_eq!((status, body.as_str()), (401, ""));
+    assert!(!head.contains(auth::ANSWER_HEADER), "{head}");
+}
+
+#[test]
+fn the_token_itself_is_refused() {
+    // Protocol 0's form: the token in the request, which anyone holding
+    // the game's port would read. A companion takes only signed requests,
+    // and says so (an older editor sends this).
+    let addr = start_game();
+    let hello = rpc("oxeon.hello", json!(null));
+    let bearer = format!("POST / HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {TOKEN}");
+    let (status, body) = send(addr, &bearer, &hello);
+    assert_eq!(status, 401);
+    assert!(body.contains("older"), "{body}");
+}
+
+#[test]
+fn answers_are_signed_for_their_request() {
+    let addr = start_game();
+    let hello = rpc("oxeon.hello", json!(null));
+    let (request, nonce) = request_at(addr, &hello, auth::now_ms().unwrap());
+    let (status, head, body) = send_exactly(addr, &request);
+    assert_eq!(status, 200, "{body}");
+    let signature = head
+        .split("\r\n")
+        .find_map(|line| line.strip_prefix(&format!("{}: ", auth::ANSWER_HEADER)));
+    assert!(
+        auth::answer_is_signed(TOKEN, &nonce, signature, body.as_bytes()),
+        "{head}"
+    );
+    assert!(!auth::answer_is_signed(
+        "another-token-0123",
+        &nonce,
+        signature,
+        body.as_bytes()
+    ));
+    let other = auth::nonce().unwrap();
+    assert!(!auth::answer_is_signed(
+        TOKEN,
+        &other,
+        signature,
+        body.as_bytes()
+    ));
+}
+
+#[test]
+fn a_replayed_request_is_refused() {
+    // What a program on the game's port caught, sent to the game later.
+    let addr = start_game();
+    let hello = rpc("oxeon.hello", json!(null));
+    let (request, _) = request_at(addr, &hello, auth::now_ms().unwrap());
+    assert_eq!(send_exactly(addr, &request).0, 200);
+    assert_eq!(send_exactly(addr, &request).0, 401);
+    assert_eq!(send_exactly(addr, &request).0, 401);
+    // A new nonce is a new request.
+    let (again, _) = request_at(addr, &hello, auth::now_ms().unwrap());
+    assert_eq!(send_exactly(addr, &again).0, 200);
+}
+
+#[test]
+fn a_request_from_another_time_is_refused() {
+    let addr = start_game();
+    let hello = rpc("oxeon.hello", json!(null));
+    let now = auth::now_ms().unwrap();
+    let skew = auth::MAX_SKEW_MS;
+    for ts in [now - skew - 5_000, now + skew + 5_000, 0, u64::MAX] {
+        let (request, _) = request_at(addr, &hello, ts);
+        assert_eq!(send_exactly(addr, &request).0, 401, "{ts}");
+    }
+    // Within the window, either way.
+    for ts in [now - skew / 2, now + skew / 2] {
+        let (request, _) = request_at(addr, &hello, ts);
+        assert_eq!(send_exactly(addr, &request).0, 200, "{ts}");
+    }
 }
 
 #[test]
@@ -183,19 +304,19 @@ fn a_browser_request_is_refused() {
     assert_eq!(send(addr, &null_origin, &hello).0, 403);
     // DNS rebinding: a page's own name pointing at 127.0.0.1.
     let foreign_host = format!(
-        "POST / HTTP/1.1\r\nHost: evil.example:{}\r\nAuthorization: Bearer {TOKEN}",
+        "POST / HTTP/1.1\r\nHost: evil.example:{}\r\nAuthorization: {SIGN}{TOKEN}{END}",
         addr.port()
     );
     assert_eq!(send(addr, &foreign_host, &hello).0, 403);
     let other_port = format!(
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {TOKEN}",
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: {SIGN}{TOKEN}{END}",
         addr.port().wrapping_add(1)
     );
     assert_eq!(send(addr, &other_port, &hello).0, 403);
-    let no_host = format!("POST / HTTP/1.1\r\nAuthorization: Bearer {TOKEN}");
+    let no_host = format!("POST / HTTP/1.1\r\nAuthorization: {SIGN}{TOKEN}{END}");
     assert_eq!(send(addr, &no_host, &hello).0, 403);
     let localhost = format!(
-        "POST / HTTP/1.1\r\nHost: localhost:{}\r\nAuthorization: Bearer {TOKEN}",
+        "POST / HTTP/1.1\r\nHost: localhost:{}\r\nAuthorization: {SIGN}{TOKEN}{END}",
         addr.port()
     );
     assert_eq!(send(addr, &localhost, &hello).0, 200);
@@ -204,7 +325,7 @@ fn a_browser_request_is_refused() {
 #[test]
 fn only_post_and_bounded_bodies() {
     let addr = start_game();
-    let get = format!("GET / HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {TOKEN}");
+    let get = format!("GET / HTTP/1.1\r\nHost: {addr}\r\nAuthorization: {SIGN}{TOKEN}{END}");
     assert_eq!(send(addr, &get, "").0, 405);
     let options = format!("OPTIONS / HTTP/1.1\r\nHost: {addr}");
     assert_eq!(send(addr, &options, "").0, 405);
@@ -292,13 +413,24 @@ fn refused_requests_free_their_slots_soon() {
     // Every slot taken by a refused request whose client then sends
     // nothing more: the answer (401) comes at once, and the server stops
     // reading the rest well before the request's deadline (10 s here).
+    // Half are refused by their head (a request from long ago, its body
+    // never sent), half by their MAC (a wrong token, over the whole body).
     let addr = start_game();
-    let refused = format!(
+    let stale = format!(
         "{}\r\nContent-Length: 1000\r\n\r\n",
+        head(addr, Some(TOKEN), "")
+    );
+    let wrong = format!(
+        "{}\r\nContent-Length: 10\r\n\r\n0123456789",
         head(addr, Some("wrong-token-wrong-token"), "")
     );
     let held: Vec<TcpStream> = (0..8)
-        .map(|_| {
+        .map(|i| {
+            let refused = if i % 2 == 0 {
+                signed_at(&stale, 1).0
+            } else {
+                signed(&wrong)
+            };
             let mut stream = TcpStream::connect(addr).unwrap();
             stream.write_all(refused.as_bytes()).unwrap();
             stream
@@ -322,7 +454,7 @@ fn refused_requests_free_their_slots_soon() {
             head(addr, Some(TOKEN), ""),
             hello.len()
         );
-        let _ = stream.write_all(request.as_bytes());
+        let _ = stream.write_all(signed(&request).as_bytes());
         let mut response = String::new();
         let _ = stream.read_to_string(&mut response);
         if response.starts_with("HTTP/1.1 200") {
@@ -379,10 +511,10 @@ fn a_slow_client_gets_a_total_deadline() {
     app.cleanup();
     app.update();
     let addr = app.world().resource::<CompanionAddress>().0;
-    let request = format!(
+    let request = signed(&format!(
         "{}\r\nContent-Length: 2\r\n\r\n{{}}",
         head(addr, Some(TOKEN), "")
-    );
+    ));
     let mut stream = TcpStream::connect(addr).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))

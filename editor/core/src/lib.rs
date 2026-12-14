@@ -282,7 +282,8 @@ impl Editor {
         let hello = client
             .call(HELLO_METHOD, Value::Null, self.brp_timeout())
             .map_err(|f| match f {
-                BrpFailure::Refused => ApiError::new("refused", "the game refused the token"),
+                BrpFailure::Refused => ApiError::new("refused", REFUSED),
+                BrpFailure::NotTheGame => not_the_game(&addr),
                 BrpFailure::BadToken => ApiError::new("bad_argument", "not a token"),
                 BrpFailure::Unreachable(e) => ApiError::new("unreachable", format!("{addr}: {e}")),
                 BrpFailure::TimedOut(t) => {
@@ -433,8 +434,15 @@ impl Editor {
                     });
                     lost(&attached.session)
                 }
-                BrpFailure::Refused | BrpFailure::BadToken => {
-                    ApiError::new("refused", "the game refused the token")
+                BrpFailure::Refused | BrpFailure::BadToken => ApiError::new("refused", REFUSED),
+                // The game is gone and another program answers on its
+                // port: the session is lost, as when nothing answers.
+                BrpFailure::NotTheGame => {
+                    attached.session.state = SessionState::Lost;
+                    self.events.push(Event::SessionLost {
+                        session: attached.session.id,
+                    });
+                    not_the_game(&attached.session.address)
                 }
                 BrpFailure::Rpc { code, message } if code == bevy::ENTITY_NOT_FOUND => {
                     ApiError::new("no_entity", message)
@@ -2175,6 +2183,21 @@ fn skip(n: u32, error: ApiError) -> Skipped {
 
 fn to_json(value: impl serde::Serialize) -> Value {
     serde_json::to_value(value).expect("API values serialize")
+}
+
+/// The companion's refusal: a wrong token, or a companion of another
+/// protocol (one that took the token as `Bearer` refuses signed requests).
+const REFUSED: &str = "the game refused the token (or its companion is from an older Oxeon editor)";
+
+/// An answer on `address` not signed with the token: nothing of it is
+/// kept, as when a server isn't the companion.
+fn not_the_game(address: &impl std::fmt::Display) -> ApiError {
+    ApiError::new(
+        "not_the_game",
+        format!(
+            "the answer on {address} isn't the game's: another program may hold its port (one started before the game, or after it ended)"
+        ),
+    )
 }
 
 fn lost(session: &Session) -> ApiError {
