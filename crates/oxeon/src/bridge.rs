@@ -601,6 +601,10 @@ fn keep_system_captures(world: &World, m: &LoadedMod, instance: &mut ModInstance
     let cap = crate::components::KeptBytes::cap(memory);
     let registry = world.resource::<AppTypeRegistry>().read();
     let mut kept = HashMap::new();
+    // What they own together, against the mod's cap: once past it, the
+    // rest aren't copied either.
+    let mut total = 0usize;
+    let mut over = false;
     for info in m.systems.iter() {
         let Some(oxeon_compiler::SystemParam::Captures { size, heap, .. }) = info.params.first()
         else {
@@ -614,8 +618,20 @@ fn keep_system_captures(world: &World, m: &LoadedMod, instance: &mut ModInstance
             .strip_suffix(" system")
             .map(|n| format!("{n} captures"))
         else {
+            kept.insert(
+                info.name.clone(),
+                Err("it isn't named as a closure system".to_owned()),
+            );
             continue;
         };
+        if over {
+            kept.insert(
+                info.name.clone(),
+                Err(crate::components::KeptBytes::too_much(cap)),
+            );
+            continue;
+        }
+        let left = cap - total;
         let image = (|| {
             let Some(at) = instance.global_i32(&global) else {
                 // (A closure capturing nothing has no slot when its
@@ -634,10 +650,19 @@ fn keep_system_captures(world: &World, m: &LoadedMod, instance: &mut ModInstance
                 );
             }
             let root = mem.read(at as u32, *size as usize)?;
-            crate::captures::save_within(heap, root, &mut mem, cap, &|| {
+            crate::captures::save_within(heap, root, &mut mem, left, &|| {
                 crate::components::KeptBytes::too_much(cap)
             })
         })();
+        match &image {
+            Ok(image) if image.room() <= left => total += image.room(),
+            Ok(_) => over = true,
+            Err(e) => over |= *e == crate::components::KeptBytes::too_much(cap),
+        }
+        let image = match image {
+            Ok(_) if over => Err(crate::components::KeptBytes::too_much(cap)),
+            image => image,
+        };
         kept.insert(info.name.clone(), image);
     }
     *m.system_captures.lock().unwrap_or_else(|e| e.into_inner()) = kept;

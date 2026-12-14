@@ -30,8 +30,13 @@ fn game() -> App {
 /// Loads (or loads again) the mod `owned.ox` and runs frames until it
 /// has loaded or failed: what it reported.
 fn load(app: &mut App, source: &str) -> Result<(), String> {
+    load_named(app, "owned.ox", source)
+}
+
+/// [`load`], for the mod `name`.
+fn load_named(app: &mut App, name: &str, source: &str) -> Result<(), String> {
     app.world_mut().write_message(LoadModSource {
-        name: "owned.ox".to_owned(),
+        name: name.to_owned(),
         source: source.to_owned(),
     });
     for _ in 0..5 {
@@ -65,6 +70,37 @@ fn reports(app: &mut App) -> Vec<ModReport> {
         .resource_mut::<Messages<ModReport>>()
         .drain()
         .collect()
+}
+
+/// Loads the mod `owned.ox` and runs frames until it has loaded (its
+/// systems running in that frame), then `frames` more: what it logged,
+/// and the failures of its systems (those in the frame it loaded in
+/// too, which [`load`] drops).
+fn load_and_run(app: &mut App, source: &str, frames: usize) -> (Vec<String>, Vec<String>) {
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    app.world_mut().write_message(LoadModSource {
+        name: "owned.ox".to_owned(),
+        source: source.to_owned(),
+    });
+    let (mut said, mut failed) = (Vec::new(), Vec::new());
+    let mut loaded = None;
+    for frame in 0..frames + 10 {
+        if loaded.is_some_and(|at| frame > at + frames) {
+            break;
+        }
+        app.update();
+        said.extend(logs(app));
+        failed.extend(reports(app).into_iter().filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f.error),
+            ModReport::Loaded { .. } => {
+                loaded = Some(frame);
+                None
+            }
+            r => Some(format!("{r:?}")),
+        }));
+    }
+    assert!(loaded.is_some(), "{failed:?}");
+    (said, failed)
 }
 
 /// Runs `frames` frames: what the mod logged.
@@ -596,19 +632,211 @@ pub fn plugin(app: &mut App) {
     });
     let mut said = Vec::new();
     let mut reported = String::new();
-    for _ in 0..3 {
+    for _ in 0..10 {
+        if said.len() >= 6 {
+            break;
+        }
         app.update();
         said.extend(logs(&mut app));
         for r in reports(&mut app) {
             reported.push_str(&format!("{r:?}\n"));
         }
     }
+    // The mod is told, with the warning kind saying it won't run.
     assert!(reported.contains("impl Drop"), "{reported}");
+    let prelude = app
+        .world()
+        .resource::<oxeon::OxeonBindings>()
+        .prelude
+        .clone();
+    let options = oxeon_compiler::Options {
+        target: oxeon_compiler::Target::Mod,
+        ..Default::default()
+    };
+    let compiled = oxeon_compiler::compile_with_options(source, &prelude, &options)
+        .unwrap_or_else(|e| panic!("{:?}", e.iter().map(|e| &e.message).collect::<Vec<_>>()));
+    let wont_run: Vec<_> = compiled
+        .warnings
+        .iter()
+        .filter(|w| w.code == Some("system_wont_run"))
+        .map(|w| &w.message)
+        .collect();
     assert!(
-        said.starts_with(&["first 1".to_owned(), "then 5".to_owned()]),
+        wont_run.len() == 1 && wont_run[0].contains("impl Drop"),
+        "{:?}",
+        compiled.warnings
+    );
+    // The other systems keep running, frame after frame.
+    assert_eq!(
+        said,
+        [
+            "first 1", "then 5", "first 2", "then 5", "first 3", "then 5"
+        ],
+        "{reported}"
+    );
+}
+
+/// What closure systems capture counts toward the mod's 16 MiB with its
+/// resources and `Local`s: one owning more alone, or two owning more
+/// together, fail with the cap's message.
+#[test]
+fn closure_captures_over_the_cap_are_refused() {
+    let grow = |name: &str, doublings: u32| {
+        format!(
+            "let mut {name} = String::from(\"xxxxxxxx\");\n    for _ in 0..{doublings} {{ let c = {name}.clone(); {name}.push_str(&c); }}\n    app.add_systems(Update, move || println!(\"{name} {{}}\", {name}.len()));\n"
+        )
+    };
+    // 16 MiB, plus the closure's own bytes; then 8 MiB twice.
+    for (body, ran) in [
+        (grow("one", 21), None),
+        (
+            format!("{}    {}", grow("a", 20), grow("b", 20)),
+            Some("a 8388608"),
+        ),
+    ] {
+        let (said, failed) = load_and_run(
+            &mut game(),
+            &format!("pub fn plugin(app: &mut App) {{\n    {body}}}"),
+            3,
+        );
+        assert_eq!(failed.len(), 1, "{failed:?} {said:?}");
+        assert!(failed[0].contains("more than 16 MiB"), "{failed:?}");
+        // (How many frames ran it depends on when the mod loaded.)
+        match ran {
+            Some(line) => assert!(
+                said.len() >= 2 && said.iter().all(|l| l == line),
+                "{said:?} {failed:?}"
+            ),
+            None => assert!(said.is_empty(), "{said:?}"),
+        }
+    }
+}
+
+/// A closure whose `add_systems` sits under an `if` that doesn't run has
+/// no captures: it fails, saying so, while the mod's other systems run.
+#[test]
+fn a_closure_system_whose_add_systems_didnt_run_fails() {
+    let (said, failed) = load_and_run(
+        &mut game(),
+        r#"
+fn other() { println!("other"); }
+
+pub fn plugin(app: &mut App) {
+    let n = 3u32;
+    let s = String::from("x");
+    if n > 5 {
+        app.add_systems(Update, move || println!("never {s}"));
+    }
+    app.add_systems(Update, other);
+}
+"#,
+        2,
+    );
+    assert!(
+        said.len() >= 2 && said.iter().all(|l| l == "other"),
+        "{said:?} {failed:?}"
+    );
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].contains("didn't run in `plugin`"), "{failed:?}");
+}
+
+/// Each closure system keeps its own captures, and each mod its own
+/// systems: two counters in one mod and one in another count apart.
+#[test]
+fn closure_counters_are_kept_apart_per_system_and_mod() {
+    let mut app = game();
+    load(
+        &mut app,
+        r#"
+pub fn plugin(app: &mut App) {
+    let mut a = 0u32;
+    app.add_systems(Update, move || { a += 1; println!("a {a}"); });
+    let mut b = 10u32;
+    app.add_systems(Update, (move || { b += 10; println!("b {b}"); }).after(other));
+}
+fn other() {}
+"#,
+    )
+    .unwrap();
+    let mut said = logs(&mut app);
+    load_named(
+        &mut app,
+        "second.ox",
+        r#"
+pub fn plugin(app: &mut App) {
+    let mut a = 100u32;
+    app.add_systems(Update, move || { a += 100; println!("second {a}"); });
+}
+"#,
+    )
+    .unwrap();
+    said.extend(logs(&mut app));
+    said.extend(run(&mut app, 2));
+    let lines = |prefix: &str| {
+        said.iter()
+            .filter(|l| l.starts_with(prefix))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines("a "), ["a 1", "a 2", "a 3", "a 4", "a 5"], "{said:?}");
+    assert_eq!(
+        lines("b "),
+        ["b 20", "b 30", "b 40", "b 50", "b 60"],
         "{said:?}"
     );
-    assert!(!said.iter().any(|l| l.starts_with("loud")), "{said:?}");
+    assert_eq!(
+        lines("second "),
+        ["second 200", "second 300", "second 400"],
+        "{said:?}"
+    );
+}
+
+/// A closure system `plugin` could add more than once is refused, as one
+/// value of its captures is kept while Bevy adds a system per call: under
+/// a loop, or in a helper called twice (also through a non-unique
+/// plugin). Under an `if` it's added once at most, and allowed.
+#[test]
+fn a_closure_system_added_more_than_once_is_refused() {
+    for (source, where_) in [
+        (
+            "pub fn plugin(app: &mut App) {\n    for i in 0..2u32 {\n        app.add_systems(Update, move || println!(\"{i}\"));\n    }\n}",
+            "under `for`",
+        ),
+        (
+            "fn setup(app: &mut App, n: u32) {\n    app.add_systems(Update, move || println!(\"{n}\"));\n}\npub fn plugin(app: &mut App) {\n    setup(app, 1);\n    setup(app, 2);\n}",
+            "in `setup`, which is called more than once",
+        ),
+        (
+            "fn setup(app: &mut App) {\n    let mut n = 0u32;\n    app.add_systems(Update, move || { n += 1; });\n}\nfn outer(app: &mut App) { setup(app); }\npub fn plugin(app: &mut App) {\n    outer(app);\n    outer(app);\n}",
+            "in `outer`, which is called more than once",
+        ),
+        (
+            "fn setup(app: &mut App) {\n    let n = 1u32;\n    app.add_systems(Update, move || println!(\"{n}\"));\n}\npub fn plugin(app: &mut App) {\n    let mut i = 0;\n    while i < 2 { setup(app); i += 1; }\n}",
+            "under `while`",
+        ),
+    ] {
+        let mut app = game();
+        let error = load(&mut app, source).unwrap_err();
+        assert!(error.contains(where_), "{source}\n{error}");
+        assert!(
+            error.contains("Bevy adds one system per call")
+                && error.contains("registrations once")
+                && error.contains("plugin_registered_once"),
+            "{error}"
+        );
+    }
+    let (said, failed) = load_and_run(
+        &mut game(),
+        "pub fn plugin(app: &mut App) {\n    let n = 2u32;\n    if n > 1 {\n        app.add_systems(Update, move || println!(\"if {n}\"));\n    } else {\n        app.add_systems(Update, move || println!(\"else {n}\"));\n    }\n}",
+        3,
+    );
+    assert!(
+        said.len() >= 2 && said.iter().all(|l| l == "if 2"),
+        "{said:?} {failed:?}"
+    );
+    // (The `else`'s closure didn't run, so it has no captures.)
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].contains("didn't run"), "{failed:?}");
 }
 
 /// A closure system's captures are `'static`, as Bevy's systems are: one

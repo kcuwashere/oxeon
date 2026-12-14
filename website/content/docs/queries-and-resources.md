@@ -153,7 +153,7 @@ pub fn plugin(app: &mut App) {
 ```
 
 - **What it captures:** what a closure observer can: numbers, `bool`, `char`, `Entity`, `String`, `Vec`, `Box`, `Option` and the mod's own structs and enums of them, by value (`move`). A closure borrowing a local is `error[E0373]`, one holding a reference to a local `error[E0597]`, and one consuming its captures `error[E0525]` (Bevy takes an `FnMut`), as rustc says.
-- **Each closure is its own system:** two closures count apart. One written in a helper `plugin` calls twice, or in a loop, is registered once (`plugin_registered_once`).
+- **Each closure is its own system:** two closures count apart. One that `plugin` could add more than once (in a loop, or in a helper called twice) is refused: Bevy adds a system per call, each with captures of its own, while Oxeon reads `plugin`'s registrations once. Under an `if` or `match` it's added at most once and allowed; if its `add_systems` didn't run, the system fails, saying so.
 - **How much and hot reload:** as for `Local<T>`: counted toward the mod's 16 MiB, kept as the last call that didn't fail left them, and started again from the new `plugin` when the mod reloads.
 - **Not yet:** capturing a value whose type has `impl Drop` (the closure doesn't run, with a warning saying why).
 

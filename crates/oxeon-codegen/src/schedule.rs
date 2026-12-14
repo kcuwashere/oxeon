@@ -51,6 +51,11 @@ pub(crate) struct Plan {
     /// times or none (under `if`, `match` or a loop; a helper called
     /// again): each message, with where.
     pub(crate) once: Vec<(String, Span)>,
+    /// Closures added as systems where `plugin` can add them more than
+    /// once (under a loop, in a helper called again): each message, with
+    /// the closure. Refused, as one value is kept per closure while Bevy
+    /// adds a system, with captures of its own, per call.
+    pub(crate) repeated: Vec<(String, Span)>,
     /// The root's `plugin` function's name.
     pub(crate) plugin: Span,
 }
@@ -219,6 +224,9 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
         registers: std::collections::HashSet<DefId>,
         /// The `if`, `match` and loops the walk is in, innermost last.
         under: Vec<&'static str>,
+        /// The closures each function adds as systems (directly or through
+        /// what it calls): following one again would add them again.
+        closures: HashMap<DefId, Vec<Span>>,
         /// The type `Self` is in the method being followed (`Mine` in
         /// `Mine.setup(app)`), for the calls on `self` in a trait's
         /// default method.
@@ -300,6 +308,10 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                 // Its registrations happen again: mark the callers.
                 self.registers.extend(self.stack.iter().copied());
                 let name = self.res.def(def).name.clone();
+                let closures = self.closures.get(&def).cloned().unwrap_or_default();
+                for span in closures {
+                    self.repeated(format!("in `{name}`, which is called more than once"), span);
+                }
                 self.plan.once.push((
                     format!("`{name}` is called again, but what it adds is registered once"),
                     at,
@@ -323,6 +335,18 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                     at,
                 ));
             }
+        }
+
+        /// The closure system at `span` can be added more than once
+        /// (`where_`): refused, once per closure.
+        fn repeated(&mut self, where_: String, span: Span) {
+            if self.plan.repeated.iter().any(|(_, s)| *s == span) {
+                return;
+            }
+            self.plan.repeated.push((
+                format!("this closure is added as a system {where_}, but Oxeon reads `plugin`'s registrations once, before the mod runs, keeping one value of its captures, while Bevy adds one system per call, each with captures of its own"),
+                span,
+            ));
         }
 
         /// `app.add_plugins(..)`: each plugin `ty` holds, in order, by its
@@ -491,7 +515,27 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                 && let ExprKind::Path(p) = &schedule.kind
                 && let Some(schedule) = p.segments.last()
             {
+                let looped = self
+                    .under
+                    .iter()
+                    .rev()
+                    .find(|u| matches!(**u, "while" | "for" | "loop"))
+                    .copied();
                 for def in self.group(systems) {
+                    // A closure: one value of its captures is kept, so it
+                    // may be added once only.
+                    if let SystemKey::Closure(_) = def
+                        && let Some(&(.., span)) = self.plan.added.iter().find(|(d, ..)| *d == def)
+                    {
+                        for f in &self.stack {
+                            self.closures.entry(*f).or_default().push(span);
+                        }
+                        if let Some(looped) = looped {
+                            self.repeated(format!("under `{looped}`"), span);
+                            // The error says it instead of the warning.
+                            self.plan.once.retain(|(_, s)| *s != e.span);
+                        }
+                    }
                     let path = self.plan.path(def).unwrap_or_default().to_owned();
                     let added = self.plan.schedules.entry(def).or_default();
                     if added.iter().any(|s| s == OBSERVER) {
@@ -684,6 +728,7 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
         stack: Vec::new(),
         registers: Default::default(),
         under: Vec::new(),
+        closures: HashMap::default(),
         self_ty: None,
         orders: Vec::new(),
         plan: Plan {
@@ -695,6 +740,7 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
             twice: Vec::new(),
             not_followed: Vec::new(),
             once: Vec::new(),
+            repeated: Vec::new(),
             plugin: plugin.sig.name.span,
         },
     };
@@ -742,8 +788,9 @@ pub(crate) fn observed(items: &[ast::Item], res: &Resolution) -> HashSet<DefId> 
 /// as an observer and to a schedule (see [`Plan::doubles`]), ordering
 /// against a function added to its schedule more than once
 /// ([`Plan::ordered`]), plugins added
-/// twice ([`Plan::twice`]), and the `App` given to what can't be followed
-/// ([`Plan::not_followed`]); and warnings for registrations made once
+/// twice ([`Plan::twice`]), the `App` given to what can't be followed
+/// ([`Plan::not_followed`]), and closures added as systems more than once
+/// ([`Plan::repeated`]); and warnings for registrations made once
 /// where Bevy could make them several times ([`Plan::once`]).
 pub fn plan_errors(
     items: &[ast::Item],
@@ -795,6 +842,10 @@ pub fn plan_errors(
         )
         .with_help("add the plugin by its name (`app.add_plugins(MyPlugin)`) or call the function that adds it (`setup(app)`)")
     });
+    let repeated = plan.repeated.into_iter().map(|(message, span)| {
+        Diagnostic::error(message, span)
+            .with_help("add it where it runs once: outside loops, in a helper called once (making each call's registrations as Bevy does is planned: the roadmap's `plugin_registered_once` item)")
+    });
     let once = plan.once.into_iter().map(|(message, span)| {
         Diagnostic::warning(message, span)
             .with_code("plugin_registered_once")
@@ -804,6 +855,7 @@ pub fn plan_errors(
         .chain(ambiguous)
         .chain(twice)
         .chain(not_followed)
+        .chain(repeated)
         .chain(once)
         .collect()
 }
