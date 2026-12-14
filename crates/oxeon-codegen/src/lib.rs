@@ -242,6 +242,19 @@ pub enum SystemParam {
         /// when the observer goes.
         drop: Option<String>,
     },
+    /// `Local<T>`: a pointer to the host's copy of the system's own `T`
+    /// (`size` bytes, placed at an 8-aligned address), which the call may
+    /// change and the host keeps for the system's next call, as it keeps
+    /// a closure observer's captures. Before the system's first call the
+    /// host calls `default` (an export writing `T::default()` at the
+    /// address it's given) for the first value.
+    Local {
+        size: u32,
+        /// Where a `T` holds memory of its own (a `String`, `Vec` or
+        /// `Box`): empty for plain data.
+        heap: HeapShape,
+        default: String,
+    },
 }
 
 /// Where a value holds pointers to memory of its own, for the host to
@@ -396,6 +409,12 @@ pub enum HeapNode {
 /// ([`SystemParam::Captures::drop`]).
 pub fn capture_drop_name(closure: u32) -> String {
     format!("{{closure@{closure}}} drop")
+}
+
+/// The export name of what writes a `Local<T>`'s first value
+/// ([`SystemParam::Local::default`]), `T` by its host name.
+pub fn local_default_name(ty: &str) -> String {
+    format!("{{local {ty}}} default")
 }
 
 /// The [`SystemInfo::schedule`] of a function `plugin` adds with
@@ -825,6 +844,15 @@ fn generate_once(
                                         key.1.iter().map(|t| t.display(res)).collect();
                                     c.export_name =
                                         format!("{}::<{}>", c.export_name, tys.join(", "));
+                                    // What the host calls for a `Local<T>`'s
+                                    // first value, under the name the system
+                                    // gives it.
+                                    if res.lang(oxeon_types::LangItem::LocalDefault) == Some(def)
+                                        && let [ty] = key.1.as_slice()
+                                    {
+                                        c.export_name = local_default_name(&lcx.host_name(ty));
+                                        c.host_export = true;
+                                    }
                                     c.type_args = key.1.clone();
                                     c
                                 },
@@ -846,6 +874,15 @@ fn generate_once(
             };
             let as_dyn = matches!(key.0, Callee::FnAsDyn(_));
             let candidate = candidate.and_then(|mut c| {
+                // A system's `Local<T>`s start from `T::default()`, which
+                // the host calls: compiled with it, or the system isn't.
+                if let Some(system) = &c.system {
+                    for (p, ty) in system.iter().zip(&c.param_tys) {
+                        if let (SystemParam::Local { .. }, Ty::Ref(_, inner)) = (p, ty) {
+                            calls.borrow_mut().local_default(inner)?;
+                        }
+                    }
+                }
                 if let Some(at) = caller {
                     c.export_name = format!("{} @{}", c.export_name, at.start);
                 }
@@ -1540,6 +1577,7 @@ fn generate_once(
             .flat_map(|(def, s)| s.iter().map(|s| (*def, s)))
             .collect();
         added.sort_by_key(|(def, s)| (def.0, *s));
+        added.dedup();
         for (def, schedule) in added {
             if system_names.contains_key(&def) || res.def(def).kind != DefKind::Function {
                 continue;
@@ -1548,7 +1586,7 @@ fn generate_once(
             let prefix = format!("`{name}` isn't compiled to WebAssembly yet: it ");
             let why = match notes.iter().find_map(|n| n.message.strip_prefix(&prefix)) {
                 Some(reason) => format!("it isn't compiled to WebAssembly yet (it {reason})"),
-                None => "its parameters aren't all system parameters (`Res`, `ResMut`, `Query`, `Commands`, `MessageReader`, `MessageWriter`, an observer's `On<E>` first), or it returns something other than `()` or `Result<(), E>`".to_owned(),
+                None => "its parameters aren't all system parameters (`Res`, `ResMut`, `Local`, `Query`, `Commands`, `MessageReader`, `MessageWriter`, an observer's `On<E>` first), or it returns something other than `()` or `Result<(), E>`".to_owned(),
             };
             let added = match schedule.as_str() {
                 OBSERVER => "added as an observer".to_owned(),
@@ -1638,7 +1676,14 @@ fn generate_once(
                 .iter()
                 .filter_map(|(def, path, span)| Some((export_name(def)?, (path.clone(), *span))))
                 .collect();
-            notes.extend(ambiguities(&systems, &added));
+            // A function chained after itself (`(f, f).chain()`): its
+            // instances are ordered.
+            let chained: std::collections::HashSet<&str> = edges
+                .iter()
+                .filter(|(a, b)| a == b)
+                .map(|(a, _)| a.as_str())
+                .collect();
+            notes.extend(ambiguities(&systems, &added, &chained));
         }
         Some((plan, Err(cycle))) => {
             let cycle: Vec<&str> = cycle

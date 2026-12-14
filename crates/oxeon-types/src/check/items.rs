@@ -566,7 +566,8 @@ impl<'a> Tables<'a> {
     }
 
     /// Bevy's system parameter types, which the language knows about:
-    /// `Res<T>` and `ResMut<T>` are references to the resource, and
+    /// `Res<T>` and `ResMut<T>` are references to the resource (and
+    /// `Local<T>` to the system's own value), and
     /// `Query<D, F>` lists the components each item borrows.
     pub(super) fn lower_bevy(
         &self,
@@ -588,6 +589,9 @@ impl<'a> Tables<'a> {
                 Box::new(self.lower(first, self_ty, allowed)),
             )),
             "ResMut" => Some(Ty::Ref(true, Box::new(self.lower(first, self_ty, allowed)))),
+            // A system's own value, kept by the host between its calls:
+            // a reference to it, as `ResMut<T>` is.
+            "Local" => Some(Ty::Ref(true, Box::new(self.lower(first, self_ty, allowed)))),
             // A reader is a read-only query over the messages sent since the
             // system last ran: `for hit in reader.read()`.
             "MessageReader" => Some(Ty::Query(

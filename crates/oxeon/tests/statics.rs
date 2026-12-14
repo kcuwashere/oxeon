@@ -84,6 +84,7 @@ fn refused(source: &str, what: &str) {
     let notes = format!("{:?} {:?}", error.notes, error.help);
     assert!(notes.contains("fresh memory"), "{notes}");
     assert!(notes.contains("ResMut<T>"), "{notes}");
+    assert!(notes.contains("`Local<T>` parameter"), "{notes}");
     // And a game refuses the mod with it.
     let mut app = game();
     let failed = load(&mut app, source).unwrap_err();

@@ -332,7 +332,14 @@ pub(crate) fn bevy_param_kind(ty: &ast::Ty) -> Option<&str> {
     let name = path.segments.last()?.ident.name.as_str();
     matches!(
         name,
-        "Res" | "ResMut" | "Query" | "Commands" | "MessageReader" | "MessageWriter" | "On"
+        "Res"
+            | "ResMut"
+            | "Local"
+            | "Query"
+            | "Commands"
+            | "MessageReader"
+            | "MessageWriter"
+            | "On"
     )
     .then_some(name)
 }
@@ -437,7 +444,7 @@ pub(crate) fn candidate<'a>(
         };
         let ty = &types.normalize(&ty.subst(subst));
         let gets = |name: &str| f.body.as_ref().is_some_and(|b| calls_get(b, name));
-        let (param, repr) = system_param(&p.ty, &p.pat, ty, &gets, res, layouts, lcx)?;
+        let (param, repr) = system_param(&p.ty, &p.pat, ty, &gets, types, layouts, lcx)?;
         match param {
             Some(param) => system.push(param),
             None => system_params = false,
@@ -500,10 +507,11 @@ fn system_param(
     pat: &ast::Pat,
     ty: &Ty,
     gets: &dyn Fn(&str) -> bool,
-    res: &Resolution,
+    types: &TypeckResults,
     layouts: &Layouts,
     lcx: &LayoutCx,
 ) -> Result<(Option<SystemParam>, ParamRepr)> {
+    let res = lcx.res;
     let kind = bevy_param_kind(ast_ty);
     if let Ty::Query(items, filters) = ty {
         let mut q = QueryLocal {
@@ -589,6 +597,7 @@ fn system_param(
             ty: lcx.host_name(inner),
             mutable: *mutable,
         }),
+        (Some("Local"), Ty::Ref(true, inner)) => Some(local_param(inner, res, types, lcx)?),
         (Some("Commands"), Ty::Adt(..)) => Some(SystemParam::Commands),
         (Some("On"), Ty::Adt(_, args)) if args.len() == 1 => Some(SystemParam::On {
             ty: lcx.host_name(&args[0]),
@@ -600,6 +609,38 @@ fn system_param(
         _ => None,
     };
     Ok((param, repr))
+}
+
+/// `Local<T>`, `T` being `ty`: what the host keeps for the system
+/// between calls, and the export writing its first value.
+fn local_param(
+    ty: &Ty,
+    res: &Resolution,
+    types: &TypeckResults,
+    lcx: &LayoutCx,
+) -> Result<SystemParam> {
+    let mut heap = HeapShapes::new(res, types, lcx);
+    if let Err(why) = heap.node(ty) {
+        return Err(format!(
+            "takes `Local<{}>`: a `Local` holds numbers, `bool`, `char`, `Entity`, `String`, `Vec`, `Box`, `Option` and the mod's own structs and enums of them yet{why}",
+            ty.display(res)
+        ));
+    }
+    // (Bevy drops a `Local` with its system: the host would have to call
+    // the mod for it, as it does for closures' captures.)
+    if heap.drops {
+        return Err(format!(
+            "takes `Local<{}>`, which has an `impl Drop`: a `Local` whose value does something when dropped isn't kept yet",
+            ty.display(res)
+        ));
+    }
+    let shape = heap.finish(ty)?;
+    let size = lcx.layout(ty)?.size;
+    Ok(SystemParam::Local {
+        size,
+        heap: shape,
+        default: crate::local_default_name(&lcx.host_name(ty)),
+    })
 }
 
 /// A closure observing an entity
@@ -644,7 +685,7 @@ pub(crate) fn observer_candidate<'a>(
         )?;
         let ty = &c.param_tys[i + 1];
         let gets = |name: &str| calls_get_in(&closure.body, name);
-        let (param, repr) = system_param(ast_ty, &p.pat, ty, &gets, res, layouts, lcx)?;
+        let (param, repr) = system_param(ast_ty, &p.pat, ty, &gets, types, layouts, lcx)?;
         let param = param.ok_or_else(|| {
             format!(
                 "observes an entity with a closure taking `{}`, which isn't a system parameter",

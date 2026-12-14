@@ -12,18 +12,22 @@ use oxeon_diagnostics::Span;
 pub(crate) struct Plan {
     /// The schedules each function is added to (`Update`, `Startup`, ...,
     /// or [`OBSERVER`]), in the order it's added to them: one added to two
-    /// runs in both, as in Bevy.
+    /// runs in both, and one added twice to one runs twice, as in Bevy.
     pub(crate) schedules: HashMap<DefId, Vec<String>>,
     /// The systems `add_systems` adds, in the order they're first added:
     /// each with the path written there (`s::tick`) and where.
     pub(crate) added: Vec<(DefId, String, Span)>,
     /// (first, then), from `chain`, `before` and `after`.
     pub(crate) edges: Vec<(DefId, DefId)>,
-    /// Functions added both as an observer and to a schedule (or as an
-    /// observer twice over with a schedule): one registration would replace
-    /// the other. Each with the path and the span of the second `add_*`
-    /// call.
+    /// Functions added both as an observer and to a schedule: an observer
+    /// takes `On<E>`, which no schedule gives. Each with the path and the
+    /// span of the second `add_*` call.
     pub(crate) doubles: Vec<(String, Span)>,
+    /// The systems `before(..)` and `after(..)` order against: each with
+    /// its path, the schedule of the `add_systems` naming it, and where.
+    /// One added to that schedule more than once is refused, as Bevy
+    /// refuses ordering against a `SystemTypeSet` with several instances.
+    pub(crate) ordered: Vec<(DefId, String, String, Span)>,
     /// Closures added as systems (`app.add_systems(Update, || ..)`): not
     /// compiled as systems yet, so refused rather than left out.
     pub(crate) closures: Vec<Span>,
@@ -213,6 +217,10 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
         /// `Mine.setup(app)`), for the calls on `self` in a trait's
         /// default method.
         self_ty: Option<DefId>,
+        /// The systems `before(..)`/`after(..)` name in the `add_systems`
+        /// call being read, with their paths and where: moved to
+        /// [`Plan::ordered`] with its schedule.
+        orders: Vec<(DefId, String, Span)>,
         plan: Plan,
     }
     impl Walk<'_> {
@@ -393,6 +401,8 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                         for a in args {
                             self.names_in(a, &mut others);
                         }
+                        self.orders.extend(others.iter().cloned());
+                        let others: Vec<DefId> = others.into_iter().map(|(d, ..)| d).collect();
                         for g in &group {
                             for o in &others {
                                 let edge = if method.name == "before" {
@@ -417,9 +427,9 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
         }
 
         /// The systems named in `before(..)` and `after(..)`.
-        fn names_in(&self, e: &ast::Expr, out: &mut Vec<DefId>) {
+        fn names_in(&self, e: &ast::Expr, out: &mut Vec<(DefId, String, Span)>) {
             match &e.kind {
-                ExprKind::Path(p) => out.extend(self.def(p).map(|(d, _)| d)),
+                ExprKind::Path(p) => out.extend(self.def(p).map(|(d, path)| (d, path, e.span))),
                 ExprKind::Tuple(es) => es.iter().for_each(|e| self.names_in(e, out)),
                 ExprKind::Paren(e) => self.names_in(e, out),
                 _ => {}
@@ -471,9 +481,14 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                     if added.iter().any(|s| s == OBSERVER) {
                         self.plan.doubles.push((path, e.span));
                     }
-                    if !added.contains(&schedule.ident.name) {
-                        added.push(schedule.ident.name.clone());
-                    }
+                    // Added again, it runs again, as another system (with
+                    // `Local`s of its own), as in Bevy.
+                    added.push(schedule.ident.name.clone());
+                }
+                for (def, path, span) in std::mem::take(&mut self.orders) {
+                    self.plan
+                        .ordered
+                        .push((def, path, schedule.ident.name.clone(), span));
                 }
             }
             // `app.add_observer(on_hit)`: run when its event is triggered.
@@ -487,9 +502,9 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                 if added.iter().any(|s| s != OBSERVER) {
                     self.plan.doubles.push((path, e.span));
                 }
-                if !added.iter().any(|s| s == OBSERVER) {
-                    added.push(OBSERVER.to_owned());
-                }
+                // Added again, it's another observer (with `Local`s of its
+                // own), as in Bevy.
+                added.push(OBSERVER.to_owned());
             }
             // `app.add_plugins(MyPlugin)`, `(A, common::plugin)`: each
             // built now, in order, as Bevy does.
@@ -654,11 +669,13 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
         registers: Default::default(),
         under: Vec::new(),
         self_ty: None,
+        orders: Vec::new(),
         plan: Plan {
             schedules: HashMap::default(),
             added: Vec::new(),
             edges: Vec::new(),
             doubles: Vec::new(),
+            ordered: Vec::new(),
             closures: Vec::new(),
             twice: Vec::new(),
             not_followed: Vec::new(),
@@ -707,7 +724,9 @@ pub(crate) fn observed(items: &[ast::Item], res: &Resolution) -> HashSet<DefId> 
 }
 
 /// What the compiler refuses in what `plugin` adds: functions added both
-/// as an observer and to a schedule (see [`Plan::doubles`]), plugins added
+/// as an observer and to a schedule (see [`Plan::doubles`]), ordering
+/// against a function added to its schedule more than once
+/// ([`Plan::ordered`]), plugins added
 /// twice ([`Plan::twice`]), and the `App` given to what can't be followed
 /// ([`Plan::not_followed`]); and warnings for registrations made once
 /// where Bevy could make them several times ([`Plan::once`]).
@@ -719,6 +738,22 @@ pub fn plan_errors(
     let Some(plan) = plan(items, res, types) else {
         return Vec::new();
     };
+    let ambiguous = plan
+        .ordered
+        .iter()
+        .filter(|(def, _, schedule, _)| {
+            plan.schedules
+                .get(def)
+                .is_some_and(|s| s.iter().filter(|s| *s == schedule).count() > 1)
+        })
+        .map(|(_, name, schedule, span)| {
+            Diagnostic::error(
+                format!("`{name}` is added to `{schedule}` more than once, so it can't be ordered against, as Bevy refuses (\"Tried to order against `SystemTypeSet` in a schedule that has more than one instance\")"),
+                *span,
+            )
+            .with_help(format!("add `{name}` to `{schedule}` once, or order each instance where it's added (`({name}, ..).chain()`)"))
+        })
+        .collect::<Vec<_>>();
     let doubles = plan.doubles.into_iter().map(|(name, span)| {
         Diagnostic::error(
             format!("`{name}` is added both as an observer and to a schedule"),
@@ -756,6 +791,7 @@ pub fn plan_errors(
             .with_help("what `plugin` adds is read before the mod runs, so each registration is made once; Bevy would make it each time the call runs")
     });
     doubles
+        .chain(ambiguous)
         .chain(closures)
         .chain(twice)
         .chain(not_followed)
@@ -845,7 +881,10 @@ fn param_uses(p: &SystemParam) -> Vec<Use<'_>> {
             with: Vec::new(),
             without: Vec::new(),
         }),
-        SystemParam::Commands | SystemParam::On { .. } | SystemParam::Captures { .. } => {}
+        SystemParam::Commands
+        | SystemParam::On { .. }
+        | SystemParam::Captures { .. }
+        | SystemParam::Local { .. } => {}
     }
     out
 }
@@ -924,6 +963,7 @@ pub(crate) fn param_conflict(params: &[SystemParam], names: &[String]) -> Option
 pub(crate) fn ambiguities(
     systems: &[SystemInfo],
     added: &HashMap<String, (String, Span)>,
+    chained: &std::collections::HashSet<&str>,
 ) -> Vec<Diagnostic> {
     // Whether `a` runs after `b`, through any chain of `after`.
     let after = |a: &str, b: &str| -> bool {
@@ -957,6 +997,7 @@ pub(crate) fn ambiguities(
                 || sa == OBSERVER
                 || after(&a.name, &b.name)
                 || after(&b.name, &a.name)
+                || (a.name == b.name && chained.contains(a.name.as_str()))
             {
                 continue;
             }
@@ -1000,21 +1041,26 @@ pub(crate) fn ambiguities(
                     None => format!("{data} (both change it)"),
                 })
                 .collect();
-            out.push(
-                Diagnostic::warning(
-                    crate::names::shown(&format!(
-                        "`{first}` and `{second}` may run in either order: both use {}",
-                        what.join(", ")
-                    )),
-                    span,
-                )
-                .with_label(other, format!("`{first}` is added here"))
-                .with_note("as in Bevy, systems with no order between them may run in either order, or at the same time")
-                .with_help(format!(
-                    "order them: `({first}, {second}).chain()`, `{first}.before({second})` or `{second}.before({first})`"
-                ))
-                .with_code("system_order_ambiguity"),
-            );
+            let warning = Diagnostic::warning(
+                crate::names::shown(&format!(
+                    "`{first}` and `{second}` may run in either order: both use {}",
+                    what.join(", ")
+                )),
+                span,
+            )
+            .with_note("as in Bevy, systems with no order between them may run in either order, or at the same time")
+            .with_code("system_order_ambiguity");
+            // A function added twice is two systems, which Bevy reports
+            // too; only `chain` orders them.
+            out.push(if a.name == b.name {
+                warning.with_help(format!("order them: `({first}, {first}).chain()`, or add `{first}` once"))
+            } else {
+                warning
+                    .with_label(other, format!("`{first}` is added here"))
+                    .with_help(format!(
+                        "order them: `({first}, {second}).chain()`, `{first}.before({second})` or `{second}.before({first})`"
+                    ))
+            });
         }
     }
     out

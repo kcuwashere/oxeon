@@ -2882,6 +2882,39 @@ pub fn plugin(app: &mut App) {
     assert!(failures(&mut app).is_empty());
 }
 
+/// A closure observing an entity takes `Local`s, one for each observer,
+/// as in Bevy: the same counts as with a captured counter, above.
+#[test]
+fn each_closure_observer_has_its_own_locals() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let loaded = load(
+        &mut app,
+        r#"
+fn setup(mut commands: Commands) {
+    for i in 1..3u32 {
+        let e = commands.spawn(Health { hp: i as f32, hits: 0 }).id();
+        commands.entity(e).observe(move |p: On<Pressed>, mut seen: Local<u32>, mut tally: ResMut<Tally>| {
+            *seen += p.times;
+            tally.n += *seen * i;
+        });
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#,
+    );
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    let (steps, _) = press_each(&mut app);
+    let tallies: Vec<u32> = steps.iter().map(|(t, _)| *t).collect();
+    assert_eq!(tallies, vec![1, 21, 21, 122, 122]);
+    assert!(failures(&mut app).is_empty());
+}
+
 /// Observes new entities, each with a closure capturing 4 KiB, as many
 /// as the tally says (`fill` up to 1000, `more` past it, 1000 less).
 const BIG_CAPTURES: &str = r#"

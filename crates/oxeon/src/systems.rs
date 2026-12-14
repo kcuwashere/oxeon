@@ -152,6 +152,15 @@ enum Param {
         mutable: bool,
         ty: String,
     },
+    /// `Local<T>`: a pointer to the system's own value, kept in
+    /// [`SystemState::locals`] (by the parameter's index) as a closure
+    /// observer's captures are, its first one written by the export
+    /// `default`.
+    Local {
+        size: usize,
+        heap: oxeon_compiler::HeapShape,
+        default: String,
+    },
     /// What the game can't give it: the call fails, saying why.
     Missing(String),
 }
@@ -225,6 +234,14 @@ impl WriteBack {
         }
     }
 }
+
+/// What a call's end writes, its closure's captures and its `Local`s
+/// (by parameter), once every check passed.
+type Checked<'a> = (
+    Vec<Write<'a>>,
+    Option<crate::captures::Image>,
+    Vec<(usize, crate::captures::Image)>,
+);
 
 /// A checked write, ready to apply.
 enum Write<'a> {
@@ -344,6 +361,15 @@ fn plan(
                 SystemParam::On {
                     lifecycle: true, ..
                 } => Param::Lifecycle,
+                SystemParam::Local {
+                    size,
+                    heap,
+                    default,
+                } => Param::Local {
+                    size: *size as usize,
+                    heap: heap.clone(),
+                    default: default.clone(),
+                },
                 SystemParam::On { ty, .. } => Param::Event {
                     layout: layout(ty)?,
                 },
@@ -644,6 +670,33 @@ struct SystemState {
     /// with what it owns): passed to each call, and kept as the call left
     /// it. Dropped with the observer.
     captures: Option<crate::captures::Kept>,
+    /// Its `Local`s.
+    locals: Locals,
+}
+
+/// A system's `Local`s, by parameter, as the host keeps them between
+/// calls (from the first, which starts them from `T::default()`; a
+/// reload makes the system anew, so they start again), counted with the
+/// mod's resources ([`crate::components::KeptBytes`]) until the system
+/// goes.
+#[derive(Default)]
+struct Locals {
+    values: HashMap<usize, crate::captures::Image>,
+    /// The mod, and the system's number among all systems (what its
+    /// `Local`s are counted under).
+    owner: Option<(Arc<LoadedMod>, u64)>,
+}
+
+impl Drop for Locals {
+    fn drop(&mut self) {
+        if let Some((m, runner)) = &self.owner {
+            m.kept_bytes.forget(
+                self.values
+                    .keys()
+                    .map(|&p| crate::components::KeptBytes::local_name(*runner, p)),
+            );
+        }
+    }
 }
 
 /// One call of a system, with what Bevy gave it.
@@ -714,6 +767,8 @@ struct Prepared {
     /// The resources owning memory it takes `ResMut`, as placed: where,
     /// their parameter, and their entity.
     kept_at: Vec<(usize, usize, Entity)>,
+    /// Where its `Local`s are in the call's data, and their parameter.
+    locals_at: Vec<(usize, usize)>,
     fuel: u64,
     budget: u64,
     limit: usize,
@@ -785,6 +840,81 @@ impl PendingWrites {
     }
 }
 
+/// Starts the `Local`s of a system's first call (none of `locals` yet):
+/// for each, calls its export writing `T::default()` in `instance`, out
+/// of the frame's fuel, and keeps the value it wrote with what it owns,
+/// counted with the mod's resources. A failure (a `Default` that
+/// panics) fails the call, and the next starts them again.
+fn start_locals(
+    m: &LoadedMod,
+    params: &[Param],
+    locals: &mut Locals,
+    instance: &mut oxeon_runtime::ModInstance,
+    frame: u64,
+    registry: &TypeRegistry,
+) -> Result<(), Failed> {
+    let host = |e: String| (CallFailure::from(e), Vec::new());
+    let Some((_, runner)) = &locals.owner else {
+        return Ok(());
+    };
+    let runner = *runner;
+    for (index, param) in params.iter().enumerate() {
+        let Param::Local {
+            size,
+            heap,
+            default,
+        } = param
+        else {
+            continue;
+        };
+        if locals.values.contains_key(&index) {
+            continue;
+        }
+        let base = instance.global_i32("oxeon_data_base").unwrap_or(0) as usize;
+        let limit = m.runtime.config().max_memory_bytes;
+        if base + size > limit {
+            return Err(host("a `Local` is larger than the mod's memory".into()));
+        }
+        let budget = instance.fuel_budget();
+        let fuel = m.draw_fuel(frame, budget);
+        if fuel == 0 {
+            return Err(frame_out(m, Vec::new()));
+        }
+        instance
+            .refuel_with(fuel)
+            .map_err(|e| host(e.to_string()))?;
+        instance.take_host_calls();
+        // The value goes at the data's start, what it owns after it.
+        instance.reset_heap(((base + size).div_ceil(8) * 8) as i32);
+        let result = instance.call(default, &[Value::I32(base as i32)]);
+        m.return_fuel(frame, instance.remaining_fuel().min(fuel));
+        let calls = instance.take_host_calls();
+        if let Err(e) = result {
+            if matches!(e, oxeon_runtime::RuntimeError::OutOfFuel) && fuel < budget {
+                return Err(frame_out(m, calls));
+            }
+            return Err((bridge::failure(m, &e, &calls), calls));
+        }
+        let cap = crate::components::KeptBytes::cap(limit);
+        let mut mem = Live::new(instance, limit, &m.handles, registry);
+        let image = (|| {
+            let root = mem.read(base as u32, *size)?;
+            crate::captures::save_within(heap, root, &mut mem, cap, &|| {
+                crate::components::KeptBytes::too_much(cap)
+            })
+        })()
+        .map_err(host)?;
+        let name = crate::components::KeptBytes::local_name(runner, index);
+        // (Counted from here on: `Locals`' drop forgets it.)
+        let _ = m
+            .kept_bytes
+            .set(&[(name, image.room())], cap)
+            .map_err(host)?;
+        locals.values.insert(index, image);
+    }
+    Ok(())
+}
+
 /// The failure of a call that ran out of the mod's fuel for the frame.
 fn frame_out(m: &LoadedMod, calls: Vec<HostCall>) -> Failed {
     let per_frame = m.fuel_per_frame.unwrap_or(0);
@@ -839,6 +969,9 @@ impl Call<'_, '_, '_, '_, '_> {
         let mut captures_at = None;
         // The resources owning memory it takes `ResMut`, as placed.
         let mut kept_at = Vec::new();
+        // Its `Local`s, as placed: the first call starts them.
+        let mut locals_at = Vec::new();
+        start_locals(m, params, &mut state.locals, instance, frame, registry)?;
         let (last_run, this_run) = (ticks.last_run(), ticks.this_run());
 
         for (index, param) in params.iter().enumerate() {
@@ -924,6 +1057,26 @@ impl Call<'_, '_, '_, '_, '_> {
                         image.place(&mut buf, base).map_err(host)?;
                     }
                     captures_at = Some((at, index));
+                    args.push(Value::I32((base + at) as i32));
+                }
+                Param::Local { size, heap, .. } => {
+                    let image = state
+                        .locals
+                        .values
+                        .get(&index)
+                        .ok_or_else(|| host("a `Local` that wasn't started".into()))?;
+                    let bytes = image.bytes.len();
+                    if bytes < *size || (heap.is_plain() && bytes != *size) {
+                        return Err(host(format!(
+                            "the system keeps {bytes} bytes for a `Local` of {size}"
+                        )));
+                    }
+                    let at = align(&mut buf, 8);
+                    if at + bytes > limit {
+                        return Err(host("a `Local` is larger than the mod's memory".into()));
+                    }
+                    image.place(&mut buf, base).map_err(host)?;
+                    locals_at.push((at, index));
                     args.push(Value::I32((base + at) as i32));
                 }
                 Param::Kept {
@@ -1174,6 +1327,7 @@ impl Call<'_, '_, '_, '_, '_> {
             write_backs,
             captures_at,
             kept_at,
+            locals_at,
             fuel,
             budget,
             limit,
@@ -1305,6 +1459,7 @@ impl Call<'_, '_, '_, '_, '_> {
             write_backs,
             captures_at,
             kept_at,
+            locals_at,
             fuel,
             budget,
             limit,
@@ -1357,7 +1512,7 @@ impl Call<'_, '_, '_, '_, '_> {
             return Err((e.into(), calls));
         }
         let mut loads = Vec::new();
-        let checked = (|| -> Result<(Vec<Write>, Option<crate::captures::Image>), String> {
+        let checked = (|| -> Result<Checked, String> {
             // Assets first: the values may hold their handles. (Checked
             // before any starts; those the call adds are dropped below if
             // a later check fails.)
@@ -1418,6 +1573,24 @@ impl Call<'_, '_, '_, '_, '_> {
                         image,
                     });
                 }
+            }
+            // Its `Local`s as it left them, counted with the resources.
+            let mut locals = Vec::new();
+            for &(at, p) in &locals_at {
+                let Param::Local { size, heap, .. } = &params[p] else {
+                    unreachable!("a `Local`'s parameter")
+                };
+                let root = mem.read((base + at) as u32, *size)?;
+                let image = crate::captures::save_within(heap, root, &mut mem, cap, &|| {
+                    crate::components::KeptBytes::too_much(cap)
+                })?;
+                if let Some((_, runner)) = &state.locals.owner {
+                    rooms.push((
+                        crate::components::KeptBytes::local_name(*runner, p),
+                        image.room(),
+                    ));
+                }
+                locals.push((p, image));
             }
             // (Counted last, below, once every other check passed: a
             // call failing after this keeps the old copies.)
@@ -1550,14 +1723,15 @@ impl Call<'_, '_, '_, '_, '_> {
                 bridge::release_observers(m, &calls);
                 return Err(e);
             }
-            Ok((writes, captures))
+            Ok((writes, captures, locals))
         })();
         let snapshot = std::mem::take(&mut mem.snapshot);
         let writes = match checked {
-            Ok((writes, captures)) => {
+            Ok((writes, captures, locals)) => {
                 if let (Some(image), Some(kept)) = (captures, state.captures.as_mut()) {
                     kept.image = image;
                 }
+                state.locals.values.extend(locals);
                 writes
             }
             Err(e) => {
@@ -1853,12 +2027,19 @@ impl Runner {
             .collect();
         writes.sort_unstable();
         writes.dedup();
+        // Each Bevy system its own number, for its `Local`s.
+        static RUNNERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mut state = SystemState::default();
+        state.locals.owner = Some((
+            m.clone(),
+            RUNNERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        ));
         let runner = Runner {
             m: m.clone(),
             system: system.clone(),
             params,
             receivers,
-            state: SystemState::default(),
+            state,
             editor,
             pending: None,
             writes,

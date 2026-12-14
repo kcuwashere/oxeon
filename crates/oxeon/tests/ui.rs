@@ -846,8 +846,8 @@ fn a_lent_query_has_its_system_query_s_type() {
 }
 
 /// A reference into a lent query's rows can't outlive the system: kept
-/// in a resource it's rustc's E0597 at the `&q`. (`Local` isn't a mod
-/// system parameter yet, and is refused with a note.)
+/// in a resource it's rustc's E0597 at the `&q`. (A `Local` holding a
+/// reference isn't kept: the system is refused with a note.)
 #[test]
 fn a_lent_query_s_rows_stay_in_the_system() {
     let first = "\nfn first<'a>(q: &'a Query<&Text>) -> Option<&'a Text> { for t in q { return Some(t); } None }";
@@ -876,7 +876,7 @@ fn a_lent_query_s_rows_stay_in_the_system() {
     assert!(
         !ok && seen.contains("Loaded")
             && seen.contains(
-                "`look` isn't compiled to WebAssembly yet: it uses a type that isn't known yet"
+                "`look` isn't compiled to WebAssembly yet: it takes `Local<Option<&Text>>`: a `Local` holds"
             ),
         "{seen}"
     );

@@ -124,7 +124,9 @@ fn shared_uses(compiled: &Compiled) -> impl Iterator<Item = (&str, &str)> {
                         names.extend(list.iter().map(String::as_str));
                     }
                 }
-                SystemParam::Commands | SystemParam::Captures { .. } => {}
+                SystemParam::Commands
+                | SystemParam::Captures { .. }
+                | SystemParam::Local { .. } => {}
             }
         }
     }
