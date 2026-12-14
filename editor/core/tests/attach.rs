@@ -9,6 +9,7 @@ use bevy_ecs::prelude::*;
 use bevy_reflect::Reflect;
 use oxeon_editor::{ApiError, ArgKind, ArgSpec, CommandSpec, Editor, EditorGrant, Plugin};
 use oxeon_editor_companion::{CompanionAddress, OxeonEditorCompanion, StableId};
+use oxeon_editor_protocol::auth;
 use serde_json::{Value, json};
 
 const TOKEN: &str = "attach-test-token-42";
@@ -354,7 +355,17 @@ fn errors_have_codes() {
     assert_eq!(code(editor.run_line("frobnicate")), "unknown_command");
     assert_eq!(code(editor.run_line("get \"#player")), "bad_argument");
     let wrong_token = format!("attach {} wrong", game.addr);
-    assert_eq!(code(editor.run_line(&wrong_token)), "refused");
+    let refused = editor.run_line(&wrong_token).unwrap_err();
+    assert_eq!(refused.code, "refused");
+    // Unsigned (the game signs with a token the editor hasn't): it may
+    // be another program's.
+    assert!(
+        refused
+            .message
+            .contains("or another program holds the game's port"),
+        "{}",
+        refused.message
+    );
     assert_eq!(
         code(editor.run_line("attach 10.0.0.1:15702 x")),
         "not_local"
@@ -1297,6 +1308,11 @@ fn calls_queue_events_in_order() {
 /// An editor attached to a game that answers the hello and then goes
 /// away: the next request to it loses the session.
 fn attached_to_a_game_that_goes() -> Editor {
+    attached_to_a_game_that_goes_from().0
+}
+
+/// [`attached_to_a_game_that_goes`], and the game's address.
+fn attached_to_a_game_that_goes_from() -> (Editor, SocketAddr) {
     use std::io::{Read, Write};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1312,8 +1328,9 @@ fn attached_to_a_game_that_goes() -> Editor {
         .to_string();
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n{body}",
+            body.len(),
+            signature(&request, &body),
         )
         .unwrap();
         // The listener closes here: the game is gone.
@@ -1321,7 +1338,21 @@ fn attached_to_a_game_that_goes() -> Editor {
     let mut editor = Editor::new();
     editor.run_line(&format!(":attach {addr} {TOKEN}")).unwrap();
     game.join().unwrap();
-    editor
+    (editor, addr)
+}
+
+/// The header signing `body` with [`TOKEN`] as the answer to `request`,
+/// as the companion signs its answers (a game's, in a test's fake game).
+fn signature(request: &[u8], body: &str) -> String {
+    let request = String::from_utf8_lossy(request);
+    let nonce = request
+        .split("\r\n")
+        .find_map(|line| line.strip_prefix("Authorization: "))
+        .and_then(auth::RequestAuth::parse)
+        .expect("a signed request")
+        .nonce;
+    let value = auth::answer_authorization(TOKEN, &nonce, 200, body.as_bytes());
+    format!("{}: {value}\r\n", auth::ANSWER_HEADER)
 }
 
 /// A lost session's `core.session_lost` is queued once.
@@ -1521,10 +1552,12 @@ fn a_token_that_isnt_printable_ascii_is_refused_before_connecting() {
     assert_eq!(error.code, "refused");
     let request = received.recv().unwrap();
     let request = String::from_utf8(request).unwrap();
+    // Signed with it, without it.
     assert!(
-        request.contains(&format!("\r\nAuthorization: Bearer {printable}\r\n")),
+        request.contains("\r\nAuthorization: Oxeon-HMAC nonce="),
         "{request}"
     );
+    assert!(!request.contains(&printable), "{request}");
 }
 
 #[test]
@@ -1539,8 +1572,14 @@ fn what_a_server_that_isnt_a_companion_answers_is_kept_from_the_caller() {
     ] {
         let (addr, _) = not_a_companion(answer);
         let error = Editor::new().attach(&addr, TOKEN).unwrap_err();
+        // An answer without the game's signature isn't read at all.
+        let expected = if answer.starts_with(b"HTTP/1.1 200") {
+            "not_the_game"
+        } else {
+            "incompatible"
+        };
         assert!(
-            error.code == "incompatible" || error.code == "unreachable",
+            error.code == expected || error.code == "unreachable",
             "{error:?}"
         );
         assert!(!error.message.contains("SECRET"), "{}", error.message);
@@ -1577,11 +1616,13 @@ fn fake_game(
             let Ok(stream) = stream else { return };
             let mut reader = BufReader::new(stream);
             let mut length = 0;
+            let mut head = String::new();
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap_or(0) == 0 {
                     break;
                 }
+                head += &line;
                 if let Some((name, value)) = line.split_once(':')
                     && name.eq_ignore_ascii_case("content-length")
                 {
@@ -1613,8 +1654,9 @@ fn fake_game(
             let mut stream = reader.into_inner();
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                reply.len()
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n{reply}",
+                reply.len(),
+                signature(head.as_bytes(), &reply),
             );
         }
     });
@@ -1981,4 +2023,208 @@ fn sessions_and_plugins_listeners_never_share_a_port() {
     drop(_stream);
     attaching.join().unwrap();
     assert!(ports.hold_listener(waiting.port()));
+}
+
+/// A program on a game's port (one a plugin's `process` grant started,
+/// before the game or after it): it answers each request as the game with
+/// `forge(request, body)`'s headers, and keeps what each request sent.
+fn impostor(
+    listener: TcpListener,
+    forge: impl Fn(&str, &str) -> String + Send + 'static,
+) -> std::sync::mpsc::Receiver<String> {
+    use std::io::{Read, Write};
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            // The whole request: its head, and its body by its length.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut request = Vec::new();
+            let mut buf = [0; 4096];
+            while std::time::Instant::now() < deadline {
+                let text = String::from_utf8_lossy(&request);
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head
+                        .split("\r\n")
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .and_then(|l| l.parse().ok())
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break;
+                    }
+                }
+                match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                    Err(_) => {}
+                }
+            }
+            let request = String::from_utf8_lossy(&request).into_owned();
+            let body = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocol": oxeon_editor_protocol::PROTOCOL,
+                    "bevy": "0.20",
+                    "components": {},
+                },
+            })
+            .to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n{body}",
+                body.len(),
+                forge(&request, &body),
+            );
+            let _ = sender.send(request);
+        }
+    });
+    received
+}
+
+/// The nonce and the MAC of a signed request.
+fn nonce_and_mac(request: &str) -> (String, String) {
+    let value = request
+        .split("\r\n")
+        .find_map(|line| line.strip_prefix("Authorization: "))
+        .unwrap();
+    let auth = auth::RequestAuth::parse(value).unwrap();
+    (auth.nonce, value.rsplit_once("mac=").unwrap().1.to_owned())
+}
+
+#[test]
+fn a_program_on_the_games_port_gets_no_token_and_cant_answer_as_the_game() {
+    let header = |value: String| format!("{}: {value}\r\n", auth::ANSWER_HEADER);
+    type Forge = Box<dyn Fn(&str, &str) -> String + Send>;
+    let forgeries: Vec<(&str, Forge)> = vec![
+        ("unsigned", Box::new(|_, _| String::new())),
+        (
+            "a made-up MAC",
+            Box::new(move |_, _| header(format!("mac={}", "0".repeat(64)))),
+        ),
+        (
+            "signed with another token",
+            Box::new(move |request, body| {
+                let (nonce, _) = nonce_and_mac(request);
+                header(auth::answer_authorization(
+                    "the-impostors-own-token",
+                    &nonce,
+                    200,
+                    body.as_bytes(),
+                ))
+            }),
+        ),
+        (
+            "the request's own MAC",
+            Box::new(move |request, _| header(format!("mac={}", nonce_and_mac(request).1))),
+        ),
+        (
+            // As if caught from an earlier session with the game.
+            "the game's answer to another request",
+            Box::new(move |_, body| {
+                let other = auth::nonce().unwrap();
+                header(auth::answer_authorization(
+                    TOKEN,
+                    &other,
+                    200,
+                    body.as_bytes(),
+                ))
+            }),
+        ),
+    ];
+    for (what, forge) in forgeries {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let received = impostor(listener, forge);
+        let error = Editor::new().attach(&addr, TOKEN).unwrap_err();
+        assert_eq!(error.code, "not_the_game", "{what}: {error:?}");
+        assert!(
+            error.message.contains("another program may hold its port"),
+            "{what}: {}",
+            error.message
+        );
+        let request = received.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(request.contains("Authorization: Oxeon-HMAC "), "{request}");
+        assert!(!request.contains(TOKEN), "{what}: {request}");
+    }
+}
+
+/// A refusal without the game's signature, on an attached session, is
+/// another program's: the session is lost, as for an unsigned answer. So
+/// is an answer too long to be read whole (its signature can't be
+/// checked), whatever it says.
+#[test]
+fn an_unsigned_refusal_on_the_games_port_loses_the_session() {
+    use oxeon_editor::Event;
+    let mut too_long =
+        b"HTTP/1.1 200 OK\r\nContent-Length: 70000000\r\nConnection: close\r\n\r\n".to_vec();
+    too_long.resize(too_long.len() + 70_000_000, b' ');
+    for answer in [
+        b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_vec(),
+        too_long,
+    ] {
+        let (mut editor, addr) = attached_to_a_game_that_goes_from();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let listener = loop {
+            match TcpListener::bind(addr) {
+                Ok(listener) => break listener,
+                Err(e) => {
+                    assert!(std::time::Instant::now() < deadline, "{addr}: {e}");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        };
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut buf = [0; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(&answer);
+        });
+        let error = editor.run_line("get #player").unwrap_err();
+        assert_eq!(error.code, "not_the_game", "{error:?}");
+        assert_eq!(code(editor.run_line("get #player")), "lost");
+        assert_eq!(
+            editor.take_events(usize::MAX),
+            [
+                Event::SessionAttached { session: 1 },
+                Event::SessionLost { session: 1 },
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_program_on_the_port_of_a_game_that_ended_loses_the_session() {
+    use oxeon_editor::Event;
+    let (mut editor, addr) = attached_to_a_game_that_goes_from();
+    // The game is gone; another program takes its port.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let listener = loop {
+        match TcpListener::bind(addr) {
+            Ok(listener) => break listener,
+            Err(e) => {
+                assert!(std::time::Instant::now() < deadline, "{addr}: {e}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    let received = impostor(listener, |_, _| String::new());
+    assert_eq!(code(editor.run_line("get #player")), "not_the_game");
+    let request = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(!request.contains(TOKEN), "{request}");
+    // Nothing more is sent to it.
+    assert_eq!(code(editor.run_line("get #player")), "lost");
+    assert!(received.recv_timeout(Duration::from_millis(300)).is_err());
+    assert_eq!(
+        editor.take_events(usize::MAX),
+        [
+            Event::SessionAttached { session: 1 },
+            Event::SessionLost { session: 1 },
+        ]
+    );
 }

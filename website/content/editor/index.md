@@ -30,7 +30,7 @@ The editor talks to a game through a plugin the game adds: `OxeonEditorCompanion
 app.add_plugins(OxeonEditorCompanion::default());
 ```
 
-The companion serves Bevy's remote protocol on `127.0.0.1` only, and every request needs a token. The port is 15702, or the `OXEON_EDITOR_PORT` variable, or `with_port`. The token is a random one printed once on the game's standard error, or the `OXEON_EDITOR_TOKEN` variable, or `with_token`. It is off in release builds unless the game says otherwise (`in_release_builds`), and the game can limit what the editor may do (`read_only()`, `hide_component::<C>()`). The reference game, dodge, is wired this way in `editor/dodge`.
+The companion serves Bevy's remote protocol on `127.0.0.1` only, and every request needs a token. The token signs each request and answer and is never sent, so a program holding the game's port while the game isn't running learns nothing and can't answer as the game. Use an editor and a companion of the same version. The port is 15702, or the `OXEON_EDITOR_PORT` variable, or `with_port`. The token is a random one printed once on the game's standard error, or the `OXEON_EDITOR_TOKEN` variable, or `with_token`. It is off in release builds unless the game says otherwise (`in_release_builds`), and the game can limit what the editor may do (`read_only()`, `hide_component::<C>()`). The reference game, dodge, is wired this way in `editor/dodge`.
 
 Then, in the editor's command line:
 

@@ -7,8 +7,12 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The companion's protocol version, which `oxeon.hello` reports.
-pub const PROTOCOL: u32 = 0;
+pub mod auth;
+
+/// The companion's protocol version, which `oxeon.hello` reports. 1: each
+/// request and answer signed with the token ([`auth`]), which no longer
+/// goes over the wire (0 sent it as `Bearer`).
+pub const PROTOCOL: u32 = 1;
 
 /// The port the companion listens on by default (BRP's).
 pub const DEFAULT_PORT: u16 = 15702;

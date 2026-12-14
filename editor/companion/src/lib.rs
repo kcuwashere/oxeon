@@ -3,8 +3,8 @@
 //!
 //! Add [`OxeonEditorCompanion`] to a game, and not Bevy's
 //! `RemoteHttpPlugin`: the companion adds Bevy's `RemotePlugin` (BRP) and
-//! serves it itself, on `127.0.0.1` only, refusing every request without the
-//! game's token, with a `Host` that isn't the companion's own loopback
+//! serves it itself, on `127.0.0.1` only, refusing every request not signed
+//! with the game's token (which is never sent; it signs its answers too), with a `Host` that isn't the companion's own loopback
 //! address, or with an `Origin` (a web page's request). It adds four
 //! methods, `oxeon.hello`, `oxeon.timing` (the game's time per frame), and
 //! `oxeon.to_ron` and `oxeon.from_ron` (a value between BRP's JSON and the
@@ -106,7 +106,7 @@ impl OxeonEditorCompanion {
         self
     }
 
-    /// The token the editor must send: [`MIN_TOKEN_LEN`] to
+    /// The token the editor must sign its requests with: [`MIN_TOKEN_LEN`] to
     /// [`MAX_TOKEN_LEN`] printable ASCII characters without spaces. Without one, it is `OXEON_EDITOR_TOKEN`, or a random one,
     /// printed once on stderr; another one is refused for a random one.
     pub fn with_token(mut self, token: impl Into<String>) -> Self {

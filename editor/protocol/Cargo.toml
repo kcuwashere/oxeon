@@ -9,3 +9,6 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
