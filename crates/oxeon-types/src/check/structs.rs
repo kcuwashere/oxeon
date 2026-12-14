@@ -105,6 +105,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let (owner, map) = self
             .instantiate_owner(def, None)
             .unwrap_or((info.owner.clone(), HashMap::default()));
+        // With a type expected (`let l: L<i32> = L { .. }`), the literal's
+        // type arguments are that type's first, so each field's value is
+        // checked against its type with them (`f: Some(|| 3)` for an
+        // `Option<fn() -> T>` field becomes an `Option<fn() -> i32>`).
+        if let Some((at, expected)) = self.call_expected.take()
+            && at == span
+        {
+            self.expect_result(&owner, &expected);
+        }
         let declared: Vec<(String, Ty)> = match &info.fields {
             Fields::Named(fs) => fs
                 .iter()

@@ -25,7 +25,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
         self.value_wanted = expected
             .as_ref()
             .is_some_and(|t| !matches!(self.shallow(t), Ty::Unit));
-        if matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
+        if matches!(
+            e.kind,
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Struct { .. }
+        ) {
             self.call_expected = expected.as_ref().map(|t| (e.span, t.clone()));
         }
         self.tuple_expected = match (&e.kind, expected.as_ref().map(|t| self.shallow(t))) {
