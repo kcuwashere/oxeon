@@ -12,7 +12,7 @@ use oxeon_types::{DefKind, Resolution, TypeckResults};
 
 const NOTE: &str =
     "each call of a mod starts from fresh memory, so what it holds would reset after every call";
-const HELP: &str = "keep state in a resource of the mod's (`ResMut<T>`); a system's `Local<T>` isn't available to mods yet";
+const HELP: &str = "keep state in a resource of the mod's (`ResMut<T>`), or a system's own in a `Local<T>` parameter";
 
 /// The mod's own `static mut`s, `static`s that change through `&`, and
 /// `thread_local!`s, each an error.

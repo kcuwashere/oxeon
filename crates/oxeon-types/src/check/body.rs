@@ -494,6 +494,38 @@ impl<'t, 'a> FnCx<'t, 'a> {
         })
     }
 
+    /// A system's `Local<T>` (written `ast_ty`, lowered to `ty`, a
+    /// `&mut T`) needs `T: Default`, which its first value comes from
+    /// (Bevy's `FromWorld`, which `Default` gives): E0277 otherwise.
+    fn check_local_default(&mut self, ast_ty: &ast::Ty, ty: &Ty) {
+        let ast::TyKind::Path(path) = &ast_ty.kind else {
+            return;
+        };
+        let (Some(last), Ty::Ref(true, inner)) = (path.segments.last(), ty) else {
+            return;
+        };
+        if last.ident.name != "Local" || matches!(inner.as_ref(), Ty::Param(_) | Ty::Unknown) {
+            return;
+        }
+        let Some(default) = self.t.res.lang(crate::LangItem::Default) else {
+            return;
+        };
+        if self.implements(inner, default, 0) {
+            return;
+        }
+        let name = inner.display(self.t.res);
+        let mut d = Diagnostic::error(
+            format!("the trait bound `{name}: Default` is not satisfied"),
+            ast_ty.span,
+        )
+        .with_code("E0277")
+        .with_note("a system's `Local<T>` starts from `T::default()` (Bevy's `FromWorld`)");
+        if let Ty::Adt(..) = inner.as_ref() {
+            d = d.with_help(format!("add `#[derive(Default)]` to `{name}`"));
+        }
+        self.diagnostics.push(d);
+    }
+
     pub(super) fn check_fn(&mut self, f: &ast::FnItem, body: &ast::Block) {
         self.unsafe_depth = u32::from(f.sig.is_unsafe);
         if let Some(span) = self.t.missing_lifetime(&f.sig) {
@@ -529,6 +561,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         for p in &f.sig.params {
             let ty = self.lower(&p.ty);
+            self.check_local_default(&p.ty, &ty);
             if !matches!(p.pat.kind, ast::PatKind::Ident { sub: None, .. }) {
                 self.param_pats.push((p.pat.span, ty.clone()));
             }

@@ -177,6 +177,8 @@ pub enum LangItem {
     /// The method table's other slots: what drops a `dyn`'s value where
     /// it is (an `Rc<dyn Trait>`'s), and its size and alignment.
     DynDropInPlace,
+    /// `__local_default`: writes a `Local<T>`'s first value, `T::default()`.
+    LocalDefault,
     DynSizeOf,
     DynAlignOf,
     /// The pointers whose pointee can become a `dyn Trait` (`Rc<T>` to
@@ -278,6 +280,7 @@ impl LangItem {
         ("box_free", LangItem::BoxFree),
         ("dyn_box_drop", LangItem::DynBoxDrop),
         ("dyn_drop_in_place", LangItem::DynDropInPlace),
+        ("local_default", LangItem::LocalDefault),
         ("dyn_size_of", LangItem::DynSizeOf),
         ("dyn_align_of", LangItem::DynAlignOf),
         ("coerce_unsized", LangItem::CoerceUnsized),
@@ -1646,6 +1649,7 @@ const KNOWN_EXTERNAL: &[&str] = &["std", "core", "alloc"];
 const BEVY_KNOWN: &[&str] = &[
     "Res",
     "ResMut",
+    "Local",
     "Query",
     "MessageReader",
     "Startup",

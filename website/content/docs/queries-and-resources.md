@@ -113,7 +113,28 @@ pub fn plugin(app: &mut App) {
 
 ### State between calls
 
-Each call of a mod's system starts from fresh memory, so state kept anywhere but a resource would reset after every call. A mod refuses it where it could go unnoticed: a `static mut`, a `static` that changes through `&` (one holding an atomic, a `Mutex`, a `RwLock`, a `Cell` or `RefCell`, a `OnceLock`) and `thread_local!` are errors (`static_in_mod`). Keep the state in a resource of the mod's (`ResMut<T>`); a system's `Local<T>` isn't available to mods yet. Immutable `static`s and `const`s work as in Rust.
+Each call of a mod's system starts from fresh memory, so state kept anywhere but a resource or a `Local` would reset after every call. A mod refuses it where it could go unnoticed: a `static mut`, a `static` that changes through `&` (one holding an atomic, a `Mutex`, a `RwLock`, a `Cell` or `RefCell`, a `OnceLock`) and `thread_local!` are errors (`static_in_mod`). Keep the state in a resource of the mod's (`ResMut<T>`), or a system's own in a `Local<T>`. Immutable `static`s and `const`s work as in Rust.
+
+### A system's own state: `Local<T>`
+
+A `Local<T>` parameter is a value only that system sees, as in Bevy: it starts from `T::default()` on the system's first run and keeps what the system leaves in it from one run to the next. Each system has its own: two systems taking `Local<u32>` count apart, and so do the same function added twice, or to two schedules. Observers take them too (one for each `add_observer` of a function, one for each entity's closure observer).
+
+```oxeon
+fn report(mut frames: Local<u32>, mut seen: Local<Vec<String>>) {
+    *frames += 1;
+    seen.push(format!("frame {}", *frames));
+    println!("{} frames, last {:?}", seen.len(), seen.last());
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, report);
+}
+```
+
+- **What it holds:** numbers, `bool`, `char`, `Entity`, `String`, `Vec`, `Box`, `Option` and the mod's own structs and enums of them, kept by the host as a resource owning memory is: each call gets a copy, taken back after the call. `T` needs `Default` (`error[E0277]` otherwise; Bevy asks for `FromWorld`, which `Default` gives).
+- **How much:** what `Local`s own counts toward the mod's 16 MiB with its resources. A call that fails (a panic, running out of fuel, growing past the 16 MiB) leaves its `Local`s as the last call left them.
+- **Hot reload:** each `Local` starts again from `T::default()` when the mod reloads (its type may have changed); unloading the mod drops them. Bevy has no reload to compare with.
+- **Not yet:** a `Local<T>` whose `T` has an `impl Drop` (the system isn't compiled, with a note saying why).
 
 ## Time
 

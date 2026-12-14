@@ -110,6 +110,16 @@ pub fn plugin(app: &mut App) {
 
 `init_resource` starts a resource at its default (all zeros, which is why `Kills` derives `Default`). `insert_resource` gives it a starting value.
 
+State that only one system needs can stay with that system, in a `Local<T>`, as in Bevy: it starts at `T::default()` and keeps what the system leaves in it from frame to frame. Each system (and each time a system is added) has its own.
+
+```oxeon
+fn waves(mut wave: Local<u32>, mut names: Local<Vec<String>>) {
+    *wave += 1;
+    names.push(format!("wave {}", *wave));
+    println!("{:?}", names.last());
+}
+```
+
 ## The game's methods
 
 Some of the game's resources come with methods the game chose to give mods. Bevy keeps the keyboard's state in a `ButtonInput<KeyCode>` resource, and a game that gives mods its `pressed` and `just_pressed` lets them read keys as a Rust system does:
@@ -198,6 +208,6 @@ pub fn plugin(app: &mut App) {
 
 - `#[derive(Component)]` and `#[derive(Resource)]` declare a mod's own data. Only that mod sees it.
 - `Commands` queues spawning, inserting and despawning, applied after the system returns.
-- `Res` and `ResMut` read and change resources. Methods the game gives a resource (`keys.pressed(..)`) are called on `Res`. `MessageWriter` and `MessageReader` send and read messages.
+- `Res` and `ResMut` read and change resources; `Local<T>` is a system's own state. Methods the game gives a resource (`keys.pressed(..)`) are called on `Res`. `MessageWriter` and `MessageReader` send and read messages.
 - An observer (`fn f(e: On<E>, ..)`, added with `app.add_observer(f)`) runs each time the game or a mod triggers an `E`. `commands.trigger(..)` triggers one; `#[derive(Event)]` declares a mod's own.
 - `On<Add<T>>` (and `Insert`, `Discard`, `Remove`, `Despawn`) runs when a `T` is added to an entity (and so on): `add.entity`.

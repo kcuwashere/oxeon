@@ -316,6 +316,8 @@ pub(super) fn check_used_prelude(
         LangItem::DynDropInPlace,
         LangItem::DynSizeOf,
         LangItem::DynAlignOf,
+        // What a mod's system's `Local<T>` starts from.
+        LangItem::LocalDefault,
         // What the host puts things in a module's memory with, under the
         // free-list allocator.
         LangItem::HostAlloc,

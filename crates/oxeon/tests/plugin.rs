@@ -1892,6 +1892,115 @@ fn unordered_systems_that_conflict_get_a_warning() {
     );
 }
 
+/// A function added twice to one schedule is two systems, as in Bevy:
+/// conflicting with each other, they get the ambiguity warning Bevy's
+/// detection gives (`-- heal and heal`), unless chained; ordering
+/// against them is refused, as Bevy refuses it when the schedule is
+/// built (its `SystemTypeSet` has two instances).
+#[test]
+fn a_system_added_twice_is_two_systems_as_in_bevy() {
+    use bevy_app::Update;
+    use bevy_ecs::schedule::{LogLevel, ScheduleBuildSettings};
+
+    fn heal(mut q: Query<&mut Health>) {
+        for mut h in &mut q {
+            h.0 += 1.0;
+        }
+    }
+    fn show(q: Query<&Health>) {
+        let _ = q.iter().count();
+    }
+    // Bevy: what it says when each schedule is built.
+    let bevy = |add: fn(&mut App)| -> Option<String> {
+        std::panic::catch_unwind(|| {
+            let mut app = App::new();
+            app.edit_schedule(Update, |s| {
+                s.set_build_settings(ScheduleBuildSettings {
+                    ambiguity_detection: LogLevel::Error,
+                    ..Default::default()
+                });
+            });
+            add(&mut app);
+            app.update();
+        })
+        .err()
+        .map(|e| e.downcast_ref::<String>().cloned().unwrap_or_default())
+    };
+    let twins = bevy(|app| {
+        app.add_systems(Update, (heal, heal));
+    })
+    .expect("Bevy reports the twins");
+    assert!(
+        twins.contains("1 pairs of systems with conflicting data access"),
+        "{twins}"
+    );
+    assert_eq!(
+        bevy(|app| {
+            app.add_systems(Update, (heal, heal).chain());
+        }),
+        None
+    );
+    let after = bevy(|app| {
+        app.add_systems(Update, (heal, heal, show.after(heal)));
+    })
+    .expect("Bevy refuses it");
+    assert!(after.contains("Tried to order against"), "{after}");
+    let before = bevy(|app| {
+        app.add_systems(Update, (heal, heal));
+        app.add_systems(Update, show.before(heal));
+    })
+    .expect("Bevy refuses it");
+    assert!(before.contains("Tried to order against"), "{before}");
+
+    let items = "#[derive(Component)] struct Health(f32);\n\
+        fn heal(mut q: Query<&mut Health>) {}\n\
+        fn show(q: Query<&Health>) {}\n";
+    let w = warnings(&format!(
+        "{items}pub fn plugin(app: &mut App) {{ app.add_systems(Update, (heal, heal)); }}"
+    ));
+    assert_eq!(w.len(), 1, "{w:#?}");
+    assert!(
+        w[0].contains(
+            "`heal` and `heal` may run in either order: both use `Health` (both change it)"
+        ),
+        "{w:#?}"
+    );
+    assert!(
+        w[0].contains("order them: `(heal, heal).chain()`"),
+        "{w:#?}"
+    );
+    for plugin in [
+        "app.add_systems(Update, (heal, heal).chain());",
+        "app.add_systems(Update, heal); app.add_systems(PostUpdate, heal);",
+        "app.add_systems(Update, (show, show));",
+    ] {
+        let w = warnings(&format!(
+            "{items}pub fn plugin(app: &mut App) {{ {plugin} }}"
+        ));
+        assert!(w.is_empty(), "{plugin}: {w:#?}");
+    }
+    for plugin in [
+        "app.add_systems(Update, (heal, heal, show.after(heal)));",
+        "app.add_systems(Update, (heal, heal)); app.add_systems(Update, show.before(heal));",
+    ] {
+        let source = format!("{items}pub fn plugin(app: &mut App) {{ {plugin} }}");
+        let errors = compile_mod(&source)
+            .err()
+            .unwrap_or_else(|| panic!("{plugin}: refused"));
+        assert!(
+            errors.iter().any(|e| e.message.contains(
+                "`heal` is added to `Update` more than once, so it can't be ordered against"
+            )),
+            "{plugin}: {errors:#?}"
+        );
+    }
+    // In two schedules, once each: ordered as before.
+    let source = format!(
+        "{items}pub fn plugin(app: &mut App) {{ app.add_systems(Update, heal); app.add_systems(PostUpdate, (heal, show.after(heal))); }}"
+    );
+    assert!(compile_mod(&source).is_ok());
+}
+
 /// A game with its own Oxeon settings.
 fn game_with(plugin: OxeonPlugin) -> App {
     let mut app = App::new();

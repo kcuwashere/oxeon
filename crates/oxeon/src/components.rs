@@ -51,10 +51,14 @@ impl ModComponents {
     }
 }
 
+/// How [`KeptBytes::local_name`] starts (no resource's name does).
+const LOCAL: &str = "{local}";
+
 /// The bytes a mod's resources own, as the host keeps them between calls
 /// (each one's [`Image::room`], by its qualified name), counted against
 /// [`KeptBytes::cap`]: systems of one mod run at the same time, so the
 /// count is shared. A reload starts it again from the resources kept.
+/// Systems' `Local`s are counted with them (by [`KeptBytes::local_name`]).
 #[derive(Default, Debug)]
 pub(crate) struct KeptBytes(std::sync::Mutex<std::collections::HashMap<String, usize>>);
 
@@ -127,15 +131,31 @@ impl KeptBytes {
             format!("{cap} bytes")
         };
         format!(
-            "the mod's resources would own more than {cap} of `String`s and `Vec`s together, which the host keeps between calls"
+            "the mod's resources and systems' `Local`s would own more than {cap} of `String`s and `Vec`s together, which the host keeps between calls"
         )
     }
 
+    /// The name a system's `Local` is counted under: the system's
+    /// `runner` (one per Bevy system) and the parameter.
+    pub fn local_name(runner: u64, param: usize) -> String {
+        format!("{LOCAL}{runner}:{param}")
+    }
+
+    /// Stops counting what `names` took (a system's `Local`s, gone with
+    /// it).
+    pub fn forget(&self, names: impl IntoIterator<Item = String>) {
+        let mut counted = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for name in names {
+            counted.remove(&name);
+        }
+    }
+
     /// Counts again what the resources of `mod_path` the world holds own
-    /// (after a reload, which kept them, or a plugin call adding them).
+    /// (after a reload, which kept them, or a plugin call adding them),
+    /// with the systems' `Local`s as counted.
     pub fn count(&self, world: &World, mod_path: &str) {
         let mut rooms = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        rooms.clear();
+        rooms.retain(|name, _| name.starts_with(LOCAL));
         let Some(resources) = world.get_resource::<ModResources>() else {
             return;
         };

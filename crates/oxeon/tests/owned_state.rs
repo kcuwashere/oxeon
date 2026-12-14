@@ -664,3 +664,357 @@ fn a_kept_resource_is_changed_only_when_written_as_in_bevy() {
         assert_eq!(changed, expected, "{system}: {:?}", reports(&mut app));
     }
 }
+
+// `Local<T>`: a system's own value, kept by the host between calls as a
+// resource owning memory is.
+
+static RUST_LOCALS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The same systems, as Rust and Bevy run them.
+mod rust_locals {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct Seen {
+        names: Vec<String>,
+        total: u32,
+    }
+
+    pub fn count(mut n: Local<u32>) {
+        *n += 1;
+        RUST_LOCALS.lock().unwrap().push(format!("count {}", *n));
+    }
+
+    pub fn names(mut s: Local<String>, mut v: Local<Vec<u32>>, mut seen: Local<Seen>) {
+        s.push('a');
+        let len = v.len() as u32;
+        v.push(len * 10);
+        seen.total += v.len() as u32;
+        let k = seen.names.len();
+        seen.names.push(format!("n{k}"));
+        RUST_LOCALS.lock().unwrap().push(format!(
+            "names {} {:?} {} {:?}",
+            *s,
+            *v,
+            seen.total,
+            seen.names.last()
+        ));
+    }
+}
+
+const LOCALS: &str = r#"
+#[derive(Default)]
+struct Seen { names: Vec<String>, total: u32 }
+
+fn count(mut n: Local<u32>) {
+    *n += 1;
+    println!("count {}", *n);
+}
+
+fn names(mut s: Local<String>, mut v: Local<Vec<u32>>, mut seen: Local<Seen>) {
+    s.push('a');
+    let len = v.len() as u32;
+    v.push(len * 10);
+    seen.total += v.len() as u32;
+    let k = seen.names.len();
+    seen.names.push(format!("n{k}"));
+    println!("names {} {:?} {} {:?}", *s, *v, seen.total, seen.names.last());
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, (count, count, names));
+    app.add_systems(PostUpdate, count);
+}
+"#;
+
+/// Each system has its own `Local`s, starting from `Default` and kept
+/// across frames: the same function added twice, or to two schedules,
+/// has one each, as in Bevy.
+#[test]
+fn locals_are_kept_per_system_across_frames_as_in_bevy() {
+    let mut bevy = App::new();
+    bevy.add_systems(
+        Update,
+        (rust_locals::count, rust_locals::count, rust_locals::names),
+    )
+    .add_systems(PostUpdate, rust_locals::count);
+    for _ in 0..4 {
+        bevy.update();
+    }
+    let mut expected = RUST_LOCALS.lock().unwrap().clone();
+    assert!(expected.contains(&"names aaaa [0, 10, 20, 30] 10 Some(\"n3\")".to_owned()));
+    assert_eq!(expected.iter().filter(|l| *l == "count 4").count(), 3);
+
+    let mut app = game();
+    load(&mut app, LOCALS).unwrap();
+    // (The frame it loaded in ran its systems too.)
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 3));
+    said.sort();
+    expected.sort();
+    assert_eq!(said, expected, "{:?}", reports(&mut app));
+}
+
+/// A reload starts each `Local` again from `Default` (its type may have
+/// changed); the mod's resources are kept.
+#[test]
+fn a_reload_starts_locals_again() {
+    let source = r#"
+fn count(mut n: Local<u32>, mut s: Local<String>) {
+    *n += 1;
+    s.push('x');
+    println!("{} {}", *n, *s);
+}
+
+pub fn plugin(app: &mut App) { app.add_systems(Update, count); }
+"#;
+    let mut app = game();
+    load(&mut app, source).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 2));
+    assert_eq!(said, ["1 x", "2 xx", "3 xxx"]);
+    load(&mut app, &format!("{source}\n// changed")).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 1));
+    // (The old version ran in the frame the new one loaded in.)
+    assert_eq!(said, ["4 xxxx", "1 x", "2 xx"]);
+}
+
+/// Locals count toward the mod's 16 MiB with its resources; a call that
+/// fails (here, growing past it) leaves its `Local`s as the last call
+/// left them, still counted.
+#[test]
+fn locals_count_toward_the_cap_and_a_failed_call_keeps_them() {
+    let mut app = game();
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    load(
+        &mut app,
+        r#"
+#[derive(Resource, Default)]
+struct Other { text: String }
+
+fn big(mut s: Local<String>) {
+    if s.is_empty() {
+        s.push_str("xxxxxxxx");
+    } else {
+        let c = s.clone();
+        s.push_str(&c);
+    }
+    println!("big {}", s.len());
+}
+
+fn other(mut n: Local<u32>, mut r: ResMut<Other>) {
+    *n += 1;
+    if *n <= 25 {
+        return;
+    }
+    if r.text.is_empty() {
+        r.text.push_str("yyyyyyyy");
+    } else {
+        let c = r.text.clone();
+        r.text.push_str(&c);
+    }
+    println!("other {}", r.text.len());
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Other>();
+    app.add_systems(Update, (big, other));
+}
+"#,
+    )
+    .unwrap();
+    let mut said = logs(&mut app);
+    let mut failed = Vec::new();
+    for _ in 0..50 {
+        app.update();
+        said.extend(logs(&mut app));
+        failed.extend(reports(&mut app).into_iter().filter_map(|r| match r {
+            ModReport::Failed(f) => Some((f.system, f.error)),
+            _ => None,
+        }));
+    }
+    // `big` keeps 8 MiB, failing at 16 (what a call prints stays printed):
+    // `other` then fails at 8 MiB, with `big`'s 8 still counted.
+    let mb = |n: usize| (n << 20).to_string();
+    assert!(
+        said.contains(&format!("big {}", mb(16))),
+        "{said:?} {failed:?}"
+    );
+    assert!(
+        said.contains(&format!("other {}", mb(8))),
+        "{said:?} {failed:?}"
+    );
+    assert!(!said.contains(&format!("other {}", mb(16))), "{said:?}");
+    let systems: Vec<&str> = failed.iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(systems, ["big", "other"], "{failed:?}");
+    assert_eq!(failed.len(), 2, "{failed:?}");
+    assert!(
+        failed.iter().all(|(_, e)| e.contains("16 MiB")),
+        "{failed:?}"
+    );
+}
+
+/// A `Local<T>` needs `T: Default` (Bevy's `FromWorld`), and one whose
+/// type has an `impl Drop` isn't kept yet: both refused, saying why.
+#[test]
+fn locals_without_default_or_with_drop_are_refused() {
+    for (source, why) in [
+        (
+            "struct NoDefault { n: u32 }\nfn tick(mut l: Local<NoDefault>) { l.n += 1; }",
+            "Default",
+        ),
+        (
+            "#[derive(Default)]\nstruct Loud { n: u32 }\nimpl Drop for Loud { fn drop(&mut self) { println!(\"drop\"); } }\nfn tick(mut l: Local<Loud>) { l.n += 1; }",
+            "Drop",
+        ),
+    ] {
+        let mut app = game();
+        app.world_mut().write_message(LoadModSource {
+            name: "owned.ox".to_owned(),
+            source: format!(
+                "{source}\npub fn plugin(app: &mut App) {{ app.add_systems(Update, tick); }}"
+            ),
+        });
+        let mut said = String::new();
+        for _ in 0..3 {
+            app.update();
+            for r in reports(&mut app) {
+                said.push_str(&format!("{r:?}\n"));
+            }
+        }
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+/// An observer takes `Local`s too, as in Bevy.
+#[test]
+fn an_observer_keeps_its_own_locals() {
+    let mut app = game();
+    load(
+        &mut app,
+        r#"
+#[derive(Event)]
+struct Ping { n: u32 }
+
+fn on_ping(ping: On<Ping>, mut seen: Local<Vec<u32>>) {
+    seen.push(ping.n);
+    println!("{:?}", *seen);
+}
+
+fn ping(mut commands: Commands, mut n: Local<u32>) {
+    *n += 1;
+    commands.trigger(Ping { n: *n * 10 });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, ping);
+    app.add_observer(on_ping);
+}
+"#,
+    )
+    .unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 2));
+    assert_eq!(
+        said,
+        ["[10]", "[10, 20]", "[10, 20, 30]"],
+        "{:?}",
+        reports(&mut app)
+    );
+}
+
+/// An observer added twice is two observers, each with its own `Local`s,
+/// as in Bevy (which prints `1 1 2 2` for two triggers).
+#[test]
+fn an_observer_added_twice_runs_twice_with_locals_of_its_own() {
+    #[derive(Event)]
+    struct Ping;
+    fn on_ping(_ping: On<Ping>, mut n: Local<u32>) {
+        *n += 1;
+        RUST_TWICE.lock().unwrap().push(n.to_string());
+    }
+    static RUST_TWICE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut bevy = App::new();
+    bevy.add_observer(on_ping).add_observer(on_ping);
+    bevy.world_mut().trigger(Ping);
+    bevy.world_mut().trigger(Ping);
+    let expected = RUST_TWICE.lock().unwrap().clone();
+    assert_eq!(expected, ["1", "1", "2", "2"]);
+
+    let mut app = game();
+    load(
+        &mut app,
+        r#"
+#[derive(Event)]
+struct Ping;
+
+fn on_ping(_ping: On<Ping>, mut n: Local<u32>) {
+    *n += 1;
+    println!("{}", *n);
+}
+
+fn ping(mut commands: Commands, mut sent: Local<u32>) {
+    if *sent < 2 {
+        *sent += 1;
+        commands.trigger(Ping);
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, ping);
+    app.add_observer(on_ping);
+    app.add_observer(on_ping);
+}
+"#,
+    )
+    .unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 2));
+    assert_eq!(said, expected, "{:?}", reports(&mut app));
+}
+
+/// A `Local` whose first value doesn't fit in the room left under the
+/// cap fails its system's first call, reported once: the system is then
+/// disabled (as every failure policy does), so it isn't tried again.
+#[test]
+fn a_local_too_big_to_start_fails_once() {
+    let mut app = game();
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    app.world_mut().write_message(LoadModSource {
+        name: "owned.ox".to_owned(),
+        source: r#"
+struct Big { v: Vec<u8> }
+impl Default for Big {
+    fn default() -> Big { Big { v: vec![1; 17 << 20] } }
+}
+
+fn big(b: Local<Big>) {
+    println!("big {}", b.v.len());
+}
+
+fn tick(mut n: Local<u32>) {
+    *n += 1;
+    println!("tick {}", *n);
+}
+
+pub fn plugin(app: &mut App) { app.add_systems(Update, (big, tick)); }
+"#
+        .to_owned(),
+    });
+    let mut said = Vec::new();
+    let mut failed = Vec::new();
+    for _ in 0..6 {
+        app.update();
+        said.extend(logs(&mut app));
+        failed.extend(reports(&mut app).into_iter().filter_map(|r| match r {
+            ModReport::Failed(f) => Some((f.system, f.error)),
+            _ => None,
+        }));
+    }
+    assert!(!said.iter().any(|l| l.starts_with("big")), "{said:?}");
+    assert!(said.contains(&"tick 3".to_owned()), "{said:?}");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].0, "big", "{failed:?}");
+    assert!(failed[0].1.contains("16 MiB"), "{failed:?}");
+}

@@ -191,6 +191,27 @@ impl Instances<'_> {
         })
     }
 
+    /// Asks for the export writing a `Local<T>`'s first value
+    /// (`__local_default::<T>`, `T` being `ty`): `Err` if it couldn't be
+    /// compiled (`T` isn't `Default`).
+    pub(crate) fn local_default(&mut self, ty: &Ty) -> Result<()> {
+        let def = self
+            .res
+            .lang(oxeon_types::LangItem::LocalDefault)
+            .ok_or("takes a `Local`, but the library's `__local_default` is missing")?;
+        let key = (Callee::Fn(def), vec![ty.clone()]);
+        if let Some(why) = self.skipped.get(&key) {
+            return Err(format!(
+                "takes `Local<{0}>`, which starts from `<{0} as Default>::default()`, and that isn't compiled: it {why}",
+                ty.display(self.res)
+            ));
+        }
+        if !self.index.contains_key(&key) {
+            self.add(key);
+        }
+        Ok(())
+    }
+
     /// The index of a function or closure observing an entity, for
     /// `oxeon.observe`.
     pub(crate) fn observed(&mut self, observer: Observed) -> u32 {

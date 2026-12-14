@@ -190,10 +190,11 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `String` and `Vec` fields in the game's types: contents copied into the call's data, read back checked (bounds, a budget, UTF-8), patched through `FromReflect`; command data snapshotted while the call holds the instance
 - [x] `String` and `Vec` fields in mods' own resources, kept from frame to frame by the host (not as guest addresses), at most 16 MiB a mod; a shared resource, or one with `impl Drop`, owning memory is refused, and so is a closure passed to `add_systems` (dropped without a word before)
 - [x] Mutable statics and `thread_local!` in mods refused, with a note pointing to resources and `Local<T>` (each call starts from fresh memory, so they'd silently reset): `static mut`, `static`s that change through `&` (atomics, `Mutex`, `RefCell`, `OnceLock`, ...) and `thread_local!`, in mods, editor plugins and a game's module (`static_in_mod`)
-- [ ] `Local<T>` for mods' systems, kept by the host like a resource that owns memory
+- [x] `Local<T>` for mods' systems and observers, kept by the host like a resource that owns memory (one per system, reset on reload, counted toward the 16 MiB)
 - [ ] Closures as systems (`add_systems(Update, move || ..)`), their captures kept as closure observers' are
 - [ ] `String` and `Vec` fields in mods' own components, messages and events (kept by the host, not as guest addresses)
 - [ ] Saving and the inspector for mods' resources that own memory (both skip them today)
+- [ ] `Local<T>` whose `T` has an `impl Drop` in mods (the host would call the mod's drop when the system goes, as for closures' captures)
 - [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources, assets), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `Oxeon.toml`
 - [x] `oxeon run` streams what a program prints (`ModInstance::set_log_sink`); `--frames` and `--fps` call a function frame after frame, each with fresh fuel and heap
 - [ ] Per-mod capabilities (a fuel budget per mod per frame is done, M7)

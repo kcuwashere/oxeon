@@ -201,6 +201,14 @@ impl App {
     }
 }
 
+/// Writes a system's `Local<T>` its first value, `T::default()`, at
+/// `ptr`: the host calls it (an instance per `T`) before the system's
+/// first call, and keeps the value between calls.
+#[lang = "local_default"]
+pub fn __local_default<T: Default>(ptr: usize) {
+    __write::<T>(ptr, T::default());
+}
+
 /// A part of a game (Bevy's `Plugin`): `app.add_plugins(MyPlugin)` runs
 /// its `build` with the `App`. A function taking `&mut App` is one too.
 #[lang = "plugin"]
