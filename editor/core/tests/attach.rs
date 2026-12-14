@@ -2151,13 +2151,20 @@ fn a_program_on_the_games_port_gets_no_token_and_cant_answer_as_the_game() {
 }
 
 /// A refusal without the game's signature, on an attached session, is
-/// another program's: the session is lost, as for an unsigned answer.
+/// another program's: the session is lost, as for an unsigned answer. So
+/// is an answer too long to be read whole (its signature can't be
+/// checked), whatever it says.
 #[test]
 fn an_unsigned_refusal_on_the_games_port_loses_the_session() {
     use oxeon_editor::Event;
+    let mut too_long =
+        b"HTTP/1.1 200 OK\r\nContent-Length: 70000000\r\nConnection: close\r\n\r\n".to_vec();
+    too_long.resize(too_long.len() + 70_000_000, b' ');
     for answer in [
-        &b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..],
-        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_vec(),
+        too_long,
     ] {
         let (mut editor, addr) = attached_to_a_game_that_goes_from();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -2176,7 +2183,7 @@ fn an_unsigned_refusal_on_the_games_port_loses_the_session() {
             let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
             let mut buf = [0; 4096];
             let _ = stream.read(&mut buf);
-            let _ = stream.write_all(answer);
+            let _ = stream.write_all(&answer);
         });
         let error = editor.run_line("get #player").unwrap_err();
         assert_eq!(error.code, "not_the_game", "{error:?}");

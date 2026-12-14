@@ -155,11 +155,11 @@ impl Client {
                 Err(e) => return Err(unreachable(e)),
             }
         }
+        // (Cut, it can't be checked against its signature: as an unsigned
+        // answer, it isn't taken for the game's, so a program on the
+        // game's port can't keep a session attached by sending too much.)
         if response.len() as u64 >= MAX_RESPONSE {
-            return Err(BrpFailure::Http(format!(
-                "an answer of more than {} MiB",
-                MAX_RESPONSE >> 20
-            )));
+            return Err(BrpFailure::NotTheGame);
         }
         parse_response(&response, nonce)
             .ok_or_else(|| BrpFailure::Unreachable("not an HTTP answer".into()))
