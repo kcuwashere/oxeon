@@ -921,6 +921,7 @@ fn check_bodies(
         check_used_prelude(file, tables, &mut out, own_len, uses, library);
     }
     out.diagnostics.extend(tables.component_problems(own_len));
+    out.diagnostics.extend(tables.generic_count_problems(file));
     out.diagnostics.sort_by_key(|d| d.span.start);
     out
 }

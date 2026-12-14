@@ -624,3 +624,78 @@ fn main() {
     // rustc's output.
     assert_eq!(out, "6\nhi\n");
 }
+
+/// The errors `src` gives, with their codes.
+fn errors(src: &str) -> Vec<String> {
+    match oxeon_compiler::compile(src) {
+        Ok(_) => Vec::new(),
+        Err(e) => e
+            .into_iter()
+            .map(|d| format!("{}: {}", d.code.unwrap_or(""), d.message))
+            .collect(),
+    }
+}
+
+/// A method call skips an inherent associated function without `self`
+/// (`LazyLock::get(this)`-style) and finds the same-named trait method.
+#[test]
+fn a_method_call_skips_an_associated_fn_without_self() {
+    let out = run(r#"
+struct A;
+impl A {
+    fn get() -> i32 {
+        1
+    }
+}
+trait T {
+    fn get(&self) -> i32;
+}
+impl T for A {
+    fn get(&self) -> i32 {
+        2
+    }
+}
+fn main() {
+    println!("{} {}", A.get(), A::get());
+}
+"#);
+    // rustc's output.
+    assert_eq!(out, "2 1\n");
+}
+
+/// Default type parameters: a type whose parameters all have defaults
+/// may be written bare (`S` for `S<u32>`).
+#[test]
+fn a_type_with_only_defaulted_params_is_written_bare() {
+    let out = run(r#"
+#[derive(Debug, Default)]
+struct S<T = u32>(T);
+fn main() {
+    let s: S = S(5);
+    let d: S = S::default();
+    println!("{:?} {:?}", s, d);
+}
+"#);
+    // rustc's output.
+    assert_eq!(out, "S(5) S(0)\n");
+}
+
+/// Too many type arguments, or a non-default one left out: E0107, as
+/// rustc words it.
+#[test]
+fn wrong_generic_argument_counts_are_e0107() {
+    assert_eq!(
+        errors(
+            "use std::sync::LazyLock;\nfn main() { let l: LazyLock<i32, fn() -> i32, u8> = LazyLock::new(|| 1); }\n"
+        ),
+        ["E0107: struct takes at most 2 generic arguments but 3 generic arguments were supplied"]
+    );
+    assert_eq!(
+        errors("struct P<T, U = u8>(T, U);\nfn main() { let p: P<i32, u8, u8> = P(1, 2); }\n"),
+        ["E0107: struct takes at most 2 generic arguments but 3 generic arguments were supplied"]
+    );
+    assert_eq!(
+        errors("struct P<T, U = u8>(T, U);\nfn f(p: P) {}\nfn main() {}\n"),
+        ["E0107: missing generics for struct `P`"]
+    );
+}
