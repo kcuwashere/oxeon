@@ -539,6 +539,10 @@ impl Runtime {
         }
         #[cfg(feature = "wasi")]
         let instance = if store.data().asynchronous {
+            // Not `Bounded`: an Oxeon module has no start function, so
+            // instantiating runs none of the plugin's code nor any file
+            // operation; bounding it would start the file runtime at load
+            // (and refuse the load where none can start).
             crate::machine::block_on(linker.instantiate_async(&mut store, &module.module))
         } else {
             linker.instantiate(&mut store, &module.module)
@@ -752,8 +756,12 @@ where
         let Some(p) = this.plugin.clone() else {
             return this.call.as_mut().poll(cx);
         };
-        // No runtime for its file operations could start: refused, as
-        // with too many stuck, before any starts on Wasmtime's own.
+        // No runtime for its file operations could start and none is left:
+        // refused, as with too many stuck, before any starts on Wasmtime's
+        // own. Only a call's first poll meets this: `FileOps::handle` lets
+        // a runtime go only once the next has started, so a call already
+        // running keeps one (unless one of its own was given up: then it
+        // has failed already).
         let Some((ops, held)) = p.files.handle() else {
             return Poll::Ready(Err(wasmtime::Error::msg(
                 "the plugin's call was refused: no thread for its file operations could start",
@@ -801,12 +809,16 @@ where
                 return Poll::Pending;
             }
             // On the frame: within a moment if it may suspend after, else
-            // within what's left of the call.
+            // within what's left of the call, but never less than that
+            // moment: an operation that starts at or past the call's end (an
+            // unwind's after its call ran out) and returns at once isn't
+            // given up and counted stuck.
             let suspends = p.may_suspend();
+            let quick = since + QUICK_FILE_OP;
             let ends = if suspends {
-                since + QUICK_FILE_OP
+                quick
             } else {
-                p.ends().unwrap_or(since + p.bounds.wait)
+                p.ends().map_or(since + p.bounds.wait, |e| e.max(quick))
             };
             while !here.woke.load(SeqCst) {
                 let now = Instant::now();

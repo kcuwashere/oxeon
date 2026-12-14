@@ -334,7 +334,20 @@ pub fn plugin(app: &mut App) {
         .run_line(&format!(":install \"{}\" fs", dir.display()))
         .unwrap();
     let mut app = started(editor);
-    let (reports, logs) = frames(&mut app, 2);
+    // Until a call has run to its end (its logs come then), by the clock:
+    // loading may take a few frames on a loaded machine.
+    let (mut reports, mut logs) = (Vec::new(), Vec::new());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !logs
+        .iter()
+        .any(|(_, l): &(String, String)| l == "file write: ok")
+    {
+        assert!(std::time::Instant::now() < deadline, "{reports:?} {logs:?}");
+        let (r, l) = frames(&mut app, 1);
+        reports.extend(r);
+        logs.extend(l);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert!(
         reports
             .iter()
@@ -346,7 +359,16 @@ pub fn plugin(app: &mut App) {
     std::fs::remove_file(dir.join("out/secret")).unwrap();
     std::os::unix::fs::symlink(&outside, dir.join("out/escape")).unwrap();
     std::os::unix::fs::symlink(outside.join("secret.txt"), dir.join("out/secret")).unwrap();
-    let (_, logs) = frames(&mut app, 2);
+    let mut logs = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !logs
+        .iter()
+        .any(|(_, l): &(String, String)| l == "file write: refused")
+    {
+        assert!(std::time::Instant::now() < deadline, "{logs:?}");
+        logs.extend(frames(&mut app, 1).1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     for line in [
         "folder read: refused",
         "folder write: refused",
