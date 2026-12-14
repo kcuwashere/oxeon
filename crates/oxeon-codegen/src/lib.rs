@@ -411,6 +411,18 @@ pub fn capture_drop_name(closure: u32) -> String {
     format!("{{closure@{closure}}} drop")
 }
 
+/// The export name of a closure `plugin` adds as a system.
+pub fn system_closure_name(closure: u32) -> String {
+    format!("{{closure@{closure}}} system")
+}
+
+/// The export name of the global holding the address where `plugin`
+/// leaves the closure system's value (its captures), a state word 8
+/// bytes before it (1 once written).
+pub fn system_captures_name(closure: u32) -> String {
+    format!("{{closure@{closure}}} captures")
+}
+
 /// The export name of what writes a `Local<T>`'s first value
 /// ([`SystemParam::Local::default`]), `T` by its host name.
 pub fn local_default_name(ty: &str) -> String {
@@ -665,10 +677,15 @@ fn generate_once(
     // own body (not a closure's, a generic instance's or a static's).
     let schedules_of = |c: &Candidate| -> Option<&Vec<String>> {
         let plan = plan.as_ref()?;
+        if let Some(id) = c.closure
+            && c.export_name == system_closure_name(id)
+        {
+            return plan.schedules.get(&SystemKey::Closure(id));
+        }
         if c.closure.is_some() || !c.subst.is_empty() || c.static_init {
             return None;
         }
-        plan.schedules.get(&c.def)
+        plan.schedules.get(&SystemKey::Fn(c.def))
     };
     // A dependency's functions are systems only when a `plugin` adds them.
     let dependencies = dependencies(&file.items);
@@ -696,6 +713,7 @@ fn generate_once(
         table,
         indirect_types,
         strings,
+        system_slots,
     ) = loop {
         let calls = RefCell::new(Instances {
             res,
@@ -727,6 +745,7 @@ fn generate_once(
             strings: Vec::new(),
             string_addrs: HashMap::default(),
             statics: HashMap::default(),
+            system_slots: HashMap::default(),
         });
         // A threads module's allocator tells the host when it runs out.
         if options.threads {
@@ -754,6 +773,22 @@ fn generate_once(
                 }
             }
         }
+        // The closures `plugin` adds as systems.
+        let mut closure_systems: Vec<u32> = plan
+            .iter()
+            .flat_map(|p| p.schedules.keys())
+            .filter_map(|k| match k {
+                SystemKey::Closure(id) => Some(*id),
+                SystemKey::Fn(_) => None,
+            })
+            .collect();
+        closure_systems.sort_unstable();
+        for id in closure_systems {
+            let key = (Callee::ClosureSystem(id), Vec::new());
+            if !skipped.contains_key(&key) {
+                calls.borrow_mut().add(key);
+            }
+        }
         // Under the free-list allocator, the host allocates through it.
         let host_alloc = res.lang(oxeon_types::LangItem::HostAlloc);
         if free_list && let Some(def) = host_alloc {
@@ -772,9 +807,14 @@ fn generate_once(
             let candidate = match key.0 {
                 Callee::Closure(id) => closure_candidate(id, &key.1, types, &lcx),
                 Callee::StaticInit(def) => instances::static_candidate(def, types, cx, &lcx),
-                Callee::Observer(id) => match cx.closure(id) {
+                Callee::Observer(id) | Callee::ClosureSystem(id) => match cx.closure(id) {
                     Some(closure) => candidates::observer_candidate(
-                        id, closure, types, &layouts, &lcx,
+                        id,
+                        closure,
+                        matches!(key.0, Callee::Observer(_)),
+                        types,
+                        &layouts,
+                        &lcx,
                     )
                     .inspect(|c| {
                         if let Some(SystemParam::Captures { drop: Some(_), .. }) =
@@ -919,6 +959,7 @@ fn generate_once(
                             Callee::Closure(id)
                             | Callee::ClosurePointer(id)
                             | Callee::Observer(id)
+                            | Callee::ClosureSystem(id)
                             | Callee::CaptureDrop(id) => {
                                 format!("closure {id}")
                             }
@@ -944,6 +985,7 @@ fn generate_once(
                 calls.table,
                 calls.indirect_types,
                 calls.strings,
+                calls.system_slots,
             );
         }
     };
@@ -1339,6 +1381,21 @@ fn generate_once(
         );
         export_section.export("oxeon_stack_limit", ExportKind::Global, emit::STACK_LIMIT);
     }
+    // Where `plugin` leaves each closure system's value, for the host.
+    let mut system_slots: Vec<(u32, (u32, u32))> = system_slots.into_iter().collect();
+    system_slots.sort_unstable();
+    for (id, (_, value)) in system_slots {
+        let index = global_section.len();
+        global_section.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: false,
+                shared: false,
+            },
+            &ConstExpr::i32_const(value as i32),
+        );
+        export_section.export(&system_captures_name(id), ExportKind::Global, index);
+    }
     module.section(&type_section);
     if n_imports > 0 || options.threads {
         module.section(&import_section);
@@ -1452,8 +1509,9 @@ fn generate_once(
                 ));
                 continue;
             }
-            // Warned about with the observed functions, below.
-            Callee::Observer(_) => continue,
+            // Warned about with the observed functions, and with the
+            // systems `plugin` adds, below.
+            Callee::Observer(_) | Callee::ClosureSystem(_) => continue,
             // The host reports a drop it can't call when the observer goes.
             Callee::CaptureDrop(id) => {
                 notes.push(Diagnostic::note(
@@ -1495,7 +1553,7 @@ fn generate_once(
 
     let mut systems = Vec::new();
     // The systems' export names, by definition.
-    let mut system_names: HashMap<DefId, String> = HashMap::default();
+    let mut system_names: HashMap<SystemKey, String> = HashMap::default();
     for c in &compiled {
         // A function without parameters is a system too when `plugin` adds
         // it to a schedule (`fn tick() { .. }`).
@@ -1513,9 +1571,13 @@ fn generate_once(
             }
             None => continue,
         };
+        // A closure `plugin` adds as a system.
+        let closure_system = c
+            .closure
+            .filter(|id| c.export_name == system_closure_name(*id));
         // A closure observing an entity: an observer the host adds when
         // the `observe` applies, in no schedule.
-        if c.closure.is_some() {
+        if c.closure.is_some() && closure_system.is_none() {
             systems.push(SystemInfo {
                 name: c.export_name.clone(),
                 schedule: Some(ENTITY_OBSERVER.to_owned()),
@@ -1564,24 +1626,52 @@ fn generate_once(
                 after: Vec::new(),
             });
         }
-        if own(c) && c.closure.is_none() && c.subst.is_empty() {
-            system_names.insert(c.def, c.export_name.clone());
+        if let Some(id) = closure_system {
+            system_names.insert(SystemKey::Closure(id), c.export_name.clone());
+        } else if own(c) && c.closure.is_none() && c.subst.is_empty() {
+            system_names.insert(SystemKey::Fn(c.def), c.export_name.clone());
         }
     }
     // A function `plugin` adds to a schedule that can't run as a system: a
     // warning, not just a note, since the mod otherwise silently does less.
     if let Some(plan) = &plan {
-        let mut added: Vec<(DefId, &String)> = plan
+        let mut added: Vec<(SystemKey, &String)> = plan
             .schedules
             .iter()
-            .flat_map(|(def, s)| s.iter().map(|s| (*def, s)))
+            .flat_map(|(key, s)| s.iter().map(|s| (*key, s)))
             .collect();
-        added.sort_by_key(|(def, s)| (def.0, *s));
+        added.sort_by_key(|(key, s)| {
+            let key = match key {
+                SystemKey::Fn(def) => (0, def.0),
+                SystemKey::Closure(id) => (1, *id),
+            };
+            (key, *s)
+        });
         added.dedup();
-        for (def, schedule) in added {
-            if system_names.contains_key(&def) || res.def(def).kind != DefKind::Function {
+        for (key, schedule) in added {
+            if system_names.contains_key(&key) {
                 continue;
             }
+            let def = match key {
+                SystemKey::Fn(def) if res.def(def).kind == DefKind::Function => def,
+                SystemKey::Fn(_) => continue,
+                SystemKey::Closure(id) => {
+                    let why = skipped
+                        .get(&(Callee::ClosureSystem(id), Vec::new()))
+                        .map_or(
+                            "its parameters aren't all system parameters",
+                            String::as_str,
+                        );
+                    notes.push(
+                        Diagnostic::warning(
+                            format!("a closure is added to `{schedule}` but won't run: it {why}"),
+                            oxeon_diagnostics::Span::new(id, id + 1),
+                        )
+                        .with_code("system_wont_run"),
+                    );
+                    continue;
+                }
+            };
             let name = &res.def(def).name;
             let prefix = format!("`{name}` isn't compiled to WebAssembly yet: it ");
             let why = match notes.iter().find_map(|n| n.message.strip_prefix(&prefix)) {
@@ -1596,7 +1686,7 @@ fn generate_once(
                 Diagnostic::warning(
                     format!(
                         "`{}` is {added} but won't run: {why}",
-                        plan.path(def).unwrap_or(name)
+                        plan.path(key).unwrap_or(name)
                     ),
                     res.def(def).name_span,
                 )
@@ -1629,7 +1719,7 @@ fn generate_once(
                 }
                 name
             }
-            instances::Observed::Fn(def) => match system_names.get(&def) {
+            instances::Observed::Fn(def) => match system_names.get(&SystemKey::Fn(def)) {
             Some(name) => name.clone(),
             None => {
                 let name = &res.def(def).name;
@@ -1651,7 +1741,7 @@ fn generate_once(
     // comes after those it runs after, and each knows which those are.
     match plan.as_ref().map(|p| (p, p.order())) {
         Some((plan, Ok(order))) => {
-            let export_name = |def: &DefId| system_names.get(def).cloned();
+            let export_name = |key: &SystemKey| system_names.get(key).cloned();
             let order: Vec<String> = order.iter().filter_map(export_name).collect();
             systems.sort_by_key(|s| {
                 order

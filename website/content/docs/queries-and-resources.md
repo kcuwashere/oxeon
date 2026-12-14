@@ -109,7 +109,7 @@ pub fn plugin(app: &mut App) {
 
 - **Where it lives:** the host keeps the value between calls. Each call that takes it (`Res` or `ResMut`) gets a copy placed in the mod's memory, and a `ResMut` system's copy is taken back after the call when it changed. That copying costs time in proportion to what the resource owns: a few hundred kilobytes each frame is fine; a resource of megabytes taken by a system every frame is slow, so keep large data in a few resources that only the systems needing them take.
 - **How much:** a mod's resources own at most 16 MiB together, counting what their `String`s and `Vec`s hold (or the mod's memory limit, if that's smaller). A call that would grow them past it fails and changes nothing: the resource stays as the last call left it, as it does when a call fails for any other reason.
-- **Not yet:** such a resource isn't saved with the game's state or shown in the inspector (both skip it), and its type can't have `impl Drop` (refused, as Bevy's would run it when the resource goes). A resource a dependency shares between mods holds plain data only (numbers, `bool`, `char`, and structs, enums and `Option`s of those). A mod's own components, messages and events can't hold a `String` or a `Vec` yet, and `add_systems` refuses a closure (write a `fn`).
+- **Not yet:** such a resource isn't saved with the game's state or shown in the inspector (both skip it), and its type can't have `impl Drop` (refused, as Bevy's would run it when the resource goes). A resource a dependency shares between mods holds plain data only (numbers, `bool`, `char`, and structs, enums and `Option`s of those). A mod's own components, messages and events can't hold a `String` or a `Vec` yet, and a closure system can't capture a value whose type has `impl Drop` (see below).
 
 ### State between calls
 
@@ -135,6 +135,27 @@ pub fn plugin(app: &mut App) {
 - **How much:** what `Local`s own counts toward the mod's 16 MiB with its resources. A call that fails (a panic, running out of fuel, growing past the 16 MiB) leaves its `Local`s as the last call left them.
 - **Hot reload:** each `Local` starts again from `T::default()` when the mod reloads (its type may have changed); unloading the mod drops them. Bevy has no reload to compare with.
 - **Not yet:** a `Local<T>` whose `T` has an `impl Drop` (the system isn't compiled, with a note saying why).
+
+### Closures as systems
+
+A closure passed to `add_systems` runs as a system, as in Bevy: with or without system parameters (`move || ..`, `move |mut q: Query<&mut Hp>| ..`, `move |mut commands: Commands| ..`, each parameter written with its type), alone, in a tuple, in a `chain` or ordered `before`/`after` a function. What it captures is its own, kept like a `Local<T>`: it starts as `plugin` left it and keeps what each run changes, so a captured counter counts 1, 2, 3 over three frames.
+
+```oxeon
+pub fn plugin(app: &mut App) {
+    let mut frames = 0u32;
+    let mut seen = String::new();
+    app.add_systems(Update, move || {
+        frames += 1;
+        seen.push('.');
+        println!("{frames} {seen}");
+    });
+}
+```
+
+- **What it captures:** what a closure observer can: numbers, `bool`, `char`, `Entity`, `String`, `Vec`, `Box`, `Option` and the mod's own structs and enums of them, by value (`move`). A closure borrowing a local is `error[E0373]`, one holding a reference to a local `error[E0597]`, and one consuming its captures `error[E0525]` (Bevy takes an `FnMut`), as rustc says.
+- **Each closure is its own system:** two closures count apart. One that `plugin` could add more than once (in a loop, or in a helper called twice) is refused: Bevy adds a system per call, each with captures of its own, while Oxeon reads `plugin`'s registrations once. Under an `if` or `match` it's added at most once and allowed; if its `add_systems` didn't run, the system fails, saying so.
+- **How much and hot reload:** as for `Local<T>`: counted toward the mod's 16 MiB, kept as the last call that didn't fail left them, and started again from the new `plugin` when the mod reloads.
+- **Not yet:** capturing a value whose type has `impl Drop` (the closure doesn't run, with a warning saying why).
 
 ## Time
 

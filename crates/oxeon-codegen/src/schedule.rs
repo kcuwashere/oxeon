@@ -3,6 +3,14 @@
 use super::*;
 use oxeon_diagnostics::Span;
 
+/// A system `plugin` adds: a function, or a closure (by id) written in
+/// the `add_systems` call (`app.add_systems(Update, move || ..)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SystemKey {
+    Fn(DefId),
+    Closure(u32),
+}
+
 /// What a mod's `plugin` function adds, as Bevy's `App` would have it:
 /// read from `plugin`, the functions it calls with the `App` (`setup(app)`,
 /// `common::plugin(app)` from a dependency, `Self::setup(app)`), and the
@@ -13,12 +21,13 @@ pub(crate) struct Plan {
     /// The schedules each function is added to (`Update`, `Startup`, ...,
     /// or [`OBSERVER`]), in the order it's added to them: one added to two
     /// runs in both, and one added twice to one runs twice, as in Bevy.
-    pub(crate) schedules: HashMap<DefId, Vec<String>>,
+    pub(crate) schedules: HashMap<SystemKey, Vec<String>>,
     /// The systems `add_systems` adds, in the order they're first added:
     /// each with the path written there (`s::tick`) and where.
-    pub(crate) added: Vec<(DefId, String, Span)>,
+    /// (A closure's path is `{closure}`.)
+    pub(crate) added: Vec<(SystemKey, String, Span)>,
     /// (first, then), from `chain`, `before` and `after`.
-    pub(crate) edges: Vec<(DefId, DefId)>,
+    pub(crate) edges: Vec<(SystemKey, SystemKey)>,
     /// Functions added both as an observer and to a schedule: an observer
     /// takes `On<E>`, which no schedule gives. Each with the path and the
     /// span of the second `add_*` call.
@@ -28,9 +37,6 @@ pub(crate) struct Plan {
     /// One added to that schedule more than once is refused, as Bevy
     /// refuses ordering against a `SystemTypeSet` with several instances.
     pub(crate) ordered: Vec<(DefId, String, String, Span)>,
-    /// Closures added as systems (`app.add_systems(Update, || ..)`): not
-    /// compiled as systems yet, so refused rather than left out.
-    pub(crate) closures: Vec<Span>,
     /// Plugins `add_plugins` adds a second time (Bevy panics: "plugin was
     /// already added in application"), each with its type, the call, and
     /// whether its `is_unique` is declared but isn't a constant `false`
@@ -45,6 +51,11 @@ pub(crate) struct Plan {
     /// times or none (under `if`, `match` or a loop; a helper called
     /// again): each message, with where.
     pub(crate) once: Vec<(String, Span)>,
+    /// Closures added as systems where `plugin` can add them more than
+    /// once (under a loop, in a helper called again): each message, with
+    /// the closure. Refused, as one value is kept per closure while Bevy
+    /// adds a system, with captures of its own, per call.
+    pub(crate) repeated: Vec<(String, Span)>,
     /// The root's `plugin` function's name.
     pub(crate) plugin: Span,
 }
@@ -53,8 +64,8 @@ impl Plan {
     /// The systems sorted as their order asks (the order they're added
     /// where nothing orders them), or `Err` with those in a cycle. Kahn's
     /// algorithm, taking the earliest added of those ready.
-    pub(crate) fn order(&self) -> std::result::Result<Vec<DefId>, Vec<DefId>> {
-        let mut left: Vec<DefId> = self.added.iter().map(|(d, ..)| *d).collect();
+    pub(crate) fn order(&self) -> std::result::Result<Vec<SystemKey>, Vec<SystemKey>> {
+        let mut left: Vec<SystemKey> = self.added.iter().map(|(d, ..)| *d).collect();
         let mut sorted = Vec::new();
         while !left.is_empty() {
             let ready = left.iter().position(|s| {
@@ -72,10 +83,10 @@ impl Plan {
     }
 
     /// The path a system is added by (`s::tick`), for messages.
-    pub(crate) fn path(&self, def: DefId) -> Option<&str> {
+    pub(crate) fn path(&self, key: SystemKey) -> Option<&str> {
         self.added
             .iter()
-            .find(|(d, ..)| *d == def)
+            .find(|(d, ..)| *d == key)
             .map(|(_, p, _)| p.as_str())
     }
 }
@@ -213,6 +224,9 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
         registers: std::collections::HashSet<DefId>,
         /// The `if`, `match` and loops the walk is in, innermost last.
         under: Vec<&'static str>,
+        /// The closures each function adds as systems (directly or through
+        /// what it calls): following one again would add them again.
+        closures: HashMap<DefId, Vec<Span>>,
         /// The type `Self` is in the method being followed (`Mine` in
         /// `Mine.setup(app)`), for the calls on `self` in a trait's
         /// default method.
@@ -294,6 +308,10 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                 // Its registrations happen again: mark the callers.
                 self.registers.extend(self.stack.iter().copied());
                 let name = self.res.def(def).name.clone();
+                let closures = self.closures.get(&def).cloned().unwrap_or_default();
+                for span in closures {
+                    self.repeated(format!("in `{name}`, which is called more than once"), span);
+                }
                 self.plan.once.push((
                     format!("`{name}` is called again, but what it adds is registered once"),
                     at,
@@ -317,6 +335,18 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                     at,
                 ));
             }
+        }
+
+        /// The closure system at `span` can be added more than once
+        /// (`where_`): refused, once per closure.
+        fn repeated(&mut self, where_: String, span: Span) {
+            if self.plan.repeated.iter().any(|(_, s)| *s == span) {
+                return;
+            }
+            self.plan.repeated.push((
+                format!("this closure is added as a system {where_}, but Oxeon reads `plugin`'s registrations once, before the mod runs, keeping one value of its captures, while Bevy adds one system per call, each with captures of its own"),
+                span,
+            ));
         }
 
         /// `app.add_plugins(..)`: each plugin `ty` holds, in order, by its
@@ -362,16 +392,17 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
         }
 
         /// The systems in `e`, recording how its methods order them.
-        fn group(&mut self, e: &ast::Expr) -> Vec<DefId> {
+        fn group(&mut self, e: &ast::Expr) -> Vec<SystemKey> {
             match &e.kind {
                 ExprKind::Path(p) => {
                     let Some((def, path)) = self.def(p) else {
                         return Vec::new();
                     };
-                    if !self.plan.added.iter().any(|(d, ..)| *d == def) {
-                        self.plan.added.push((def, path, e.span));
+                    let key = SystemKey::Fn(def);
+                    if !self.plan.added.iter().any(|(d, ..)| *d == key) {
+                        self.plan.added.push((key, path, e.span));
                     }
-                    vec![def]
+                    vec![key]
                 }
                 ExprKind::Paren(e) => self.group(e),
                 ExprKind::Tuple(es) => es.iter().flat_map(|e| self.group(e)).collect(),
@@ -382,7 +413,7 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                     ..
                 } => match method.name.as_str() {
                     "chain" => {
-                        let parts: Vec<Vec<DefId>> = match &receiver.kind {
+                        let parts: Vec<Vec<SystemKey>> = match &receiver.kind {
                             ExprKind::Tuple(es) => es.iter().map(|e| self.group(e)).collect(),
                             _ => vec![self.group(receiver)],
                         };
@@ -402,7 +433,8 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                             self.names_in(a, &mut others);
                         }
                         self.orders.extend(others.iter().cloned());
-                        let others: Vec<DefId> = others.into_iter().map(|(d, ..)| d).collect();
+                        let others: Vec<SystemKey> =
+                            others.into_iter().map(|(d, ..)| SystemKey::Fn(d)).collect();
                         for g in &group {
                             for o in &others {
                                 let edge = if method.name == "before" {
@@ -418,10 +450,18 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                     // `run_if`, `in_set`, ...: the systems are the receiver.
                     _ => self.group(receiver),
                 },
-                ExprKind::Closure(_) => {
-                    self.plan.closures.push(e.span);
-                    Vec::new()
-                }
+                // Each closure its own system (its captures its own), as
+                // in Bevy.
+                ExprKind::Closure(_) => match self.types.expr_types.get(&e.span) {
+                    Some(Ty::Closure(id, _)) => {
+                        let key = SystemKey::Closure(*id);
+                        if !self.plan.added.iter().any(|(d, ..)| *d == key) {
+                            self.plan.added.push((key, "{closure}".to_owned(), e.span));
+                        }
+                        vec![key]
+                    }
+                    _ => Vec::new(),
+                },
                 _ => Vec::new(),
             }
         }
@@ -475,7 +515,27 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                 && let ExprKind::Path(p) = &schedule.kind
                 && let Some(schedule) = p.segments.last()
             {
+                let looped = self
+                    .under
+                    .iter()
+                    .rev()
+                    .find(|u| matches!(**u, "while" | "for" | "loop"))
+                    .copied();
                 for def in self.group(systems) {
+                    // A closure: one value of its captures is kept, so it
+                    // may be added once only.
+                    if let SystemKey::Closure(_) = def
+                        && let Some(&(.., span)) = self.plan.added.iter().find(|(d, ..)| *d == def)
+                    {
+                        for f in &self.stack {
+                            self.closures.entry(*f).or_default().push(span);
+                        }
+                        if let Some(looped) = looped {
+                            self.repeated(format!("under `{looped}`"), span);
+                            // The error says it instead of the warning.
+                            self.plan.once.retain(|(_, s)| *s != e.span);
+                        }
+                    }
                     let path = self.plan.path(def).unwrap_or_default().to_owned();
                     let added = self.plan.schedules.entry(def).or_default();
                     if added.iter().any(|s| s == OBSERVER) {
@@ -498,7 +558,7 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
                 && let ExprKind::Path(p) = &observer.kind
                 && let Some((def, path)) = self.def(p)
             {
-                let added = self.plan.schedules.entry(def).or_default();
+                let added = self.plan.schedules.entry(SystemKey::Fn(def)).or_default();
                 if added.iter().any(|s| s != OBSERVER) {
                     self.plan.doubles.push((path, e.span));
                 }
@@ -668,6 +728,7 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
         stack: Vec::new(),
         registers: Default::default(),
         under: Vec::new(),
+        closures: HashMap::default(),
         self_ty: None,
         orders: Vec::new(),
         plan: Plan {
@@ -676,10 +737,10 @@ pub(crate) fn plan(items: &[ast::Item], res: &Resolution, types: &TypeckResults)
             edges: Vec::new(),
             doubles: Vec::new(),
             ordered: Vec::new(),
-            closures: Vec::new(),
             twice: Vec::new(),
             not_followed: Vec::new(),
             once: Vec::new(),
+            repeated: Vec::new(),
             plugin: plugin.sig.name.span,
         },
     };
@@ -727,8 +788,9 @@ pub(crate) fn observed(items: &[ast::Item], res: &Resolution) -> HashSet<DefId> 
 /// as an observer and to a schedule (see [`Plan::doubles`]), ordering
 /// against a function added to its schedule more than once
 /// ([`Plan::ordered`]), plugins added
-/// twice ([`Plan::twice`]), and the `App` given to what can't be followed
-/// ([`Plan::not_followed`]); and warnings for registrations made once
+/// twice ([`Plan::twice`]), the `App` given to what can't be followed
+/// ([`Plan::not_followed`]), and closures added as systems more than once
+/// ([`Plan::repeated`]); and warnings for registrations made once
 /// where Bevy could make them several times ([`Plan::once`]).
 pub fn plan_errors(
     items: &[ast::Item],
@@ -743,7 +805,7 @@ pub fn plan_errors(
         .iter()
         .filter(|(def, _, schedule, _)| {
             plan.schedules
-                .get(def)
+                .get(&SystemKey::Fn(*def))
                 .is_some_and(|s| s.iter().filter(|s| *s == schedule).count() > 1)
         })
         .map(|(_, name, schedule, span)| {
@@ -760,11 +822,6 @@ pub fn plan_errors(
             span,
         )
         .with_help("an observer takes `On<E>` and runs when its event is triggered; a system runs in a schedule: write another function for one of them")
-    });
-    let closures = plan.closures.into_iter().map(|span| {
-        Diagnostic::error("a closure can't be added as a system yet", span).with_help(
-            "write a function, and keep what it needs between runs in a resource of the mod's (`ResMut<T>`)",
-        )
     });
     let twice = plan.twice.into_iter().map(|(name, span, unclear)| {
         let why = if unclear {
@@ -785,6 +842,10 @@ pub fn plan_errors(
         )
         .with_help("add the plugin by its name (`app.add_plugins(MyPlugin)`) or call the function that adds it (`setup(app)`)")
     });
+    let repeated = plan.repeated.into_iter().map(|(message, span)| {
+        Diagnostic::error(message, span)
+            .with_help("add it where it runs once: outside loops, in a helper called once (making each call's registrations as Bevy does is planned: the roadmap's `plugin_registered_once` item)")
+    });
     let once = plan.once.into_iter().map(|(message, span)| {
         Diagnostic::warning(message, span)
             .with_code("plugin_registered_once")
@@ -792,9 +853,9 @@ pub fn plan_errors(
     });
     doubles
         .chain(ambiguous)
-        .chain(closures)
         .chain(twice)
         .chain(not_followed)
+        .chain(repeated)
         .chain(once)
         .collect()
 }

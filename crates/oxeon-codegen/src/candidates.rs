@@ -648,10 +648,13 @@ fn local_param(
 /// observer the host calls ([`crate::instances::Callee::Observer`]): its
 /// environment first ([`SystemParam::Captures`], the host's copy of the
 /// closure value), then its parameters, each a system parameter written
-/// with its type, `On<E>` first.
+/// with its type, `On<E>` first. Not an `observer`, the closure is one
+/// `plugin` adds as a system ([`crate::instances::Callee::ClosureSystem`],
+/// `app.add_systems(Update, move || ..)`): the same, without `On<E>`.
 pub(crate) fn observer_candidate<'a>(
     id: u32,
     closure: &ast::Closure,
+    observer: bool,
     types: &TypeckResults,
     layouts: &Layouts,
     lcx: &LayoutCx,
@@ -664,44 +667,57 @@ pub(crate) fn observer_candidate<'a>(
         _ => 0,
     };
     let info = types.closures.get(&id).ok_or("has an untyped closure")?;
+    let what = match observer {
+        true => "a closure observing an entity",
+        false => "a closure run as a system",
+    };
     let mut heap = HeapShapes::new(res, types, lcx);
     for capture in &info.captures {
         let ty = types.normalize(&capture.stored_ty());
         if let Err(why) = heap.node(&ty) {
             return Err(format!(
-                "captures `{}`, a `{}`: a closure observing an entity captures numbers, `bool`, `char`, `Entity`, `String`, `Vec`, `Box`, `Option` and the mod's own structs and enums of them yet{why}",
+                "captures `{}`, a `{}`: {what} captures numbers, `bool`, `char`, `Entity`, `String`, `Vec`, `Box`, `Option` and the mod's own structs and enums of them yet{why}",
                 res.def(capture.def).name,
                 ty.display(res)
             ));
         }
     }
     let drops = heap.drops;
+    // (A system removed from its schedule isn't dropped until the app
+    // is, so its captures couldn't be dropped in the mod in time: refused,
+    // as a `Local` with `impl Drop` is.)
+    if drops && !observer {
+        return Err("is a closure run as a system capturing a value whose type has `impl Drop`, which isn't kept yet".to_owned());
+    }
     let heap = heap.finish(&env)?;
     let drop = drops.then(|| crate::capture_drop_name(id));
     let mut system = vec![SystemParam::Captures { size, heap, drop }];
     for (i, p) in closure.params.iter().enumerate() {
-        let ast_ty = p.ty.as_ref().ok_or(
-            "observes an entity with a closure whose parameters aren't all written with their types (`|ev: On<E>, q: Query<..>|`)",
-        )?;
+        let ast_ty = p.ty.as_ref().ok_or(match observer {
+            true => "observes an entity with a closure whose parameters aren't all written with their types (`|ev: On<E>, q: Query<..>|`)",
+            false => "is a closure whose parameters aren't all written with their types (`|q: Query<..>|`)",
+        })?;
         let ty = &c.param_tys[i + 1];
         let gets = |name: &str| calls_get_in(&closure.body, name);
         let (param, repr) = system_param(ast_ty, &p.pat, ty, &gets, types, layouts, lcx)?;
         let param = param.ok_or_else(|| {
             format!(
-                "observes an entity with a closure taking `{}`, which isn't a system parameter",
+                "is {what} taking `{}`, which isn't a system parameter",
                 ty.display(res)
             )
         })?;
         system.push(param);
         c.params[i + 1].1 = repr;
     }
-    if !matches!(system.get(1), Some(SystemParam::On { .. })) {
+    let on = matches!(system.get(1), Some(SystemParam::On { .. }));
+    if observer && !on {
         return Err("observes an entity with a closure that doesn't take `On<E>` first".to_owned());
     }
+    if !observer && system.iter().any(|p| matches!(p, SystemParam::On { .. })) {
+        return Err("takes `On<E>`, an observer's parameter, which no schedule gives".to_owned());
+    }
     if c.ret != RetRepr::None {
-        return Err(
-            "observes an entity with a closure returning something other than `()`".to_owned(),
-        );
+        return Err(format!("is {what} returning something other than `()`"));
     }
     let names: Vec<String> = std::iter::once("_".to_owned())
         .chain(closure.params.iter().map(|p| pat_name(&p.pat)))
@@ -709,7 +725,10 @@ pub(crate) fn observer_candidate<'a>(
     if let Some(why) = crate::schedule::param_conflict(&system, &names) {
         return Err(why);
     }
-    c.export_name = crate::instances::observer_name(id);
+    c.export_name = match observer {
+        true => crate::instances::observer_name(id),
+        false => crate::system_closure_name(id),
+    };
     c.system = Some(system);
     Ok(c)
 }
