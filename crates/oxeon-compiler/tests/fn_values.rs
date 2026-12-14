@@ -373,3 +373,38 @@ fn boxed_closures_take_their_parameters_from_the_box() {
         "49 [3, -1]\n"
     );
 }
+
+/// A struct or variant literal with a type expected (`let q: Q<i32> = Q {
+/// .. }`) takes its type arguments from it first, so a closure in a field
+/// that holds an `Option<fn() -> T>` becomes an `fn() -> i32`, nested
+/// literals included (rustc's output).
+#[test]
+fn struct_literals_pass_their_expected_type_to_fields() {
+    assert_eq!(
+        run(r#"struct Q<T> { f: Option<fn() -> T> }
+enum E<T> { V { f: Option<fn() -> T> }, W }
+struct Wrap<T>(Q<T>);
+struct N<T> { q: Q<T>, n: u8 }
+fn main() {
+    let q: Q<i32> = Q { f: Some(|| 1) };
+    println!("{}", (q.f.unwrap())());
+    let e: E<i32> = E::V { f: Some(|| 2) };
+    if let E::V { f: Some(f) } = e { println!("{}", f()); }
+    let w: Wrap<i32> = Wrap(Q { f: Some(|| 3) });
+    println!("{}", (w.0.f.unwrap())());
+    let n: N<u64> = N { q: Q { f: Some(|| 4) }, n: 5 };
+    println!("{} {}", (n.q.f.unwrap())(), n.n);
+    let o: Option<Q<i32>> = Some(Q { f: Some(|| 6) });
+    println!("{}", (o.unwrap().f.unwrap())());
+    let _ = E::<i32>::W;
+}
+"#),
+        "1\n2\n3\n4 5\n6\n"
+    );
+    assert_eq!(
+        errors(
+            "struct Q<T> { f: Option<fn() -> T> }\nfn main() { let q: Q<i32> = Q { f: Some(|| \"x\") }; let _ = q; }\n"
+        ),
+        vec!["mismatched types: expected `i32`, found `&str`".to_string()]
+    );
+}
