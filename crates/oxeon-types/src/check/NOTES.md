@@ -4,7 +4,7 @@ Facts only; add a line when a PR learns something a later agent would need.
 
 ## Files (`check.rs` declares them)
 - `body.rs`: walk over items, a function's context, what's left once a body is typed. `items.rs`: signature tables (structs, enums, fns, impls); `method(owner, name)`, `method_names`.
-- `expr.rs`: expressions, incl. `ExprKind::MethodCall` (~l.509) and `builtin_op`. `call.rs`: calls, paths to fns, `loop_item_by_method`. `pat.rs`, `structs.rs` (fields, literals, map indexing), `ops.rs` (operators; `method_for_receiver`), `array.rs`, `ord.rs` (`max`/`min`/`clamp`), `convert.rs` (`From`/`Into`/`TryFrom`, `?`), `coerce.rs`, `closure.rs`, `fmt.rs` (format macros), `exhaustive.rs` (E0004/E0005), `lifetimes.rs` (which params a result borrows), `infer.rs` (variables, unify).
+- `expr.rs`: expressions, incl. `ExprKind::MethodCall` (~l.509) and `builtin_op`. `call.rs`: calls, paths to fns, `loop_item_by_method`. `pat.rs`, `structs.rs` (fields, literals, map indexing), `ops.rs` (operators; `method_for_receiver`, which skips associated fns without `self` via `Tables::method_with_self`), `array.rs`, `ord.rs` (`max`/`min`/`clamp`), `convert.rs` (`From`/`Into`/`TryFrom`, `?`), `coerce.rs`, `closure.rs`, `fmt.rs` (format macros), `exhaustive.rs` (E0004/E0005), `lifetimes.rs` (which params a result borrows), `infer.rs` (variables, unify).
 - `lazy.rs`: library bodies are checked only when used (`check_used_prelude`, `collect_pending`); a library fn nothing calls is never checked, so a bug there shows up only when a program uses it.
 - `traits.rs`: all bound/impl logic (below). `tests.rs`: unit tests; most language tests are `crates/oxeon-compiler/tests/*.rs`.
 
@@ -19,6 +19,7 @@ Facts only; add a line when a PR learns something a later agent would need.
 - Library source in `crates/oxeon-types/library/{core,alloc,std,bevy}`; most items need no checker change. `*.gen.ox` come from `src/prelude/generate.rs`: edit that, then `scripts/gen-library.sh` (`generated_library_is_current` fails otherwise).
 - Lang items: `#[lang = ".."]` collected in `resolve.rs` (`LangItem`, `collect_lang_items`, ~l.140/772). WASI imports: `__wasi_*` in `core/types.ox`, resolved in `resolve.rs` (~l.987). A new host function starts in `oxeon-host`.
 - A std item that works: flip its row in `crates/oxeon-compiler/tests/std_survey.tsv` (`missing` to `ok`) and check the roadmap.
+- Default type parameters: `Tables::adt_defaults` (structs/enums, filled in `lower` by `with_defaults` when fewer arguments are written; E0107 for wrong counts is `generic_count_problems`) and `type_aliases` (aliases). A library interior-mutable type must hold `Cell`, `UnsafeCell` or an atomic so `changes_through_shared` (`items.rs`) finds it for mods' `static_in_mod`.
 - Needs a checker rule the library can't say (const-generic lengths): see `array.rs`, `ord.rs` (the checker picks the callee via `call_overrides`).
 
 ## Traps

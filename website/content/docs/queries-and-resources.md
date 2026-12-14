@@ -138,7 +138,7 @@ pub fn plugin(app: &mut App) {
 
 ### State between calls
 
-Each call of a mod's system starts from fresh memory, so state kept anywhere but a resource or a `Local` would reset after every call. A mod refuses it where it could go unnoticed: a `static mut`, a `static` that changes through `&` (one holding an atomic, a `Mutex`, a `RwLock`, a `Cell` or `RefCell`, a `OnceLock`) and `thread_local!` are errors (`static_in_mod`). Keep the state in a resource of the mod's (`ResMut<T>`), or a system's own in a `Local<T>`. Immutable `static`s and `const`s work as in Rust.
+Each call of a mod's system starts from fresh memory, so state kept anywhere but a resource or a `Local` would reset after every call. A mod refuses it where it could go unnoticed: a `static mut`, a `static` that changes through `&` (one holding an atomic, a `Mutex`, a `RwLock`, a `Cell`, `RefCell`, `OnceCell`, `LazyCell` or `UnsafeCell`, a `OnceLock` or `LazyLock`) and `thread_local!` are errors (`static_in_mod`). Keep the state in a resource of the mod's (`ResMut<T>`), or a system's own in a `Local<T>`. Immutable `static`s and `const`s work as in Rust.
 
 ### A system's own state: `Local<T>`
 

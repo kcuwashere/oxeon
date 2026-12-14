@@ -456,3 +456,246 @@ fn main() {
     // rustc's output.
     assert_eq!(out, "3 3 4 15\n5\n");
 }
+
+/// `static TABLE: LazyLock<HashMap<..>> = LazyLock::new(|| ..)`: made on
+/// first use, once (`TABLE["one"]`, `TABLE.get(..)` through `Deref`), and a
+/// `LazyLock` in a local, with `force`, `get`, `force_mut` and `get_mut`.
+#[test]
+fn a_static_lazy_lock_is_made_once_on_first_use() {
+    let out = run(r#"
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+static TABLE: LazyLock<HashMap<&'static str, u32>> = LazyLock::new(|| {
+    println!("building the table");
+    let mut m = HashMap::new();
+    m.insert("one", 1);
+    m.insert("two", 2);
+    m
+});
+
+static GREETING: LazyLock<String> = LazyLock::new(|| "hello".to_uppercase());
+
+fn main() {
+    println!("start {:?}", LazyLock::get(&TABLE));
+    println!("{}", TABLE["one"]);
+    println!("{:?} {}", TABLE.get("two"), TABLE.len());
+    println!("{} {}", *GREETING, GREETING.len());
+    println!("{} {:?}", LazyLock::force(&GREETING), LazyLock::get(&GREETING));
+    let mut local = LazyLock::new(|| vec![1, 2]);
+    println!("{:?}", local);
+    LazyLock::force_mut(&mut local).push(3);
+    local.push(4);
+    println!("{:?}", LazyLock::get_mut(&mut local));
+    println!("{:?}", local);
+}
+"#);
+    // rustc's output.
+    assert_eq!(
+        out,
+        "start None\nbuilding the table\n1\nSome(2) 2\nHELLO 5\nHELLO Some(\"HELLO\")\nLazyLock(<uninit>)\nSome([1, 2, 3, 4])\nLazyLock([1, 2, 3, 4])\n"
+    );
+}
+
+/// `OnceCell`: `get_or_init` twice runs the first function only, `set` on
+/// a full cell gives the value back, `take`, `get_mut`, `into_inner`,
+/// `Clone`, `PartialEq`, `Debug`.
+#[test]
+fn once_cell_is_set_once() {
+    let out = run(r#"
+use std::cell::OnceCell;
+
+fn main() {
+    let cell: OnceCell<String> = OnceCell::new();
+    println!("{:?} {:?}", cell.get(), cell);
+    println!("{}", cell.get_or_init(|| String::from("first")));
+    println!("{}", cell.get_or_init(|| String::from("second")));
+    println!("{:?}", cell.set(String::from("third")));
+    println!("{:?}", cell);
+    let mut cell = cell;
+    cell.get_mut().unwrap().push('!');
+    println!("{:?}", cell.take());
+    println!("{:?}", cell.get());
+    println!("{:?}", cell.set(String::from("again")));
+    println!("{:?}", cell.into_inner());
+    let n: OnceCell<u8> = OnceCell::from(3);
+    let m = n.clone();
+    println!("{:?} {}", m.get(), n == m);
+    let d: OnceCell<u8> = OnceCell::default();
+    println!("{}", d == OnceCell::new());
+    println!("{:?}", d.into_inner());
+}
+"#);
+    // rustc's output.
+    assert_eq!(
+        out,
+        "None OnceCell(<uninit>)\nfirst\nfirst\nErr(\"third\")\nOnceCell(\"first\")\nSome(\"first!\")\nNone\nOk(())\nSome(\"again\")\nSome(3) true\ntrue\nNone\n"
+    );
+}
+
+/// `UnsafeCell`: `get_mut`, `into_inner`, `default`, and `get` and
+/// `raw_get` as pointers to the value (reading and writing through them is
+/// the roadmap's raw-pointer item).
+#[test]
+fn unsafe_cell_values_and_pointers() {
+    let out = run(r#"
+use std::cell::UnsafeCell;
+
+fn main() {
+    let mut uc = UnsafeCell::new(5);
+    println!("{}", uc.get() == uc.get());
+    *uc.get_mut() += 10;
+    println!("{}", uc.into_inner());
+    let cells = vec![UnsafeCell::new(1u8), UnsafeCell::new(2u8)];
+    let first = UnsafeCell::raw_get(cells.as_ptr());
+    println!("{} {}", first == cells[0].get(), first == cells[1].get());
+    let mut s = UnsafeCell::new(String::from("ab"));
+    println!("{:?}", s);
+    s.get_mut().push('c');
+    let d: UnsafeCell<u32> = UnsafeCell::default();
+    println!("{} {}", s.into_inner(), d.into_inner());
+}
+"#);
+    // rustc's output.
+    assert_eq!(out, "true\n15\ntrue false\nUnsafeCell { .. }\nabc 0\n");
+}
+
+/// `LazyCell` in a local, its closure capturing: made on first deref, once;
+/// `get`, `get_mut`, `Debug`. Used again after its function panicked, it
+/// panics with rustc's message.
+#[test]
+fn lazy_cell_is_made_on_first_deref() {
+    let out = run(r#"
+use std::cell::LazyCell;
+
+fn main() {
+    let seed = 7;
+    let lazy = LazyCell::new(|| {
+        println!("computing");
+        seed * 6
+    });
+    println!("before {:?}", LazyCell::get(&lazy));
+    println!("{}", *lazy);
+    println!("{}", *lazy + 1);
+    println!("{} {:?}", LazyCell::force(&lazy), lazy);
+    let mut plain: LazyCell<Vec<i32>> = LazyCell::new(|| vec![1, 2, 3]);
+    println!("{:?}", plain);
+    plain.push(4);
+    println!("{} {:?}", plain.iter().sum::<i32>(), LazyCell::get_mut(&mut plain));
+    let poisoned: LazyCell<i32> = LazyCell::new(|| panic!("init failed"));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| *poisoned));
+    println!("{}", r.is_err());
+    println!("{}", *poisoned);
+}
+"#);
+    // rustc's output (its panics' messages on stderr; the poisoned one's
+    // place is in rustc's library).
+    assert!(out.starts_with("before None\ncomputing\n42\n43\n42 LazyCell(42)\nLazyCell(<uninit>)\n10 Some([1, 2, 3, 4])\n"), "{out}");
+    assert!(out.contains("true\n"), "{out}");
+    assert!(
+        out.ends_with("LazyCell instance has previously been poisoned"),
+        "{out}"
+    );
+}
+
+/// A struct of the program's with a default type parameter naming the one
+/// before it (`F = fn() -> T`, as `LazyCell`'s): `Lazy<String>` is
+/// `Lazy<String, fn() -> String>`, and a closure capturing nothing becomes
+/// that `fn` pointer.
+#[test]
+fn default_type_parameters_of_a_struct() {
+    let out = run(r#"
+struct Lazy<T, F = fn() -> T> { f: Option<F>, v: Option<T> }
+impl<T, F: FnOnce() -> T> Lazy<T, F> {
+    const fn new(f: F) -> Lazy<T, F> { Lazy { f: Some(f), v: None } }
+    fn force(&mut self) -> &T {
+        if self.v.is_none() { let f = self.f.take().unwrap(); self.v = Some(f()); }
+        self.v.as_ref().unwrap()
+    }
+}
+fn main() {
+    let y = 3;
+    let mut l = Lazy::new(|| y * 2);
+    println!("{}", l.force());
+    let mut m: Lazy<String> = Lazy::new(|| String::from("hi"));
+    println!("{}", m.force());
+}
+"#);
+    // rustc's output.
+    assert_eq!(out, "6\nhi\n");
+}
+
+/// The errors `src` gives, with their codes.
+fn errors(src: &str) -> Vec<String> {
+    match oxeon_compiler::compile(src) {
+        Ok(_) => Vec::new(),
+        Err(e) => e
+            .into_iter()
+            .map(|d| format!("{}: {}", d.code.unwrap_or(""), d.message))
+            .collect(),
+    }
+}
+
+/// A method call skips an inherent associated function without `self`
+/// (`LazyLock::get(this)`-style) and finds the same-named trait method.
+#[test]
+fn a_method_call_skips_an_associated_fn_without_self() {
+    let out = run(r#"
+struct A;
+impl A {
+    fn get() -> i32 {
+        1
+    }
+}
+trait T {
+    fn get(&self) -> i32;
+}
+impl T for A {
+    fn get(&self) -> i32 {
+        2
+    }
+}
+fn main() {
+    println!("{} {}", A.get(), A::get());
+}
+"#);
+    // rustc's output.
+    assert_eq!(out, "2 1\n");
+}
+
+/// Default type parameters: a type whose parameters all have defaults
+/// may be written bare (`S` for `S<u32>`).
+#[test]
+fn a_type_with_only_defaulted_params_is_written_bare() {
+    let out = run(r#"
+#[derive(Debug, Default)]
+struct S<T = u32>(T);
+fn main() {
+    let s: S = S(5);
+    let d: S = S::default();
+    println!("{:?} {:?}", s, d);
+}
+"#);
+    // rustc's output.
+    assert_eq!(out, "S(5) S(0)\n");
+}
+
+/// Too many type arguments, or a non-default one left out: E0107, as
+/// rustc words it.
+#[test]
+fn wrong_generic_argument_counts_are_e0107() {
+    assert_eq!(
+        errors(
+            "use std::sync::LazyLock;\nfn main() { let l: LazyLock<i32, fn() -> i32, u8> = LazyLock::new(|| 1); }\n"
+        ),
+        ["E0107: struct takes at most 2 generic arguments but 3 generic arguments were supplied"]
+    );
+    assert_eq!(
+        errors("struct P<T, U = u8>(T, U);\nfn main() { let p: P<i32, u8, u8> = P(1, 2); }\n"),
+        ["E0107: struct takes at most 2 generic arguments but 3 generic arguments were supplied"]
+    );
+    assert_eq!(
+        errors("struct P<T, U = u8>(T, U);\nfn f(p: P) {}\nfn main() {}\n"),
+        ["E0107: missing generics for struct `P`"]
+    );
+}

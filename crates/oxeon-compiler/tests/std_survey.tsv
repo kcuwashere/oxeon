@@ -183,6 +183,9 @@ smart	ok	use std::rc::{Rc, Weak};	let a = Rc::new(1); let w: Weak<i32> = Rc::dow
 smart	ok	use std::rc::Rc; use std::cell::RefCell;	let v = Rc::new(RefCell::new(vec![1])); v.borrow_mut().push(2); let _ = v.borrow()[0];
 smart	ok	use std::rc::Rc;	let mut a = Rc::new(String::new()); Rc::make_mut(&mut a).push('x'); let _ = Rc::try_unwrap(a);
 smart	ok	use std::cell::Cell;	let c = Cell::new(1); c.set(2); let _ = c.get();
+smart	ok	use std::cell::OnceCell;	let c: OnceCell<String> = OnceCell::new(); let _ = c.get_or_init(|| String::from("a")); let _ = c.set(String::from("b")).is_err();
+smart	ok	use std::cell::LazyCell;	let n = 3; let l = LazyCell::new(|| n * 2); let _ = *l + 1;
+smart	ok	use std::cell::UnsafeCell;	let mut c = UnsafeCell::new(1); *c.get_mut() += 1; let _ = c.get(); let _ = c.into_inner();
 smart	ok	use std::sync::Arc;	let a = Arc::new(1); let _ = a.clone();
 smart	ok	use std::rc::Rc; use std::fmt::Display;	let a: Rc<dyn Display> = Rc::new(1); let b = a.clone(); let _ = format!("{a}{b}");
 smart	ok	use std::rc::Rc; use std::cell::RefCell; use std::fmt::Write;	let a: Rc<RefCell<dyn Write>> = Rc::new(RefCell::new(String::new())); let _ = a.borrow_mut().write_str("x");
@@ -299,6 +302,7 @@ sync	ok	use std::sync::{Condvar, Mutex};	let p = (Mutex::new(false), Condvar::ne
 sync	ok	use std::sync::{Arc, Barrier}; use std::thread;	let b = Arc::new(Barrier::new(2)); let b2 = Arc::clone(&b); let h = thread::spawn(move || b2.wait().is_leader()); let mine = b.wait().is_leader(); let _ = mine != h.join().unwrap();
 sync	ok	use std::sync::mpsc; use std::thread;	let (tx, rx) = mpsc::channel(); for i in 0..3 { let tx = tx.clone(); thread::spawn(move || tx.send(i).unwrap()); } drop(tx); let _: i32 = rx.iter().sum();
 sync	ok	use std::sync::OnceLock;	let o: OnceLock<i32> = OnceLock::new(); let _ = o.get_or_init(|| 1);
+sync	ok	use std::collections::HashMap; use std::sync::LazyLock; static TABLE: LazyLock<HashMap<&str, u32>> = LazyLock::new(|| HashMap::from([("a", 1)]));	let _ = TABLE["a"] + TABLE.len() as u32;
 sync	ok	use std::sync::atomic::{AtomicUsize, Ordering}; static NEXT: AtomicUsize = AtomicUsize::new(0);	let _ = NEXT.fetch_add(1, Ordering::SeqCst);
 sync	ok	use std::sync::Mutex; static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());	LOG.lock().unwrap().push(String::from("a"));
 sync	ok	static mut COUNT: u32 = 0; static mut LOG: Vec<String> = Vec::new();	unsafe { COUNT += 1; LOG.push(String::from("a")); let _ = COUNT + LOG.len() as u32; }

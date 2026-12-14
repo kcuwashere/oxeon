@@ -918,6 +918,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             .unwrap_or(&method.name);
                         self.method_for_receiver(d, name, &recv)
                     }
+                    // (`method_for_receiver` skips associated functions
+                    // without `self`: `l.get(k)` on a `LazyLock` is its
+                    // value's `get`, not `LazyLock::get(this)`.)
                     Ty::Adt(d, _) => self.method_for_receiver(d, &method.name, &recv),
                     // A trait's method, or `impl dyn Any`'s.
                     Ty::Dyn(tr, _, _) => self.t.method(tr, &method.name).or_else(|| {

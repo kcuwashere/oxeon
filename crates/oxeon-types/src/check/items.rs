@@ -52,6 +52,7 @@ impl<'a> Tables<'a> {
             fns: HashMap::default(),
             adts: HashMap::default(),
             adt_generics: HashMap::default(),
+            adt_defaults: HashMap::default(),
             fn_bounds: HashMap::default(),
             trait_bounds: HashMap::default(),
             supertraits: HashMap::default(),
@@ -327,6 +328,31 @@ impl<'a> Tables<'a> {
         map
     }
 
+    /// Struct or enum `d`'s arguments, `given` followed by the defaults
+    /// of the parameters left out (which may name the ones before them:
+    /// `LazyLock<T, F = fn() -> T>`), if each of those has one.
+    fn with_defaults(&self, d: DefId, given: &[Ty], self_ty: &Ty) -> Option<Vec<Ty>> {
+        let defaults = self.adt_defaults.get(&d)?;
+        let generics = self.adt_generics.get(&d)?;
+        if given.len() > generics.len() {
+            return None;
+        }
+        let own: HashSet<DefId> = generics.iter().copied().collect();
+        let mut map: HashMap<DefId, Ty> = HashMap::default();
+        let mut args = Vec::with_capacity(generics.len());
+        for (i, g) in generics.iter().enumerate() {
+            let t = match given.get(i) {
+                Some(t) => t.clone(),
+                None => self
+                    .lower(defaults.get(i)?.as_ref()?, self_ty, &own)
+                    .subst(&map),
+            };
+            map.insert(*g, t.clone());
+            args.push(t);
+        }
+        Some(args)
+    }
+
     /// The type arguments written on `path`'s last segment.
     fn written_args(&self, path: &ast::Path, self_ty: &Ty, allowed: &HashSet<DefId>) -> Vec<Ty> {
         match path.segments.last().and_then(|s| s.args.as_ref()) {
@@ -421,6 +447,8 @@ impl<'a> Tables<'a> {
                                 };
                             let args = if given.len() == n {
                                 given
+                            } else if let Some(args) = self.with_defaults(d, &given, self_ty) {
+                                args
                             } else {
                                 vec![Ty::Unknown; n]
                             };
@@ -808,8 +836,9 @@ impl<'a> Tables<'a> {
     }
 
     /// Whether a value of `ty` can change through a shared reference: it
-    /// holds the library's `Cell` or an atomic (as `RefCell`, `Mutex`,
-    /// `RwLock`, `OnceLock` and `Condvar` do), in its fields, an enum's
+    /// holds the library's `Cell`, `UnsafeCell` or an atomic (as `RefCell`,
+    /// `OnceCell`, `LazyCell`, `Mutex`, `RwLock`, `OnceLock`, `LazyLock` and
+    /// `Condvar` do), in its fields, an enum's
     /// variants' fields or its type arguments (`Option<AtomicU32>`,
     /// `[Cell<u8>; 2]`).
     pub(crate) fn changes_through_shared(&self, ty: &Ty, seen: &mut HashSet<Ty>) -> bool {
@@ -827,7 +856,7 @@ impl<'a> Tables<'a> {
                 let module = def.parent.map(|p| self.res.def(p).name.as_str());
                 if library
                     && match module {
-                        Some("cell") => def.name == "Cell",
+                        Some("cell") => def.name == "Cell" || def.name == "UnsafeCell",
                         Some("sync_atomic") => def.name.starts_with("Atomic"),
                         _ => false,
                     }
@@ -941,6 +970,93 @@ impl<'a> Tables<'a> {
     /// bytes, all of them without) that own memory and have an `impl Drop`:
     /// the host keeps their values between calls, as a resource's, and
     /// doesn't drop them in the mod.
+    /// E0107 for the program's own types naming a struct or enum with too
+    /// many generic arguments (`LazyLock<i32, fn() -> i32, u8>`) or
+    /// without one that has no default (`P` for `struct P<T, U = u8>`),
+    /// worded as rustc's. Too many only for the program's types and the
+    /// library's with defaults, whose parameters are std's: others may
+    /// have fewer than std's (`HashMap`'s hasher), and lowering leaves an
+    /// unexpected count unknown.
+    pub(super) fn generic_count_problems(&self, file: &ast::SourceFile) -> Vec<Diagnostic> {
+        struct Counts<'t, 'a> {
+            t: &'t Tables<'a>,
+            out: Vec<Diagnostic>,
+        }
+        impl visit::Visitor for Counts<'_, '_> {
+            fn visit_ty(&mut self, ty: &ast::Ty) {
+                visit::walk_ty(self, ty);
+                let TyKind::Path(path) = &ty.kind else {
+                    return;
+                };
+                let t = self.t;
+                let Some(last) = path.segments.last() else {
+                    return;
+                };
+                if path.span.start >= t.own_len || last.ident.name == "Self" {
+                    return;
+                }
+                let Some(d) = t.path_def(path) else {
+                    return;
+                };
+                let def = t.res.def(d);
+                let kind = match def.kind {
+                    DefKind::Struct => "struct",
+                    DefKind::Enum => "enum",
+                    _ => return,
+                };
+                let Some(total) = t.adt_generics.get(&d).map(Vec::len) else {
+                    return;
+                };
+                let defaults = t.adt_defaults.get(&d);
+                let required = defaults.map_or(total, |ds| {
+                    ds.iter().rposition(Option::is_none).map_or(0, |i| i + 1)
+                });
+                let given = match &last.args {
+                    Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
+                        .iter()
+                        .filter(|a| {
+                            matches!(a, ast::GenericArg::Type(_) | ast::GenericArg::Const(_))
+                        })
+                        .count(),
+                    Some(_) => return,
+                    None => 0,
+                };
+                let plural = |n: usize| if n == 1 { "" } else { "s" };
+                let message = if given > total
+                    && (def.name_span.start < t.own_len || defaults.is_some())
+                {
+                    let bound = if required < total { "at most " } else { "" };
+                    format!(
+                        "{kind} takes {bound}{total} generic argument{} but {given} generic argument{} {} supplied",
+                        plural(total),
+                        plural(given),
+                        if given == 1 { "was" } else { "were" }
+                    )
+                } else if given < required && given == 0 {
+                    format!("missing generics for {kind} `{}`", def.name)
+                } else if given < required {
+                    let bound = if required < total { "at least " } else { "" };
+                    format!(
+                        "{kind} takes {bound}{required} generic argument{} but {given} generic argument{} {} supplied",
+                        plural(required),
+                        plural(given),
+                        if given == 1 { "was" } else { "were" }
+                    )
+                } else {
+                    return;
+                };
+                self.out
+                    .push(Diagnostic::error(message, path.span).with_code("E0107"));
+            }
+        }
+        let mut counts = Counts {
+            t: self,
+            out: Vec::new(),
+        };
+        visit::Visitor::visit_file(&mut counts, file);
+        counts.out
+    }
+
     pub(super) fn component_problems(&self, own_len: Option<u32>) -> Vec<Diagnostic> {
         let mut defs: Vec<DefId> = self
             .res
@@ -1125,10 +1241,31 @@ impl<'a> Tables<'a> {
     }
 
     pub(super) fn method(&self, owner: DefId, name: &str) -> Option<DefId> {
+        self.method_where(owner, name, |_| true)
+    }
+
+    /// [`Tables::method`] for a method call: an associated function
+    /// without `self` (`impl A { fn get() }`) isn't one, so a trait's
+    /// `get(&self)` for `A` is found past it, as rustc does.
+    pub(super) fn method_with_self(&self, owner: DefId, name: &str) -> Option<DefId> {
+        self.method_where(owner, name, |d| self.has_self(d))
+    }
+
+    /// Whether method `d` takes `self` (or isn't known yet: kept).
+    pub(super) fn has_self(&self, d: DefId) -> bool {
+        self.fns.get(&d).is_none_or(|i| i.sig.self_param.is_some())
+    }
+
+    fn method_where(
+        &self,
+        owner: DefId,
+        name: &str,
+        keep: impl Fn(DefId) -> bool,
+    ) -> Option<DefId> {
         let find = |parent: DefId| {
             self.methods_of.get(&parent)?.iter().copied().find(|d| {
                 let def = self.res.def(*d);
-                def.kind == DefKind::Method && def.name == name
+                def.kind == DefKind::Method && def.name == name && keep(*d)
             })
         };
         find(owner)
@@ -1602,6 +1739,16 @@ pub(super) fn adt_generics(items: &[ast::Item], tables: &mut Tables) {
         };
         if let Some(def) = tables.named(name) {
             let g = tables.generics(generics);
+            let defaults: Vec<Option<ast::Ty>> = (generics.params.iter())
+                .filter_map(|p| match p {
+                    ast::GenericParam::Type { default, .. } => Some(default.clone()),
+                    ast::GenericParam::Const { .. } => Some(None),
+                    ast::GenericParam::Lifetime { .. } => None,
+                })
+                .collect();
+            if defaults.iter().any(Option::is_some) {
+                tables.adt_defaults.insert(def, defaults);
+            }
             tables.adt_generics.insert(def, g);
             if generics
                 .params

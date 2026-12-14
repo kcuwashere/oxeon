@@ -283,7 +283,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// type, as Rust's method lookup finds it: `(&map).into_iter()` gives
     /// references, `map.into_iter()` the entries.
     pub(super) fn method_for_receiver(&self, owner: DefId, name: &str, recv: &Ty) -> Option<DefId> {
-        let first = self.t.method(owner, name)?;
+        // (Only methods taking `self`: a method call doesn't see an
+        // associated function without it.)
+        let first = self.t.method_with_self(owner, name)?;
         let mut candidates: Vec<DefId> = self
             .t
             .methods_of
@@ -293,7 +295,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             .copied()
             .filter(|d| {
                 let def = self.t.res.def(*d);
-                def.kind == DefKind::Method && def.name == name
+                def.kind == DefKind::Method && def.name == name && self.t.has_self(*d)
             })
             .collect();
         // Impls for different instances of the type (`impl Input<Key>` and
