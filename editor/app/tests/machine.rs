@@ -1884,7 +1884,10 @@ pub fn plugin(app: &mut App) {
         !reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
         "{reports:?}"
     );
-    assert!(frames_run <= 5 + 3, "{frames_run} frames: {logs:?}");
+    // (A loaded CI machine suspended ten reads once: 15 frames. Were the
+    // quick path lost, each of the 250 reads would take a frame of its
+    // own, so 25 still tells them apart.)
+    assert!(frames_run <= 25, "{frames_run} frames: {logs:?}");
 }
 
 /// A plugin's open of a FIFO no one writes to ends at its bound (5 s):
