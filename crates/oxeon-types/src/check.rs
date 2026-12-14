@@ -1008,6 +1008,7 @@ pub struct CheckedLibrary {
     fns: HashMap<DefId, std::sync::Arc<FnInfo>>,
     adts: HashMap<DefId, AdtInfo>,
     adt_generics: HashMap<DefId, Vec<DefId>>,
+    adt_defaults: HashMap<DefId, Vec<Option<ast::Ty>>>,
     fn_bounds: HashMap<DefId, (Vec<ast::Ty>, Option<ast::Ty>)>,
     trait_bounds: HashMap<DefId, Vec<DefId>>,
     method_where: HashMap<(DefId, DefId), Vec<DefId>>,
@@ -1075,6 +1076,7 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         fns: tables.fns.clone(),
         adts: tables.adts.clone(),
         adt_generics: tables.adt_generics.clone(),
+        adt_defaults: tables.adt_defaults.clone(),
         fn_bounds: tables.fn_bounds.clone(),
         trait_bounds: tables.trait_bounds.clone(),
         method_where: tables.method_where.clone(),
@@ -1114,6 +1116,7 @@ impl CheckedLibrary {
     fn tables(&self) -> Tables<'_> {
         let mut tables = Tables::new(&self.res);
         tables.adt_generics = self.adt_generics.clone();
+        tables.adt_defaults = self.adt_defaults.clone();
         tables.add_library(self);
         tables
     }
@@ -1212,6 +1215,7 @@ pub fn check_on(
     };
     let mut tables = Tables::new(res);
     tables.adt_generics = library.adt_generics.clone();
+    tables.adt_defaults = library.adt_defaults.clone();
     tables.adt_lifetimes = library.adt_lifetimes.clone();
     adt_generics(before, &mut tables);
     adt_generics(after, &mut tables);
@@ -1304,6 +1308,9 @@ struct Tables<'a> {
     adts: HashMap<DefId, AdtInfo>,
     /// The generic parameters of each struct and enum.
     adt_generics: HashMap<DefId, Vec<DefId>>,
+    /// Their type parameters' defaults (`struct LazyLock<T, F = fn() -> T>`),
+    /// for each struct or enum that has one.
+    adt_defaults: HashMap<DefId, Vec<Option<ast::Ty>>>,
     /// Generic parameters bounded by `Fn(A, B) -> C` (or `FnMut`,
     /// `FnOnce`): the argument and result types.
     fn_bounds: HashMap<DefId, (Vec<ast::Ty>, Option<ast::Ty>)>,

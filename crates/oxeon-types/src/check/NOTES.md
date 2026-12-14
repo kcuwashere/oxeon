@@ -19,6 +19,7 @@ Facts only; add a line when a PR learns something a later agent would need.
 - Library source in `crates/oxeon-types/library/{core,alloc,std,bevy}`; most items need no checker change. `*.gen.ox` come from `src/prelude/generate.rs`: edit that, then `scripts/gen-library.sh` (`generated_library_is_current` fails otherwise).
 - Lang items: `#[lang = ".."]` collected in `resolve.rs` (`LangItem`, `collect_lang_items`, ~l.140/772). WASI imports: `__wasi_*` in `core/types.ox`, resolved in `resolve.rs` (~l.987). A new host function starts in `oxeon-host`.
 - A std item that works: flip its row in `crates/oxeon-compiler/tests/std_survey.tsv` (`missing` to `ok`) and check the roadmap.
+- Default type parameters: `Tables::adt_defaults` (structs/enums, filled in `lower` by `with_defaults` when fewer arguments are written) and `type_aliases` (aliases). A library interior-mutable type must hold `Cell`, `UnsafeCell` or an atomic so `changes_through_shared` (`items.rs`) finds it for mods' `static_in_mod`.
 - Needs a checker rule the library can't say (const-generic lengths): see `array.rs`, `ord.rs` (the checker picks the callee via `call_overrides`).
 
 ## Traps

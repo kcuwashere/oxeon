@@ -155,7 +155,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Let chains (`if let Some(x) = a && let Ok(y) = f(x)`, Rust 2024) in `if` and `while`
 - [ ] Collections and boxes in components
 - [x] Raw pointers as far as their address: `*const T` and `*mut T`, `as_ptr`/`as_mut_ptr` on text, slices and `Vec`s, `std::ptr::null`, `is_null`, `addr`, `cast`, comparisons, `p as usize`, `{:?}`
-- [ ] Raw pointers dereferenced in `unsafe` code, `&x as *const T`, `&raw const`/`&raw mut` and `addr_of!`/`addr_of_mut!` (Rust 2024's way to a `static mut`)
+- [ ] Raw pointers dereferenced in `unsafe` code (`*cell.get()` on an `UnsafeCell`), `&x as *const T`, `&raw const`/`&raw mut` and `addr_of!`/`addr_of_mut!` (Rust 2024's way to a `static mut`)
 - [ ] `core::arch::wasm32`: SIMD (`v128`, `f32x4_add`, ...) and memory intrinsics, with Rust's names (after the editor)
 
 ## M4: Bevy bridge
@@ -189,7 +189,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Enum and `Option` fields, in the game's types and mods' own: the game's enums declared for mods, values crossing by variant name, reflected as `DynamicEnum`s, saved by variant name, kept across hot reloads
 - [x] `String` and `Vec` fields in the game's types: contents copied into the call's data, read back checked (bounds, a budget, UTF-8), patched through `FromReflect`; command data snapshotted while the call holds the instance
 - [x] `String` and `Vec` fields in mods' own resources, kept from frame to frame by the host (not as guest addresses), at most 16 MiB a mod; a shared resource, or one with `impl Drop`, owning memory is refused, and so is a closure passed to `add_systems` (dropped without a word before)
-- [x] Mutable statics and `thread_local!` in mods refused, with a note pointing to resources and `Local<T>` (each call starts from fresh memory, so they'd silently reset): `static mut`, `static`s that change through `&` (atomics, `Mutex`, `RefCell`, `OnceLock`, ...) and `thread_local!`, in mods, editor plugins and a game's module (`static_in_mod`)
+- [x] Mutable statics and `thread_local!` in mods refused, with a note pointing to resources and `Local<T>` (each call starts from fresh memory, so they'd silently reset): `static mut`, `static`s that change through `&` (atomics, `Mutex`, `RefCell`, `OnceLock`, `LazyLock`, ...) and `thread_local!`, in mods, editor plugins and a game's module (`static_in_mod`)
 - [x] `Local<T>` for mods' systems and observers, kept by the host like a resource that owns memory (one per system, reset on reload, counted toward the 16 MiB)
 - [x] Closures as systems (`add_systems(Update, move || ..)`, with or without system parameters, in tuples, `chain`, `before`/`after`), their captures kept by the host like `Local<T>` (one per closure, changed across frames, reset on reload, counted toward the 16 MiB); a capture borrowing a local is refused with rustc's E0373/E0597
 - [x] `String` and `Vec` fields in mods' own components, kept by the host per entity (not as guest addresses), counted toward the 16 MiB and freed on despawn; a shared component, or one with `impl Drop`, owning memory is refused
@@ -331,6 +331,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Shared memory, atomics and a stack per thread in code generation (a mode the runtime turns on for programs that spawn); `std::sync::atomic`
 - [x] `std::thread::spawn`, `join`, `Builder` and `scope`; `Arc` with atomic counts and `Mutex` with poisoning, behind a `threads = N` grant; an error for deadlocks
 - [x] `RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier` and `mpsc` channels
+- [x] `LazyLock` (`static T: LazyLock<HashMap<..>> = LazyLock::new(|| ..)`), `OnceCell`, `LazyCell` and `UnsafeCell`, with structs' default type parameters (`LazyLock<T, F = fn() -> T>`)
 - [x] `static`s with interior mutability (`static NEXT: AtomicUsize`, `static M: Mutex<..>`): a `static` kept in memory, at one address, set by its initializer on first use (by one thread, the others waiting), and again after the host resets the heap (a mod's call, a frame)
 - [x] `static mut`, used in `unsafe` code: reading, assigning, and changing it through its fields, elements, methods and `&mut`; using one, or calling an `unsafe fn`, outside `unsafe` is E0133, and moving out of a `static` or changing one that isn't `mut` get rustc's messages (E0507, E0594, E0596)
 - [x] Qualified paths on any type (`<&T as Trait>::f`, `<(u8, bool) as Default>::default()`), keeping their trait: `<S as B>::f` is `B`'s when another of `S`'s traits has an `f` too (it was the first trait's); as values too (`map(<u32 as Clone>::clone)`)

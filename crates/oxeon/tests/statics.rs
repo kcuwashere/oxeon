@@ -143,6 +143,36 @@ pub fn plugin(app: &mut App) { app.add_systems(Update, tick); }
 }
 
 #[test]
+fn a_static_lazy_lock_is_refused() {
+    refused(
+        r#"
+use std::collections::HashMap;
+use std::sync::LazyLock;
+static NAMES: LazyLock<HashMap<u32, String>> = LazyLock::new(|| HashMap::from([(1, "one".to_string())]));
+fn tick() { println!("{:?}", NAMES.get(&1)); }
+pub fn plugin(app: &mut App) { app.add_systems(Update, tick); }
+"#,
+        "`static NAMES`, which changes through `&`",
+    );
+}
+
+#[test]
+fn static_unsafe_cells_are_refused() {
+    refused_static(
+        "use std::cell::UnsafeCell;\nstruct U(UnsafeCell<u32>);\nunsafe impl Sync for U {}\nstatic U1: U = U(UnsafeCell::new(0));",
+        "`static U1`",
+    );
+    refused_static(
+        "use std::cell::OnceCell;\nstruct O(OnceCell<u32>);\nunsafe impl Sync for O {}\nstatic O1: O = O(OnceCell::new());",
+        "`static O1`",
+    );
+    refused_static(
+        "use std::cell::LazyCell;\nstruct L(LazyCell<u32>);\nunsafe impl Sync for L {}\nstatic L1: L = L(LazyCell::new(|| 1));",
+        "`static L1`",
+    );
+}
+
+#[test]
 fn a_static_array_of_atomics_is_refused() {
     refused(
         r#"

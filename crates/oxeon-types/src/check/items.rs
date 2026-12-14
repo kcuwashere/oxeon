@@ -52,6 +52,7 @@ impl<'a> Tables<'a> {
             fns: HashMap::default(),
             adts: HashMap::default(),
             adt_generics: HashMap::default(),
+            adt_defaults: HashMap::default(),
             fn_bounds: HashMap::default(),
             trait_bounds: HashMap::default(),
             supertraits: HashMap::default(),
@@ -327,6 +328,31 @@ impl<'a> Tables<'a> {
         map
     }
 
+    /// Struct or enum `d`'s arguments, `given` followed by the defaults
+    /// of the parameters left out (which may name the ones before them:
+    /// `LazyLock<T, F = fn() -> T>`), if each of those has one.
+    fn with_defaults(&self, d: DefId, given: &[Ty], self_ty: &Ty) -> Option<Vec<Ty>> {
+        let defaults = self.adt_defaults.get(&d)?;
+        let generics = self.adt_generics.get(&d)?;
+        if given.is_empty() || given.len() > generics.len() {
+            return None;
+        }
+        let own: HashSet<DefId> = generics.iter().copied().collect();
+        let mut map: HashMap<DefId, Ty> = HashMap::default();
+        let mut args = Vec::with_capacity(generics.len());
+        for (i, g) in generics.iter().enumerate() {
+            let t = match given.get(i) {
+                Some(t) => t.clone(),
+                None => self
+                    .lower(defaults.get(i)?.as_ref()?, self_ty, &own)
+                    .subst(&map),
+            };
+            map.insert(*g, t.clone());
+            args.push(t);
+        }
+        Some(args)
+    }
+
     /// The type arguments written on `path`'s last segment.
     fn written_args(&self, path: &ast::Path, self_ty: &Ty, allowed: &HashSet<DefId>) -> Vec<Ty> {
         match path.segments.last().and_then(|s| s.args.as_ref()) {
@@ -421,6 +447,8 @@ impl<'a> Tables<'a> {
                                 };
                             let args = if given.len() == n {
                                 given
+                            } else if let Some(args) = self.with_defaults(d, &given, self_ty) {
+                                args
                             } else {
                                 vec![Ty::Unknown; n]
                             };
@@ -808,8 +836,9 @@ impl<'a> Tables<'a> {
     }
 
     /// Whether a value of `ty` can change through a shared reference: it
-    /// holds the library's `Cell` or an atomic (as `RefCell`, `Mutex`,
-    /// `RwLock`, `OnceLock` and `Condvar` do), in its fields, an enum's
+    /// holds the library's `Cell`, `UnsafeCell` or an atomic (as `RefCell`,
+    /// `OnceCell`, `LazyCell`, `Mutex`, `RwLock`, `OnceLock`, `LazyLock` and
+    /// `Condvar` do), in its fields, an enum's
     /// variants' fields or its type arguments (`Option<AtomicU32>`,
     /// `[Cell<u8>; 2]`).
     pub(crate) fn changes_through_shared(&self, ty: &Ty, seen: &mut HashSet<Ty>) -> bool {
@@ -827,7 +856,7 @@ impl<'a> Tables<'a> {
                 let module = def.parent.map(|p| self.res.def(p).name.as_str());
                 if library
                     && match module {
-                        Some("cell") => def.name == "Cell",
+                        Some("cell") => def.name == "Cell" || def.name == "UnsafeCell",
                         Some("sync_atomic") => def.name.starts_with("Atomic"),
                         _ => false,
                     }
@@ -1602,6 +1631,16 @@ pub(super) fn adt_generics(items: &[ast::Item], tables: &mut Tables) {
         };
         if let Some(def) = tables.named(name) {
             let g = tables.generics(generics);
+            let defaults: Vec<Option<ast::Ty>> = (generics.params.iter())
+                .filter_map(|p| match p {
+                    ast::GenericParam::Type { default, .. } => Some(default.clone()),
+                    ast::GenericParam::Const { .. } => Some(None),
+                    ast::GenericParam::Lifetime { .. } => None,
+                })
+                .collect();
+            if defaults.iter().any(Option::is_some) {
+                tables.adt_defaults.insert(def, defaults);
+            }
             tables.adt_generics.insert(def, g);
             if generics
                 .params

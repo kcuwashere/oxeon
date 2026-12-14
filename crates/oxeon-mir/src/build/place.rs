@@ -993,6 +993,27 @@ impl Builder<'_> {
         steps: &[Ty],
     ) -> Result<Place> {
         let target = steps.last().cloned().ok_or("indexes through `Deref`")?;
+        // `TABLE["one"]` on a `LazyLock<HashMap<..>>`: the map it
+        // dereferences to.
+        if let Ty::Adt(d, targs) = &target
+            && Some(*d) == self.res.lang(LangItem::HashMap)
+            && targs.len() == 2
+            && !self.writing
+        {
+            let (d, targs) = (*d, targs.clone());
+            let index_fn = (self.res.defs.iter())
+                .position(|x| x.parent == Some(d) && x.name == "index")
+                .map(|i| DefId(i as u32))
+                .ok_or("indexes a `HashMap`, but `HashMap::index` is missing")?;
+            let mut place = self.place_or_temp(vec)?;
+            let mut ty = self.ty(vec)?;
+            while let Ty::Ref(_, inner) | Ty::Box(inner) = ty {
+                place.projection.push(Projection::Deref);
+                ty = *inner;
+            }
+            let place = self.deref_through(place, steps, false)?;
+            return self.map_index_at(place, target, vec, index, index_fn, targs);
+        }
         if self.vec_elem(&target).is_none() {
             return Err("indexes something other than a `Vec` through `Deref`".to_owned());
         }
@@ -1081,15 +1102,29 @@ impl Builder<'_> {
             .position(|d| d.parent == Some(map_def) && d.name == "index")
             .map(|i| DefId(i as u32))
             .ok_or("indexes a `HashMap`, but `HashMap::index` is missing")?;
-        let Ty::Ref(_, key) = self.ty(index)? else {
-            return Err("indexes a map with a key that isn't a reference".to_owned());
-        };
         let mut place = self.place_or_temp(map)?;
         let mut ty = self.ty(map)?;
         while let Ty::Ref(_, inner) = ty {
             place.projection.push(Projection::Deref);
             ty = *inner;
         }
+        self.map_index_at(place, ty, map, index, index_fn, targs)
+    }
+
+    /// `map[key]` on the map (of type `ty`) at `place`, with `HashMap`'s
+    /// `index` (`index_fn`).
+    fn map_index_at(
+        &mut self,
+        place: Place,
+        ty: Ty,
+        map: &ast::Expr,
+        index: &ast::Expr,
+        index_fn: DefId,
+        targs: Vec<Ty>,
+    ) -> Result<Place> {
+        let Ty::Ref(_, key) = self.ty(index)? else {
+            return Err("indexes a map with a key that isn't a reference".to_owned());
+        };
         let r = self.rvalue_temp(Ty::Ref(false, Box::new(ty)), Rvalue::Ref(false, place));
         let k = self.index_value(index)?;
         let value = targs[1].clone();

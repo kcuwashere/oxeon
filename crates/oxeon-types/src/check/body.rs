@@ -292,6 +292,9 @@ impl Bodies<'_, '_> {
         let self_ty = self.ctx.last().map_or(Ty::Unknown, |c| c.self_ty.clone());
         let mut cx = FnCx::new(self.tables, self_ty.clone(), HashSet::default());
         let expected = self.tables.lower(ty, &self_ty, &HashSet::default());
+        // As a `let`'s: `LazyLock::new(|| ..)` where a `LazyLock<T>` (whose
+        // `F` is `fn() -> T`) is wanted takes the closure as a `fn` pointer.
+        cx.expected = Some(expected.clone());
         let actual = cx.expr(value);
         cx.coerce(&actual, &expected, value.span);
         // A program's constant uses the library as its functions do

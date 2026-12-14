@@ -4078,6 +4078,232 @@ pub mod std {
             }
         }
 
+        /// The one way to change a value through a shared reference (Rust's
+        /// `UnsafeCell`): `get` gives a raw pointer to it, and what's done
+        /// through that pointer is the program's to keep sound.
+        pub struct UnsafeCell<T> {
+            value: T,
+        }
+
+        impl<T> UnsafeCell<T> {
+            pub const fn new(value: T) -> UnsafeCell<T> {
+                UnsafeCell { value: value }
+            }
+            pub fn into_inner(self) -> T {
+                self.value
+            }
+            /// A pointer to the value, to change it through (as far as
+            /// Oxeon's raw pointers go: reading and writing through one
+            /// isn't there yet).
+            pub const fn get(&self) -> *mut T {
+                crate::__MutPtr { __addr: crate::__reinterpret::<&T, usize>(&self.value) }
+            }
+            /// The value, to change, through a shared reference: what
+            /// `get` gives, for the library's cells.
+            pub(crate) fn __slot(&self) -> &mut T {
+                crate::__mut(crate::__reinterpret::<&T, usize>(&self.value))
+            }
+            /// The value, to change, through a unique reference.
+            pub fn get_mut(&mut self) -> &mut T {
+                &mut self.value
+            }
+            /// A pointer to the value of the cell `this` points to.
+            pub const fn raw_get(this: *const UnsafeCell<T>) -> *mut T {
+                crate::__MutPtr { __addr: this.addr() }
+            }
+        }
+
+        impl<T: crate::Default> crate::Default for UnsafeCell<T> {
+            fn default() -> UnsafeCell<T> {
+                UnsafeCell::new(T::default())
+            }
+        }
+
+        impl<T> crate::From<T> for UnsafeCell<T> {
+            /// `UnsafeCell::new(value)`.
+            fn from(value: T) -> UnsafeCell<T> { UnsafeCell::new(value) }
+        }
+
+        impl<T> super::fmt::Debug for UnsafeCell<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                f.write_str("UnsafeCell { .. }")
+            }
+        }
+
+        /// A value set at most once, through a shared reference (Rust's
+        /// `OnceCell`; `OnceLock` is the one threads share).
+        pub struct OnceCell<T> {
+            inner: UnsafeCell<Option<T>>,
+        }
+
+        impl<T> OnceCell<T> {
+            pub const fn new() -> OnceCell<T> {
+                OnceCell { inner: UnsafeCell::new(None) }
+            }
+            /// The value, if it's set.
+            pub fn get(&self) -> Option<&T> {
+                self.inner.__slot().as_ref()
+            }
+            /// The value, to change, if it's set.
+            pub fn get_mut(&mut self) -> Option<&mut T> {
+                self.inner.get_mut().as_mut()
+            }
+            /// Sets the value, if it isn't set; else gives `value` back.
+            pub fn set(&self, value: T) -> Result<(), T> {
+                if self.get().is_some() {
+                    return Err(value);
+                }
+                *self.inner.__slot() = Some(value);
+                Ok(())
+            }
+            /// The value, set first by `f` if it isn't; `f` setting it
+            /// itself panics.
+            pub fn get_or_init<F: FnOnce() -> T>(&self, f: F) -> &T {
+                if self.get().is_none() {
+                    let value = f();
+                    if self.get().is_some() {
+                        panic!("reentrant init");
+                    }
+                    *self.inner.__slot() = Some(value);
+                }
+                self.get().unwrap()
+            }
+            /// The value, if it's set.
+            pub fn into_inner(self) -> Option<T> {
+                self.inner.into_inner()
+            }
+            /// Takes the value out, leaving it unset.
+            pub fn take(&mut self) -> Option<T> {
+                self.inner.get_mut().take()
+            }
+        }
+
+        impl<T> crate::Default for OnceCell<T> {
+            fn default() -> OnceCell<T> {
+                OnceCell::new()
+            }
+        }
+
+        impl<T> crate::From<T> for OnceCell<T> {
+            /// A cell already set to `value`.
+            fn from(value: T) -> OnceCell<T> {
+                OnceCell { inner: UnsafeCell::new(Some(value)) }
+            }
+        }
+
+        impl<T: Clone> Clone for OnceCell<T> {
+            fn clone(&self) -> OnceCell<T> {
+                match self.get() {
+                    Some(v) => OnceCell::from(v.clone()),
+                    None => OnceCell::new(),
+                }
+            }
+        }
+
+        impl<T: PartialEq> PartialEq for OnceCell<T> {
+            fn eq(&self, other: &OnceCell<T>) -> bool {
+                self.get() == other.get()
+            }
+        }
+
+        impl<T: Eq> Eq for OnceCell<T> {}
+
+        impl<T: super::fmt::Debug> super::fmt::Debug for OnceCell<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                match self.get() {
+                    Some(v) => write!(f, "OnceCell({:?})", v),
+                    None => write!(f, "OnceCell(<uninit>)"),
+                }
+            }
+        }
+
+        /// Where a `LazyCell` or `LazyLock` is: its function not called yet,
+        /// its value, or poisoned (the function panicked).
+        pub(crate) enum LazyState<T, F> {
+            Uninit(F),
+            Init(T),
+            Poisoned,
+        }
+
+        /// A value made by its function the first time it's used (Rust's
+        /// `LazyCell`; `LazyLock` is the one threads share).
+        pub struct LazyCell<T, F = fn() -> T> {
+            state: UnsafeCell<LazyState<T, F>>,
+        }
+
+        impl<T, F: FnOnce() -> T> LazyCell<T, F> {
+            pub const fn new(f: F) -> LazyCell<T, F> {
+                LazyCell { state: UnsafeCell::new(LazyState::Uninit(f)) }
+            }
+            /// The value, made first if it isn't.
+            pub fn force(this: &LazyCell<T, F>) -> &T {
+                if LazyCell::get(this).is_none() {
+                    // Poisoned while `f` runs: using the cell from inside
+                    // it panics, as does using it after `f` panicked.
+                    let state = this.state.__slot();
+                    match crate::std::mem::replace(state, LazyState::Poisoned) {
+                        LazyState::Uninit(f) => {
+                            let value = f();
+                            *this.state.__slot() = LazyState::Init(value);
+                        }
+                        _ => panic!("LazyCell instance has previously been poisoned"),
+                    }
+                }
+                LazyCell::get(this).unwrap()
+            }
+            /// The value, to change, made first if it isn't.
+            pub fn force_mut(this: &mut LazyCell<T, F>) -> &mut T {
+                LazyCell::force(this);
+                LazyCell::get_mut(this).unwrap()
+            }
+            /// The value, if it's made.
+            pub fn get(this: &LazyCell<T, F>) -> Option<&T> {
+                match &*this.state.__slot() {
+                    LazyState::Init(v) => Some(v),
+                    _ => None,
+                }
+            }
+            /// The value, to change, if it's made.
+            pub fn get_mut(this: &mut LazyCell<T, F>) -> Option<&mut T> {
+                match this.state.get_mut() {
+                    LazyState::Init(v) => Some(v),
+                    _ => None,
+                }
+            }
+        }
+
+        impl<T, F: FnOnce() -> T> Deref for LazyCell<T, F> {
+            type Target = T;
+            fn deref(&self) -> &T {
+                LazyCell::force(self)
+            }
+        }
+
+        impl<T, F: FnOnce() -> T> DerefMut for LazyCell<T, F> {
+            fn deref_mut(&mut self) -> &mut T {
+                LazyCell::force_mut(self)
+            }
+        }
+
+        impl<T: crate::Default> crate::Default for LazyCell<T> {
+            fn default() -> LazyCell<T> {
+                LazyCell::new(T::default)
+            }
+        }
+
+        impl<T: super::fmt::Debug, F> super::fmt::Debug for LazyCell<T, F> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                match &*self.state.__slot() {
+                    LazyState::Init(v) => write!(f, "LazyCell({:?})", v),
+                    _ => write!(f, "LazyCell(<uninit>)"),
+                }
+            }
+        }
+
+        impl<T> !Sync for UnsafeCell<T> {}
+        impl<T> !Sync for OnceCell<T> {}
+        impl<T, F> !Sync for LazyCell<T, F> {}
+
         impl<T> !Sync for Cell<T> {}
         impl<T: ?Sized> !Sync for RefCell<T> {}
     }
@@ -5252,6 +5478,100 @@ pub mod std {
 
         unsafe impl<T: Send> Send for OnceLock<T> {}
         unsafe impl<T: Send + Sync> Sync for OnceLock<T> {}
+
+        /// A value made by its function the first time it's used, by
+        /// whichever thread comes first (Rust's `LazyLock`): the usual
+        /// `static`'s that needs a function to make.
+        pub struct LazyLock<T, F = fn() -> T> {
+            once: Once,
+            state: super::cell::UnsafeCell<super::cell::LazyState<T, F>>,
+        }
+
+        impl<T, F: FnOnce() -> T> LazyLock<T, F> {
+            pub const fn new(f: F) -> LazyLock<T, F> {
+                LazyLock {
+                    once: Once::new(),
+                    state: super::cell::UnsafeCell::new(super::cell::LazyState::Uninit(f)),
+                }
+            }
+            /// The value, made first if it isn't.
+            pub fn force(this: &LazyLock<T, F>) -> &T {
+                if this.once.state.load(atomic::Ordering::Acquire) == 3 {
+                    panic!("LazyLock instance has previously been poisoned");
+                }
+                let state = this.state.__slot();
+                this.once.call_once(|| {
+                    match crate::std::mem::replace(state, super::cell::LazyState::Poisoned) {
+                        super::cell::LazyState::Uninit(f) => {
+                            let value = f();
+                            *state = super::cell::LazyState::Init(value);
+                        }
+                        _ => panic!("LazyLock instance has previously been poisoned"),
+                    }
+                });
+                LazyLock::get(this).unwrap()
+            }
+            /// The value, to change, made first if it isn't.
+            pub fn force_mut(this: &mut LazyLock<T, F>) -> &mut T {
+                LazyLock::force(this);
+                LazyLock::get_mut(this).unwrap()
+            }
+            /// The value, if it's made.
+            pub fn get(this: &LazyLock<T, F>) -> Option<&T> {
+                if !this.once.is_completed() {
+                    return None;
+                }
+                match &*this.state.__slot() {
+                    super::cell::LazyState::Init(v) => Some(v),
+                    _ => None,
+                }
+            }
+            /// The value, to change, if it's made.
+            pub fn get_mut(this: &mut LazyLock<T, F>) -> Option<&mut T> {
+                match this.state.get_mut() {
+                    super::cell::LazyState::Init(v) => Some(v),
+                    _ => None,
+                }
+            }
+        }
+
+        impl<T, F: FnOnce() -> T> Deref for LazyLock<T, F> {
+            type Target = T;
+            fn deref(&self) -> &T {
+                LazyLock::force(self)
+            }
+        }
+
+        impl<T, F: FnOnce() -> T> crate::DerefMut for LazyLock<T, F> {
+            fn deref_mut(&mut self) -> &mut T {
+                LazyLock::force_mut(self)
+            }
+        }
+
+        impl<T: crate::Default> crate::Default for LazyLock<T> {
+            fn default() -> LazyLock<T> {
+                LazyLock::new(T::default)
+            }
+        }
+
+        impl<T: super::fmt::Debug, F> super::fmt::Debug for LazyLock<T, F> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let made = if self.once.is_completed() {
+                    match &*self.state.__slot() {
+                        super::cell::LazyState::Init(v) => Some(v),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                match made {
+                    Some(v) => write!(f, "LazyLock({:?})", v),
+                    None => write!(f, "LazyLock(<uninit>)"),
+                }
+            }
+        }
+
+        unsafe impl<T: Sync + Send, F: Send> Sync for LazyLock<T, F> {}
 
         /// Lets a set number of threads wait for each other (Rust's
         /// `Barrier`): each `wait` returns once that many have called it.
