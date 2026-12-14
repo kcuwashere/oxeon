@@ -128,15 +128,7 @@ fn a_plugin_granted_fs_reaches_its_folders_only() {
         .unwrap();
     let lock = std::fs::read_to_string(config.join(PLUGINS_LOCK)).unwrap();
 
-    let (refused, reports, logs) = run(editor, 4);
-    assert!(refused.is_empty(), "{refused:?}");
-    assert!(
-        reports
-            .iter()
-            .any(|r| matches!(r, ModReport::Loaded { name, .. } if name == "files")),
-        "{reports:?}"
-    );
-    for line in [
+    let expected = [
         "read hello",
         "write out: ok",
         "write data: refused",
@@ -145,7 +137,17 @@ fn a_plugin_granted_fs_reaches_its_folders_only() {
         "read lock: refused",
         "write absolute: refused",
         "editor: ok",
-    ] {
+    ];
+    // (By the clock: a file call may end a frame later on a loaded machine.)
+    let (refused, reports, logs) = run_until(editor, &expected);
+    assert!(refused.is_empty(), "{refused:?}");
+    assert!(
+        reports
+            .iter()
+            .any(|r| matches!(r, ModReport::Loaded { name, .. } if name == "files")),
+        "{reports:?}"
+    );
+    for line in expected {
         assert!(logs.iter().any(|l| l == line), "{line}: {logs:?}");
     }
     // ("write out: ok" above is a write that ended. The plugin writes the
