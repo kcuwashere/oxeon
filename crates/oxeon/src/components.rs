@@ -168,6 +168,13 @@ pub(crate) struct KeptBytes(
 #[derive(Resource, Default)]
 pub(crate) struct ModKeptBytes(std::collections::HashMap<String, KeptBytes>);
 
+impl ModKeptBytes {
+    /// The count of the mod `mod_path`, if it has one.
+    pub fn get(&self, mod_path: &str) -> Option<&KeptBytes> {
+        self.0.get(mod_path)
+    }
+}
+
 impl KeptBytes {
     /// The count of the mod `mod_path` (a new one the first time).
     pub fn of_mod(world: &mut World, mod_path: &str) -> KeptBytes {
@@ -177,6 +184,12 @@ impl KeptBytes {
             .entry(mod_path.to_owned())
             .or_default()
             .clone()
+    }
+
+    /// What everything counted takes now.
+    pub fn total(&self) -> usize {
+        let counted = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        counted.values().fold(0, |a, n| a.saturating_add(*n))
     }
 
     /// Drops the count of the mod `mod_path`, unloaded, when none of its
@@ -658,6 +671,76 @@ pub(crate) fn insert_owned(world: &mut World, entity: Entity, id: ComponentId, v
             world.entity_mut(entity).insert_by_id(id, ptr);
         }
     });
+}
+
+/// A mod's component owning memory ([`mod_component`]): its value on
+/// `entity`.
+pub(crate) fn read_owned(world: &World, entity: Entity, id: ComponentId) -> Option<&Image> {
+    if !world
+        .get_resource::<ModComponents>()
+        .is_some_and(|c| c.is_owned(id))
+    {
+        return None;
+    }
+    let ptr = world.get_by_id(entity, id)?;
+    // SAFETY: a component owning memory holds an `OwnedValue`.
+    Some(unsafe { ptr.deref::<OwnedValue>() }.image())
+}
+
+/// Sets the mod `mod_path`'s component owning memory `id` on `entity` to
+/// `image` (adding it if the entity hasn't one), marking it changed: the
+/// host's own write (reflection, a save loaded), counted as a mod's
+/// system's is. `Err`, with nothing changed, if the mod's values would
+/// then own more than `cap` together, or the entity is gone.
+pub(crate) fn set_owned(
+    world: &mut World,
+    entity: Entity,
+    id: ComponentId,
+    image: Image,
+    mod_path: &str,
+    cap: usize,
+) -> Result<(), String> {
+    let rooms = KeptBytes::of_mod(world, mod_path);
+    match read_owned(world, entity, id).map(Image::room) {
+        Some(old) => {
+            let more = (image.room() as isize).saturating_sub(old as isize);
+            // (Counted from now on: the value replaces the old one below.)
+            let _ = rooms.set_with(&[], more, cap)?;
+            let value = world
+                .get_mut_by_id(entity, id)
+                .expect("the component was just read");
+            // SAFETY: a component owning memory holds an `OwnedValue`.
+            unsafe { value.into_inner().deref_mut::<OwnedValue>() }.replace_counted(image);
+        }
+        None => {
+            if world.get_entity(entity).is_err() {
+                return Err("the entity is gone".to_owned());
+            }
+            let mut images = rooms.reserve(vec![image], cap)?;
+            let value = images.next().expect("the image just reserved");
+            insert_owned(world, entity, id, value);
+        }
+    }
+    Ok(())
+}
+
+/// Sets the mod `mod_path`'s resource owning memory `name` (laid out as
+/// `layout`) to `image`, adding it if the mod hasn't: as [`set_owned`].
+pub(crate) fn set_kept_resource(
+    world: &mut World,
+    mod_path: &str,
+    name: &str,
+    layout: LayoutRef<'_>,
+    image: Image,
+    cap: usize,
+) -> Result<(), String> {
+    let rooms = KeptBytes::of_mod(world, mod_path);
+    let counted = rooms.set(&[(resource_name(mod_path, name), image.room())], cap)?;
+    if let Err(e) = set_mod_resource(world, mod_path, name, layout, Some(image)) {
+        rooms.restore(counted);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// A kept resource's value ([`mod_resource_component`]) on `entity`.

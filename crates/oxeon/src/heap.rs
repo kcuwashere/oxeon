@@ -240,15 +240,14 @@ impl Memory for NoMemory {
     }
 }
 
-/// Bytes in memory, for tests: `base` is the first one's address.
-#[cfg(test)]
+/// Bytes in memory (tests', and a value the host rebuilds,
+/// [`crate::reflect::rebuild`]): `base` is the first one's address.
 pub(crate) struct Bytes {
     pub base: u32,
     pub bytes: Vec<u8>,
     pub left: usize,
 }
 
-#[cfg(test)]
 impl Memory for Bytes {
     fn read(&mut self, ptr: u32, len: usize) -> Result<Vec<u8>, String> {
         if len > self.left {
@@ -268,6 +267,6 @@ impl Memory for Bytes {
     }
 
     fn handle(&mut self, _: u64, _: &'static TypeInfo) -> Result<Box<dyn PartialReflect>, String> {
-        Err("no handles in a test's memory".to_owned())
+        Err("no handles in these bytes".to_owned())
     }
 }
