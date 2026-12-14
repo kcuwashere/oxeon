@@ -655,6 +655,124 @@ pub fn plugin(app: &mut App) {
     assert_eq!(ticks, ["tick 1", "tick 2", "tick 3", "tick 4", "tick 5"]);
 }
 
+/// A writer reloaded, or unloaded, while its message is still in Bevy's
+/// two-frame window frees that message's room once: the next version
+/// (of the same path) can write up to the cap, nothing is freed twice.
+#[test]
+fn a_writer_reloaded_or_unloaded_with_its_message_in_flight_frees_the_room() {
+    let writer = |mb: u32| {
+        format!(
+            r#"
+#[derive(Message, Clone)]
+struct Blob {{ data: Vec<u8> }}
+
+fn write(mut done: Local<bool>, mut w: MessageWriter<Blob>) {{
+    if !*done {{
+        *done = true;
+        w.write(Blob {{ data: vec![7u8; {mb} << 20] }});
+    }}
+}}
+
+fn read(mut r: MessageReader<Blob>) {{
+    for b in r.read() {{
+        if b.data.len() == 15 << 20 {{ println!("ok"); }} else {{ println!("old"); }}
+    }}
+}}
+
+pub fn plugin(app: &mut App) {{
+    app.add_message::<Blob>();
+    app.add_systems(Update, (write, read).chain());
+}}
+"#
+        )
+    };
+    for unloading in [false, true] {
+        let mut app = game();
+        let (_, failed) = load_and_run(&mut app, &writer(10), 0);
+        assert!(failed.is_empty(), "{failed:?}");
+        if unloading {
+            app.world_mut().write_message(UnloadMod {
+                name: "owned.ox".to_owned(),
+            });
+            app.update();
+            logs(&mut app);
+        }
+        // 10 MiB are still in flight; 15 more fit only if they're freed.
+        let (said, failed) = load_and_run(&mut app, &writer(15), 8);
+        assert!(failed.is_empty(), "unloading {unloading}: {failed:?}");
+        assert_eq!(
+            said.iter().filter(|l| *l == "ok").count(),
+            1,
+            "unloading {unloading}: {said:?}"
+        );
+        // The room is whole again: another 15 MiB, once more.
+        let (said, failed) = load_and_run(&mut app, &writer(15), 8);
+        assert!(failed.is_empty(), "unloading {unloading}: {failed:?}");
+        assert_eq!(
+            said.iter().filter(|l| *l == "ok").count(),
+            1,
+            "unloading {unloading}: {said:?}"
+        );
+    }
+}
+
+/// An event owning memory frees its room whatever happens to it: an
+/// observer that fails, a trigger nested in an observer, no observer at
+/// all. 1 MiB each, 40 frames: a leak would pass the 16 MiB cap. The
+/// mod's other systems keep running.
+#[test]
+fn events_owning_memory_free_their_room_however_they_end() {
+    let source = r#"
+#[derive(Event)]
+struct Bad { data: Vec<u8> }
+
+#[derive(Event)]
+struct Outer { data: Vec<u8> }
+
+#[derive(Event)]
+struct Inner { data: Vec<u8> }
+
+#[derive(Event)]
+struct Lonely { data: Vec<u8> }
+
+fn trigger(mut commands: Commands) {
+    commands.trigger(Bad { data: vec![1u8; 1 << 20] });
+    commands.trigger(Outer { data: vec![2u8; 1 << 20] });
+    commands.trigger(Lonely { data: vec![3u8; 1 << 20] });
+}
+
+fn bad(b: On<Bad>) {
+    let v: Vec<u8> = Vec::new();
+    println!("unreachable {}", v[b.data.len()]);
+}
+
+fn outer(o: On<Outer>, mut commands: Commands) {
+    commands.trigger(Inner { data: vec![4u8; o.data.len()] });
+}
+
+fn inner(i: On<Inner>) { if i.data.len() == 1 << 20 { println!("inner"); } }
+
+fn tick() { println!("tick"); }
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(bad);
+    app.add_observer(outer);
+    app.add_observer(inner);
+    app.add_systems(Update, (trigger, tick));
+}
+"#;
+    let (said, failed) = load_and_run(&mut game(), source, 40);
+    assert!(failed.iter().all(|f| !f.contains("16 MiB")), "{failed:?}");
+    assert!(
+        said.iter().filter(|l| *l == "tick").count() >= 40,
+        "{said:?}"
+    );
+    assert!(
+        said.iter().filter(|l| *l == "inner").count() >= 30,
+        "{said:?}"
+    );
+}
+
 /// A message or event owning memory with an `impl Drop` is refused, as
 /// for resources and components: the host keeps the copy, and doesn't
 /// drop it in the mod.
