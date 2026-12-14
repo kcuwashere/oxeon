@@ -1089,6 +1089,42 @@ impl Checker<'_> {
                 }
             }
         }
+        // A closure kept by the host (an observer's, a system's) is
+        // `'static`: a borrow of a local it holds (`move || r.len()` with
+        // `r = &s`) would outlive it, as rustc's E0597 says.
+        for (b, block) in self.body.blocks.iter().enumerate() {
+            let Terminator::HostCall {
+                func: crate::HostFn::ObserveClosure(_) | crate::HostFn::SystemClosure(_),
+                args,
+                ..
+            } = &block.terminator
+            else {
+                continue;
+            };
+            let Some(Operand::Copy(closure)) = args.last() else {
+                continue;
+            };
+            if !reachable[b] {
+                continue;
+            }
+            for (l, loan) in loans.iter().enumerate() {
+                if loan.place.projection.contains(&Projection::Deref)
+                    || constant[loan.place.local.index()]
+                    || !carriers[l].contains(&closure.local)
+                {
+                    continue;
+                }
+                let what = self.describe(&loan.place);
+                self.error(
+                    Diagnostic::error(format!("`{what}` does not live long enough"), loan.span)
+                        .with_code("E0597")
+                        .with_label(
+                            block.terminator_span,
+                            format!("argument requires that `{what}` is borrowed for `'static`"),
+                        ),
+                );
+            }
+        }
         for (l, loan) in loans.iter().enumerate() {
             // A reference to a local mustn't outlive the function.
             if carriers[l].contains(&Local::RETURN)
@@ -1260,12 +1296,13 @@ impl Checker<'_> {
     }
 
     /// A closure observing an entity (`commands.entity(e).observe(..)`)
-    /// outlives the call, as Bevy's observers are `'static`: one that
+    /// or added as a system (`app.add_systems(Update, || ..)`) outlives
+    /// the call, as Bevy's observers and systems are `'static`: one that
     /// borrows a local is refused, as rustc refuses it.
     fn check_observers(&mut self, reachable: &[bool]) {
         for (b, block) in self.body.blocks.iter().enumerate() {
             let Terminator::HostCall {
-                func: crate::HostFn::ObserveClosure(id),
+                func: crate::HostFn::ObserveClosure(id) | crate::HostFn::SystemClosure(id),
                 ..
             } = &block.terminator
             else {
@@ -1277,7 +1314,8 @@ impl Checker<'_> {
             let Some(info) = self.types.closures.get(id) else {
                 continue;
             };
-            // An observer runs for each event: Bevy takes an `FnMut`.
+            // An observer runs for each event, a system each frame: Bevy
+            // takes an `FnMut`.
             if (self.consumes)(*id, &[]) {
                 self.error(
                     Diagnostic::error(

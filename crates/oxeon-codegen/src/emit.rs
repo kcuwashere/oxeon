@@ -1486,6 +1486,39 @@ impl Emitter<'_, '_> {
                         }
                         self.emit(I::Call(import));
                     }
+                    HostFn::SystemClosure(id) => {
+                        // The closure value (its captures) into its slot,
+                        // and the slot marked written, for the host to
+                        // copy once `plugin` returns.
+                        let place = match &args[0] {
+                            Operand::Copy(p) => Some(p),
+                            _ => None,
+                        };
+                        let value = match place.map(|p| self.access(p)).transpose()? {
+                            Some(Access::Memory {
+                                base,
+                                offset,
+                                layout,
+                            }) => Some((base, offset, layout.size)),
+                            // Nothing captured.
+                            _ => None,
+                        };
+                        let size = value.map_or(0, |(_, _, s)| s);
+                        let (state, slot) = self.calls.borrow_mut().system_slot(*id, size);
+                        if let Some((base, offset, size)) = value {
+                            self.emit(I::I32Const(slot as i32));
+                            self.push_address(base, offset);
+                            self.copy_bytes(size);
+                        }
+                        self.emit(I::I32Const(state as i32));
+                        self.emit(I::I32Const(1));
+                        self.emit(I::I32Store(wasm_encoder::MemArg {
+                            offset: 0,
+                            align: 2,
+                            target: wasm_encoder::MemArgTarget::Memory(0),
+                            ordering: None,
+                        }));
+                    }
                     HostFn::LogSave | HostFn::LogRestore => {
                         let name = if matches!(func, HostFn::LogSave) {
                             "log_save"

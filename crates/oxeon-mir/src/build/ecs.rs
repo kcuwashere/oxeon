@@ -197,6 +197,30 @@ impl Builder<'_> {
         Ok(())
     }
 
+    /// The closures `add_systems` is given (`move || ..`, in tuples,
+    /// `chain`, `before`, `after`, `run_if`'s receiver), each made in
+    /// turn and given to the host, which keeps its value as the system's
+    /// captures.
+    fn system_closures(&mut self, e: &ast::Expr) -> Result<()> {
+        match &e.kind {
+            ExprKind::Closure(_) => {
+                let Ty::Closure(id, generics) = self.ty(e)? else {
+                    return Err("adds a closure of an unknown type as a system".to_owned());
+                };
+                if !generics.is_empty() {
+                    return Err("adds a closure in a generic function as a system".to_owned());
+                }
+                let closure = self.expr(e)?;
+                self.host_call(HostFn::SystemClosure(id), vec![closure], Ty::Unit);
+                Ok(())
+            }
+            ExprKind::Paren(e) => self.system_closures(e),
+            ExprKind::Tuple(es) => es.iter().try_for_each(|e| self.system_closures(e)),
+            ExprKind::MethodCall { receiver, .. } => self.system_closures(receiver),
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn host_command(
         &mut self,
         host: &str,
@@ -209,8 +233,14 @@ impl Builder<'_> {
         match host {
             // `App`'s methods return the app, so calls chain.
             "app" => {
-                // Systems are read from the source, not run here.
-                self.expr(receiver)
+                // Systems are read from the source, not run here; a
+                // closure's captures are made here, for the host to keep
+                // (`add_systems(Update, move || ..)`).
+                let app = self.expr(receiver)?;
+                if let [_, systems] = args {
+                    self.system_closures(systems)?;
+                }
+                Ok(app)
             }
             "init_resource" => {
                 let app = self.expr(receiver)?;

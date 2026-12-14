@@ -53,6 +53,18 @@ pub fn plugin(app: &mut App) {
 
 A tuple registers several systems at once. `.chain()` runs them in the order written, so `clamp` always sees what `heal` did. Without it, Bevy may run them in either order, or at the same time when they use different data: mod systems run in parallel, as Rust systems do.
 
+A system can also be a closure, as in Bevy. What it captures stays its own from one frame to the next, so this one counts 1, 2, 3:
+
+```oxeon
+pub fn plugin(app: &mut App) {
+    let mut frames = 0u32;
+    app.add_systems(Update, move || {
+        frames += 1;
+        println!("frame {frames}");
+    });
+}
+```
+
 ## Queries
 
 `Query<D>` gives the entities that have the components `D` names. `D` is one component or a tuple of them:

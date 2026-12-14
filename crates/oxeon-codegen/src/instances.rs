@@ -42,6 +42,11 @@ pub(crate) enum Callee {
     /// as the observer the host calls, its environment (the copy of the
     /// captures the host keeps) first, then system parameters.
     Observer(u32),
+    /// A closure `plugin` adds as a system
+    /// (`app.add_systems(Update, move || ..)`): its body as the system
+    /// the host calls, its environment (the host's copy of the captures)
+    /// first, then system parameters.
+    ClosureSystem(u32),
     /// What drops a closure observer's captures, for the host
     /// ([`crate::capture_drop_name`]): `__dyn_drop_in_place` of the
     /// closure's type.
@@ -97,6 +102,10 @@ pub(crate) struct Instances<'r> {
     /// Each `static`'s state word and value, in the data after the string
     /// literals (zeros: not yet initialized).
     pub(crate) statics: HashMap<DefId, (u32, u32)>,
+    /// Where `plugin` leaves each closure system's value for the host
+    /// (its captures): a state word (1 once written), then the value, by
+    /// closure id. Exported as [`crate::system_captures_name`].
+    pub(crate) system_slots: HashMap<u32, (u32, u32)>,
     /// Structs the host can build: those with a host [`Layout`].
     pub(crate) host_layouts: HashSet<DefId>,
     pub(crate) types: &'r TypeckResults,
@@ -173,6 +182,24 @@ impl Instances<'_> {
         let value = STACK_TOP + self.strings.len() as u32;
         self.strings.extend(std::iter::repeat_n(0, size as usize));
         self.statics.insert(def, (state, value));
+        (state, value)
+    }
+
+    /// Where `plugin` writes the closure system `id`'s value of `size`
+    /// bytes ([`Self::system_slots`]): its state word and the value, 8
+    /// bytes after it (aligned to 8, as closure values need no more).
+    pub(crate) fn system_slot(&mut self, id: u32, size: u32) -> (u32, u32) {
+        if let Some(&at) = self.system_slots.get(&id) {
+            return at;
+        }
+        while !(STACK_TOP + self.strings.len() as u32).is_multiple_of(8) {
+            self.strings.push(0);
+        }
+        let state = STACK_TOP + self.strings.len() as u32;
+        self.strings.extend_from_slice(&[0; 8]);
+        let value = STACK_TOP + self.strings.len() as u32;
+        self.strings.extend(std::iter::repeat_n(0, size as usize));
+        self.system_slots.insert(id, (state, value));
         (state, value)
     }
 

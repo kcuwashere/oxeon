@@ -395,10 +395,13 @@ pub fn plugin(app: &mut App) { app.add_systems(Update, go); }
     );
 }
 
+/// A closure in `add_systems` runs as a system, keeping what it
+/// captured from frame to frame (a `Vec` here), as Bevy's `FnMut`
+/// systems do.
 #[test]
-fn a_closure_system_is_refused() {
+fn a_closure_system_keeps_its_captures() {
     let mut app = game();
-    let error = load(
+    load(
         &mut app,
         r#"
 pub fn plugin(app: &mut App) {
@@ -407,8 +410,235 @@ pub fn plugin(app: &mut App) {
 }
 "#,
     )
-    .unwrap_err();
-    assert!(error.contains("closure"), "{error}");
+    .unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 2));
+    assert_eq!(said, ["1", "2", "3"], "{:?}", reports(&mut app));
+}
+
+static RUST_CLOSURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[derive(Component)]
+struct Hp(u32);
+
+/// The closure systems of `CLOSURES`, in Rust: what Bevy prints.
+fn rust_closures(app: &mut App) {
+    fn named() {
+        RUST_CLOSURES.lock().unwrap().push("named".to_owned());
+    }
+    let start = 7u32;
+    app.add_systems(bevy_app::Startup, move |mut commands: Commands| {
+        commands.spawn(Hp(start));
+    });
+    let mut n = 0u32;
+    app.add_systems(Update, move || {
+        n += 1;
+        RUST_CLOSURES.lock().unwrap().push(format!("count {n}"));
+    });
+    let mut other = 100u32;
+    app.add_systems(Update, move || {
+        other += 1;
+        RUST_CLOSURES.lock().unwrap().push(format!("other {other}"));
+    });
+    let mut s = String::from("a");
+    app.add_systems(
+        Update,
+        (
+            move || {
+                s.push('b');
+                RUST_CLOSURES.lock().unwrap().push(format!("s {s}"));
+            },
+            named,
+        )
+            .chain(),
+    );
+    let step = 2u32;
+    app.add_systems(
+        Update,
+        (move |mut q: Query<&mut Hp>| {
+            for mut hp in &mut q {
+                hp.0 += step;
+                RUST_CLOSURES.lock().unwrap().push(format!("hp {}", hp.0));
+            }
+        })
+        .after(named),
+    );
+}
+
+const CLOSURES: &str = r#"
+#[derive(Component)]
+struct Hp(u32);
+
+fn named() {
+    println!("named");
+}
+
+pub fn plugin(app: &mut App) {
+    let start = 7u32;
+    app.add_systems(Startup, move |mut commands: Commands| {
+        commands.spawn(Hp(start));
+    });
+    let mut n = 0u32;
+    app.add_systems(Update, move || {
+        n += 1;
+        println!("count {n}");
+    });
+    let mut other = 100u32;
+    app.add_systems(Update, move || {
+        other += 1;
+        println!("other {other}");
+    });
+    let mut s = String::from("a");
+    app.add_systems(Update, (move || {
+        s.push('b');
+        println!("s {s}");
+    }, named).chain());
+    let step = 2u32;
+    app.add_systems(Update, (move |mut q: Query<&mut Hp>| {
+        for mut hp in &mut q {
+            hp.0 += step;
+            println!("hp {}", hp.0);
+        }
+    }).after(named));
+}
+"#;
+
+/// Closures as systems, as Bevy runs them: each its own system with its
+/// own captures (two counters apart), with and without system parameters
+/// (`Commands`, `Query`), in a `chain` with a named function and ordered
+/// `after` one; what they change of their captures kept across frames.
+#[test]
+fn closure_systems_run_as_in_bevy() {
+    let mut bevy = App::new();
+    rust_closures(&mut bevy);
+    for _ in 0..3 {
+        bevy.update();
+    }
+    let expected = RUST_CLOSURES.lock().unwrap().clone();
+    assert!(expected.contains(&"s abbb".to_owned()), "{expected:?}");
+    assert!(expected.contains(&"hp 13".to_owned()), "{expected:?}");
+
+    let mut app = game();
+    load(&mut app, CLOSURES).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 2));
+    assert_eq!(
+        sorted(said.clone()),
+        sorted(expected),
+        "{:?}",
+        reports(&mut app)
+    );
+    // In order where the order says so: `s` before `named` before `hp`.
+    let at = |l: &str| said.iter().position(|s| s == l).unwrap();
+    assert!(
+        at("s ab") < at("named") && at("named") < at("hp 9"),
+        "{said:?}"
+    );
+}
+
+fn sorted(mut v: Vec<String>) -> Vec<String> {
+    v.sort();
+    v
+}
+
+/// A reload makes the closure systems anew: their captures start again
+/// from what the new `plugin` gives.
+#[test]
+fn a_reload_starts_closure_captures_again() {
+    let source = r#"
+pub fn plugin(app: &mut App) {
+    let mut n = 0u32;
+    let mut s = String::new();
+    app.add_systems(Update, move || {
+        n += 1;
+        s.push('x');
+        println!("{n} {s}");
+    });
+}
+"#;
+    let mut app = game();
+    load(&mut app, source).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 2));
+    assert_eq!(said, ["1 x", "2 xx", "3 xxx"]);
+    load(&mut app, &format!("{source}\n// changed")).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 1));
+    // (The old version ran in the frame the new one loaded in.)
+    assert_eq!(said, ["4 xxxx", "1 x", "2 xx"]);
+}
+
+/// Closures chained with each other run in order. One capturing a value
+/// whose type has `impl Drop` isn't kept yet (as a `Local` of one isn't):
+/// it doesn't run, and the mod is told why.
+#[test]
+fn chained_closures_run_in_order_and_drop_captures_are_refused() {
+    let source = r#"
+struct Loud(u32);
+impl Drop for Loud {
+    fn drop(&mut self) { println!("drop {}", self.0); }
+}
+
+pub fn plugin(app: &mut App) {
+    let mut n = 0u32;
+    let m = 5u32;
+    app.add_systems(Update, (move || { n += 1; println!("first {n}"); }, move || {
+        println!("then {m}");
+    }).chain());
+    let loud = Loud(5);
+    app.add_systems(Update, move || println!("loud {}", loud.0));
+}
+"#;
+    let mut app = game();
+    app.world_mut().write_message(LoadModSource {
+        name: "owned.ox".to_owned(),
+        source: source.to_owned(),
+    });
+    let mut said = Vec::new();
+    let mut reported = String::new();
+    for _ in 0..3 {
+        app.update();
+        said.extend(logs(&mut app));
+        for r in reports(&mut app) {
+            reported.push_str(&format!("{r:?}\n"));
+        }
+    }
+    assert!(reported.contains("impl Drop"), "{reported}");
+    assert!(
+        said.starts_with(&["first 1".to_owned(), "then 5".to_owned()]),
+        "{said:?}"
+    );
+    assert!(!said.iter().any(|l| l.starts_with("loud")), "{said:?}");
+}
+
+/// A closure system's captures are `'static`, as Bevy's systems are: one
+/// borrowing a local, or moving in a reference to one, is refused with
+/// rustc's error (E0373, E0597); one consuming its captures is `FnOnce`
+/// (E0525).
+#[test]
+fn closure_systems_borrowing_locals_are_refused() {
+    for (body, code) in [
+        (
+            "let n = 1u32;\n    app.add_systems(Update, || println!(\"{n}\"));",
+            "E0373",
+        ),
+        (
+            "let s = String::from(\"a\");\n    let r = &s;\n    app.add_systems(Update, move || println!(\"{r}\"));",
+            "E0597",
+        ),
+        (
+            "let s = String::from(\"a\");\n    app.add_systems(Update, move || drop(s));",
+            "E0525",
+        ),
+    ] {
+        let mut app = game();
+        let error = load(
+            &mut app,
+            &format!("pub fn plugin(app: &mut App) {{\n    {body}\n}}"),
+        )
+        .unwrap_err();
+        assert!(error.contains(code), "{code}: {error}");
+    }
 }
 
 const NESTED: &str = r#"

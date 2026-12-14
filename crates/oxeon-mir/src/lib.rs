@@ -866,6 +866,10 @@ pub enum HostFn {
     /// entity, with its own copy of what it captures (args: entity bits,
     /// the closure value).
     ObserveClosure(u32),
+    /// `app.add_systems(Update, move || ..)` in `plugin`: the closure with
+    /// this id runs as a system, with its own copy of what it captures
+    /// (args: the closure value), which the host keeps between runs.
+    SystemClosure(u32),
     /// `writer.write(message)`: sends a message of this type (args: the
     /// message).
     Write(Ty),

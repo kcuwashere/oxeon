@@ -1271,7 +1271,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         } else if let Ty::Tuple(ts) = &base
                             && self.t.vec_def.is_some()
                             && !ts.iter().any(|t| {
-                                matches!(self.deep(t), Ty::FnDef(..) | Ty::FnPtr(..) | Ty::Tuple(_))
+                                matches!(
+                                    self.deep(t),
+                                    Ty::FnDef(..) | Ty::FnPtr(..) | Ty::Closure(..) | Ty::Tuple(_)
+                                )
                             })
                         {
                             // A tuple's methods are its traits' impls (a

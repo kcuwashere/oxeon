@@ -335,18 +335,29 @@ fn plan(
                         system.name
                     ));
                 }
+                SystemParam::Captures { .. } if index != 0 => {
+                    return Err("a closure's captures go first".to_owned());
+                }
                 // A closure observer's captures, before its `On<E>`.
-                SystemParam::Captures { size, heap, .. } => {
-                    if index != 0 || system.schedule.as_deref() != Some(ENTITY_OBSERVER) {
-                        return Err(
-                            "a closure's captures go first, in an observer of an entity".to_owned()
-                        );
-                    }
+                SystemParam::Captures { size, heap, .. }
+                    if system.schedule.as_deref() == Some(ENTITY_OBSERVER) =>
+                {
                     Param::Captures {
                         size: *size as usize,
                         heap: heap.clone(),
                     }
                 }
+                SystemParam::Captures { .. } if system.schedule.as_deref() == Some(OBSERVER) => {
+                    return Err("an observer `add_observer` adds isn't a closure".to_owned());
+                }
+                // A closure system's (`app.add_systems(Update, move ||
+                // ..)`): kept as its `Local`s are, from the value `plugin`
+                // gave (`Runner::new`), so no export starts them.
+                SystemParam::Captures { size, heap, .. } => Param::Local {
+                    size: *size as usize,
+                    heap: heap.clone(),
+                    default: String::new(),
+                },
                 SystemParam::On { ty, .. }
                     if index
                         != usize::from(matches!(
@@ -682,6 +693,8 @@ struct SystemState {
 #[derive(Default)]
 struct Locals {
     values: HashMap<usize, crate::captures::Image>,
+    /// Why a closure system's captures weren't kept, if they weren't.
+    missing: Option<String>,
     /// The mod, and the system's number among all systems (what its
     /// `Local`s are counted under).
     owner: Option<(Arc<LoadedMod>, u64)>,
@@ -869,6 +882,16 @@ fn start_locals(
         };
         if locals.values.contains_key(&index) {
             continue;
+        }
+        // A closure system's captures, which `plugin` gives.
+        if default.is_empty() {
+            return Err(host(format!(
+                "the closure's captures weren't kept: {}",
+                locals
+                    .missing
+                    .as_deref()
+                    .unwrap_or("its `add_systems` didn't run in `plugin`")
+            )));
         }
         let base = instance.global_i32("oxeon_data_base").unwrap_or(0) as usize;
         let limit = m.runtime.config().max_memory_bytes;
@@ -2030,10 +2053,35 @@ impl Runner {
         // Each Bevy system its own number, for its `Local`s.
         static RUNNERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let mut state = SystemState::default();
-        state.locals.owner = Some((
-            m.clone(),
-            RUNNERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        ));
+        let number = RUNNERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        state.locals.owner = Some((m.clone(), number));
+        // A closure system: its captures as `plugin` left them, kept as a
+        // `Local` (parameter 0) from its first call on.
+        if let Some(SystemParam::Captures { .. }) = system.params.first()
+            && system.schedule.as_deref() != Some(ENTITY_OBSERVER)
+        {
+            let given = m
+                .system_captures
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&system.name)
+                .cloned();
+            let limit = m.runtime.config().max_memory_bytes;
+            let cap = crate::components::KeptBytes::cap(limit);
+            let kept = given
+                .unwrap_or_else(|| Err("`plugin` didn't add it".to_owned()))
+                .and_then(|image| {
+                    let name = crate::components::KeptBytes::local_name(number, 0);
+                    let _ = m.kept_bytes.set(&[(name, image.room())], cap)?;
+                    Ok(image)
+                });
+            match kept {
+                Ok(image) => {
+                    state.locals.values.insert(0, image);
+                }
+                Err(why) => state.locals.missing = Some(why),
+            }
+        }
         let runner = Runner {
             m: m.clone(),
             system: system.clone(),

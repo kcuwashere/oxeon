@@ -62,6 +62,11 @@ pub(crate) struct LoadedMod {
     /// What its closure observers captured, to drop in the mod: their
     /// observers went (`crate::captures::run_drops`).
     pub capture_drops: crate::captures::DropQueue,
+    /// What the closures `plugin` added as systems captured
+    /// (`app.add_systems(Update, move || ..)`), by system, as its run
+    /// left them (or why they weren't kept): each system's first value,
+    /// kept as its `Local`s are from there.
+    pub system_captures: Mutex<HashMap<String, Result<crate::captures::Image, String>>>,
     /// What its resources own, kept by the host between calls.
     pub kept_bytes: crate::components::KeptBytes,
     /// Those of them that are components, resolved when the mod loaded,
@@ -551,6 +556,9 @@ pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFai
     {
         result = Err(CallFailure::from(e));
     }
+    if result.is_ok() {
+        keep_system_captures(world, m, &mut instance);
+    }
     m.give_back(instance);
     // Bevy's `App` gives no `Commands`: a mod triggers events from its
     // systems and observers, where the limits on triggers apply.
@@ -581,6 +589,58 @@ pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFai
     m.kept_bytes.count(world, &m.path);
     added?;
     result.map(|_| ())
+}
+
+/// Copies what each closure `plugin` added as a system captured, with
+/// what it owns, while the call's memory is still there: its value is
+/// where the module's `{closure@id} captures` global says, after a state
+/// word the call set to 1 (0: the `add_systems` adding it didn't run).
+fn keep_system_captures(world: &World, m: &LoadedMod, instance: &mut ModInstance) {
+    use crate::heap::Memory as _;
+    let memory = m.runtime.config().max_memory_bytes;
+    let cap = crate::components::KeptBytes::cap(memory);
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let mut kept = HashMap::new();
+    for info in m.systems.iter() {
+        let Some(oxeon_compiler::SystemParam::Captures { size, heap, .. }) = info.params.first()
+        else {
+            continue;
+        };
+        if info.schedule.as_deref() == Some(oxeon_compiler::ENTITY_OBSERVER) {
+            continue;
+        }
+        let Some(global) = info
+            .name
+            .strip_suffix(" system")
+            .map(|n| format!("{n} captures"))
+        else {
+            continue;
+        };
+        let image = (|| {
+            let Some(at) = instance.global_i32(&global) else {
+                // (A closure capturing nothing has no slot when its
+                // `add_systems` wasn't compiled.)
+                return match *size {
+                    0 => Ok(crate::captures::Image::default()),
+                    _ => Err("its captures weren't given".to_owned()),
+                };
+            };
+            let mut mem = crate::heap::Live::new(instance, memory, &m.handles, &registry);
+            let state = mem.read((at as u32).wrapping_sub(8), 4)?;
+            if state != [1, 0, 0, 0] {
+                return Err(
+                    "the `add_systems` adding it didn't run in `plugin`, so it has no captures"
+                        .to_owned(),
+                );
+            }
+            let root = mem.read(at as u32, *size as usize)?;
+            crate::captures::save_within(heap, root, &mut mem, cap, &|| {
+                crate::components::KeptBytes::too_much(cap)
+            })
+        })();
+        kept.insert(info.name.clone(), image);
+    }
+    *m.system_captures.lock().unwrap_or_else(|e| e.into_inner()) = kept;
 }
 
 /// Adds the resources `plugin`'s `calls` add, if it `ran` well, and
@@ -1911,6 +1971,7 @@ fn spawn(mut commands: Commands) {
             entity_observers: Mutex::new(Some(Vec::new())),
             observer_counts: Default::default(),
             capture_drops: Default::default(),
+            system_captures: Default::default(),
             kept_bytes: Default::default(),
             components,
             message_fns: HashMap::new(),
