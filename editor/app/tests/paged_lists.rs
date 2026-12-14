@@ -101,6 +101,10 @@ fn tick(mut pages: ResMut<Pages>) {
                 pages.session = session.get("id").and_then(|id| id.as_u64()).unwrap_or(0) as u32;
                 pages.attached = true;
             }
+            // (A slow CI machine can leave the game's first answer past
+            // the plugin's 100 ms: tried again next frame, as a page that
+            // timed out is.)
+            Err(e) if e.code == "unreachable" => {}
             Err(e) => info!("attach: {} ({})", e.message, e.code),
         }
         return;
