@@ -82,18 +82,14 @@ pub(crate) struct OwnedValue {
 }
 
 impl OwnedValue {
-    /// `image`, its room counted in `rooms` (once [`KeptBytes::check_more`]
-    /// let it in).
-    pub fn new(image: Image, rooms: &KeptBytes) -> OwnedValue {
-        rooms.add_components(image.room() as isize);
-        OwnedValue {
-            image,
-            rooms: rooms.clone(),
-        }
-    }
-
     pub fn image(&self) -> &Image {
         &self.image
+    }
+
+    /// The value, to change in place what doesn't change its room (the
+    /// entities it names).
+    pub fn image_mut(&mut self) -> &mut Image {
+        &mut self.image
     }
 
     /// Replaces the value, whose room the caller counted
@@ -106,6 +102,43 @@ impl OwnedValue {
 impl Drop for OwnedValue {
     fn drop(&mut self) {
         self.rooms.add_components(-(self.image.room() as isize));
+    }
+}
+
+/// The values a call's commands insert into components owning memory,
+/// copied when it returned, in the order they're inserted: their room
+/// counted in the mod's [`KeptBytes`] from then on ([`KeptBytes::reserve`]),
+/// so systems of one mod running at once can't take more than the cap
+/// together. Each becomes an [`OwnedValue`] as it applies
+/// ([`OwnedImages::next`]); those left when this is dropped (a call
+/// failing after its check, commands not applied) stop counting.
+#[derive(Default)]
+pub(crate) struct OwnedImages {
+    images: std::collections::VecDeque<Image>,
+    rooms: Option<KeptBytes>,
+}
+
+impl OwnedImages {
+    /// The next value, now the component's: its room stays counted
+    /// until the [`OwnedValue`] is dropped.
+    pub fn next(&mut self) -> Option<OwnedValue> {
+        let image = self.images.pop_front()?;
+        Some(OwnedValue {
+            image,
+            rooms: self.rooms.clone()?,
+        })
+    }
+}
+
+impl Drop for OwnedImages {
+    fn drop(&mut self) {
+        if let Some(rooms) = &self.rooms {
+            let left = self
+                .images
+                .iter()
+                .fold(0usize, |a, i| a.saturating_add(i.room()));
+            rooms.add_components(-(left as isize));
+        }
     }
 }
 
@@ -144,27 +177,56 @@ impl KeptBytes {
             .clone()
     }
 
+    /// Drops the count of the mod `mod_path`, unloaded, when none of its
+    /// components owning memory is left (nor reserved): a mod loaded
+    /// under that path again starts a new one.
+    pub fn forget_mod(world: &mut World, mod_path: &str) {
+        let Some(mut all) = world.get_resource_mut::<ModKeptBytes>() else {
+            return;
+        };
+        let unused = all.0.get(mod_path).is_some_and(|k| {
+            let counted = k.0.lock().unwrap_or_else(|e| e.into_inner());
+            counted.get(COMPONENTS).copied().unwrap_or(0) == 0
+        });
+        if unused {
+            all.0.remove(mod_path);
+        }
+    }
+
     /// Counts `delta` more bytes for the mod's components owning memory
     /// (fewer if negative).
     fn add_components(&self, delta: isize) {
         let mut counted = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let n = counted.entry(COMPONENTS.to_owned()).or_default();
+        debug_assert!(
+            n.checked_add_signed(delta).is_some(),
+            "components owning memory uncounted past 0 ({n} {delta:+})"
+        );
         *n = n.saturating_add_signed(delta);
     }
 
-    /// `Err` if the mod's components owning memory can't take `more`
-    /// bytes with what everything takes now (the components a call
-    /// spawns or inserts: counted as they're added, by [`OwnedValue`]).
-    pub fn check_more(&self, more: usize, cap: usize) -> Result<(), String> {
-        if more == 0 {
-            return Ok(());
+    /// Counts `images`, the values a call's commands insert into
+    /// components owning memory, all or none: `Err` if they'd take more
+    /// than `cap` with what everything takes now (the reservations of
+    /// the mod's other systems' calls not applied yet among them).
+    pub fn reserve(&self, images: Vec<Image>, cap: usize) -> Result<OwnedImages, String> {
+        if images.is_empty() {
+            return Ok(OwnedImages::default());
         }
-        let counted = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let more = images
+            .iter()
+            .fold(0usize, |a, i| a.saturating_add(i.room()));
+        let mut counted = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let total = counted.values().fold(more, |a, r| a.saturating_add(*r));
         if total > cap {
             return Err(Self::too_much(cap));
         }
-        Ok(())
+        let n = counted.entry(COMPONENTS.to_owned()).or_default();
+        *n = n.saturating_add(more);
+        Ok(OwnedImages {
+            images: images.into(),
+            rooms: Some(self.clone()),
+        })
     }
 
     /// The most a mod's resources may own together: 16 MiB, or the mod's
@@ -1352,17 +1414,15 @@ mod tests {
         // Never read or written as bytes.
         let rooms = KeptBytes::default();
         let e = world.spawn_empty().id();
-        insert_owned(
-            &mut world,
-            e,
-            id,
-            OwnedValue::new(Image::plain(vec![0; 12]), &rooms),
-        );
+        let plain = |n: usize| vec![Image::plain(vec![0; n])];
+        let mut reserved = rooms.reserve(plain(12), 24).expect("room");
+        insert_owned(&mut world, e, id, reserved.next().expect("one"));
         assert_eq!(read_bytes(&world, e, id, 12), None);
         assert!(!write_bytes(&mut world, e, id, &[0; 12]));
-        assert!(rooms.check_more(KeptBytes::cap(24) - 12, 24).is_ok());
-        assert!(rooms.check_more(KeptBytes::cap(24) - 11, 24).is_err());
+        assert!(rooms.reserve(plain(13), 24).is_err());
+        // Reserved, then not applied: given back.
+        drop(rooms.reserve(plain(12), 24).expect("room"));
         world.despawn(e);
-        assert!(rooms.check_more(24, 24).is_ok());
+        assert!(rooms.reserve(plain(24), 24).is_ok());
     }
 }

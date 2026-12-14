@@ -1339,6 +1339,7 @@ fn install_mods(world: &mut World) {
                     } else {
                         components::remove_mod_resources(world, &old.m.path);
                     }
+                    components::KeptBytes::forget_mod(world, &old.m.path);
                 }
             }
             Pending::Install {

@@ -1783,7 +1783,7 @@ impl Call<'_, '_, '_, '_, '_> {
                 }
             }
             mem.record = true;
-            bridge::check_commands(registry, m, &calls, &mut mem)?;
+            mem.snapshot.owned = bridge::check_commands(registry, m, &calls, &mut mem)?;
             // Last, as it counts them: its triggers, within the limits on
             // mods' triggers.
             let n = calls
@@ -2626,7 +2626,8 @@ fn apply(
     let outer = world
         .get_resource_mut::<ModTriggers>()
         .map(|mut t| std::mem::replace(&mut t.depth, depth + 1));
-    let result = bridge::apply_commands(world, &registry.read(), m, calls, snapshot, depth);
+    let owned = std::mem::take(&mut snapshot.owned);
+    let result = bridge::apply_commands(world, &registry.read(), m, calls, snapshot, owned, depth);
     if let (Some(outer), Some(mut t)) = (outer, world.get_resource_mut::<ModTriggers>()) {
         t.depth = outer;
     }

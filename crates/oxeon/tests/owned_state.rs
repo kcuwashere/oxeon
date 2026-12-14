@@ -1711,6 +1711,152 @@ pub fn plugin(app: &mut App) { app.add_systems(Update, (pile, count).chain()); }
     );
 }
 
+/// Systems of one mod running in one frame share the room: what each
+/// call spawns is reserved when it returns, before any applies, so two
+/// spawning 10 MiB each in one frame can't both have it, and the count
+/// never passes the cap.
+#[test]
+fn systems_spawning_in_one_frame_share_the_room() {
+    let (said, failed) = load_and_run(
+        &mut game(),
+        r#"
+#[derive(Component)]
+struct Blob(Vec<u8>);
+
+fn one(mut commands: Commands) { commands.spawn(Blob(vec![0; 10 << 20])); }
+
+fn two(mut commands: Commands) { commands.spawn(Blob(vec![0; 10 << 20])); }
+
+fn count(q: Query<&Blob>) {
+    let mut n = 0;
+    for b in &q {
+        n += b.0.len() >> 20;
+    }
+    println!("{n}");
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, (one, two));
+    app.add_systems(PostUpdate, count);
+}
+"#,
+        4,
+    );
+    // The first frame: one of them spawns, the other is refused; the next,
+    // the one left is refused too.
+    assert!(said.len() >= 3, "{said:?}");
+    assert!(said.iter().all(|l| l == "10"), "{said:?} {failed:?}");
+    assert_eq!(failed.len(), 2, "{failed:?}");
+    assert!(
+        failed
+            .iter()
+            .all(|e| e.contains("16 MiB") && e.contains("components")),
+        "{failed:?}"
+    );
+}
+
+/// Inserting over a value, or the game removing it, frees what the old
+/// one took: a mod doing either each frame runs on.
+#[test]
+fn replaced_and_removed_components_free_their_room() {
+    /// Marks what the game strips each frame.
+    #[derive(Component, bevy_reflect::Reflect, Default)]
+    #[reflect(Component)]
+    struct Doomed;
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        AssetPlugin::default(),
+        OxeonPlugin::default(),
+    ))
+    .register_type::<Doomed>()
+    .expose_to_mods::<Doomed>()
+    .add_systems(
+        PostUpdate,
+        |mut commands: Commands, q: Query<Entity, With<Doomed>>| {
+            for e in &q {
+                commands.entity(e).retain::<Doomed>();
+            }
+        },
+    );
+    app.finish();
+    app.cleanup();
+    let (said, failed) = load_and_run(
+        &mut app,
+        r#"
+#[derive(Component)]
+struct Kept(Vec<u8>);
+
+#[derive(Component)]
+struct Gone(Vec<u8>);
+
+fn setup(mut commands: Commands) { commands.spawn(Kept(Vec::new())); }
+
+fn churn(mut commands: Commands, q: Query<(Entity, &Kept)>) {
+    for (e, k) in &q {
+        println!("{}", k.0.len());
+        // Over the value it holds: 4 MiB each time.
+        commands.entity(e).insert(Kept(vec![1; 4 << 20]));
+    }
+    // Removed by the game after this frame: 4 MiB each time.
+    commands.spawn((Gone(vec![2; 4 << 20]), Doomed));
+}
+
+pub fn plugin(app: &mut App) { app.add_systems(Startup, setup); app.add_systems(Update, churn); }
+"#,
+        20,
+    );
+    assert!(failed.is_empty(), "{failed:?}");
+    assert!(said.len() >= 20, "{}", said.len());
+    assert!(said.iter().skip(1).all(|l| l == "4194304"), "{said:?}");
+}
+
+/// A reload that changes the layout of a component owning memory removes
+/// the old values (they aren't moved to the new layout yet), and what
+/// they took stops counting.
+#[test]
+fn a_reload_changing_an_owning_components_layout_removes_its_values() {
+    let mut app = game();
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    let source = |fields: &str, value: &str| {
+        format!(
+            r#"
+#[derive(Component)]
+struct Blob({fields});
+
+fn pile(mut commands: Commands, q: Query<&Blob>) {{
+    let mut n = 0;
+    for _ in &q {{
+        n += 1;
+    }}
+    println!("{{n}}");
+    if n == 0 {{
+        commands.spawn(Blob({value}));
+    }}
+}}
+
+pub fn plugin(app: &mut App) {{ app.add_systems(Update, pile); }}
+"#
+        )
+    };
+    load(&mut app, &source("Vec<u8>", "vec![0; 12 << 20]")).unwrap();
+    run(&mut app, 2);
+    load(&mut app, &source("Vec<u8>, u32", "vec![0; 12 << 20], 1")).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 3));
+    let failed: Vec<_> = reports(&mut app)
+        .into_iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f.error),
+            _ => None,
+        })
+        .collect();
+    // The old value went: the new version finds none, and its 12 MiB fit.
+    assert!(said.contains(&"0".to_owned()), "{said:?}");
+    assert_eq!(said.last().map(String::as_str), Some("1"), "{said:?}");
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
 /// Growing a component in place past the room fails the call too, and
 /// keeps the value it had.
 #[test]
