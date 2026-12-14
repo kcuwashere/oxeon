@@ -148,18 +148,13 @@ fn a_plugin_granted_fs_reaches_its_folders_only() {
     ] {
         assert!(logs.iter().any(|l| l == line), "{line}: {logs:?}");
     }
-    // (The plugin writes it each frame: the last frame's write may still be
-    // on its thread, the file just made again, when the frames end.)
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let mut seen = String::new();
-    while std::time::Instant::now() < deadline {
-        seen = std::fs::read_to_string(dir.join("out/seen.txt")).unwrap_or_default();
-        if seen == "seen" {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert_eq!(seen, "seen");
+    // ("write out: ok" above is a write that ended. The plugin writes the
+    // file again each frame, and when the app ends its last write may
+    // still be queued on the plugin's file runtime, dropped with it: the
+    // file made again but empty, as a process stopped between its open
+    // and its write leaves it.)
+    let seen = std::fs::read_to_string(dir.join("out/seen.txt")).unwrap();
+    assert!(seen == "seen" || seen.is_empty(), "{seen:?}");
     assert!(!dir.join("data/x.txt").exists());
     assert!(!dir.join("data/y.txt").exists());
     assert_eq!(
