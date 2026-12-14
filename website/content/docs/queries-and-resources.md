@@ -58,6 +58,31 @@ fn heal_parents(children: Query<&ChildOf>, mut units: Query<&mut Health>) {
 }
 ```
 
+### Components that own memory
+
+A mod's own component may hold `String`s and `Vec`s too (`Option<String>`, a `Vec` of `String`s, structs and enums holding them), as in Bevy: each entity's value is its own, and a system that pushes to a `&mut` item's `Vec` finds the new elements there the next frame.
+
+```oxeon
+#[derive(Component)]
+struct Name(String);
+
+#[derive(Component)]
+struct Trail { steps: Vec<u32> }
+
+fn walk(mut q: Query<(&Name, &mut Trail)>) {
+    for (name, mut trail) in &mut q {
+        let n = trail.steps.len() as u32;
+        trail.steps.push(n);
+        println!("{} {:?}", name.0, trail.steps);
+    }
+}
+```
+
+- **Where it lives:** the host keeps each entity's value between calls, as it keeps a resource that owns memory: a query copies it into the call's memory, and a `&mut` item's copy is taken back after the call when it changed. `commands.spawn` and `insert` copy the value when the call ends. The copying costs time in proportion to what the rows a system takes own.
+- **How much:** what a mod's components own counts toward its 16 MiB with its resources (below); despawning an entity, removing or replacing the component frees its part. A call that would spawn, insert or grow past it fails and changes nothing; the mod's other systems run on (with a `ModFailurePolicy` that keeps them running).
+- **Hot reload:** keeps the values when the component's type is the same, as for other components. One whose layout changed, owning memory before or after, isn't moved to the new layout yet: its values are removed, with a warning.
+- **Not yet:** such a component isn't saved with the game's state or shown in the inspector (both skip it), and its type can't have `impl Drop` (refused, as Bevy would run it when the component goes). A component a dependency shares between mods holds plain data only.
+
 ## Resources
 
 `Res<T>` reads a resource, `ResMut<T>` changes it. The game's resources need `expose_to_mods` and `#[reflect(Resource)]`. A mod declares its own with `#[derive(Resource)]` and adds them in `plugin`:
@@ -108,8 +133,8 @@ pub fn plugin(app: &mut App) {
 ```
 
 - **Where it lives:** the host keeps the value between calls. Each call that takes it (`Res` or `ResMut`) gets a copy placed in the mod's memory, and a `ResMut` system's copy is taken back after the call when it changed. That copying costs time in proportion to what the resource owns: a few hundred kilobytes each frame is fine; a resource of megabytes taken by a system every frame is slow, so keep large data in a few resources that only the systems needing them take.
-- **How much:** a mod's resources own at most 16 MiB together, counting what their `String`s and `Vec`s hold (or the mod's memory limit, if that's smaller). A call that would grow them past it fails and changes nothing: the resource stays as the last call left it, as it does when a call fails for any other reason.
-- **Not yet:** such a resource isn't saved with the game's state or shown in the inspector (both skip it), and its type can't have `impl Drop` (refused, as Bevy's would run it when the resource goes). A resource a dependency shares between mods holds plain data only (numbers, `bool`, `char`, and structs, enums and `Option`s of those). A mod's own components, messages and events can't hold a `String` or a `Vec` yet, and a closure system can't capture a value whose type has `impl Drop` (see below).
+- **How much:** a mod's resources (with its components, `Local`s and closure systems' captures) own at most 16 MiB together, counting what their `String`s and `Vec`s hold (or the mod's memory limit, if that's smaller). A call that would grow them past it fails and changes nothing: the resource stays as the last call left it, as it does when a call fails for any other reason.
+- **Not yet:** such a resource isn't saved with the game's state or shown in the inspector (both skip it), and its type can't have `impl Drop` (refused, as Bevy's would run it when the resource goes). A resource a dependency shares between mods holds plain data only (numbers, `bool`, `char`, and structs, enums and `Option`s of those). A mod's own messages and events can't hold a `String` or a `Vec` yet (its components can, below), and a closure system can't capture a value whose type has `impl Drop` (see below).
 
 ### State between calls
 

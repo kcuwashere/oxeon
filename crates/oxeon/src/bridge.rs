@@ -324,7 +324,12 @@ pub(crate) fn check_commands(
     calls: &[HostCall],
     mem: &mut dyn Memory,
 ) -> Result<(), String> {
-    check_each_command(registry, m, calls, mem)?;
+    let owned = check_each_command(registry, m, calls, mem)?;
+    // What the components owning memory it spawns or inserts take, within
+    // the room the mod's kept values have. (Counted as they're added: a
+    // mod's systems running at once may each have checked theirs.)
+    let cap = crate::components::KeptBytes::cap(m.runtime.config().max_memory_bytes);
+    m.kept_bytes.check_more(owned, cap)?;
     // Last, as it reserves room for them: the observers it adds, within
     // the limits on them. (Given back as they apply, or by
     // [`release_observers`] if the call fails after all.)
@@ -384,12 +389,16 @@ pub(crate) fn release_observers(m: &LoadedMod, calls: &[HostCall]) {
     });
 }
 
+/// [`check_commands`], but for the room: what the components owning
+/// memory that `calls` spawn or insert take.
 fn check_each_command(
     registry: &TypeRegistry,
     m: &LoadedMod,
     calls: &[HostCall],
     mem: &mut dyn Memory,
-) -> Result<(), String> {
+) -> Result<usize, String> {
+    let cap = crate::components::KeptBytes::cap(m.runtime.config().max_memory_bytes);
+    let mut owned = 0usize;
     // Entities the system spawns don't exist yet: a stand-in for each.
     let mut spawned: HashMap<u64, Entity> = HashMap::new();
     // The bundle being inserted: its entity and components so far.
@@ -451,6 +460,20 @@ fn check_each_command(
                 let mut bytes = bytes.clone();
                 let mut value = passed(name, layout, &mut bytes)?;
                 resolve_entities(&mut value, &spawned);
+                if let ComponentRef::Mod {
+                    owned: Some(shape),
+                    size,
+                    ..
+                } = m.component(name)?
+                {
+                    // Copied whole (as it will be when it applies, from
+                    // what this reads), within the room for them all.
+                    let image = owned_image(shape, value.bytes(), *size, mem, cap)?;
+                    owned = owned.saturating_add(image.room());
+                    if owned > cap {
+                        return Err(crate::components::KeptBytes::too_much(cap));
+                    }
+                }
                 if let ComponentRef::Host { type_id, .. } = m.component(name)? {
                     let registration = registry
                         .get(*type_id)
@@ -533,7 +556,24 @@ fn check_each_command(
             _ => {}
         }
     }
-    Ok(())
+    Ok(owned)
+}
+
+/// A component owning memory, its value `bytes` (of `size`, the rest
+/// read through `mem`), copied whole as the host keeps it.
+fn owned_image(
+    shape: &oxeon_compiler::HeapShape,
+    bytes: &[u8],
+    size: usize,
+    mem: &mut dyn Memory,
+    cap: usize,
+) -> Result<crate::captures::Image, String> {
+    let root = bytes
+        .get(..size)
+        .ok_or("a command gives a component fewer bytes than it holds")?;
+    crate::captures::save_within(shape, root.to_vec(), mem, cap, &|| {
+        crate::components::KeptBytes::too_much(cap)
+    })
 }
 
 /// Runs the mod's `plugin` function, which adds its resources (its
@@ -827,6 +867,18 @@ fn bundle_part(
                 type_id,
             }
         }
+        ComponentRef::Mod {
+            id,
+            size,
+            owned: Some(shape),
+        } => {
+            let cap = crate::components::KeptBytes::cap(m.runtime.config().max_memory_bytes);
+            let image = owned_image(&shape, bytes, size, mem, cap)?;
+            BundlePart::Owned {
+                id,
+                value: crate::components::OwnedValue::new(image, &m.kept_bytes),
+            }
+        }
         ComponentRef::Mod { id, .. } => BundlePart::Mod {
             id,
             bytes: bytes.to_vec(),
@@ -975,6 +1027,19 @@ fn apply_each(
                                 value.as_partial_reflect(),
                                 registry,
                             );
+                        }
+                        ComponentRef::Mod {
+                            id,
+                            size,
+                            owned: Some(shape),
+                        } => {
+                            let cap = crate::components::KeptBytes::cap(
+                                m.runtime.config().max_memory_bytes,
+                            );
+                            let image = owned_image(&shape, &bytes, size, mem, cap)?;
+                            let value = crate::components::OwnedValue::new(image, &m.kept_bytes);
+                            premark(world);
+                            crate::components::insert_owned(world, e, id, value);
                         }
                         ComponentRef::Mod { id, .. } => {
                             premark(world);

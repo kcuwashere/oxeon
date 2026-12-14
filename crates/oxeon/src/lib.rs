@@ -1528,7 +1528,7 @@ fn install(
         observer_counts: Default::default(),
         capture_drops: Default::default(),
         system_captures: Default::default(),
-        kept_bytes: Default::default(),
+        kept_bytes: components::KeptBytes::of_mod(world, &path),
         components: components_used,
         message_fns,
         message_types,
