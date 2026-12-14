@@ -597,6 +597,16 @@ pub(crate) fn unregister(world: &mut World, mod_path: &str) {
     }
 }
 
+/// The bytes the mod `mod_path`'s values owning memory (resources,
+/// components, `Local`s) take now, counted against its cap: 0 for a mod
+/// that keeps none.
+pub fn kept_bytes(world: &World, mod_path: &str) -> usize {
+    world
+        .get_resource::<crate::components::ModKeptBytes>()
+        .and_then(|k| k.get(mod_path))
+        .map_or(0, KeptBytes::total)
+}
+
 /// The memory a value the host rebuilds owns, as offsets: what it held
 /// (its [`Image`]'s bytes, its root first), then what the writes add.
 /// [`rebuild`] keeps only what the value then reaches.
@@ -654,14 +664,44 @@ impl Heap {
         Some(vec![0; n])
     }
 
-    /// Remembers why a write failed (the first reason), for a loader that
-    /// goes on past a field that doesn't fit: `e`.
+    /// Counts `len` elements of a `Vec` of empty values, which take no
+    /// bytes, as [`crate::captures::EMPTY_ELEMENT_COST`] each (as the
+    /// mod's own writes count them): `None` (the reason kept) past the
+    /// cap.
+    pub fn empty_elements(&mut self, len: usize) -> Option<()> {
+        let n = len.saturating_mul(crate::captures::EMPTY_ELEMENT_COST);
+        if n > self.left {
+            self.fail(KeptBytes::too_much(self.cap));
+            return None;
+        }
+        self.left -= n;
+        Some(())
+    }
+
+    /// Where the heap is now, for [`Heap::discard_since`].
+    pub fn mark(&self) -> (usize, usize) {
+        (self.bytes.len(), self.left)
+    }
+
+    /// Drops what was added since `mark` (the elements of a `Vec` that
+    /// isn't kept after all, nothing pointing to them), giving back the
+    /// room it was counted as.
+    pub fn discard_since(&mut self, (len, left): (usize, usize)) {
+        self.bytes.truncate(len);
+        self.left = left;
+    }
+
+    /// Remembers why a write failed (the first reason): `e`. A loader
+    /// goes on past a field of the wrong type, but not past the cap:
+    /// [`rebuild`] then refuses the whole value, as the mod's own write
+    /// of a value past its cap fails.
     fn fail(&mut self, e: String) -> String {
         self.failed.get_or_insert_with(|| e.clone());
         e
     }
 
-    /// Why a write past the cap failed, if one did.
+    /// Why a write past the cap failed, if one did: the whole value is
+    /// refused then.
     pub fn failure(&mut self) -> Option<String> {
         self.failed.take()
     }
@@ -724,16 +764,30 @@ pub(crate) fn heap_parts(bytes: &[u8]) -> HeapParts {
     }
 }
 
+/// The most elements a `Vec` of empty values may hold: as many as fit the
+/// largest cap, each counted as
+/// [`crate::captures::EMPTY_ELEMENT_COST`] (as every value kept was).
+const MAX_EMPTY_ELEMENTS: usize =
+    crate::components::MAX_KEPT_RESOURCE_BYTES / crate::captures::EMPTY_ELEMENT_COST;
+
 /// The elements of a `Vec` whose parts are `parts`, each `size` bytes, in
-/// `heap`: `None` if it doesn't hold them all (or a `Vec` of empty
-/// values claims more of them than `heap` has bytes).
-pub(crate) fn heap_elems(heap: &[u8], parts: HeapParts, size: usize) -> Option<Vec<&[u8]>> {
+/// `heap`, one by one: `None` if it doesn't hold them all (or a `Vec` of
+/// empty values claims more of them than [`MAX_EMPTY_ELEMENTS`]).
+pub(crate) fn heap_elems(
+    heap: &[u8],
+    parts: HeapParts,
+    size: usize,
+) -> Option<impl ExactSizeIterator<Item = &[u8]>> {
     let len = parts.len as usize;
-    if size == 0 {
-        return (len <= heap.len()).then(|| vec![&[][..]; len]);
-    }
-    let all = heap_get(heap, parts.ptr, len.checked_mul(size)?)?;
-    Some(all.chunks_exact(size).collect())
+    let all = if size == 0 {
+        if len > MAX_EMPTY_ELEMENTS {
+            return None;
+        }
+        &[][..]
+    } else {
+        heap_get(heap, parts.ptr, len.checked_mul(size)?)?
+    };
+    Some((0..len).map(move |i| &all[i * size..(i + 1) * size]))
 }
 
 /// A `String` in `heap` with the parts `parts`: `None` if it doesn't hold
@@ -915,6 +969,10 @@ fn write_slot(
             };
             let size = elem.size();
             let n = items.len().saturating_mul(size);
+            if size == 0 {
+                heap.empty_elements(items.len())
+                    .ok_or_else(|| KeptBytes::too_much(heap.cap))?;
+            }
             // Each element starts as the one it replaces (so a patch of an
             // element's fields keeps the others), or zero.
             let old = heap_parts(bytes);

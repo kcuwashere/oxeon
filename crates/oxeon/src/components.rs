@@ -168,6 +168,13 @@ pub(crate) struct KeptBytes(
 #[derive(Resource, Default)]
 pub(crate) struct ModKeptBytes(std::collections::HashMap<String, KeptBytes>);
 
+impl ModKeptBytes {
+    /// The count of the mod `mod_path`, if it has one.
+    pub fn get(&self, mod_path: &str) -> Option<&KeptBytes> {
+        self.0.get(mod_path)
+    }
+}
+
 impl KeptBytes {
     /// The count of the mod `mod_path` (a new one the first time).
     pub fn of_mod(world: &mut World, mod_path: &str) -> KeptBytes {
@@ -177,6 +184,12 @@ impl KeptBytes {
             .entry(mod_path.to_owned())
             .or_default()
             .clone()
+    }
+
+    /// What everything counted takes now.
+    pub fn total(&self) -> usize {
+        let counted = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        counted.values().fold(0, |a, n| a.saturating_add(*n))
     }
 
     /// Drops the count of the mod `mod_path`, unloaded, when none of its

@@ -430,7 +430,6 @@ fn slot_saved(bytes: FieldView<'_, '_>, heap: &[u8]) -> Option<SavedValue> {
         FieldView::String(parts) => SavedValue::Str(heap_str(heap, parts)?.to_owned()),
         FieldView::Vec(parts, elem) => SavedValue::List(
             heap_elems(heap, parts, elem.size())?
-                .into_iter()
                 .map(|b| slot_saved(elem.view(b)?, heap))
                 .collect::<Option<_>>()?,
         ),
@@ -656,11 +655,16 @@ fn load_slot(
                 return report.mismatched.push(path.to_owned());
             };
             // Each element starts as the one it replaces (its fields the
-            // data lacks kept), or zero; one that doesn't fit leaves the
-            // whole `Vec` as it was.
+            // data lacks kept), or zero; one of the wrong type leaves the
+            // whole `Vec` as it was, what its elements added given back.
+            // (Past the cap, the whole value is refused: `rebuild`.)
             let size = elem.size();
             let n = items.len().saturating_mul(size);
             let old = heap_parts(slot);
+            let mark = heap.mark();
+            if size == 0 && heap.empty_elements(items.len()).is_none() {
+                return report.mismatched.push(path.to_owned());
+            }
             let Some(mut block) = heap.zeroed(n) else {
                 return report.mismatched.push(path.to_owned());
             };
@@ -680,7 +684,7 @@ fn load_slot(
                 load_slot(slot, &elem_name, fit, item, &at, entities, report, heap);
             }
             if report.mismatched.len() > before {
-                return;
+                return heap.discard_since(mark);
             }
             let len = items.len() as u32;
             let ptr = if items.is_empty() {
@@ -692,7 +696,10 @@ fn load_slot(
             };
             match ptr {
                 Ok(ptr) => oxeon_compiler::layout::HeapParts { ptr, len, cap: len }.write(slot),
-                Err(_) => report.mismatched.push(path.to_owned()),
+                Err(_) => {
+                    heap.discard_since(mark);
+                    report.mismatched.push(path.to_owned());
+                }
             }
         }
     }

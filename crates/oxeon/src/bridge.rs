@@ -1530,7 +1530,7 @@ fn enum_value(
 
 /// What each element of a `Vec` read from a mod counts against what may be
 /// read, besides its bytes: about what the host's value for it takes.
-const ELEMENT_COST: usize = 16;
+pub(crate) const ELEMENT_COST: usize = 16;
 
 /// A field's value, as [`component_value`]; `info` is its type's, if the
 /// game's type has the field (named `name` in `owner`).

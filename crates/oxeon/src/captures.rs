@@ -125,6 +125,16 @@ pub(crate) fn save(
     save_within(shape, root, mem, MAX_CAPTURE_BYTES, &too_much)
 }
 
+/// What each element of a `Vec` of empty values (`Vec<()>`) counts
+/// against a value's room, though it takes no bytes: the host's value for
+/// one (a reflected `()`, as the inspector and saving read it) takes about
+/// this much ([`crate::bridge::ELEMENT_COST`]). Without it such a `Vec`'s
+/// length would be bounded by nothing; with it, a value's room bounds
+/// the elements it holds however `Vec`s nest, and the host's reads of
+/// them with it. The mod's own writes ([`save_within`]) and the host's
+/// (reflection, loading a save) count it alike.
+pub(crate) const EMPTY_ELEMENT_COST: usize = crate::bridge::ELEMENT_COST;
+
 /// [`save`], into an [`Image`] taking at most `room` bytes (`too_much`
 /// says why one that would take more fails).
 pub(crate) fn save_within(
@@ -144,6 +154,9 @@ pub(crate) fn save_within(
     // Each step is a value at an offset; a struct inside another starts
     // where its first field does, so a few steps per byte at most.
     let mut steps = 4 * room;
+    // What the `Vec`s of empty values hold, counted as
+    // [`EMPTY_ELEMENT_COST`] bytes each.
+    let mut empty = 0usize;
     let mut work = vec![(0u32, 0usize)];
     while let Some((node, at)) = work.pop() {
         steps = steps
@@ -189,6 +202,10 @@ pub(crate) fn save_within(
                 let (ptr, len) = (word(&image.bytes, at)?, word(&image.bytes, at + 4)?);
                 word(&image.bytes, at + 8)?;
                 if *size == 0 {
+                    empty = empty.saturating_add((len as usize).saturating_mul(EMPTY_ELEMENT_COST));
+                    if image.room().saturating_add(empty) > room {
+                        return Err(too_much());
+                    }
                     continue;
                 }
                 if len == 0 {
@@ -226,7 +243,7 @@ pub(crate) fn save_within(
                 }
             }
         }
-        if image.room() > room {
+        if image.room().saturating_add(empty) > room {
             return Err(too_much());
         }
     }

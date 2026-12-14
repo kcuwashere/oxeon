@@ -2567,3 +2567,241 @@ fn reflected_edits_past_the_cap_or_of_the_wrong_type_are_refused() {
     );
     assert_eq!(book_and_tag(&mut app, 1), before);
 }
+
+/// A mod's resource with `Vec`s of empty values (of a unit struct: a
+/// `Vec<()>` field can't cross to the game), a `char` beside a one-letter
+/// `String`, and a `Vec` of structs owning memory.
+const SHELF: &str = r#"
+struct Mark;
+
+struct Entry { name: String, tags: Vec<u8> }
+
+#[derive(Resource)]
+struct Shelf { units: Vec<Mark>, marks: Vec<Mark>, letter: char, entries: Vec<Entry>, short: String }
+
+fn show(s: Res<Shelf>) {
+    let mut line = format!("shelf {} {} {} {:?}", s.units.len(), s.marks.len(), s.letter, s.short);
+    for e in &s.entries { line = format!("{line} {}={:?}", e.name, e.tags); }
+    println!("{line}");
+}
+
+fn filled() -> Shelf {
+    let mut units = Vec::new();
+    let mut marks = Vec::new();
+    for _ in 0..1000 { units.push(Mark); marks.push(Mark); }
+    let entries = vec![
+        Entry { name: String::from("a"), tags: vec![1, 2] },
+        Entry { name: String::from("bee"), tags: Vec::new() },
+    ];
+    Shelf { units, marks, letter: 'z', short: String::from("q"), entries }
+}
+
+pub fn plugin(app: &mut App) {
+    app.insert_resource(filled());
+    app.add_systems(Update, show);
+}
+"#;
+
+const SHELF_LINE: &str = r#"shelf 1000 1000 z "q" a=[1, 2] bee=[]"#;
+
+/// [`SHELF`], starting empty.
+fn empty_shelf() -> String {
+    SHELF.replace(
+        "app.insert_resource(filled());",
+        "app.insert_resource(Shelf { units: Vec::new(), marks: Vec::new(), letter: 'a', short: String::new(), entries: Vec::new() });",
+    )
+}
+
+/// The last `shelf ..` line the mod printed in `frames`.
+fn shelf(app: &mut App, frames: usize) -> String {
+    let said = run(app, frames);
+    said.iter()
+        .rev()
+        .find(|l| l.starts_with("shelf "))
+        .cloned()
+        .unwrap_or_else(|| panic!("no shelf in {said:?}"))
+}
+
+#[test]
+fn empty_values_chars_and_owning_elements_round_trip() {
+    use oxeon::save::{SavedMods, load_mods, save_mods};
+    let mut first = game();
+    load(&mut first, SHELF).unwrap();
+    assert_eq!(shelf(&mut first, 2), SHELF_LINE);
+    let shelf_type = mod_type(&first, "Shelf");
+
+    // Read and written back as an inspector would, twice: the same value,
+    // counted the same.
+    let counted = oxeon::reflect::kept_bytes(first.world(), "owned.ox");
+    assert!(counted > 0);
+    let value = shelf_type
+        .reflect_resource(first.world())
+        .expect("the shelf");
+    let bevy_reflect::ReflectRef::Struct(s) = value.reflect_ref() else {
+        panic!("{value:?}")
+    };
+    let bevy_reflect::ReflectRef::List(units) = s.field("units").unwrap().reflect_ref() else {
+        panic!("{value:?}")
+    };
+    assert_eq!(units.len(), 1000);
+    for _ in 0..2 {
+        shelf_type
+            .apply_resource(first.world_mut(), value.as_ref())
+            .unwrap();
+        assert_eq!(
+            oxeon::reflect::kept_bytes(first.world(), "owned.ox"),
+            counted
+        );
+    }
+    assert_eq!(shelf(&mut first, 1), SHELF_LINE);
+
+    // Saved, through JSON (where a `char` and a one-letter `String` look
+    // alike), and loaded into another session.
+    let json = serde_json::to_string(&save_mods(first.world_mut())).unwrap();
+    let mut second = game();
+    load(&mut second, &empty_shelf()).unwrap();
+    run(&mut second, 1);
+    let saved: SavedMods = serde_json::from_str(&json).unwrap();
+    let report = load_mods(
+        second.world_mut(),
+        &saved,
+        &mut std::collections::HashMap::new(),
+    );
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(shelf(&mut second, 1), SHELF_LINE);
+    assert_eq!(
+        oxeon::reflect::kept_bytes(second.world(), "owned.ox"),
+        counted
+    );
+}
+
+#[test]
+fn saves_and_edits_past_the_cap_change_nothing() {
+    use bevy_reflect::list::DynamicList;
+    use bevy_reflect::structs::DynamicStruct;
+    use oxeon::save::{SavedComponent, SavedMods, SavedValue, load_mods};
+    let mut app = game();
+    load(&mut app, SHELF).unwrap();
+    assert_eq!(shelf(&mut app, 2), SHELF_LINE);
+    let shelf_type = mod_type(&app, "Shelf");
+    let counted = oxeon::reflect::kept_bytes(app.world(), "owned.ox");
+    let unchanged = |app: &mut App| {
+        assert_eq!(oxeon::reflect::kept_bytes(app.world(), "owned.ox"), counted);
+        assert_eq!(shelf(app, 1), SHELF_LINE);
+    };
+    let load_field = |app: &mut App, name: &str, value: SavedValue| {
+        let saved = SavedMods {
+            entities: Vec::new(),
+            resources: vec![SavedComponent {
+                mod_path: "owned.ox".to_owned(),
+                path: "Shelf".to_owned(),
+                value: SavedValue::Struct([(name.to_owned(), value)].into()),
+                layout: None,
+            }],
+        };
+        load_mods(
+            app.world_mut(),
+            &saved,
+            &mut std::collections::HashMap::new(),
+        )
+    };
+
+    // A saved `String` past the mod's 16 MiB.
+    let report = load_field(&mut app, "short", SavedValue::Str("x".repeat(17 << 20)));
+    assert!(
+        report.mismatched.iter().any(|m| m.contains("16 MiB")),
+        "{report:?}"
+    );
+    unchanged(&mut app);
+
+    // A `Vec` of empty values longer than the cap bounds, though its
+    // elements take no bytes: refused before any is read.
+    let many = || SavedValue::List(vec![SavedValue::Struct(Default::default()); (1 << 20) + 1]);
+    for field in ["units", "marks"] {
+        let report = load_field(&mut app, field, many());
+        assert!(
+            report.mismatched.iter().any(|m| m.contains("16 MiB")),
+            "{field}: {report:?}"
+        );
+        unchanged(&mut app);
+    }
+    let mut list = DynamicList::default();
+    for _ in 0..(1 << 20) + 1 {
+        list.push(());
+    }
+    let mut patch = DynamicStruct::default();
+    patch.insert("units", list);
+    let e = shelf_type
+        .apply_resource(app.world_mut(), &patch)
+        .unwrap_err();
+    assert!(e.contains("16 MiB"), "{e}");
+    unchanged(&mut app);
+
+    // A refused reflected edit.
+    let mut big = DynamicStruct::default();
+    big.insert("short", "x".repeat(17 << 20));
+    shelf_type
+        .apply_resource(app.world_mut(), &big)
+        .unwrap_err();
+    unchanged(&mut app);
+
+    // A `Vec` left as it was for an element of the wrong type gives back
+    // what its other elements took: 9 MiB there and 9 MiB in another
+    // field fit, as only the latter is kept.
+    let entry = |name: SavedValue, tags: SavedValue| {
+        SavedValue::Struct([("name".to_owned(), name), ("tags".to_owned(), tags)].into())
+    };
+    let saved = SavedMods {
+        entities: Vec::new(),
+        resources: vec![SavedComponent {
+            mod_path: "owned.ox".to_owned(),
+            path: "Shelf".to_owned(),
+            value: SavedValue::Struct(
+                [
+                    (
+                        "entries".to_owned(),
+                        SavedValue::List(vec![
+                            entry(
+                                SavedValue::Str("x".repeat(9 << 20)),
+                                SavedValue::List(vec![]),
+                            ),
+                            entry(SavedValue::Str("b".to_owned()), SavedValue::Int(3)),
+                        ]),
+                    ),
+                    ("short".to_owned(), SavedValue::Str("y".repeat(9 << 20))),
+                ]
+                .into(),
+            ),
+            layout: None,
+        }],
+    };
+    let report = load_mods(
+        app.world_mut(),
+        &saved,
+        &mut std::collections::HashMap::new(),
+    );
+    assert_eq!(report.mismatched, ["Shelf.entries.1.tags"], "{report:?}");
+    let now = oxeon::reflect::kept_bytes(app.world(), "owned.ox");
+    assert!(now > 9 << 20 && now < 10 << 20, "{now}");
+}
+
+#[test]
+fn a_stale_mod_type_after_unload_is_an_error() {
+    use bevy_reflect::structs::DynamicStruct;
+    let mut app = game();
+    load(&mut app, BOOK).unwrap();
+    run(&mut app, 2);
+    let (book, tag) = (mod_type(&app, "Book"), mod_type(&app, "Tag"));
+    let entity = tagged(&mut app);
+    app.world_mut().write_message(UnloadMod {
+        name: "owned.ox".to_owned(),
+    });
+    run(&mut app, 2);
+    let mut patch = DynamicStruct::default();
+    patch.insert("title", "Emma".to_owned());
+    assert!(book.apply_resource(app.world_mut(), &patch).is_err());
+    let mut patch = DynamicStruct::default();
+    patch.insert("name", "villain".to_owned());
+    assert!(tag.apply(app.world_mut(), entity, &patch).is_err());
+    assert!(book.reflect_resource(app.world()).is_none());
+}
