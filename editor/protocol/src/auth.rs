@@ -4,7 +4,7 @@
 //! The editor sends each request with a fresh random nonce, its clock's
 //! time and a MAC over both and the body ([`request_authorization`]); the
 //! companion checks the MAC, the time, and that it hasn't seen the nonce.
-//! It answers with a MAC over the nonce and its answer's body
+//! It answers with a MAC over the nonce, its answer's status and body
 //! ([`answer_authorization`]), which the editor checks before reading the
 //! answer: a program that took the game's port (before the game started or
 //! after it ended) learns no token from a request, can't replay one to the
@@ -64,10 +64,12 @@ fn request_mac(token: &str, nonce: &str, ts: u64, body: &[u8]) -> HmacSha256 {
     mac
 }
 
-fn answer_mac(token: &str, nonce: &str, body: &[u8]) -> HmacSha256 {
+fn answer_mac(token: &str, nonce: &str, status: u16, body: &[u8]) -> HmacSha256 {
     let mut mac = keyed(token);
     mac.update(ANSWER_LABEL);
     mac.update(nonce.as_bytes());
+    mac.update(b"\n");
+    mac.update(status.to_string().as_bytes());
     mac.update(b"\n");
     mac.update(body);
     mac
@@ -79,24 +81,34 @@ pub fn request_authorization(token: &str, nonce: &str, ts: u64, body: &[u8]) -> 
     format!("{SCHEME} nonce={nonce}, ts={ts}, mac={}", hex(&mac))
 }
 
-/// The [`ANSWER_HEADER`] value of an answer with `body` to the request
-/// that sent `nonce`.
-pub fn answer_authorization(token: &str, nonce: &str, body: &[u8]) -> String {
-    let mac = answer_mac(token, nonce, body).finalize().into_bytes();
+/// The [`ANSWER_HEADER`] value of an answer with HTTP `status` and `body`
+/// to the request that sent `nonce`.
+pub fn answer_authorization(token: &str, nonce: &str, status: u16, body: &[u8]) -> String {
+    let mac = answer_mac(token, nonce, status, body)
+        .finalize()
+        .into_bytes();
     format!("mac={}", hex(&mac))
 }
 
 /// Whether `header` (the answer's [`ANSWER_HEADER`], if it had one) signs
-/// `body` as the answer to the request that sent `nonce`, compared in
-/// constant time.
-pub fn answer_is_signed(token: &str, nonce: &str, header: Option<&str>, body: &[u8]) -> bool {
+/// `status` and `body` as the answer to the request that sent `nonce`,
+/// compared in constant time.
+pub fn answer_is_signed(
+    token: &str,
+    nonce: &str,
+    status: u16,
+    header: Option<&str>,
+    body: &[u8],
+) -> bool {
     let Some(mac) = header
         .and_then(|h| h.strip_prefix("mac="))
         .and_then(unhex::<32>)
     else {
         return false;
     };
-    answer_mac(token, nonce, body).verify_slice(&mac).is_ok()
+    answer_mac(token, nonce, status, body)
+        .verify_slice(&mac)
+        .is_ok()
 }
 
 /// A request's `Authorization`, read but not yet checked.
@@ -122,8 +134,13 @@ impl RequestAuth {
             return None;
         }
         unhex::<NONCE_LEN>(nonce)?;
-        // Digits only (`u64::from_str` takes a `+`), at most u64's.
-        if ts.is_empty() || ts.len() > 20 || !ts.bytes().all(|b| b.is_ascii_digit()) {
+        // Digits only (`u64::from_str` takes a `+`), at most u64's, no
+        // leading `0`: what's on the wire is what was signed.
+        if ts.is_empty()
+            || ts.len() > 20
+            || (ts.len() > 1 && ts.starts_with('0'))
+            || !ts.bytes().all(|b| b.is_ascii_digit())
+        {
             return None;
         }
         Some(RequestAuth {
@@ -212,6 +229,8 @@ mod tests {
             value.replace(", ", ","),
             value.replace("ts=5000", "ts=+5000"),
             value.replace("ts=5000", "ts="),
+            value.replace("ts=5000", "ts=05000"),
+            value.replace("ts=5000", "ts=00"),
             value.replace("ts=5000", "ts=99999999999999999999999"),
             value.replace(&nonce, &nonce.to_uppercase()),
             value.replace(&nonce, &nonce[2..]),
@@ -220,6 +239,8 @@ mod tests {
         ] {
             assert_eq!(RequestAuth::parse(&bad), None, "{bad}");
         }
+        let zero = request_authorization(TOKEN, &nonce, 0, b"{}");
+        assert_eq!(RequestAuth::parse(&zero).map(|auth| auth.ts), Some(0));
     }
 
     #[test]
@@ -240,17 +261,25 @@ mod tests {
     #[test]
     fn an_answer_is_signed_for_its_request() {
         let nonce = nonce().unwrap();
-        let header = answer_authorization(TOKEN, &nonce, b"{\"result\":1}");
+        let header = answer_authorization(TOKEN, &nonce, 200, b"{\"result\":1}");
         assert!(answer_is_signed(
             TOKEN,
             &nonce,
+            200,
             Some(&header),
             b"{\"result\":1}"
         ));
-        assert!(!answer_is_signed(TOKEN, &nonce, None, b"{\"result\":1}"));
         assert!(!answer_is_signed(
             TOKEN,
             &nonce,
+            200,
+            None,
+            b"{\"result\":1}"
+        ));
+        assert!(!answer_is_signed(
+            TOKEN,
+            &nonce,
+            200,
             Some(&header),
             b"{\"result\":2}"
         ));
@@ -258,15 +287,29 @@ mod tests {
         assert!(!answer_is_signed(
             TOKEN,
             &other,
+            200,
             Some(&header),
             b"{\"result\":1}"
         ));
         assert!(!answer_is_signed(
             "another-token-of-a-game",
             &nonce,
+            200,
             Some(&header),
             b"{\"result\":1}"
         ));
+        // The status is signed too: a refusal's signature doesn't make a
+        // 200 of the same body, nor a 200's a refusal.
+        assert!(!answer_is_signed(
+            TOKEN,
+            &nonce,
+            401,
+            Some(&header),
+            b"{\"result\":1}"
+        ));
+        let refusal = answer_authorization(TOKEN, &nonce, 401, b"");
+        assert!(answer_is_signed(TOKEN, &nonce, 401, Some(&refusal), b""));
+        assert!(!answer_is_signed(TOKEN, &nonce, 200, Some(&refusal), b""));
         // A request's MAC isn't an answer's, though both are the token's.
         let request = request_authorization(TOKEN, &nonce, 0, b"{\"result\":1}");
         let request_mac = request.rsplit_once("mac=").unwrap().1;
@@ -274,6 +317,7 @@ mod tests {
         assert!(!answer_is_signed(
             TOKEN,
             &nonce,
+            200,
             Some(&echoed),
             b"{\"result\":1}"
         ));

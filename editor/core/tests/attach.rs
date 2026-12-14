@@ -355,7 +355,17 @@ fn errors_have_codes() {
     assert_eq!(code(editor.run_line("frobnicate")), "unknown_command");
     assert_eq!(code(editor.run_line("get \"#player")), "bad_argument");
     let wrong_token = format!("attach {} wrong", game.addr);
-    assert_eq!(code(editor.run_line(&wrong_token)), "refused");
+    let refused = editor.run_line(&wrong_token).unwrap_err();
+    assert_eq!(refused.code, "refused");
+    // Unsigned (the game signs with a token the editor hasn't): it may
+    // be another program's.
+    assert!(
+        refused
+            .message
+            .contains("or another program holds the game's port"),
+        "{}",
+        refused.message
+    );
     assert_eq!(
         code(editor.run_line("attach 10.0.0.1:15702 x")),
         "not_local"
@@ -1341,7 +1351,7 @@ fn signature(request: &[u8], body: &str) -> String {
         .and_then(auth::RequestAuth::parse)
         .expect("a signed request")
         .nonce;
-    let value = auth::answer_authorization(TOKEN, &nonce, body.as_bytes());
+    let value = auth::answer_authorization(TOKEN, &nonce, 200, body.as_bytes());
     format!("{}: {value}\r\n", auth::ANSWER_HEADER)
 }
 
@@ -2100,6 +2110,7 @@ fn a_program_on_the_games_port_gets_no_token_and_cant_answer_as_the_game() {
                 header(auth::answer_authorization(
                     "the-impostors-own-token",
                     &nonce,
+                    200,
                     body.as_bytes(),
                 ))
             }),
@@ -2113,7 +2124,12 @@ fn a_program_on_the_games_port_gets_no_token_and_cant_answer_as_the_game() {
             "the game's answer to another request",
             Box::new(move |_, body| {
                 let other = auth::nonce().unwrap();
-                header(auth::answer_authorization(TOKEN, &other, body.as_bytes()))
+                header(auth::answer_authorization(
+                    TOKEN,
+                    &other,
+                    200,
+                    body.as_bytes(),
+                ))
             }),
         ),
     ];
@@ -2131,6 +2147,47 @@ fn a_program_on_the_games_port_gets_no_token_and_cant_answer_as_the_game() {
         let request = received.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(request.contains("Authorization: Oxeon-HMAC "), "{request}");
         assert!(!request.contains(TOKEN), "{what}: {request}");
+    }
+}
+
+/// A refusal without the game's signature, on an attached session, is
+/// another program's: the session is lost, as for an unsigned answer.
+#[test]
+fn an_unsigned_refusal_on_the_games_port_loses_the_session() {
+    use oxeon_editor::Event;
+    for answer in [
+        &b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..],
+        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    ] {
+        let (mut editor, addr) = attached_to_a_game_that_goes_from();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let listener = loop {
+            match TcpListener::bind(addr) {
+                Ok(listener) => break listener,
+                Err(e) => {
+                    assert!(std::time::Instant::now() < deadline, "{addr}: {e}");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        };
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut buf = [0; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(answer);
+        });
+        let error = editor.run_line("get #player").unwrap_err();
+        assert_eq!(error.code, "not_the_game", "{error:?}");
+        assert_eq!(code(editor.run_line("get #player")), "lost");
+        assert_eq!(
+            editor.take_events(usize::MAX),
+            [
+                Event::SessionAttached { session: 1 },
+                Event::SessionLost { session: 1 },
+            ]
+        );
     }
 }
 

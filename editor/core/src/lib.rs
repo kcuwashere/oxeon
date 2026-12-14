@@ -282,7 +282,8 @@ impl Editor {
         let hello = client
             .call(HELLO_METHOD, Value::Null, self.brp_timeout())
             .map_err(|f| match f {
-                BrpFailure::Refused => ApiError::new("refused", REFUSED),
+                BrpFailure::Refused => ApiError::new("refused", REFUSED_REQUEST),
+                BrpFailure::Unsigned(401) => ApiError::new("refused", REFUSED),
                 BrpFailure::NotTheGame => not_the_game(&addr),
                 BrpFailure::BadToken => ApiError::new("bad_argument", "not a token"),
                 BrpFailure::Unreachable(e) => ApiError::new("unreachable", format!("{addr}: {e}")),
@@ -291,13 +292,15 @@ impl Editor {
                 }
                 // The companion answers 403 to a request whose `Host` isn't
                 // its own address: another server, or the wrong port.
-                BrpFailure::Http(e) if e == "HTTP 403" => ApiError::new(
+                BrpFailure::Unsigned(403) => ApiError::new(
                     "incompatible",
                     format!(
                         "{addr} refused the request (HTTP 403): the address may not be the companion's; check the game's port"
                     ),
                 ),
-                BrpFailure::Http(_) | BrpFailure::Rpc { .. } => not_companion(),
+                BrpFailure::Unsigned(_) | BrpFailure::Http(_) | BrpFailure::Rpc { .. } => {
+                    not_companion()
+                }
             })?;
         let hello: Hello = serde_json::from_value(hello).map_err(|_| not_companion())?;
         if hello.protocol != PROTOCOL || !bevy::SUPPORTED.contains(&hello.bevy.as_str()) {
@@ -434,10 +437,13 @@ impl Editor {
                     });
                     lost(&attached.session)
                 }
-                BrpFailure::Refused | BrpFailure::BadToken => ApiError::new("refused", REFUSED),
+                BrpFailure::Refused => ApiError::new("refused", REFUSED_REQUEST),
+                BrpFailure::BadToken => ApiError::new("refused", REFUSED),
                 // The game is gone and another program answers on its
-                // port: the session is lost, as when nothing answers.
-                BrpFailure::NotTheGame => {
+                // port: the session is lost, as when nothing answers. Any
+                // unsigned answer, a refusal too: the game, which took
+                // the token, signs every answer to a signed request.
+                BrpFailure::NotTheGame | BrpFailure::Unsigned(_) => {
                     attached.session.state = SessionState::Lost;
                     self.events.push(Event::SessionLost {
                         session: attached.session.id,
@@ -2187,7 +2193,10 @@ fn to_json(value: impl serde::Serialize) -> Value {
 
 /// The companion's refusal: a wrong token, or a companion of another
 /// protocol (one that took the token as `Bearer` refuses signed requests).
-const REFUSED: &str = "the game refused the token (or its companion is from an older Oxeon editor)";
+const REFUSED: &str = "the game refused the token, or another program holds the game's port (or the game's companion is from an older Oxeon editor)";
+
+/// The game's refusal, signed: the token is right.
+const REFUSED_REQUEST: &str = "the game refused the request: its clock and the editor's differ by more than a minute, or it has had too many requests in the last minutes";
 
 /// An answer on `address` not signed with the token: nothing of it is
 /// kept, as when a server isn't the companion.

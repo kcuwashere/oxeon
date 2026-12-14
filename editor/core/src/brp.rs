@@ -31,11 +31,17 @@ pub enum BrpFailure {
     Unreachable(String),
     /// No answer within the time given.
     TimedOut(Duration),
-    /// The companion refused the token.
+    /// The game refused the request, signing its refusal: the token is
+    /// right, the request's time or nonce isn't (or it has too many).
     Refused,
-    /// An answer not signed with the token for this request: not the
-    /// game's (another program may hold its port). Nothing of it is read.
+    /// A 200 not signed with the token for this request: not the game's
+    /// (another program may hold its port). Nothing of it is read.
     NotTheGame,
+    /// Another status, not signed with the token for this request: the
+    /// game's refusal before it could sign (a wrong token, an older
+    /// companion), or another program's. Nothing of it but the status is
+    /// read.
+    Unsigned(u16),
     /// The token isn't one ([`oxeon_editor_protocol::is_token`]): nothing
     /// was sent.
     BadToken,
@@ -66,16 +72,22 @@ impl Client {
         let body =
             json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
         let response = self.post(&body, timeout)?;
-        match response.status {
-            200 => {}
-            401 => return Err(BrpFailure::Refused),
-            other => return Err(BrpFailure::Http(format!("HTTP {other}"))),
-        }
-        // Before anything of the answer is read: a program on the game's
-        // port can't sign one, as it doesn't have the token.
-        let signature = response.signature.as_deref();
-        if !auth::answer_is_signed(&self.token, &response.nonce, signature, &response.body) {
-            return Err(BrpFailure::NotTheGame);
+        // Before anything of the answer is acted on, its status too: a
+        // program on the game's port can't sign one, as it doesn't have
+        // the token.
+        let signed = auth::answer_is_signed(
+            &self.token,
+            &response.nonce,
+            response.status,
+            response.signature.as_deref(),
+            &response.body,
+        );
+        match (response.status, signed) {
+            (200, true) => {}
+            (200, false) => return Err(BrpFailure::NotTheGame),
+            (_, false) => return Err(BrpFailure::Unsigned(response.status)),
+            (401, true) => return Err(BrpFailure::Refused),
+            (other, true) => return Err(BrpFailure::Http(format!("HTTP {other}"))),
         }
         let response = response.body;
         let mut response: Value = serde_json::from_slice(&response)

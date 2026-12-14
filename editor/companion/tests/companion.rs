@@ -211,13 +211,34 @@ fn no_token_no_request() {
     assert_eq!(send(addr, &head(addr, Some(prefix), ""), &hello).0, 401);
     // Signed for another body.
     let now = auth::now_ms().unwrap();
-    let (request, _) = request_at(addr, &hello, now);
+    let (request, nonce) = request_at(addr, &hello, now);
     let changed = request.replace("oxeon.hello", "oxeon.hellp");
     assert_eq!(send_exactly(addr, &changed).0, 401);
-    // The same refusal, with nothing in it, for each.
-    let (status, head, body) = send_exactly(addr, &changed);
+    // The same refusal, with nothing in it, for each; signed for the
+    // request's nonce once there is one, so the editor can tell it from a
+    // program's on the game's port.
+    let (status, answer, body) = send_exactly(addr, &changed);
     assert_eq!((status, body.as_str()), (401, ""));
-    assert!(!head.contains(auth::ANSWER_HEADER), "{head}");
+    assert!(
+        auth::answer_is_signed(TOKEN, &nonce, 401, answer_signature(&answer), b""),
+        "{answer}"
+    );
+    let unsigned = send_exactly(
+        addr,
+        &format!(
+            "{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{hello}",
+            head(addr, None, ""),
+            hello.len()
+        ),
+    );
+    assert_eq!((unsigned.0, unsigned.2.as_str()), (401, ""));
+    assert!(!unsigned.1.contains(auth::ANSWER_HEADER), "{}", unsigned.1);
+}
+
+/// The answer's [`auth::ANSWER_HEADER`] value, if it has one.
+fn answer_signature(head: &str) -> Option<&str> {
+    head.split("\r\n")
+        .find_map(|line| line.strip_prefix(auth::ANSWER_HEADER)?.strip_prefix(": "))
 }
 
 #[test]
@@ -244,12 +265,13 @@ fn answers_are_signed_for_their_request() {
         .split("\r\n")
         .find_map(|line| line.strip_prefix(&format!("{}: ", auth::ANSWER_HEADER)));
     assert!(
-        auth::answer_is_signed(TOKEN, &nonce, signature, body.as_bytes()),
+        auth::answer_is_signed(TOKEN, &nonce, 200, signature, body.as_bytes()),
         "{head}"
     );
     assert!(!auth::answer_is_signed(
         "another-token-0123",
         &nonce,
+        200,
         signature,
         body.as_bytes()
     ));
@@ -257,6 +279,7 @@ fn answers_are_signed_for_their_request() {
     assert!(!auth::answer_is_signed(
         TOKEN,
         &other,
+        200,
         signature,
         body.as_bytes()
     ));
@@ -267,9 +290,15 @@ fn a_replayed_request_is_refused() {
     // What a program on the game's port caught, sent to the game later.
     let addr = start_game();
     let hello = rpc("oxeon.hello", json!(null));
-    let (request, _) = request_at(addr, &hello, auth::now_ms().unwrap());
+    let (request, nonce) = request_at(addr, &hello, auth::now_ms().unwrap());
     assert_eq!(send_exactly(addr, &request).0, 200);
-    assert_eq!(send_exactly(addr, &request).0, 401);
+    let (status, head, body) = send_exactly(addr, &request);
+    assert_eq!(status, 401);
+    // The game's refusal, signed: the editor tells it from an impostor's.
+    assert!(
+        auth::answer_is_signed(TOKEN, &nonce, 401, answer_signature(&head), body.as_bytes()),
+        "{head}"
+    );
     assert_eq!(send_exactly(addr, &request).0, 401);
     // A new nonce is a new request.
     let (again, _) = request_at(addr, &hello, auth::now_ms().unwrap());
