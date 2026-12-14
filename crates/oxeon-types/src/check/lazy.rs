@@ -250,6 +250,8 @@ fn merge(out: &mut TypeckResults, part: &TypeckResults) {
     out.dyn_fn_calls.extend(part.dyn_fn_calls.iter().copied());
     out.static_types
         .extend(part.static_types.iter().map(|(k, v)| (*k, v.clone())));
+    out.statics_changing
+        .extend(part.statics_changing.iter().copied());
     out.array_into_vec
         .extend(part.array_into_vec.iter().copied());
     out.string_derefs.extend(part.string_derefs.iter().copied());

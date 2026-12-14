@@ -148,10 +148,13 @@ fn a_plugin_granted_fs_reaches_its_folders_only() {
     ] {
         assert!(logs.iter().any(|l| l == line), "{line}: {logs:?}");
     }
-    assert_eq!(
-        std::fs::read_to_string(dir.join("out/seen.txt")).unwrap(),
-        "seen"
-    );
+    // ("write out: ok" above is a write that ended. The plugin writes the
+    // file again each frame, and when the app ends its last write may
+    // still be queued on the plugin's file runtime, dropped with it: the
+    // file made again but empty, as a process stopped between its open
+    // and its write leaves it.)
+    let seen = std::fs::read_to_string(dir.join("out/seen.txt")).unwrap();
+    assert!(seen == "seen" || seen.is_empty(), "{seen:?}");
     assert!(!dir.join("data/x.txt").exists());
     assert!(!dir.join("data/y.txt").exists());
     assert_eq!(
@@ -1884,7 +1887,10 @@ pub fn plugin(app: &mut App) {
         !reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
         "{reports:?}"
     );
-    assert!(frames_run <= 5 + 3, "{frames_run} frames: {logs:?}");
+    // (A loaded CI machine suspended ten reads once: 15 frames. Were the
+    // quick path lost, each of the 250 reads would take a frame of its
+    // own, so 25 still tells them apart.)
+    assert!(frames_run <= 25, "{frames_run} frames: {logs:?}");
 }
 
 /// A plugin's open of a FIFO no one writes to ends at its bound (5 s):

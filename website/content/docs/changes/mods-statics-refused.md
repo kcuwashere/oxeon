@@ -1,0 +1,1 @@
+- A mod (and an editor plugin, and a game's module) refuses a `static mut`, a `static` that changes through `&` (an atomic, a `Mutex`, a `RefCell`, a `OnceLock`, ...) and `thread_local!` (`static_in_mod`): each call starts from fresh memory, so they reset after every call without a word. Keep state in a resource. Programs keep theirs.

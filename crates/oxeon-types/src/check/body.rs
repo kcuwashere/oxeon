@@ -32,6 +32,12 @@ impl Visitor for Bodies<'_, '_> {
                 if let Some(def) = self.tables.named(&s.name) {
                     let self_ty = self.ctx.last().map_or(Ty::Unknown, |c| c.self_ty.clone());
                     let ty = self.tables.lower(&s.ty, &self_ty, &HashSet::default());
+                    if self
+                        .tables
+                        .changes_through_shared(&ty, &mut HashSet::default())
+                    {
+                        self.out.statics_changing.insert(def);
+                    }
                     self.out.static_types.insert(def, ty);
                 }
                 self.check_const(&s.ty, s.value.as_ref());

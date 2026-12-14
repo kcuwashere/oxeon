@@ -111,6 +111,10 @@ pub fn plugin(app: &mut App) {
 - **How much:** a mod's resources own at most 16 MiB together, counting what their `String`s and `Vec`s hold (or the mod's memory limit, if that's smaller). A call that would grow them past it fails and changes nothing: the resource stays as the last call left it, as it does when a call fails for any other reason.
 - **Not yet:** such a resource isn't saved with the game's state or shown in the inspector (both skip it), and its type can't have `impl Drop` (refused, as Bevy's would run it when the resource goes). A resource a dependency shares between mods holds plain data only (numbers, `bool`, `char`, and structs, enums and `Option`s of those). A mod's own components, messages and events can't hold a `String` or a `Vec` yet, and `add_systems` refuses a closure (write a `fn`).
 
+### State between calls
+
+Each call of a mod's system starts from fresh memory, so state kept anywhere but a resource would reset after every call. A mod refuses it where it could go unnoticed: a `static mut`, a `static` that changes through `&` (one holding an atomic, a `Mutex`, a `RwLock`, a `Cell` or `RefCell`, a `OnceLock`) and `thread_local!` are errors (`static_in_mod`). Keep the state in a resource of the mod's (`ResMut<T>`); a system's `Local<T>` isn't available to mods yet. Immutable `static`s and `const`s work as in Rust.
+
 ## Time
 
 `Res<Time>` gives `delta_secs()` (seconds since the previous frame) and `elapsed_secs()`.

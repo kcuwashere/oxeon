@@ -803,6 +803,53 @@ impl<'a> Tables<'a> {
         })
     }
 
+    /// Whether a value of `ty` can change through a shared reference: it
+    /// holds the library's `Cell` or an atomic (as `RefCell`, `Mutex`,
+    /// `RwLock`, `OnceLock` and `Condvar` do), in its fields, an enum's
+    /// variants' fields or its type arguments (`Option<AtomicU32>`,
+    /// `[Cell<u8>; 2]`).
+    pub(crate) fn changes_through_shared(&self, ty: &Ty, seen: &mut HashSet<Ty>) -> bool {
+        if !seen.insert(ty.clone()) {
+            return false;
+        }
+        match ty {
+            Ty::Tuple(tys) => tys.iter().any(|t| self.changes_through_shared(t, seen)),
+            Ty::Array(elem, _) | Ty::Slice(elem) | Ty::Ref(_, elem) | Ty::Box(elem) => {
+                self.changes_through_shared(elem, seen)
+            }
+            Ty::Adt(d, args) => {
+                let def = self.res.def(*d);
+                let library = def.name_span.start >= self.own_len;
+                let module = def.parent.map(|p| self.res.def(p).name.as_str());
+                if library
+                    && match module {
+                        Some("cell") => def.name == "Cell",
+                        Some("sync_atomic") => def.name.starts_with("Atomic"),
+                        _ => false,
+                    }
+                {
+                    return true;
+                }
+                if def.kind == DefKind::Enum {
+                    // Each variant's fields, with the enum's arguments
+                    // (`enum E { A(AtomicU32) }`), and the arguments.
+                    let variants = (self.res.defs.iter().enumerate())
+                        .filter(|(_, v)| v.kind == DefKind::Variant && v.parent == Some(*d))
+                        .map(|(i, _)| DefId(i as u32));
+                    for v in variants {
+                        let fields = self.struct_fields(v, args).unwrap_or_default();
+                        if fields.iter().any(|t| self.changes_through_shared(t, seen)) {
+                            return true;
+                        }
+                    }
+                }
+                let inside = self.struct_fields(*d, args).unwrap_or_else(|| args.clone());
+                inside.iter().any(|t| self.changes_through_shared(t, seen))
+            }
+            _ => false,
+        }
+    }
+
     /// Whether values of `ty` own memory (a `String`, `Vec` or `Box` in
     /// them), and whether a type in them has an `impl Drop`. Enums are
     /// followed through their type arguments (`Option<String>`).

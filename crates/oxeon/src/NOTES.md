@@ -38,3 +38,4 @@ Facts only; add a line when a PR learns something a later agent would need.
 ## Tests and examples
 - `tests/{fields,handles,methods,builtins,plugin,events,ui}.rs`; every mod in `examples/assets/mods/<name>.ox` needs `examples/<name>.rs` and is run by `tests/examples.rs`.
 - Mods are refused the OS layer (compiler, plugin, packages and LSP agree); see `docs/PROGRAMS.md` section 8 for the plan and decisions.
+- Each call (system, observer, editor plugin handler) starts from fresh memory (`reset_heap` bumps `oxeon_statics_epoch`, so statics are set again): `oxeon-compiler`'s `statics.rs` refuses, for `Target::Mod | Game`, a `static mut`, a `static` the checker marks in `TypeckResults::statics_changing` (`Tables::changes_through_shared`: holds the library's `Cell` or an `Atomic*`, through fields and type arguments) and `thread_local!` (an unexpanded item macro), code `static_in_mod`; tests in `tests/statics.rs`.

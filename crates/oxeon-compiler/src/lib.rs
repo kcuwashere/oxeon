@@ -14,6 +14,7 @@ pub mod layout;
 pub mod metadata;
 pub mod sandbox;
 pub mod sources;
+pub mod statics;
 pub mod testing;
 
 use oxeon_syntax::ast;
@@ -1133,6 +1134,11 @@ fn compile_file(
         // Wherever `plugin` adds it: in the mod, a dependency, or a library
         // function it calls with the `App`. A plugin added twice too.
         diagnostics.extend(oxeon_codegen::plan_errors(&file.items, &resolution, &types));
+    }
+    // Each call of a mod or a game's module starts from fresh memory:
+    // state in statics would reset.
+    if matches!(options.target, Target::Mod | Target::Game) {
+        diagnostics.extend(statics::refused(file, &resolution, &types, own_len));
     }
     // A game's root module is its `plugin`.
     if options.target == Target::Game {

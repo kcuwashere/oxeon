@@ -798,6 +798,10 @@ pub struct TypeckResults {
     /// Each `static`'s declared type, which its initializer is coerced to
     /// (`static B: &[u8] = b"ab";` holds a slice, not the `&[u8; 2]`).
     pub static_types: HashMap<DefId, Ty>,
+    /// The `static`s whose values can change through a shared reference
+    /// (an atomic, a `Mutex`, a `OnceLock`, ...: see
+    /// `Tables::changes_through_shared`), which mods refuse.
+    pub statics_changing: HashSet<DefId>,
     /// `Vec::from(array)` and `array.into()`, by the call's span: a `Vec`
     /// of the array's elements, moved.
     pub array_into_vec: HashSet<Span>,
