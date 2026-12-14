@@ -539,6 +539,18 @@ fn report(world: &mut World, m: &LoadedMod, what: &str, e: CallFailure) {
     }
 }
 
+/// How a `Vec` of `e`s aligns its elements, as the host copies them
+/// (1 to 8).
+pub(crate) fn elem_align(e: oxeon_compiler::layout::Elem<'_>) -> usize {
+    let align = match e.ty() {
+        FieldType::Struct(l) | FieldType::Enum(l) => l.align(),
+        FieldType::Scalar(s) => s.size(),
+        FieldType::String | FieldType::Vec(_) => 4,
+        FieldType::Handle(_) => oxeon_compiler::layout::HANDLE_SIZE,
+    };
+    align.clamp(1, 8)
+}
+
 /// The [`HeapShape`] of a value laid out as `layout` (a mod's own type
 /// the host keeps between calls, as a resource): its `String`s and `Vec`s,
 /// through its structs, enums and `Vec`s' elements. Its node first; empty
@@ -561,17 +573,11 @@ pub(crate) fn layout_shape(layout: LayoutRef<'_>) -> HeapShape {
             )),
             FieldType::Vec(e) => {
                 let elem = node(e.ty(), nodes, seen);
-                let align = match e.ty() {
-                    FieldType::Struct(l) | FieldType::Enum(l) => l.align(),
-                    FieldType::Scalar(s) => s.size(),
-                    FieldType::String | FieldType::Vec(_) => 4,
-                    FieldType::Handle(_) => oxeon_compiler::layout::HANDLE_SIZE,
-                };
                 Some(push(
                     nodes,
                     HeapNode::Vec {
                         size: e.size() as u32,
-                        align: align.clamp(1, 8) as u32,
+                        align: elem_align(e) as u32,
                         elem,
                     },
                 ))

@@ -6,7 +6,10 @@
 //! by name, so saved data keeps working when a mod's struct changes: new
 //! fields keep their current value (zero, for a new component), fields that
 //! are gone are skipped, and numbers convert between number types when they
-//! fit. [`LoadReport`] says what didn't line up.
+//! fit. [`LoadReport`] says what didn't line up. `String`s and `Vec`s
+//! are saved as they are: loading one into a value owning memory is
+//! counted against its mod's cap as the mod's own writes are, and refused
+//! past it.
 //!
 //! ```ignore
 //! let saved = oxeon::save::save_mods(world);
@@ -23,12 +26,19 @@ use bevy_ecs::world::EntityRef;
 use oxeon_compiler::layout::{Field, FieldView, FieldViewMut, Layouts, Scalar, View, ViewMut};
 use serde::{Deserialize, Serialize};
 
-use crate::components::{insert_bytes, mod_resource, read_bytes, set_mod_resource, write_bytes};
-use crate::reflect::{ModType, ModTypeKind, ModTypes};
+use crate::components::{
+    insert_bytes, mod_resource, read_bytes, read_image, read_owned, set_kept_resource,
+    set_mod_resource, set_owned, write_bytes,
+};
+use crate::reflect::{
+    Heap, ModType, ModTypeKind, ModTypes, heap_elems, heap_parts, heap_str, rebuild, write_string,
+};
 
-/// A saved value: a number, `bool`, `char`, or a struct's fields by name.
-/// An enum is saved as a struct with one field, named after its variant,
-/// holding the variant's fields (`{"Some": {"0": 1.5}}`, `{"Idle": {}}`).
+/// A saved value: a number, `bool`, `char`, `String`, `Vec`'s elements,
+/// or a struct's fields by name. An enum is saved as a struct with one
+/// field, named after its variant, holding the variant's fields
+/// (`{"Some": {"0": 1.5}}`, `{"Idle": {}}`). (A one-letter `String`
+/// read back from JSON is a `Char`: either loads into either.)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SavedValue {
@@ -37,6 +47,8 @@ pub enum SavedValue {
     UInt(u64),
     Float(f64),
     Char(char),
+    Str(String),
+    List(Vec<SavedValue>),
     Struct(BTreeMap<String, SavedValue>),
 }
 
@@ -116,17 +128,25 @@ impl LoadReport {
 impl ModType {
     /// This component's value on `entity`, to save.
     pub fn save(&self, world: &World, entity: Entity) -> Option<SavedValue> {
-        let bytes = read_bytes(world, entity, self.component?, self.size)?;
+        let id = self.component?;
         let layouts = world.resource::<ModTypes>().layouts(&self.mod_path)?;
-        Some(to_saved(self.layout(layouts)?.view(&bytes)?))
+        let layout = self.layout(layouts)?;
+        if let Some(image) = read_owned(world, entity, id) {
+            return Some(to_saved(layout.view(&image.bytes)?, &image.bytes));
+        }
+        let bytes = read_bytes(world, entity, id, self.size)?;
+        Some(to_saved(layout.view(&bytes)?, &bytes))
     }
 
     /// This resource's value, to save; `None` if the mod hasn't added it.
     pub fn save_resource(&self, world: &World) -> Option<SavedValue> {
         let r = mod_resource(world, &self.mod_path, &self.bevy_name())?;
+        let layout = self.layout(world.resource::<ModTypes>().layouts(&self.mod_path)?)?;
+        if let Some(image) = read_image(world, r.entity, r.id) {
+            return Some(to_saved(layout.view(&image.bytes)?, &image.bytes));
+        }
         let bytes = read_bytes(world, r.entity, r.id, r.size)?;
-        let layouts = world.resource::<ModTypes>().layouts(&self.mod_path)?;
-        Some(to_saved(self.layout(layouts)?.view(&bytes)?))
+        Some(to_saved(layout.view(&bytes)?, &bytes))
     }
 
     /// Sets this component on `entity` from saved data, adding it if the
@@ -142,25 +162,40 @@ impl ModType {
         let id = self
             .component
             .ok_or_else(|| format!("`{}` isn't a component", self.path))?;
+        let fit = Fit::of(world, &self.mod_path);
+        let value = migrated(world, &self.path, value);
+        let mut report = LoadReport::default();
         if world
             .get_resource::<crate::components::ModComponents>()
             .is_some_and(|c| c.is_owned(id))
         {
-            return Err(format!(
-                "`{}` holds a `String` or a `Vec`: a mod's component that does isn't saved or loaded yet",
-                self.path
-            ));
+            let old = read_owned(world, entity, id).cloned();
+            let (_, cap) = self.layouts_and_cap(world)?;
+            let layout = self
+                .layout(&fit.layouts)
+                .ok_or_else(|| format!("`{}` has no layout", self.path))?;
+            let image = rebuild(layout, old.as_ref(), cap, |out, heap| {
+                from_saved(out, &fit, &value, &self.path, entities, &mut report, heap);
+                Ok(())
+            })?;
+            set_owned(world, entity, id, image, &self.mod_path, cap)?;
+            return Ok(report);
         }
         let existing = read_bytes(world, entity, id, self.size);
         let mut bytes = existing.clone().unwrap_or_else(|| vec![0; self.size]);
-        let fit = Fit::of(world, &self.mod_path);
-        let value = migrated(world, &self.path, value);
-        let mut report = LoadReport::default();
         let mut out = self
             .layout(&fit.layouts)
             .and_then(|l| l.view_mut(&mut bytes))
             .ok_or_else(|| format!("`{}` doesn't fit its layout", self.path))?;
-        from_saved(&mut out, &fit, &value, &self.path, entities, &mut report);
+        from_saved(
+            &mut out,
+            &fit,
+            &value,
+            &self.path,
+            entities,
+            &mut report,
+            &mut Heap::none(),
+        );
         if existing.is_some() {
             write_bytes(world, entity, id, &bytes);
         } else {
@@ -176,28 +211,39 @@ impl ModType {
         value: &SavedValue,
         entities: &HashMap<u64, Entity>,
     ) -> Result<LoadReport, String> {
-        if self
-            .layout(&Fit::of(world, &self.mod_path).layouts)
-            .is_some_and(|l| l.has_heap())
-        {
-            return Err(format!(
-                "`{}` holds a `String` or a `Vec`: a mod's resource that does isn't saved or loaded yet",
-                self.path
-            ));
-        }
-        let mut bytes = mod_resource(world, &self.mod_path, &self.bevy_name())
-            .and_then(|r| read_bytes(world, r.entity, r.id, r.size))
-            .unwrap_or_else(|| vec![0; self.size]);
         let fit = Fit::of(world, &self.mod_path);
         let layout = self
             .layout(&fit.layouts)
             .ok_or_else(|| format!("`{}` has no layout", self.path))?;
         let value = migrated(world, &self.path, value);
         let mut report = LoadReport::default();
+        if layout.has_heap() {
+            let old = mod_resource(world, &self.mod_path, &self.bevy_name())
+                .and_then(|r| read_image(world, r.entity, r.id))
+                .cloned();
+            let (_, cap) = self.layouts_and_cap(world)?;
+            let image = rebuild(layout, old.as_ref(), cap, |out, heap| {
+                from_saved(out, &fit, &value, &self.path, entities, &mut report, heap);
+                Ok(())
+            })?;
+            set_kept_resource(world, &self.mod_path, &self.bevy_name(), layout, image, cap)?;
+            return Ok(report);
+        }
+        let mut bytes = mod_resource(world, &self.mod_path, &self.bevy_name())
+            .and_then(|r| read_bytes(world, r.entity, r.id, r.size))
+            .unwrap_or_else(|| vec![0; self.size]);
         let mut out = layout
             .view_mut(&mut bytes)
             .ok_or_else(|| format!("`{}` doesn't fit its layout", self.path))?;
-        from_saved(&mut out, &fit, &value, &self.path, entities, &mut report);
+        from_saved(
+            &mut out,
+            &fit,
+            &value,
+            &self.path,
+            entities,
+            &mut report,
+            &mut Heap::none(),
+        );
         set_mod_resource(
             world,
             &self.mod_path,
@@ -345,34 +391,50 @@ pub fn load_mods(
 }
 
 /// A value, by field name (an enum by its variant's name, then field).
-pub(crate) fn to_saved(value: View<'_, '_>) -> SavedValue {
+/// What its `String`s and `Vec`s hold is in `heap`, by offset (the
+/// value's [`Image`](crate::captures::Image)).
+pub(crate) fn to_saved(value: View<'_, '_>, heap: &[u8]) -> SavedValue {
     if value.layout().is_enum() {
         let mut variant = BTreeMap::new();
         // (A tag no variant has saves as no variant, which doesn't load.)
         if let Some((v, fields)) = value.variant_fields() {
-            variant.insert(v.name().to_owned(), fields_saved(fields));
+            variant.insert(v.name().to_owned(), fields_saved(fields, heap));
         }
         return SavedValue::Struct(variant);
     }
-    fields_saved(value.fields())
+    fields_saved(value.fields(), heap)
 }
 
 fn fields_saved<'a, 'b>(
     fields: impl Iterator<Item = (Field<'a>, FieldView<'a, 'b>)>,
+    heap: &[u8],
 ) -> SavedValue {
     let mut saved = BTreeMap::new();
     for (f, bytes) in fields {
-        let value = match bytes {
-            FieldView::Struct(inner) | FieldView::Enum(inner) => to_saved(inner),
-            FieldView::Scalar(s, b) => scalar(s, b).unwrap_or(SavedValue::Int(0)),
-            // A handle as the id the mod holds.
-            FieldView::Handle(id, _) => SavedValue::UInt(id),
-            // (A mod's own types can't hold them.)
-            FieldView::String(_) | FieldView::Vec(..) => continue,
-        };
-        saved.insert(f.name().to_owned(), value);
+        if let Some(value) = slot_saved(bytes, heap) {
+            saved.insert(f.name().to_owned(), value);
+        }
     }
     SavedValue::Struct(saved)
+}
+
+/// A field's (or a `Vec`'s element's) value; `None` for a `String` or
+/// `Vec` `heap` doesn't hold (or a `String` that isn't UTF-8), left out
+/// as a value its type can't have.
+fn slot_saved(bytes: FieldView<'_, '_>, heap: &[u8]) -> Option<SavedValue> {
+    Some(match bytes {
+        FieldView::Struct(inner) | FieldView::Enum(inner) => to_saved(inner, heap),
+        FieldView::Scalar(s, b) => scalar(s, b).unwrap_or(SavedValue::Int(0)),
+        // A handle as the id the mod holds.
+        FieldView::Handle(id, _) => SavedValue::UInt(id),
+        FieldView::String(parts) => SavedValue::Str(heap_str(heap, parts)?.to_owned()),
+        FieldView::Vec(parts, elem) => SavedValue::List(
+            heap_elems(heap, parts, elem.size())?
+                .into_iter()
+                .map(|b| slot_saved(elem.view(b)?, heap))
+                .collect::<Option<_>>()?,
+        ),
+    })
 }
 
 /// A scalar's bytes (exactly its size) as a saved value.
@@ -448,7 +510,9 @@ pub(crate) fn migrated(world: &World, path: &str, value: &SavedValue) -> SavedVa
     value
 }
 
-/// Writes the fields of `value` into `out`, matching them by name.
+/// Writes the fields of `value` into `out`, matching them by name; what
+/// `String`s and `Vec`s hold goes to `heap` (past its cap, the field is
+/// reported, and [`Heap::failure`] says why).
 pub(crate) fn from_saved(
     out: &mut ViewMut<'_, '_>,
     fit: &Fit,
@@ -456,6 +520,7 @@ pub(crate) fn from_saved(
     path: &str,
     entities: &HashMap<u64, Entity>,
     report: &mut LoadReport,
+    heap: &mut Heap,
 ) {
     let SavedValue::Struct(given) = value else {
         report.mismatched.push(path.to_owned());
@@ -478,15 +543,25 @@ pub(crate) fn from_saved(
             out.set_variant(variant);
         }
         let fields: Vec<Field<'_>> = variant.fields().collect();
-        fill(out, fit, &fields, saved, &variant_path, entities, report);
+        fill(
+            out,
+            fit,
+            &fields,
+            saved,
+            &variant_path,
+            entities,
+            report,
+            heap,
+        );
         return;
     }
     let fields: Vec<Field<'_>> = layout.fields().collect();
-    fill(out, fit, &fields, given, path, entities, report);
+    fill(out, fit, &fields, given, path, entities, report, heap);
 }
 
 /// Writes the saved values in `given` into `out`'s `fields` (a struct's,
 /// or its variant's), matching them by name.
+#[allow(clippy::too_many_arguments)]
 fn fill<'a>(
     out: &mut ViewMut<'a, '_>,
     fit: &Fit,
@@ -495,6 +570,7 @@ fn fill<'a>(
     path: &str,
     entities: &HashMap<u64, Entity>,
     report: &mut LoadReport,
+    heap: &mut Heap,
 ) {
     let layout = out.layout();
     let aliases = |field: &str| fit.aliases(layout.name(), field);
@@ -516,31 +592,108 @@ fn fill<'a>(
             report.missing.push(field_path);
             continue;
         };
-        match out.field(f) {
-            FieldViewMut::Enum(mut inner) => {
-                from_saved(&mut inner, fit, v, &field_path, entities, report);
+        load_slot(
+            out.field(f),
+            f.type_name(),
+            fit,
+            v,
+            &field_path,
+            entities,
+            report,
+            heap,
+        );
+    }
+}
+
+/// Writes the saved value `v` into a field's (or a `Vec`'s element's)
+/// bytes, of the type `type_name`.
+#[allow(clippy::too_many_arguments)]
+fn load_slot(
+    slot: FieldViewMut<'_, '_>,
+    type_name: &str,
+    fit: &Fit,
+    v: &SavedValue,
+    path: &str,
+    entities: &HashMap<u64, Entity>,
+    report: &mut LoadReport,
+    heap: &mut Heap,
+) {
+    match slot {
+        FieldViewMut::Enum(mut inner) => {
+            from_saved(&mut inner, fit, v, path, entities, report, heap);
+        }
+        FieldViewMut::Struct(mut inner) => {
+            from_saved(&mut inner, fit, v, path, entities, report, heap);
+            // An entity saved in another world: this world's entity.
+            if type_name == "Entity"
+                && let Some(slot) = inner.bytes().get_mut(..8)
+                && let Some(e) =
+                    entities.get(&u64::from_le_bytes((&*slot).try_into().expect("8 bytes")))
+            {
+                slot.copy_from_slice(&e.to_bits().to_le_bytes());
             }
-            FieldViewMut::Struct(mut inner) => {
-                from_saved(&mut inner, fit, v, &field_path, entities, report);
-                // An entity saved in another world: this world's entity.
-                if f.type_name() == "Entity"
-                    && let Some(slot) = inner.bytes().get_mut(..8)
-                    && let Some(e) =
-                        entities.get(&u64::from_le_bytes((&*slot).try_into().expect("8 bytes")))
-                {
-                    slot.copy_from_slice(&e.to_bits().to_le_bytes());
-                }
+        }
+        FieldViewMut::Scalar(s, slot) => match encode(s, v) {
+            Some(new) => slot.copy_from_slice(&new),
+            None => report.mismatched.push(path.to_owned()),
+        },
+        FieldViewMut::Handle(slot, _) => match encode(Scalar::U64, v) {
+            Some(new) => slot.copy_from_slice(&new),
+            None => report.mismatched.push(path.to_owned()),
+        },
+        FieldViewMut::String(slot) => {
+            let text = match v {
+                SavedValue::Str(s) => s.clone(),
+                SavedValue::Char(c) => c.to_string(),
+                _ => return report.mismatched.push(path.to_owned()),
+            };
+            if write_string(slot, &text, heap).is_err() {
+                report.mismatched.push(path.to_owned());
             }
-            FieldViewMut::Scalar(s, slot) => match encode(s, v) {
-                Some(new) => slot.copy_from_slice(&new),
-                None => report.mismatched.push(field_path),
-            },
-            FieldViewMut::Handle(slot, _) => match encode(Scalar::U64, v) {
-                Some(new) => slot.copy_from_slice(&new),
-                None => report.mismatched.push(field_path),
-            },
-            // (A mod's own types can't hold them.)
-            FieldViewMut::String(_) | FieldViewMut::Vec(..) => report.mismatched.push(field_path),
+        }
+        FieldViewMut::Vec(slot, elem) => {
+            let SavedValue::List(items) = v else {
+                return report.mismatched.push(path.to_owned());
+            };
+            // Each element starts as the one it replaces (its fields the
+            // data lacks kept), or zero; one that doesn't fit leaves the
+            // whole `Vec` as it was.
+            let size = elem.size();
+            let n = items.len().saturating_mul(size);
+            let old = heap_parts(slot);
+            let Some(mut block) = heap.zeroed(n) else {
+                return report.mismatched.push(path.to_owned());
+            };
+            if let Some(old) = heap.get(
+                old.ptr,
+                (old.len as usize).min(items.len()).saturating_mul(size),
+            ) {
+                block[..old.len()].copy_from_slice(old);
+            }
+            let before = report.mismatched.len();
+            let elem_name = elem.type_name();
+            for (i, item) in items.iter().enumerate() {
+                let slot = elem
+                    .view_mut(&mut block[i * size..])
+                    .expect("the block holds every element");
+                let at = format!("{path}.{i}");
+                load_slot(slot, &elem_name, fit, item, &at, entities, report, heap);
+            }
+            if report.mismatched.len() > before {
+                return;
+            }
+            let len = items.len() as u32;
+            let ptr = if items.is_empty() {
+                Ok(0)
+            } else if size == 0 {
+                Ok(crate::captures::elem_align(elem) as u32)
+            } else {
+                heap.add(&block, crate::captures::elem_align(elem))
+            };
+            match ptr {
+                Ok(ptr) => oxeon_compiler::layout::HeapParts { ptr, len, cap: len }.write(slot),
+                Err(_) => report.mismatched.push(path.to_owned()),
+            }
         }
     }
 }
@@ -565,6 +718,14 @@ fn encode(s: Scalar, v: &SavedValue) -> Option<Vec<u8>> {
     Some(match (s, v) {
         (Scalar::Bool, SavedValue::Bool(b)) => vec![u8::from(*b)],
         (Scalar::Char, SavedValue::Char(c)) => (*c as u32).to_le_bytes().to_vec(),
+        // (A `char` read back from JSON as a `String`.)
+        (Scalar::Char, SavedValue::Str(text)) => {
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => (c as u32).to_le_bytes().to_vec(),
+                _ => return None,
+            }
+        }
         (Scalar::Bool | Scalar::Char, _) => return None,
         (Scalar::I8, _) => int!(i8),
         (Scalar::I16, _) => int!(i16),

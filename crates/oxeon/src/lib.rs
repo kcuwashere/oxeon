@@ -1462,7 +1462,8 @@ fn install(
     let runtime = world.resource::<OxeonRuntime>().0.clone();
     let bindings = world.resource::<OxeonBindings>().clone();
     let registry = world.resource::<AppTypeRegistry>().clone();
-    reflect::register(world, &path, &compiled.types, &layouts);
+    let cap = components::KeptBytes::cap(runtime.config().max_memory_bytes);
+    reflect::register(world, &path, &compiled.types, &layouts, cap);
     // What the mod's commands name, resolved now, while the world can
     // register the mod's components.
     let mut components_used = HashMap::new();

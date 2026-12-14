@@ -2312,3 +2312,258 @@ pub fn plugin(app: &mut App) { app.add_systems(Update, show); }
         "{error}"
     );
 }
+
+/// A mod's resource and component owning memory, for saving and
+/// reflection: the mod prints them each frame.
+const BOOK: &str = r#"
+#[derive(Resource)]
+struct Book { title: String, pages: Vec<u32>, note: Option<String> }
+
+#[derive(Component)]
+struct Tag { name: String, words: Vec<String> }
+
+fn spawn(mut commands: Commands) {
+    commands.spawn(Tag { name: String::from("hero"), words: vec![String::from("brave"), String::from("bold")] });
+}
+
+fn show(b: Res<Book>, q: Query<&Tag>) {
+    println!("book {} {:?} {:?}", b.title, b.pages, b.note);
+    for t in &q { println!("tag {} {:?}", t.name, t.words); }
+}
+
+pub fn plugin(app: &mut App) {
+    app.insert_resource(Book { title: String::from("Dune"), pages: vec![1, 2, 3], note: Some(String::from("sand")) });
+    app.add_systems(Startup, spawn);
+    app.add_systems(Update, show);
+}
+"#;
+
+/// The mod's type `path` (`Book`, `Tag`).
+fn mod_type(app: &App, path: &str) -> oxeon::reflect::ModType {
+    app.world()
+        .resource::<oxeon::reflect::ModTypes>()
+        .get("owned.ox", path)
+        .unwrap_or_else(|| panic!("no `{path}`"))
+        .clone()
+}
+
+/// The entity holding the mod's `Tag`.
+fn tagged(app: &mut App) -> Entity {
+    let id = mod_type(app, "Tag").component.unwrap();
+    let world = app.world_mut();
+    let mut q = world.query::<bevy_ecs::world::EntityRef>();
+    q.iter(world)
+        .find(|e| e.contains_id(id))
+        .map(|e| e.id())
+        .expect("a tagged entity")
+}
+
+/// The last `book ..` and `tag ..` lines the mod printed in `frames`.
+fn book_and_tag(app: &mut App, frames: usize) -> (String, String) {
+    let said = run(app, frames);
+    let last = |p: &str| {
+        said.iter()
+            .rev()
+            .find(|l| l.starts_with(p))
+            .cloned()
+            .unwrap_or_else(|| panic!("no {p:?} in {said:?}"))
+    };
+    (last("book "), last("tag "))
+}
+
+#[test]
+fn resources_and_components_owning_memory_are_saved_and_loaded() {
+    use oxeon::save::{SavedMods, load_mods, save_mods};
+    let mut first = game();
+    load(&mut first, BOOK).unwrap();
+    run(&mut first, 2);
+    let saved = save_mods(first.world_mut());
+    let json = serde_json::to_string(&saved).unwrap();
+    assert!(
+        json.contains("\"Dune\"") && json.contains("\"bold\""),
+        "{json}"
+    );
+
+    // Another session, whose plugin starts elsewhere and spawns nothing.
+    let mut second = game();
+    let other = BOOK
+        .replace(
+            r#"Book { title: String::from("Dune"), pages: vec![1, 2, 3], note: Some(String::from("sand")) }"#,
+            r#"Book { title: String::new(), pages: Vec::new(), note: None }"#,
+        )
+        .replace("fn spawn(mut commands: Commands) {", "fn spawn(mut commands: Commands) { return;");
+    load(&mut second, &other).unwrap();
+    run(&mut second, 1);
+    let saved: SavedMods = serde_json::from_str(&json).unwrap();
+    let report = load_mods(
+        second.world_mut(),
+        &saved,
+        &mut std::collections::HashMap::new(),
+    );
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(
+        book_and_tag(&mut second, 2),
+        (
+            r#"book Dune [1, 2, 3] Some("sand")"#.to_owned(),
+            r#"tag hero ["brave", "bold"]"#.to_owned()
+        )
+    );
+    // Saved again, the same (but for the entity's id in this world).
+    let again: SavedMods =
+        serde_json::from_str(&serde_json::to_string(&save_mods(second.world_mut())).unwrap())
+            .unwrap();
+    assert_eq!(again.resources, saved.resources);
+    assert_eq!(again.entities.len(), 1);
+    assert_eq!(again.entities[0].components, saved.entities[0].components);
+}
+
+#[test]
+fn reflected_edits_of_values_owning_memory_reach_the_mod() {
+    use bevy_reflect::list::DynamicList;
+    use bevy_reflect::structs::DynamicStruct;
+    let mut app = game();
+    load(&mut app, BOOK).unwrap();
+    run(&mut app, 2);
+    let (book, tag) = (mod_type(&app, "Book"), mod_type(&app, "Tag"));
+    let entity = tagged(&mut app);
+
+    // Read as their real types.
+    let value = tag.reflect(app.world(), entity).expect("the tag");
+    let bevy_reflect::ReflectRef::Struct(s) = value.reflect_ref() else {
+        panic!("{value:?}")
+    };
+    assert_eq!(
+        s.field("name").unwrap().try_downcast_ref::<String>(),
+        Some(&"hero".to_owned())
+    );
+    let bevy_reflect::ReflectRef::List(words) = s.field("words").unwrap().reflect_ref() else {
+        panic!("{value:?}")
+    };
+    assert_eq!(
+        words.get(1).unwrap().try_downcast_ref::<String>(),
+        Some(&"bold".to_owned())
+    );
+
+    // A `String` field and a `Vec`'s element, as an inspector edits them.
+    let mut edited = value;
+    {
+        let bevy_reflect::ReflectMut::Struct(s) = edited.reflect_mut() else {
+            panic!()
+        };
+        s.field_mut("name").unwrap().apply(&"villain".to_owned());
+        let bevy_reflect::ReflectMut::List(words) = s.field_mut("words").unwrap().reflect_mut()
+        else {
+            panic!()
+        };
+        words.get_mut(1).unwrap().apply(&"sly".to_owned());
+        words.push(Box::new("grim".to_owned()));
+    }
+    tag.apply(app.world_mut(), entity, edited.as_ref()).unwrap();
+    let mut patch = DynamicStruct::default();
+    let mut pages = DynamicList::default();
+    pages.push(7u32);
+    patch.insert("pages", pages);
+    patch.insert("title", "Emma".to_owned());
+    book.apply_resource(app.world_mut(), &patch).unwrap();
+    assert_eq!(
+        book_and_tag(&mut app, 1),
+        (
+            r#"book Emma [7] Some("sand")"#.to_owned(),
+            r#"tag villain ["brave", "sly", "grim"]"#.to_owned()
+        )
+    );
+    let value = book.reflect_resource(app.world()).unwrap();
+    let bevy_reflect::ReflectRef::Struct(s) = value.reflect_ref() else {
+        panic!("{value:?}")
+    };
+    let bevy_reflect::ReflectRef::Enum(note) = s.field("note").unwrap().reflect_ref() else {
+        panic!("{value:?}")
+    };
+    assert_eq!(note.variant_name(), "Some");
+    assert_eq!(
+        note.field_at(0).unwrap().try_downcast_ref::<String>(),
+        Some(&"sand".to_owned())
+    );
+}
+
+#[test]
+fn reflected_edits_past_the_cap_or_of_the_wrong_type_are_refused() {
+    use bevy_reflect::list::DynamicList;
+    use bevy_reflect::structs::DynamicStruct;
+    let mut app = game();
+    load(&mut app, BOOK).unwrap();
+    run(&mut app, 2);
+    let (book, tag) = (mod_type(&app, "Book"), mod_type(&app, "Tag"));
+    let entity = tagged(&mut app);
+    let before = book_and_tag(&mut app, 1);
+
+    // More than the mod's 16 MiB.
+    let mut big = DynamicStruct::default();
+    big.insert("title", "x".repeat(17 << 20));
+    let e = book.apply_resource(app.world_mut(), &big).unwrap_err();
+    assert!(e.contains("16 MiB"), "{e}");
+    let mut big = DynamicStruct::default();
+    big.insert("name", "x".repeat(17 << 20));
+    let e = tag.apply(app.world_mut(), entity, &big).unwrap_err();
+    assert!(e.contains("16 MiB"), "{e}");
+    // Two of 9 MiB: each fits alone, not together.
+    let mut half = DynamicStruct::default();
+    half.insert("title", "x".repeat(9 << 20));
+    book.apply_resource(app.world_mut(), &half).unwrap();
+    let mut half = DynamicStruct::default();
+    half.insert("name", "y".repeat(9 << 20));
+    let e = tag.apply(app.world_mut(), entity, &half).unwrap_err();
+    assert!(e.contains("16 MiB"), "{e}");
+    let mut back = DynamicStruct::default();
+    back.insert("title", "Dune".to_owned());
+    book.apply_resource(app.world_mut(), &back).unwrap();
+
+    // Values of the wrong type.
+    let mut wrong = DynamicStruct::default();
+    wrong.insert("title", 5i32);
+    let e = book.apply_resource(app.world_mut(), &wrong).unwrap_err();
+    assert!(e.contains("`String`"), "{e}");
+    let mut wrong = DynamicStruct::default();
+    let mut pages = DynamicList::default();
+    pages.push("seven".to_owned());
+    wrong.insert("pages", pages);
+    let e = book.apply_resource(app.world_mut(), &wrong).unwrap_err();
+    assert!(e.contains("u32"), "{e}");
+    let mut wrong = DynamicStruct::default();
+    wrong.insert("words", 3u8);
+    let e = tag.apply(app.world_mut(), entity, &wrong).unwrap_err();
+    assert!(e.contains("Vec<String>"), "{e}");
+
+    // Saved data of the wrong type: reported, the value kept.
+    use oxeon::save::{SavedComponent, SavedMods, SavedValue, load_mods};
+    let saved = SavedMods {
+        entities: Vec::new(),
+        resources: vec![SavedComponent {
+            mod_path: "owned.ox".to_owned(),
+            path: "Book".to_owned(),
+            value: SavedValue::Struct(
+                [
+                    ("title".to_owned(), SavedValue::Int(3)),
+                    (
+                        "pages".to_owned(),
+                        SavedValue::List(vec![SavedValue::Str("x".to_owned())]),
+                    ),
+                    ("note".to_owned(), SavedValue::Struct(Default::default())),
+                ]
+                .into(),
+            ),
+            layout: None,
+        }],
+    };
+    let report = load_mods(
+        app.world_mut(),
+        &saved,
+        &mut std::collections::HashMap::new(),
+    );
+    assert!(
+        report.mismatched.iter().any(|m| m == "Book.title")
+            && report.mismatched.iter().any(|m| m == "Book.pages.0"),
+        "{report:?}"
+    );
+    assert_eq!(book_and_tag(&mut app, 1), before);
+}

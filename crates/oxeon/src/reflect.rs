@@ -8,7 +8,11 @@
 //! [`ComponentId`]. [`ModType::reflect`] reads a value as a
 //! [`DynamicStruct`] (or [`DynamicTupleStruct`]), and [`ModType::apply`]
 //! writes one back, so inspectors, editors and saving can work through Bevy
-//! reflection as they do for Rust types.
+//! reflection as they do for Rust types. A `String` field reads as a
+//! `String`, a `Vec` as a [`DynamicList`]: a value owning memory, which
+//! the host keeps as an [`Image`], is rebuilt from what's written
+//! ([`rebuild`]) and counted against the mod's cap as the mod's own
+//! writes are, so an edit past it is refused and changes nothing.
 //!
 //! ```ignore
 //! let types = world.resource::<ModTypes>();
@@ -22,14 +26,21 @@ use std::collections::HashMap;
 use bevy_ecs::component::ComponentId;
 use bevy_ecs::prelude::*;
 use bevy_reflect::enums::{DynamicEnum, DynamicVariant};
+use bevy_reflect::list::DynamicList;
 use bevy_reflect::structs::DynamicStruct;
 use bevy_reflect::tuple::DynamicTuple;
 use bevy_reflect::tuple_struct::DynamicTupleStruct;
 use bevy_reflect::{PartialReflect, ReflectRef};
 use oxeon_compiler::TypeInfo;
-use oxeon_compiler::layout::{Field, FieldView, FieldViewMut, LayoutRef, Layouts, View, ViewMut};
+use oxeon_compiler::layout::{
+    Field, FieldView, FieldViewMut, HEAP_PARTS, HeapParts, LayoutRef, Layouts, View, ViewMut,
+};
 
-use crate::components::{mod_component, mod_resource, read_bytes, write_bytes};
+use crate::captures::Image;
+use crate::components::{
+    KeptBytes, mod_component, mod_resource, read_bytes, read_image, read_owned, set_kept_resource,
+    set_owned, write_bytes,
+};
 
 /// Every type the loaded mods declare, by mod.
 #[derive(Resource, Default)]
@@ -38,6 +49,9 @@ pub struct ModTypes {
     /// Each mod's struct layouts by name, its own and the ones it uses
     /// (`Vec3`), for fields that are structs.
     layouts: HashMap<String, Layouts>,
+    /// The most each mod's values owning memory may own together
+    /// ([`KeptBytes::cap`]).
+    caps: HashMap<String, usize>,
 }
 
 /// What a mod's type is for, from its derives.
@@ -184,14 +198,20 @@ impl ModType {
     /// This component's value on `entity`, as a dynamic struct; `None` if
     /// the entity doesn't have it.
     pub fn reflect(&self, world: &World, entity: Entity) -> Option<Box<dyn PartialReflect>> {
-        let bytes = read_bytes(world, entity, self.component?, self.size)?;
+        let id = self.component?;
         let layouts = world.resource::<ModTypes>().layouts.get(&self.mod_path)?;
-        self.value(&bytes, layouts)
+        if let Some(image) = read_owned(world, entity, id) {
+            return self.value(&image.bytes, layouts);
+        }
+        self.value(&read_bytes(world, entity, id, self.size)?, layouts)
     }
 
     /// Sets this component's fields on `entity` from `value` (a struct or
     /// tuple struct with fields of the same names and types; fields it
-    /// doesn't have are left as they are). Marks it changed.
+    /// doesn't have are left as they are; a `Vec` field takes a list, all
+    /// of it). Marks it changed. For a component owning memory, `Err` if
+    /// the mod's values would own more than its cap with it, as for the
+    /// mod's own writes; nothing changes then.
     pub fn apply(
         &self,
         world: &mut World,
@@ -201,6 +221,15 @@ impl ModType {
         let id = self
             .component
             .ok_or_else(|| format!("`{}` isn't a component", self.path))?;
+        if let Some(old) = read_owned(world, entity, id) {
+            let old = old.clone();
+            let (layouts, cap) = self.layouts_and_cap(world)?;
+            let layout = self.layout_in(&layouts)?;
+            let image = rebuild(layout, Some(&old), cap, |out, heap| {
+                write_value(out, value, heap)
+            })?;
+            return set_owned(world, entity, id, image, &self.mod_path, cap);
+        }
         let mut bytes = read_bytes(world, entity, id, self.size)
             .ok_or_else(|| format!("the entity has no `{}`", self.path))?;
         self.write(world, value, &mut bytes)?;
@@ -214,9 +243,11 @@ impl ModType {
     /// This resource's value, if the mod added it.
     pub fn reflect_resource(&self, world: &World) -> Option<Box<dyn PartialReflect>> {
         let r = mod_resource(world, &self.mod_path, &self.name)?;
-        let bytes = read_bytes(world, r.entity, r.id, r.size)?;
         let layouts = world.resource::<ModTypes>().layouts.get(&self.mod_path)?;
-        self.value(&bytes, layouts)
+        if let Some(image) = read_image(world, r.entity, r.id) {
+            return self.value(&image.bytes, layouts);
+        }
+        self.value(&read_bytes(world, r.entity, r.id, r.size)?, layouts)
     }
 
     /// Sets this resource's fields from `value`, as [`ModType::apply`].
@@ -228,6 +259,15 @@ impl ModType {
         let (entity, id, size) = mod_resource(world, &self.mod_path, &self.name)
             .map(|r| (r.entity, r.id, r.size))
             .ok_or_else(|| format!("the mod hasn't added the resource `{}`", self.path))?;
+        if let Some(old) = read_image(world, entity, id) {
+            let old = old.clone();
+            let (layouts, cap) = self.layouts_and_cap(world)?;
+            let layout = self.layout_in(&layouts)?;
+            let image = rebuild(layout, Some(&old), cap, |out, heap| {
+                write_value(out, value, heap)
+            })?;
+            return set_kept_resource(world, &self.mod_path, &self.name, layout, image, cap);
+        }
         let mut bytes = read_bytes(world, entity, id, size).ok_or("the resource disappeared")?;
         self.write(world, value, &mut bytes)?;
         write_bytes(world, entity, id, &bytes);
@@ -236,13 +276,32 @@ impl ModType {
 
     /// A value of this type from its bytes, laid out as `layouts` (its
     /// mod's) say. `None` if they don't have it, or `bytes` are too few.
+    /// For a value owning memory, `bytes` go on with what it owns, its
+    /// `String`s and `Vec`s pointing there by offset (as the host keeps
+    /// it).
     pub fn value(&self, bytes: &[u8], layouts: &Layouts) -> Option<Box<dyn PartialReflect>> {
-        Some(read_value(self.layout(layouts)?.view(bytes)?))
+        Some(read_value(self.layout(layouts)?.view(bytes)?, bytes))
     }
 
     /// Its layout in `layouts` (its mod's).
     pub(crate) fn layout<'a>(&self, layouts: &'a Layouts) -> Option<LayoutRef<'a>> {
         layouts.get(&self.name)
+    }
+
+    fn layout_in<'a>(&self, layouts: &'a Layouts) -> Result<LayoutRef<'a>, String> {
+        self.layout(layouts)
+            .ok_or_else(|| format!("`{}` has no layout", self.path))
+    }
+
+    /// Its mod's layouts, and the most its values owning memory may own.
+    pub(crate) fn layouts_and_cap(&self, world: &World) -> Result<(Layouts, usize), String> {
+        let types = world.resource::<ModTypes>();
+        let layouts = types
+            .layouts
+            .get(&self.mod_path)
+            .cloned()
+            .ok_or_else(|| format!("`{}`'s mod isn't loaded", self.path))?;
+        Ok((layouts, types.cap(&self.mod_path)))
     }
 
     /// Writes the fields `value` has into `bytes`, laid out as its mod's
@@ -262,7 +321,7 @@ impl ModType {
             .layout(layouts)
             .and_then(|l| l.view_mut(bytes))
             .ok_or_else(|| format!("`{}` doesn't fit its layout", self.path))?;
-        write_value(&mut out, value)
+        write_value(&mut out, value, &mut Heap::none())
     }
 }
 
@@ -308,11 +367,26 @@ impl ModTypes {
     pub fn layouts(&self, mod_path: &str) -> Option<&Layouts> {
         self.layouts.get(mod_path)
     }
+
+    /// The most a mod's values owning memory may own together.
+    pub(crate) fn cap(&self, mod_path: &str) -> usize {
+        self.caps
+            .get(mod_path)
+            .copied()
+            .unwrap_or(crate::components::MAX_KEPT_RESOURCE_BYTES)
+    }
 }
 
 /// Records a mod's types (replacing what it had), registering its
-/// components and resources with Bevy.
-pub(crate) fn register(world: &mut World, mod_path: &str, types: &[TypeInfo], layouts: &Layouts) {
+/// components and resources with Bevy; `cap` is the most its values
+/// owning memory may own together ([`KeptBytes::cap`]).
+pub(crate) fn register(
+    world: &mut World,
+    mod_path: &str,
+    types: &[TypeInfo],
+    layouts: &Layouts,
+    cap: usize,
+) {
     world.init_resource::<ModTypes>();
     // The version this replaces, for moving its data over.
     let old_types: Vec<ModType> = world
@@ -376,6 +450,7 @@ pub(crate) fn register(world: &mut World, mod_path: &str, types: &[TypeInfo], la
     types.types.retain(|t| t.mod_path != mod_path);
     types.types.extend(found);
     types.layouts.insert(mod_path.to_owned(), layouts.clone());
+    types.caps.insert(mod_path.to_owned(), cap);
     migrate(world, mod_path, &old_types, &old_fit);
 }
 
@@ -411,7 +486,8 @@ fn migrate(world: &mut World, mod_path: &str, old_types: &[ModType], old_fit: &c
             let Some(old_value) = old_layout.view(bytes) else {
                 return out;
             };
-            let saved = migrated(world, &new.path, &to_saved(old_value));
+            // (Plain values: what owns memory isn't moved, below.)
+            let saved = migrated(world, &new.path, &to_saved(old_value, bytes));
             let mut new_value = new_layout.view_mut(&mut out).expect("its size");
             from_saved(
                 &mut new_value,
@@ -420,6 +496,7 @@ fn migrate(world: &mut World, mod_path: &str, old_types: &[ModType], old_fit: &c
                 &new.path,
                 &no_entities,
                 report,
+                &mut Heap::none(),
             );
             out
         };
@@ -516,24 +593,164 @@ pub(crate) fn unregister(world: &mut World, mod_path: &str) {
     if let Some(mut types) = world.get_resource_mut::<ModTypes>() {
         types.types.retain(|t| t.mod_path != mod_path);
         types.layouts.remove(mod_path);
+        types.caps.remove(mod_path);
     }
 }
 
-/// A struct's value from its bytes: a dynamic struct (or tuple struct),
-/// with dynamic structs for struct fields and dynamic enums for enum
-/// fields.
-fn read_value(value: View<'_, '_>) -> Box<dyn PartialReflect> {
-    let field = |bytes| -> Box<dyn PartialReflect> {
-        match bytes {
-            FieldView::Struct(inner) | FieldView::Enum(inner) => read_value(inner),
-            // A value its type can't have (a `char` that isn't one).
-            FieldView::Scalar(s, b) => crate::values::read(s, b).unwrap_or_else(|_| Box::new(())),
-            // A handle as the id the mod holds.
-            FieldView::Handle(id, _) => Box::new(id),
-            // (Not read: `read_bytes` gives none for a type owning memory.)
-            FieldView::String(_) | FieldView::Vec(..) => Box::new(()),
+/// The memory a value the host rebuilds owns, as offsets: what it held
+/// (its [`Image`]'s bytes, its root first), then what the writes add.
+/// [`rebuild`] keeps only what the value then reaches.
+pub(crate) struct Heap {
+    bytes: Vec<u8>,
+    /// What may still be added.
+    left: usize,
+    cap: usize,
+    /// Why a write couldn't add what it would have.
+    failed: Option<String>,
+}
+
+impl Heap {
+    /// For a plain value: nothing to point to, nothing may be added.
+    pub fn none() -> Heap {
+        Heap {
+            bytes: Vec::new(),
+            left: 0,
+            cap: 0,
+            failed: None,
         }
+    }
+
+    /// The `len` bytes at `ptr`, if it holds them.
+    pub fn get(&self, ptr: u32, len: usize) -> Option<&[u8]> {
+        heap_get(&self.bytes, ptr, len)
+    }
+
+    /// Adds `block`, aligned to `align` (1 to 8): its offset. `Err` past
+    /// the cap.
+    pub fn add(&mut self, block: &[u8], align: usize) -> Result<u32, String> {
+        let at = self.bytes.len().div_ceil(align) * align;
+        let more = at - self.bytes.len() + block.len();
+        let (Some(left), Ok(ptr)) = (self.left.checked_sub(more), u32::try_from(at)) else {
+            let why = if self.cap == 0 {
+                "a plain value owns memory".to_owned()
+            } else {
+                KeptBytes::too_much(self.cap)
+            };
+            return Err(self.fail(why));
+        };
+        self.left = left;
+        self.bytes.resize(at, 0);
+        self.bytes.extend_from_slice(block);
+        Ok(ptr)
+    }
+
+    /// `n` zeros, to build a block of that size in: `None` (the reason
+    /// kept) if it couldn't be added.
+    pub fn zeroed(&mut self, n: usize) -> Option<Vec<u8>> {
+        if n > self.left {
+            self.fail(KeptBytes::too_much(self.cap));
+            return None;
+        }
+        Some(vec![0; n])
+    }
+
+    /// Remembers why a write failed (the first reason), for a loader that
+    /// goes on past a field that doesn't fit: `e`.
+    fn fail(&mut self, e: String) -> String {
+        self.failed.get_or_insert_with(|| e.clone());
+        e
+    }
+
+    /// Why a write past the cap failed, if one did.
+    pub fn failure(&mut self) -> Option<String> {
+        self.failed.take()
+    }
+}
+
+/// The `len` bytes at `ptr` of `heap`, if it holds them.
+fn heap_get(heap: &[u8], ptr: u32, len: usize) -> Option<&[u8]> {
+    heap.get(ptr as usize..(ptr as usize).checked_add(len)?)
+}
+
+/// A value laid out as `layout` owning memory, rebuilt by the host: `old`
+/// (all zeros if `None`), changed by `write`, which writes into its root
+/// and adds what its `String`s and `Vec`s hold to the heap. Only what the
+/// value then reaches is kept, as the mod's own write would leave it
+/// ([`crate::captures::save_within`]). `Err` if `write` fails or the
+/// value would own more than `cap`.
+pub(crate) fn rebuild(
+    layout: LayoutRef<'_>,
+    old: Option<&Image>,
+    cap: usize,
+    write: impl FnOnce(&mut ViewMut<'_, '_>, &mut Heap) -> Result<(), String>,
+) -> Result<Image, String> {
+    let size = layout.size();
+    let mut root = old
+        .and_then(|i| i.bytes.get(..size))
+        .map_or_else(|| vec![0; size], <[u8]>::to_vec);
+    let mut heap = Heap {
+        bytes: old.map(|i| i.bytes.clone()).unwrap_or_default(),
+        left: cap,
+        cap,
+        failed: None,
     };
+    let mut out = layout
+        .view_mut(&mut root)
+        .ok_or("the value doesn't fit its layout")?;
+    write(&mut out, &mut heap)?;
+    if let Some(e) = heap.failure() {
+        return Err(e);
+    }
+    let shape = crate::captures::layout_shape(layout);
+    let mut mem = crate::heap::Bytes {
+        base: 0,
+        left: usize::MAX,
+        bytes: heap.bytes,
+    };
+    crate::captures::save_within(&shape, root, &mut mem, cap, &|| KeptBytes::too_much(cap))
+}
+
+/// A `String`'s or `Vec`'s parts, from its bytes.
+pub(crate) fn heap_parts(bytes: &[u8]) -> HeapParts {
+    let word = |i: usize| {
+        bytes
+            .get(i..i + 4)
+            .map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
+    };
+    HeapParts {
+        ptr: word(0),
+        len: word(4),
+        cap: word(8),
+    }
+}
+
+/// The elements of a `Vec` whose parts are `parts`, each `size` bytes, in
+/// `heap`: `None` if it doesn't hold them all (or a `Vec` of empty
+/// values claims more of them than `heap` has bytes).
+pub(crate) fn heap_elems(heap: &[u8], parts: HeapParts, size: usize) -> Option<Vec<&[u8]>> {
+    let len = parts.len as usize;
+    if size == 0 {
+        return (len <= heap.len()).then(|| vec![&[][..]; len]);
+    }
+    let all = heap_get(heap, parts.ptr, len.checked_mul(size)?)?;
+    Some(all.chunks_exact(size).collect())
+}
+
+/// A `String` in `heap` with the parts `parts`: `None` if it doesn't hold
+/// it, or it isn't UTF-8.
+pub(crate) fn heap_str(heap: &[u8], parts: HeapParts) -> Option<&str> {
+    if parts.len == 0 {
+        return Some("");
+    }
+    std::str::from_utf8(heap_get(heap, parts.ptr, parts.len as usize)?).ok()
+}
+
+/// A struct's value from its bytes: a dynamic struct (or tuple struct),
+/// with dynamic structs for struct fields, dynamic enums for enum
+/// fields, `String`s and dynamic lists for `String`s and `Vec`s (whose
+/// contents are in `heap`, by offset).
+fn read_value(value: View<'_, '_>, heap: &[u8]) -> Box<dyn PartialReflect> {
+    let field = |bytes| read_field(bytes, heap);
     let layout = value.layout();
     if layout.is_enum() {
         // (A tag no variant has: a value its type can't have.)
@@ -572,10 +789,44 @@ fn read_value(value: View<'_, '_>) -> Box<dyn PartialReflect> {
     }
 }
 
+/// A field's (or a `Vec`'s element's) value. A value its type can't have
+/// (a `char` that isn't one, a `String` that isn't UTF-8 or isn't in
+/// `heap`) is `()`.
+fn read_field(bytes: FieldView<'_, '_>, heap: &[u8]) -> Box<dyn PartialReflect> {
+    match bytes {
+        FieldView::Struct(inner) | FieldView::Enum(inner) => read_value(inner, heap),
+        FieldView::Scalar(s, b) => crate::values::read(s, b).unwrap_or_else(|_| Box::new(())),
+        // A handle as the id the mod holds.
+        FieldView::Handle(id, _) => Box::new(id),
+        FieldView::String(parts) => match heap_str(heap, parts) {
+            Some(s) => Box::new(s.to_owned()),
+            None => Box::new(()),
+        },
+        FieldView::Vec(parts, elem) => {
+            let Some(elems) = heap_elems(heap, parts, elem.size()) else {
+                return Box::new(());
+            };
+            let mut list = DynamicList::default();
+            for b in elems {
+                match elem.view(b) {
+                    Some(v) => list.push_box(read_field(v, heap)),
+                    None => return Box::new(()),
+                }
+            }
+            Box::new(list)
+        }
+    }
+}
+
 /// Writes the fields `value` has into `out`. An enum takes `value`'s
 /// variant: the fields `value` doesn't give are left as they are if it's
-/// the variant `out` holds, and zero if it's another.
-fn write_value(out: &mut ViewMut<'_, '_>, value: &dyn PartialReflect) -> Result<(), String> {
+/// the variant `out` holds, and zero if it's another. What `String`s and
+/// `Vec`s hold goes to `heap`.
+pub(crate) fn write_value(
+    out: &mut ViewMut<'_, '_>,
+    value: &dyn PartialReflect,
+    heap: &mut Heap,
+) -> Result<(), String> {
     let layout = out.layout();
     if layout.is_enum() {
         let ReflectRef::Enum(e) = value.reflect_ref() else {
@@ -594,7 +845,7 @@ fn write_value(out: &mut ViewMut<'_, '_>, value: &dyn PartialReflect) -> Result<
                 e.field(f.name())
             };
             if let Some(given) = given {
-                write_field(out, f, given)?;
+                write_field(out, f, given, heap)?;
             }
         }
         return Ok(());
@@ -607,7 +858,7 @@ fn write_value(out: &mut ViewMut<'_, '_>, value: &dyn PartialReflect) -> Result<
             _ => return Err(format!("`{}` takes a struct", layout.name())),
         };
         let Some(given) = given else { continue };
-        write_field(out, f, given)?;
+        write_field(out, f, given, heap)?;
     }
     Ok(())
 }
@@ -616,38 +867,99 @@ fn write_field<'a>(
     out: &mut ViewMut<'a, '_>,
     f: Field<'a>,
     given: &dyn PartialReflect,
+    heap: &mut Heap,
 ) -> Result<(), String> {
-    let layout = out.layout();
-    match out.field(f) {
+    let what = format!("`{}.{}`", out.layout().name(), f.name());
+    write_slot(out.field(f), f.type_name(), &what, given, heap)
+}
+
+/// Writes `given` into a field's (or a `Vec`'s element's) bytes, of the
+/// type `type_name`; `what` names it in errors.
+fn write_slot(
+    slot: FieldViewMut<'_, '_>,
+    type_name: &str,
+    what: &str,
+    given: &dyn PartialReflect,
+    heap: &mut Heap,
+) -> Result<(), String> {
+    let wrong = || {
+        format!(
+            "{what} is a `{type_name}`, not a `{}`",
+            given.reflect_type_path()
+        )
+    };
+    match slot {
         FieldViewMut::Struct(mut inner) | FieldViewMut::Enum(mut inner) => {
-            write_value(&mut inner, given)
+            write_value(&mut inner, given, heap)
         }
-        FieldViewMut::Scalar(s, bytes) => crate::values::write(s, given, bytes).ok_or_else(|| {
-            format!(
-                "`{}.{}` is a `{}`, not a `{}`",
-                layout.name(),
-                f.name(),
-                f.type_name(),
-                given.reflect_type_path()
-            )
-        }),
+        FieldViewMut::Scalar(s, bytes) => crate::values::write(s, given, bytes).ok_or_else(wrong),
         FieldViewMut::Handle(bytes, _) => {
             crate::values::write(oxeon_compiler::layout::Scalar::U64, given, bytes).ok_or_else(
                 || {
                     format!(
-                        "`{}.{}` is a handle (its id, a `u64`), not a `{}`",
-                        layout.name(),
-                        f.name(),
+                        "{what} is a handle (its id, a `u64`), not a `{}`",
                         given.reflect_type_path()
                     )
                 },
             )
         }
-        FieldViewMut::String(_) | FieldViewMut::Vec(..) => Err(format!(
-            "`{}.{}` is a `{}`, which a mod's own type can't hold",
-            layout.name(),
-            f.name(),
-            f.type_name()
-        )),
+        FieldViewMut::String(bytes) => {
+            let text = given.try_downcast_ref::<String>().ok_or_else(wrong)?;
+            write_string(bytes, text, heap)
+        }
+        FieldViewMut::Vec(bytes, elem) => {
+            let items: Vec<&dyn PartialReflect> = match given.reflect_ref() {
+                ReflectRef::List(l) => l.iter().collect(),
+                ReflectRef::Array(a) => a.iter().collect(),
+                _ => return Err(wrong()),
+            };
+            let size = elem.size();
+            let n = items.len().saturating_mul(size);
+            // Each element starts as the one it replaces (so a patch of an
+            // element's fields keeps the others), or zero.
+            let old = heap_parts(bytes);
+            let mut block = heap
+                .zeroed(n)
+                .ok_or_else(|| KeptBytes::too_much(heap.cap))?;
+            if size > 0
+                && let Some(old) = heap.get(
+                    old.ptr,
+                    (old.len as usize).min(items.len()).saturating_mul(size),
+                )
+            {
+                block[..old.len()].copy_from_slice(old);
+            }
+            let elem_name = elem.type_name();
+            for (i, item) in items.iter().enumerate() {
+                let slot = elem
+                    .view_mut(&mut block[i * size..])
+                    .expect("the block holds every element");
+                write_slot(slot, &elem_name, &format!("{what}[{i}]"), *item, heap)?;
+            }
+            let len = items.len() as u32;
+            let ptr = if items.is_empty() {
+                0
+            } else if size == 0 {
+                crate::captures::elem_align(elem) as u32
+            } else {
+                heap.add(&block, crate::captures::elem_align(elem))?
+            };
+            HeapParts { ptr, len, cap: len }.write(bytes);
+            Ok(())
+        }
     }
+}
+
+/// Writes `text` as a `String` into its bytes, adding what it holds to
+/// `heap`.
+pub(crate) fn write_string(bytes: &mut [u8], text: &str, heap: &mut Heap) -> Result<(), String> {
+    let len = u32::try_from(text.len()).map_err(|_| KeptBytes::too_much(heap.cap))?;
+    let ptr = if text.is_empty() {
+        0
+    } else {
+        heap.add(text.as_bytes(), 1)?
+    };
+    debug_assert_eq!(bytes.len(), HEAP_PARTS);
+    HeapParts { ptr, len, cap: len }.write(bytes);
+    Ok(())
 }
