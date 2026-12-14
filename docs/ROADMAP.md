@@ -193,7 +193,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `Local<T>` for mods' systems and observers, kept by the host like a resource that owns memory (one per system, reset on reload, counted toward the 16 MiB)
 - [x] Closures as systems (`add_systems(Update, move || ..)`, with or without system parameters, in tuples, `chain`, `before`/`after`), their captures kept by the host like `Local<T>` (one per closure, changed across frames, reset on reload, counted toward the 16 MiB); a capture borrowing a local is refused with rustc's E0373/E0597
 - [x] `String` and `Vec` fields in mods' own components, kept by the host per entity (not as guest addresses), counted toward the 16 MiB and freed on despawn; a shared component, or one with `impl Drop`, owning memory is refused
-- [ ] `String` and `Vec` fields in mods' own messages and events (kept by the host, not as guest addresses)
+- [x] `String` and `Vec` fields in mods' own messages and events, copied by the host (not as guest addresses) to each reader and observer, counted toward the writer's 16 MiB while held; one with `impl Drop` is refused
 - [ ] Saving and the inspector for mods' resources and components that own memory (both skip them today)
 - [ ] `Local<T>` whose `T` has an `impl Drop` in mods, and closure systems capturing one (the host would call the mod's drop when the system goes, as for closure observers' captures)
 - [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources, assets), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `Oxeon.toml`

@@ -936,15 +936,16 @@ impl<'a> Tables<'a> {
         None
     }
 
-    /// The mod's own components (`#[derive(Component)]`, defined in its
-    /// first `own_len` bytes, all of them without) that own memory and have an `impl Drop`: the host keeps
-    /// their values between calls, as a resource's, and doesn't drop them
-    /// in the mod.
+    /// The mod's own components, messages and events (`#[derive(Component)]`,
+    /// `Message`, `Event`, `EntityEvent`; defined in its first `own_len`
+    /// bytes, all of them without) that own memory and have an `impl Drop`:
+    /// the host keeps their values between calls, as a resource's, and
+    /// doesn't drop them in the mod.
     pub(super) fn component_problems(&self, own_len: Option<u32>) -> Vec<Diagnostic> {
         let mut defs: Vec<DefId> = self
             .res
             .component_types
-            .iter()
+            .union(&self.res.sent_types)
             .copied()
             .filter(|d| own_len.is_none_or(|l| self.res.def(*d).name_span.start < l))
             .collect();
@@ -956,12 +957,17 @@ impl<'a> Tables<'a> {
             })
             .map(|d| {
                 let def = self.res.def(d);
+                let what = if self.res.component_types.contains(&d) {
+                    "component"
+                } else {
+                    "message or event"
+                };
                 Diagnostic::error(
                     format!("`{}` holds a `String` or a `Vec` and has an `impl Drop`", def.name),
                     def.name_span,
                 )
-                .with_note("the host keeps a copy of a mod's component owning memory between calls, and doesn't drop it in the mod yet")
-                .with_help("keep the `impl Drop` on a type the component doesn't hold, or hold plain data")
+                .with_note(format!("the host keeps a copy of a mod's {what} owning memory between calls, and doesn't drop it in the mod yet"))
+                .with_help(format!("keep the `impl Drop` on a type the {what} doesn't hold, or hold plain data"))
             })
             .collect()
     }

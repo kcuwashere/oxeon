@@ -515,8 +515,12 @@ fn check_each_command(
                     if !(fns.check)(value.as_partial_reflect()) {
                         return Err(format!("couldn't build a `{name}` message"));
                     }
-                } else {
-                    crate::components::own_type(name, layout)?;
+                } else if let Some(image) = sent_image(name, layout, &bytes, mem, cap)? {
+                    room = room.saturating_add(image.room());
+                    if room > cap {
+                        return Err(crate::components::KeptBytes::too_much(cap));
+                    }
+                    owned.push(image);
                 }
             }
             HostCall::Trigger { ty, bytes } => {
@@ -555,13 +559,59 @@ fn check_each_command(
                             "`{name}` isn't an event type the game gives mods (`expose_event_to_mods`)"
                         ));
                     }
-                    None => crate::components::own_type(name, layout)?,
+                    None => {
+                        if let Some(image) = sent_image(name, layout, &bytes, mem, cap)? {
+                            room = room.saturating_add(image.room());
+                            if room > cap {
+                                return Err(crate::components::KeptBytes::too_much(cap));
+                            }
+                            owned.push(image);
+                        }
+                    }
                 }
             }
             _ => {}
         }
     }
     Ok(owned)
+}
+
+/// A mod's own message or event `name` owning memory (a `String`, a
+/// `Vec`), its value `given` (the rest read through `mem`): copied whole
+/// as the host keeps it until every reader or observer has it, each
+/// `String` checked to be UTF-8. `None` for one owning none (its bytes
+/// cross as they are).
+fn sent_image(
+    name: &str,
+    layout: LayoutRef<'_>,
+    given: &[u8],
+    mem: &mut dyn Memory,
+    cap: usize,
+) -> Result<Option<crate::captures::Image>, String> {
+    if !layout.has_heap() {
+        return Ok(None);
+    }
+    let shape = crate::captures::layout_shape(layout);
+    let image = owned_image(&shape, given, layout.size(), mem, cap)?;
+    crate::messages::check_text(layout, &image).map_err(|e| format!("`{name}`: {e}"))?;
+    Ok(Some(image))
+}
+
+/// The value a mod's own message or event `layout` takes as it applies:
+/// its bytes, or for one owning memory the copy [`check_commands`] made
+/// (the next of `owned`), with the entities the call spawned named in it.
+fn sent(
+    layout: LayoutRef<'_>,
+    bytes: Vec<u8>,
+    owned: &mut crate::components::OwnedImages,
+    spawned: &HashMap<u64, Entity>,
+) -> Result<crate::messages::Sent, String> {
+    if !layout.has_heap() {
+        return Ok(crate::messages::Sent::Plain(bytes));
+    }
+    Ok(crate::messages::Sent::Owned(take_owned(
+        owned, layout, spawned,
+    )?))
 }
 
 /// The next of the values [`check_commands`] copied for the components
@@ -1114,9 +1164,12 @@ fn apply_each(
                             return Err(format!("couldn't build a `{name}` message"));
                         }
                     }
-                    None => world
-                        .get_resource_or_init::<ModMessages>()
-                        .write(ModMessages::key(name, layout), bytes),
+                    None => {
+                        let message = sent(layout, bytes, owned, &spawned)?;
+                        world
+                            .get_resource_or_init::<ModMessages>()
+                            .write(ModMessages::key(name, layout), message);
+                    }
                 }
             }
             HostCall::Trigger { ty, mut bytes } => {
@@ -1152,13 +1205,12 @@ fn apply_each(
                         }
                         Ok(())
                     })(),
-                    None => {
+                    None => sent(layout, bytes, owned, &spawned).map(|value| {
                         world.trigger(crate::events::ModEvent {
                             key: ModMessages::key(name, layout),
-                            bytes,
+                            value,
                         });
-                        Ok(())
-                    }
+                    }),
                 };
                 // What its observers queued (the game's observers' triggers
                 // among them) applies now, still one level deeper, as Bevy

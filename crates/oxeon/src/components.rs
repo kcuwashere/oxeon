@@ -146,7 +146,9 @@ impl Drop for OwnedImages {
 const LOCAL: &str = "{local}";
 
 /// What the mod's components owning memory take, all together
-/// ([`OwnedValue`]), is counted under this name.
+/// ([`OwnedValue`]), is counted under this name, with its messages and
+/// events owning memory while the host holds them
+/// ([`crate::messages::Sent`]).
 const COMPONENTS: &str = "{components}";
 
 /// The bytes a mod's resources own, as the host keeps them between calls
@@ -324,7 +326,7 @@ impl KeptBytes {
             format!("{cap} bytes")
         };
         format!(
-            "the mod's resources, components and systems' `Local`s would own more than {cap} of `String`s and `Vec`s together, which the host keeps between calls"
+            "the mod's resources, components, messages, events and systems' `Local`s would own more than {cap} of `String`s and `Vec`s together, which the host keeps between calls"
         )
     }
 
@@ -447,20 +449,6 @@ impl ComponentRef {
                 .then(|| std::sync::Arc::new(crate::captures::layout_shape(layout))),
         })
     }
-}
-
-/// Refuses a mod's own message or event type holding a `String` or a
-/// `Vec` (in a field, or a field's field): Bevy keeps a mod's own messages
-/// as their bytes, and those would point into the mod's memory of one
-/// call, gone after it. (Its resources and components may:
-/// [`mod_resource_component`], [`mod_component`].)
-pub(crate) fn own_type(name: &str, layout: LayoutRef<'_>) -> Result<(), String> {
-    if layout.has_heap() {
-        return Err(format!(
-            "`{name}` holds a `String` or a `Vec`, which only the game's types and a mod's resources and components can: a mod's own messages and events hold numbers, `bool`, `char`, and structs, enums and `Option`s of those"
-        ));
-    }
-    Ok(())
 }
 
 /// Refuses a shared component (a dependency's, [`SharedTypes`]) holding a

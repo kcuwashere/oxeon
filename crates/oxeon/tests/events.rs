@@ -1417,39 +1417,6 @@ pub fn plugin(app: &mut App) {
     assert_eq!(app.world().resource::<Tally>().n, n);
 }
 
-/// A mod's own event holds what its messages may: one holding a `String`
-/// is refused when the mod loads, saying why.
-#[test]
-fn a_mods_own_event_holding_a_string_is_refused() {
-    let mut app = game();
-    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
-    let loaded = load(
-        &mut app,
-        r#"
-#[derive(Event)]
-struct Said {
-    text: String,
-}
-
-fn on_said(said: On<Said>) {
-    info!("{}", said.text);
-}
-
-pub fn plugin(app: &mut App) {
-    app.add_observer(on_said);
-}
-"#,
-    );
-    let failed = failed(loaded);
-    assert_eq!(failed.len(), 1, "{failed:?}");
-    assert!(
-        failed[0]
-            .error
-            .contains("`Said` holds a `String` or a `Vec`"),
-        "{failed:?}"
-    );
-}
-
 /// Observers that trigger two events for each they observe would double
 /// them at each level: mods' triggers in a frame are limited, all
 /// together, and the call past the limit fails, changing nothing.

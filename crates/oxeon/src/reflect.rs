@@ -530,7 +530,7 @@ fn read_value(value: View<'_, '_>) -> Box<dyn PartialReflect> {
             FieldView::Scalar(s, b) => crate::values::read(s, b).unwrap_or_else(|_| Box::new(())),
             // A handle as the id the mod holds.
             FieldView::Handle(id, _) => Box::new(id),
-            // (Refused in a mod's own types: `components::own_type`.)
+            // (Not read: `read_bytes` gives none for a type owning memory.)
             FieldView::String(_) | FieldView::Vec(..) => Box::new(()),
         }
     };

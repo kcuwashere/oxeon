@@ -596,6 +596,113 @@ fn a_shared_component_owning_memory_is_refused() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A message from a dependency that owns memory crosses between the mods
+/// sharing it: `ModMessages::key` covers its layout all the way down, so
+/// both lay it out the same, and the reader gets its own copy.
+#[test]
+fn a_shared_message_owning_memory_crosses() {
+    let dir = scratch("owning-message");
+    let mut app = game(&dir, |_| {});
+    let common = format!(
+        "{COMMON}\n#[derive(Message, Clone)]\npub struct Said {{ pub text: String, pub parts: Vec<String> }}\n"
+    );
+    let writer = "use common::Said;\n\n\
+        fn write(mut w: MessageWriter<Said>) {\n    w.write(Said { text: String::from(\"hi\"), parts: vec![String::from(\"a\"), String::from(\"b\")] });\n}\n\n\
+        pub fn plugin(app: &mut App) {\n    app.add_message::<Said>();\n    app.add_systems(Update, write);\n}\n";
+    let reader = "use common::Said;\n\n\
+        fn read(mut r: MessageReader<Said>) {\n    for s in r.read() {\n        info!(\"got {} {:?}\", s.text, s.parts);\n    }\n}\n\n\
+        pub fn plugin(app: &mut App) {\n    app.add_message::<Said>();\n    app.add_systems(Update, read);\n}\n";
+    build(&app, &dir, "reader", reader, &common, "common@0.1");
+    build(&app, &dir, "writer", writer, &common, "common@0.1");
+    for name in ["reader", "writer"] {
+        let reports = load(&mut app, name);
+        assert!(loaded(&reports), "{reports:?}");
+    }
+    logs(&mut app);
+    let mut said = Vec::new();
+    for _ in 0..3 {
+        app.update();
+        said.extend(logs(&mut app));
+    }
+    assert!(
+        said.iter()
+            .filter(|l| *l == "got hi [\"a\", \"b\"]")
+            .count()
+            >= 2,
+        "{said:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Two mods declaring a message of one name that differs in field order
+/// (or in a `Vec`'s element type) get different `ModMessages::key`s: the
+/// reader sees nothing of the other's, and the writer's isn't reread.
+#[test]
+fn messages_laid_out_differently_stay_apart() {
+    let dir = scratch("owning-message-keys");
+    let mut app = game(&dir, |_| {});
+    let reader = |decl: &str| {
+        format!(
+            "#[derive(Message, Clone)]\n{decl}\n\n\
+            fn read(mut r: MessageReader<Said>) {{\n    for s in r.read() {{\n        info!(\"got {{}}\", s.text);\n    }}\n}}\n\n\
+            pub fn plugin(app: &mut App) {{\n    app.add_message::<Said>();\n    app.add_systems(Update, read);\n}}\n"
+        )
+    };
+    let writer = |decl: &str, init: &str| {
+        format!(
+            "#[derive(Message, Clone)]\n{decl}\n\n\
+            fn write(mut w: MessageWriter<Said>) {{\n    w.write({init});\n}}\n\n\
+            pub fn plugin(app: &mut App) {{\n    app.add_message::<Said>();\n    app.add_systems(Update, write);\n}}\n"
+        )
+    };
+    let decl = "struct Said { text: String, parts: Vec<String> }";
+    let swapped = "struct Said { parts: Vec<String>, text: String }";
+    let bytes = "struct Said { text: String, parts: Vec<u8> }";
+    let mods = [
+        ("reader", reader(decl)),
+        (
+            "same",
+            writer(
+                decl,
+                "Said { text: String::from(\"same\"), parts: vec![String::from(\"a\")] }",
+            ),
+        ),
+        (
+            "swapped",
+            writer(
+                swapped,
+                "Said { parts: vec![String::from(\"a\")], text: String::from(\"swapped\") }",
+            ),
+        ),
+        (
+            "bytes",
+            writer(
+                bytes,
+                "Said { text: String::from(\"bytes\"), parts: vec![1u8] }",
+            ),
+        ),
+    ];
+    for (name, source) in &mods {
+        build(&app, &dir, name, source, COMMON, "common@0.1");
+    }
+    for (name, _) in &mods {
+        let reports = load(&mut app, name);
+        assert!(loaded(&reports), "{reports:?}");
+    }
+    logs(&mut app);
+    let mut said = Vec::new();
+    for _ in 0..3 {
+        app.update();
+        said.extend(logs(&mut app));
+    }
+    assert!(said.iter().any(|l| l == "got same"), "{said:?}");
+    assert!(
+        said.iter().all(|l| l == "got same"),
+        "a differently laid out message crossed: {said:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The errors in `reports`.
 fn errors(reports: &[ModReport]) -> Vec<String> {
     reports

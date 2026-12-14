@@ -549,14 +549,11 @@ fn plan(
                                 row_size: *row_size as usize,
                             }
                         }
-                        _ => {
-                            crate::components::own_type(ty, layout.get())?;
-                            Param::ModMessages {
-                                key: ModMessages::key(ty, layout.get()),
-                                layout,
-                                row_size: *row_size as usize,
-                            }
-                        }
+                        _ => Param::ModMessages {
+                            key: ModMessages::key(ty, layout.get()),
+                            layout,
+                            row_size: *row_size as usize,
+                        },
                     }
                 }
                 SystemParam::Commands | SystemParam::MessageWriter { .. } => Param::Placeholder,
@@ -1038,23 +1035,37 @@ impl Call<'_, '_, '_, '_, '_> {
                 }
                 Param::Event { layout } => {
                     let layout = layout.get();
-                    let bytes = match event {
+                    let at = match event {
                         Some(Fired::Event(event)) => {
                             let mut bytes = vec![0; layout.size()];
                             let mut out = layout.view_mut(&mut bytes).expect("its size");
                             let mut heap =
                                 Heap::new(&mut buf, base, limit).with_handles(&m.handles, registry);
                             write_fields(event, &mut out, &mut heap).map_err(host)?;
-                            bytes
+                            let at = align(&mut buf, layout.align().max(1));
+                            if at + bytes.len() > limit {
+                                return Err(host(
+                                    "the event is larger than the mod's memory".into(),
+                                ));
+                            }
+                            buf.extend_from_slice(&bytes);
+                            at
                         }
-                        Some(Fired::Own(bytes)) if bytes.len() == layout.size() => bytes.to_vec(),
+                        // In its place, what it owns after it.
+                        Some(Fired::Own(sent)) => {
+                            let at = align(&mut buf, layout.align().clamp(1, 8));
+                            if at + layout.size() > limit {
+                                return Err(host(
+                                    "the event is larger than the mod's memory".into(),
+                                ));
+                            }
+                            buf.resize(at + layout.size(), 0);
+                            sent.place(&mut buf, at, layout.size(), base, limit)
+                                .map_err(host)?;
+                            at
+                        }
                         _ => return Err(host("an observer called without its event".into())),
                     };
-                    let at = align(&mut buf, layout.align().max(1));
-                    if at + bytes.len() > limit {
-                        return Err(host("the event is larger than the mod's memory".into()));
-                    }
-                    buf.extend_from_slice(&bytes);
                     args.push(Value::I32((base + at) as i32));
                 }
                 Param::Lifecycle => {
@@ -1158,16 +1169,17 @@ impl Call<'_, '_, '_, '_, '_> {
                     let (messages, newest) =
                         mod_messages.map_or((Vec::new(), last), |q| q.read_since(key, last));
                     state.seen.insert(index, newest);
-                    push_rows(
-                        &mut buf,
-                        &mut args,
-                        base,
-                        *row_size,
-                        layout.get().size(),
-                        &messages,
-                        limit,
-                    )
-                    .map_err(host)?;
+                    // Each in its row, what it owns after the rows.
+                    let size = layout.get().size();
+                    let rows = align(&mut buf, 8);
+                    grow(&mut buf, rows, *row_size, messages.len(), limit).map_err(host)?;
+                    for (i, message) in messages.iter().enumerate() {
+                        message
+                            .place(&mut buf, rows + i * row_size, size, base, limit)
+                            .map_err(host)?;
+                    }
+                    args.push(Value::I32((base + rows) as i32));
+                    args.push(Value::I32(messages.len() as i32));
                 }
                 Param::HostMessages {
                     query,
@@ -2481,9 +2493,8 @@ pub(crate) fn build(
 pub(crate) enum Fired<'a> {
     Event(&'a dyn PartialReflect),
     Lifecycle(Entity),
-    /// A mod's own event: its bytes, laid out as the observer's (their
-    /// key says so).
-    Own(&'a [u8]),
+    /// A mod's own event, laid out as the observer's (their key says so).
+    Own(&'a crate::messages::Sent),
 }
 
 /// The mod's observer `system` (added with `app.add_observer`) as a Bevy
@@ -2520,7 +2531,7 @@ pub(crate) fn own_observer(
     runner.state.captures = captures;
     let system = mod_system!(world, specs, |on: On<ModEvent>| given, commands => {
         if on.event().key == key {
-            runner.call(given, &mut commands, Some(Fired::Own(&on.event().bytes)));
+            runner.call(given, &mut commands, Some(Fired::Own(&on.event().value)));
         }
     });
     Observer::new(system)
