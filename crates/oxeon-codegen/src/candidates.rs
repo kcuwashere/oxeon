@@ -626,20 +626,18 @@ fn local_param(
             ty.display(res)
         ));
     }
-    // (Bevy drops a `Local` with its system: the host would have to call
-    // the mod for it, as it does for closures' captures.)
-    if heap.drops {
-        return Err(format!(
-            "takes `Local<{}>`, which has an `impl Drop`: a `Local` whose value does something when dropped isn't kept yet",
-            ty.display(res)
-        ));
-    }
+    // (Bevy drops a `Local` with its system: the host calls the mod's
+    // drop when the system goes, as for closures' captures.)
+    let drop = heap
+        .drops
+        .then(|| crate::local_drop_name(&lcx.host_name(ty)));
     let shape = heap.finish(ty)?;
     let size = lcx.layout(ty)?.size;
     Ok(SystemParam::Local {
         size,
         heap: shape,
         default: crate::local_default_name(&lcx.host_name(ty)),
+        drop,
     })
 }
 
@@ -683,12 +681,6 @@ pub(crate) fn observer_candidate<'a>(
         }
     }
     let drops = heap.drops;
-    // (A system removed from its schedule isn't dropped until the app
-    // is, so its captures couldn't be dropped in the mod in time: refused,
-    // as a `Local` with `impl Drop` is.)
-    if drops && !observer {
-        return Err("is a closure run as a system capturing a value whose type has `impl Drop`, which isn't kept yet".to_owned());
-    }
     let heap = heap.finish(&env)?;
     let drop = drops.then(|| crate::capture_drop_name(id));
     let mut system = vec![SystemParam::Captures { size, heap, drop }];

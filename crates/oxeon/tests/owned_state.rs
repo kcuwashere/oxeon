@@ -1006,11 +1006,10 @@ pub fn plugin(app: &mut App) {
     assert_eq!(said, ["4 xxxx", "1 x", "2 xx"]);
 }
 
-/// Closures chained with each other run in order. One capturing a value
-/// whose type has `impl Drop` isn't kept yet (as a `Local` of one isn't):
-/// it doesn't run, and the mod is told why.
+/// Closures chained with each other run in order, beside one capturing
+/// a value whose type has `impl Drop`.
 #[test]
-fn chained_closures_run_in_order_and_drop_captures_are_refused() {
+fn chained_closures_run_in_order() {
     let source = r#"
 struct Loud(u32);
 impl Drop for Loud {
@@ -1028,53 +1027,22 @@ pub fn plugin(app: &mut App) {
 }
 "#;
     let mut app = game();
-    app.world_mut().write_message(LoadModSource {
-        name: "owned.ox".to_owned(),
-        source: source.to_owned(),
-    });
-    let mut said = Vec::new();
-    let mut reported = String::new();
-    for _ in 0..10 {
-        if said.len() >= 6 {
-            break;
-        }
-        app.update();
-        said.extend(logs(&mut app));
-        for r in reports(&mut app) {
-            reported.push_str(&format!("{r:?}\n"));
-        }
-    }
-    // The mod is told, with the warning kind saying it won't run.
-    assert!(reported.contains("impl Drop"), "{reported}");
-    let prelude = app
-        .world()
-        .resource::<oxeon::OxeonBindings>()
-        .prelude
-        .clone();
-    let options = oxeon_compiler::Options {
-        target: oxeon_compiler::Target::Mod,
-        ..Default::default()
-    };
-    let compiled = oxeon_compiler::compile_with_options(source, &prelude, &options)
-        .unwrap_or_else(|e| panic!("{:?}", e.iter().map(|e| &e.message).collect::<Vec<_>>()));
-    let wont_run: Vec<_> = compiled
-        .warnings
-        .iter()
-        .filter(|w| w.code == Some("system_wont_run"))
-        .map(|w| &w.message)
-        .collect();
-    assert!(
-        wont_run.len() == 1 && wont_run[0].contains("impl Drop"),
-        "{:?}",
-        compiled.warnings
-    );
-    // The other systems keep running, frame after frame.
+    load(&mut app, source).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 2));
+    let in_order: Vec<_> = said.iter().filter(|l| !l.starts_with("loud")).collect();
     assert_eq!(
-        said,
+        in_order,
         [
             "first 1", "then 5", "first 2", "then 5", "first 3", "then 5"
         ],
-        "{reported}"
+        "{:?}",
+        reports(&mut app)
+    );
+    assert_eq!(
+        said.iter().filter(|l| *l == "loud 5").count(),
+        3,
+        "{said:?}"
     );
 }
 
@@ -1715,20 +1683,14 @@ pub fn plugin(app: &mut App) {
     );
 }
 
-/// A `Local<T>` needs `T: Default` (Bevy's `FromWorld`), and one whose
-/// type has an `impl Drop` isn't kept yet: both refused, saying why.
+/// A `Local<T>` needs `T: Default` (Bevy's `FromWorld`): refused,
+/// saying why.
 #[test]
-fn locals_without_default_or_with_drop_are_refused() {
-    for (source, why) in [
-        (
-            "struct NoDefault { n: u32 }\nfn tick(mut l: Local<NoDefault>) { l.n += 1; }",
-            "Default",
-        ),
-        (
-            "#[derive(Default)]\nstruct Loud { n: u32 }\nimpl Drop for Loud { fn drop(&mut self) { println!(\"drop\"); } }\nfn tick(mut l: Local<Loud>) { l.n += 1; }",
-            "Drop",
-        ),
-    ] {
+fn locals_without_default_are_refused() {
+    for (source, why) in [(
+        "struct NoDefault { n: u32 }\nfn tick(mut l: Local<NoDefault>) { l.n += 1; }",
+        "Default",
+    )] {
         let mut app = game();
         app.world_mut().write_message(LoadModSource {
             name: "owned.ox".to_owned(),
@@ -2804,4 +2766,379 @@ fn a_stale_mod_type_after_unload_is_an_error() {
     patch.insert("name", "villain".to_owned());
     assert!(tag.apply(app.world_mut(), entity, &patch).is_err());
     assert!(book.reflect_resource(app.world()).is_none());
+}
+
+/// Unloads the mod `owned.ox` and runs the frame it goes in: what it
+/// logged (its drops).
+fn unload(app: &mut App) -> Vec<String> {
+    app.world_mut().write_message(UnloadMod {
+        name: "owned.ox".to_owned(),
+    });
+    run(app, 3)
+}
+
+const LOCAL_DROP: &str = r#"
+#[derive(Default)]
+struct Counter { n: u32 }
+impl Drop for Counter {
+    fn drop(&mut self) { println!("dropped at {}", self.n); }
+}
+
+fn tick(mut c: Local<Counter>) {
+    c.n += 1;
+    println!("tick {}", c.n);
+}
+
+pub fn plugin(app: &mut App) { app.add_systems(Update, tick); }
+"#;
+
+/// A `Local<T>` whose `T` has an `impl Drop` is dropped in the mod when
+/// its system goes, as Bevy drops a system's state: on a reload (before
+/// the new version's systems run, which start a new one) and on unload.
+#[test]
+fn a_local_with_drop_is_dropped_on_reload_and_unload() {
+    let mut app = game();
+    load(&mut app, LOCAL_DROP).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 2));
+    assert_eq!(
+        said,
+        ["tick 1", "tick 2", "tick 3"],
+        "{:?}",
+        reports(&mut app)
+    );
+    load(&mut app, &format!("{LOCAL_DROP}\n// changed")).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 1));
+    // (The old version ran in the frame the new one loaded in.)
+    assert_eq!(said, ["tick 4", "dropped at 4", "tick 1", "tick 2"]);
+    // (It runs once more in the frame it's unloaded in.)
+    assert_eq!(unload(&mut app), ["tick 3", "dropped at 3"]);
+    assert_eq!(run(&mut app, 2), Vec::<String>::new());
+}
+
+/// A closure system capturing a value whose type has an `impl Drop`:
+/// the value is dropped in the mod when the system goes, as a `Local` is.
+#[test]
+fn a_closure_capturing_a_drop_value_drops_it_on_reload_and_unload() {
+    let source = r#"
+struct Loud { n: u32 }
+impl Drop for Loud {
+    fn drop(&mut self) { println!("dropped at {}", self.n); }
+}
+
+pub fn plugin(app: &mut App) {
+    let mut loud = Loud { n: 10 };
+    app.add_systems(Update, move || {
+        loud.n += 1;
+        println!("tick {}", loud.n);
+    });
+}
+"#;
+    let mut app = game();
+    load(&mut app, source).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 1));
+    assert_eq!(said, ["tick 11", "tick 12"], "{:?}", reports(&mut app));
+    load(&mut app, &format!("{source}\n// changed")).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 1));
+    assert_eq!(said, ["tick 13", "dropped at 13", "tick 11", "tick 12"]);
+    assert_eq!(unload(&mut app), ["tick 13", "dropped at 13"]);
+}
+
+static RUST_DROPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// What [`DROP_ORDER`] does, in Rust: the order Bevy drops a system's
+/// `Local`s and a closure system's captures in when it drops them.
+fn rust_drop_order(app: &mut App) {
+    #[derive(Default)]
+    struct A(u32);
+    impl Drop for A {
+        fn drop(&mut self) {
+            RUST_DROPS.lock().unwrap().push(format!("a {}", self.0));
+        }
+    }
+    impl A {
+        fn bump(&mut self) {
+            self.0 += 1;
+        }
+    }
+    #[derive(Default)]
+    struct B(u32);
+    impl Drop for B {
+        fn drop(&mut self) {
+            RUST_DROPS.lock().unwrap().push(format!("b {}", self.0));
+        }
+    }
+    impl B {
+        fn bump(&mut self) {
+            self.0 += 1;
+        }
+    }
+    fn two(mut a: Local<A>, mut b: Local<B>) {
+        a.0 += 1;
+        b.0 += 2;
+    }
+    app.add_systems(Update, two);
+    let mut x = A(10);
+    let mut y = B(20);
+    app.add_systems(Update, move |mut l: Local<A>| {
+        y.bump();
+        x.bump();
+        l.0 += 5;
+    });
+}
+
+const DROP_ORDER: &str = r#"
+#[derive(Default)]
+struct A(u32);
+impl Drop for A {
+    fn drop(&mut self) { println!("a {}", self.0); }
+}
+impl A {
+    fn bump(&mut self) { self.0 += 1; }
+}
+#[derive(Default)]
+struct B(u32);
+impl Drop for B {
+    fn drop(&mut self) { println!("b {}", self.0); }
+}
+impl B {
+    fn bump(&mut self) { self.0 += 1; }
+}
+
+fn two(mut a: Local<A>, mut b: Local<B>) {
+    a.0 += 1;
+    b.0 += 2;
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, two);
+    let mut x = A(10);
+    let mut y = B(20);
+    app.add_systems(Update, move |mut l: Local<A>| {
+        y.bump();
+        x.bump();
+        l.0 += 5;
+    });
+}
+"#;
+
+/// Two `Local`s of one system drop in the order they're written, and a
+/// closure system's captures (in the order the closure captured them)
+/// before its own `Local`s, as Bevy drops them.
+#[test]
+fn locals_and_captures_drop_in_bevys_order() {
+    let mut bevy = App::new();
+    rust_drop_order(&mut bevy);
+    for _ in 0..3 {
+        bevy.update();
+    }
+    drop(bevy);
+    let expected = RUST_DROPS.lock().unwrap().clone();
+    let mut app = game();
+    load(&mut app, DROP_ORDER).unwrap();
+    logs(&mut app);
+    run(&mut app, 1);
+    let said = unload(&mut app);
+    // Each system's in Bevy's order (which system first isn't Bevy's to
+    // say: here, the order they were added in).
+    // (Three runs: the frame it loaded in, one more, the frame it goes in.)
+    let of_two = |l: &&String| ["a 3", "b 6"].contains(&l.as_str());
+    let split = |all: &[String]| -> (Vec<String>, Vec<String>) {
+        all.iter().cloned().partition(|l| of_two(&l))
+    };
+    assert_eq!(split(&said), split(&expected), "{said:?}");
+    assert_eq!(said.len(), 5, "{said:?}");
+}
+
+/// A drop that panics is reported as a failed call of the mod's; the
+/// rest of the mod's drops still run, and its next version loads.
+#[test]
+fn a_drop_that_panics_is_reported_and_the_next_version_loads() {
+    let source = r#"
+#[derive(Default)]
+struct Bad { n: u32 }
+impl Drop for Bad {
+    fn drop(&mut self) { panic!("bad drop at {}", self.n); }
+}
+#[derive(Default)]
+struct Good { n: u32 }
+impl Drop for Good {
+    fn drop(&mut self) { println!("good drop at {}", self.n); }
+}
+
+fn tick(mut b: Local<Bad>, mut g: Local<Good>) {
+    b.n += 1;
+    g.n += 1;
+}
+
+pub fn plugin(app: &mut App) { app.add_systems(Update, tick); }
+"#;
+    let mut app = game();
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    load(&mut app, source).unwrap();
+    run(&mut app, 1);
+    app.world_mut().write_message(LoadModSource {
+        name: "owned.ox".to_owned(),
+        source: LOCAL_DROP.to_owned(),
+    });
+    let mut said = Vec::new();
+    let mut reported = Vec::new();
+    for _ in 0..5 {
+        app.update();
+        said.extend(logs(&mut app));
+        reported.extend(reports(&mut app));
+    }
+    let failed: Vec<_> = reported
+        .iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f.error.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        failed.len() == 1 && failed[0].contains("bad drop at"),
+        "{reported:?}"
+    );
+    assert!(
+        reported
+            .iter()
+            .any(|r| matches!(r, ModReport::Loaded { .. })),
+        "{reported:?}"
+    );
+    assert!(
+        said.iter().any(|l| l.starts_with("good drop at")),
+        "{said:?}"
+    );
+    assert!(said.contains(&"tick 2".to_owned()), "{said:?}");
+}
+
+/// A `Local` and a closure's captures owning a `String`, with an
+/// `impl Drop` reading it: what it owns is there when it's dropped.
+#[test]
+fn a_drop_value_owning_a_string() {
+    let source = r#"
+#[derive(Default)]
+struct Notes { text: String }
+impl Drop for Notes {
+    fn drop(&mut self) { println!("notes {}", self.text); }
+}
+
+fn write(mut notes: Local<Notes>) { notes.text.push('a'); }
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, write);
+    let mut kept = Notes { text: String::from("c") };
+    app.add_systems(Update, (move || kept.text.push('b')).after(write));
+}
+"#;
+    let mut app = game();
+    load(&mut app, source).unwrap();
+    run(&mut app, 2);
+    let said = unload(&mut app);
+    assert_eq!(
+        said,
+        ["notes aaaa", "notes cbbbb"],
+        "{:?}",
+        reports(&mut app)
+    );
+}
+
+/// Drops at a reload share the frame's fuel with the old version: those
+/// it doesn't cover are let go without running (one warning says how
+/// many), and the room of every `Local` (dropped, failed or let go) is
+/// freed.
+#[test]
+fn drops_the_frames_fuel_doesnt_cover_are_let_go_and_freed() {
+    let source = r#"
+#[derive(Default)]
+struct Cheap { s: String }
+impl Drop for Cheap {
+    fn drop(&mut self) { println!("cheap {}", self.s); }
+}
+#[derive(Default)]
+struct Spin { n: u32 }
+impl Drop for Spin {
+    fn drop(&mut self) {
+        loop {
+            self.n = self.n.wrapping_add(1);
+            if self.n == 0 { break; }
+        }
+        println!("spun");
+    }
+}
+
+fn tick(
+    mut a: Local<Cheap>,
+    _b: Local<Spin>,
+    _c: Local<Spin>,
+    mut d: Local<Cheap>,
+    mut e: Local<Cheap>,
+    mut f: Local<Cheap>,
+) {
+    a.s.push('a');
+    d.s.push('d');
+    e.s.push('e');
+    f.s.push('f');
+}
+
+pub fn plugin(app: &mut App) { app.add_systems(Update, tick); }
+"#;
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        AssetPlugin::default(),
+        OxeonPlugin {
+            // One spinning drop's budget and a half: the second's runs out.
+            fuel_per_frame: Some(15_000_000),
+            ..Default::default()
+        },
+    ))
+    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        100,
+    )))
+    .insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    app.finish();
+    app.cleanup();
+    load(&mut app, source).unwrap();
+    run(&mut app, 2);
+    assert!(oxeon::reflect::kept_bytes(app.world(), "owned.ox") > 0);
+    app.world_mut().write_message(LoadModSource {
+        name: "owned.ox".to_owned(),
+        source: "pub fn plugin(app: &mut App) {}".to_owned(),
+    });
+    let mut said = Vec::new();
+    let mut reported = Vec::new();
+    for _ in 0..5 {
+        app.update();
+        said.extend(logs(&mut app));
+        reported.extend(reports(&mut app));
+    }
+    let failed: Vec<_> = reported
+        .iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f.kind),
+            _ => None,
+        })
+        .collect();
+    // The first spin uses its budget up, the second the frame's rest;
+    // `d`, `e` and `f` find none left.
+    assert_eq!(
+        failed,
+        [ModFailureKind::OutOfFuel, ModFailureKind::OutOfFuel],
+        "{reported:?}"
+    );
+    assert_eq!(
+        said,
+        [
+            "cheap aaaa",
+            "3 values with `Drop` were let go without dropping as the mod went: \
+             the frame's fuel didn't cover them, or a call waited on the machine"
+        ],
+        "{reported:?}"
+    );
+    assert_eq!(oxeon::reflect::kept_bytes(app.world(), "owned.ox"), 0);
 }

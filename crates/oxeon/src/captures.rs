@@ -359,25 +359,121 @@ fn queue_drop(counts: &SharedObserverCounts, queue: &DropQueue, export: String, 
     lock(queue).push(PendingDrop {
         export,
         image,
-        counts: counts.clone(),
-        room,
+        held: Held::Observers {
+            counts: counts.clone(),
+            room,
+        },
     });
 }
 
-/// A closure value to drop in the mod: its observer went. Its room
-/// stays counted against [`MAX_CAPTURE_BYTES`] until it's dropped (run,
-/// failed, or let go with its mod).
+/// A value to drop in the mod: a closure observer's captures (its
+/// observer went), or a system's `Local` (the system went). Its room
+/// stays counted until it's dropped (run, failed, or let go with its
+/// mod).
 pub(crate) struct PendingDrop {
-    /// The export that drops it (`{closure@id} drop`).
+    /// The export that drops it (`{closure@id} drop`, `{local T} drop`).
     export: String,
     image: Image,
-    counts: SharedObserverCounts,
-    room: usize,
+    held: Held,
+}
+
+/// Where a [`PendingDrop`]'s room is counted.
+enum Held {
+    /// With the mod's observers', against [`MAX_CAPTURE_BYTES`].
+    Observers {
+        counts: SharedObserverCounts,
+        room: usize,
+    },
+    /// With the mod's resources, as the `Local` it was
+    /// ([`crate::components::KeptBytes::local_name`]).
+    Kept {
+        bytes: crate::components::KeptBytes,
+        name: String,
+    },
 }
 
 impl Drop for PendingDrop {
     fn drop(&mut self) {
-        crate::events::give_bytes(&self.counts, self.room);
+        match &self.held {
+            Held::Observers { counts, room } => crate::events::give_bytes(counts, *room),
+            Held::Kept { bytes, name } => bytes.forget([name.clone()]),
+        }
+    }
+}
+
+/// A system's `Local`s, by parameter (a closure system's captures are
+/// parameter 0), as the host keeps them between calls; `gone` once the
+/// mod dropped them ([`drop_locals`]), the system having gone.
+#[derive(Default)]
+pub(crate) struct LocalSet {
+    pub values: HashMap<usize, Image>,
+    pub gone: bool,
+    /// A call of the system waits on the machine (an editor plugin's):
+    /// `values` are as it found them, not as it leaves them.
+    pub in_call: bool,
+}
+
+/// The `Local`s of one of a mod's systems, at least one of which has an
+/// `impl Drop`, for [`drop_locals`]: Bevy keeps a system its schedule
+/// let go until the app ends, so the host drops them itself.
+pub(crate) struct SystemLocals {
+    /// The system's number (`KeptBytes::local_name`): the order they're
+    /// dropped in, systems' in the order they were made.
+    pub runner: u64,
+    pub values: std::sync::Weak<Mutex<LocalSet>>,
+    /// Each droppable `Local`'s parameter and export, in parameter order.
+    pub drops: Arc<[(usize, String)]>,
+}
+
+/// Queues the drop of each of `set`'s values a drop in `drops` names
+/// (in `drops`' order, the parameters', as Bevy drops a system's
+/// parameters' state: a closure's captures first, then its `Local`s in
+/// the order they're written), each counted as the `Local` it was until
+/// it's run; marks `set` gone.
+pub(crate) fn queue_local_drops(
+    m: &LoadedMod,
+    runner: u64,
+    drops: &[(usize, String)],
+    set: &mut LocalSet,
+) {
+    set.gone = true;
+    // A call waiting on the machine has them: what it may have dropped
+    // itself (an `Option::take()`n value) would drop twice from the
+    // images it started from, so they're let go without their `Drop`
+    // (the call's own changes go with it).
+    if set.in_call {
+        m.kept_bytes.forget(
+            drops
+                .iter()
+                .filter(|(param, _)| set.values.remove(param).is_some())
+                .map(|(param, _)| crate::components::KeptBytes::local_name(runner, *param)),
+        );
+        return;
+    }
+    for (param, export) in drops {
+        if let Some(image) = set.values.remove(param) {
+            lock(&m.capture_drops).push(PendingDrop {
+                export: export.clone(),
+                image,
+                held: Held::Kept {
+                    bytes: m.kept_bytes.clone(),
+                    name: crate::components::KeptBytes::local_name(runner, *param),
+                },
+            });
+        }
+    }
+}
+
+/// Queues the drops of the `Local`s (and closure systems' captures) of
+/// `m`'s systems with an `impl Drop`, the systems having gone (`m`
+/// unloaded or reloaded): systems in the order they were made.
+pub(crate) fn drop_locals(m: &LoadedMod) {
+    let mut systems = std::mem::take(&mut *lock(&m.locals));
+    systems.sort_by_key(|s| s.runner);
+    for s in systems {
+        if let Some(values) = s.values.upgrade() {
+            queue_local_drops(m, s.runner, &s.drops, &mut lock(&values));
+        }
     }
 }
 
@@ -452,7 +548,8 @@ impl Drop for Kept {
 /// Drops the closure values `m`'s observers left (their captures'
 /// `Drop` impls run in the mod, each call under the mod's limits), what
 /// they log logged and a failure reported as a call's. Those the frame's
-/// fuel doesn't cover wait for the next frame.
+/// fuel doesn't cover wait for the next frame (or, their mod going, are
+/// let go: [`let_go_drops`]).
 pub(crate) fn run_drops(world: &mut World, m: &LoadedMod) {
     if lock(&m.capture_drops).is_empty() {
         return;
@@ -499,6 +596,29 @@ pub(crate) fn run_drops(world: &mut World, m: &LoadedMod) {
     for (export, e) in failed {
         report(world, m, &export, e);
     }
+}
+
+/// Lets go of the drops [`run_drops`] left in `m`'s queue (the frame's
+/// fuel used up, or its instance a call's that waits on the machine), `m`
+/// going (unloaded or reloaded): their room is freed without their `Drop`
+/// running, and one warning in `m`'s log says how many.
+pub(crate) fn let_go_drops(world: &mut World, m: &LoadedMod) {
+    let skipped = std::mem::take(&mut *lock(&m.capture_drops));
+    let n = skipped.len();
+    drop(skipped);
+    if n == 0 {
+        return;
+    }
+    let (s, were) = if n == 1 { ("", "was") } else { ("s", "were") };
+    let text = format!(
+        "{n} value{s} with `Drop` {were} let go without dropping as the mod went: the frame's fuel didn't cover them, or a call waited on the machine"
+    );
+    bevy_log::warn!("[{}] {text}", m.path);
+    world.write_message(crate::ModLog {
+        name: m.path.clone(),
+        level: crate::LogLevel::Warn,
+        text,
+    });
 }
 
 /// One drop: `Err(None)` if the frame's fuel is used up.

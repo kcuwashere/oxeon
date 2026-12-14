@@ -195,7 +195,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `String` and `Vec` fields in mods' own components, kept by the host per entity (not as guest addresses), counted toward the 16 MiB and freed on despawn; a shared component, or one with `impl Drop`, owning memory is refused
 - [x] `String` and `Vec` fields in mods' own messages and events, copied by the host (not as guest addresses) to each reader and observer, counted toward the writer's 16 MiB while held; one with `impl Drop` is refused
 - [x] Saving and the inspector for mods' resources and components that own memory: saved, read and edited as their real types (`String`, `Vec`), counted toward the 16 MiB
-- [ ] `Local<T>` whose `T` has an `impl Drop` in mods, and closure systems capturing one (the host would call the mod's drop when the system goes, as for closure observers' captures)
+- [x] `Local<T>` whose `T` has an `impl Drop` in mods, and closure systems capturing one: the host calls the mod's drop when the system goes (the mod unloaded or reloaded), in Bevy's order
 - [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources, assets), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `Oxeon.toml`
 - [x] `oxeon run` streams what a program prints (`ModInstance::set_log_sink`); `--frames` and `--fps` call a function frame after frame, each with fresh fuel and heap
 - [ ] Per-mod capabilities (a fuel budget per mod per frame is done, M7)

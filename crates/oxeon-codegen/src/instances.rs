@@ -51,6 +51,10 @@ pub(crate) enum Callee {
     /// ([`crate::capture_drop_name`]): `__dyn_drop_in_place` of the
     /// closure's type.
     CaptureDrop(u32),
+    /// What drops a `Local<T>`'s value, for the host
+    /// ([`crate::local_drop_name`]): `__dyn_drop_in_place::<T>`, `T` the
+    /// key's type argument.
+    LocalDrop,
     /// A function returning `Result<(), E>`, compiled as the system the
     /// host calls: it returns nothing, and reports an `Err`.
     System(DefId),
@@ -230,6 +234,23 @@ impl Instances<'_> {
         if let Some(why) = self.skipped.get(&key) {
             return Err(format!(
                 "takes `Local<{0}>`, which starts from `<{0} as Default>::default()`, and that isn't compiled: it {why}",
+                ty.display(self.res)
+            ));
+        }
+        if !self.index.contains_key(&key) {
+            self.add(key);
+        }
+        Ok(())
+    }
+
+    /// Asks for the export dropping a `Local<T>`'s value
+    /// (`__dyn_drop_in_place::<T>`, `T` being `ty`, `T` having an
+    /// `impl Drop`): `Err` if it couldn't be compiled.
+    pub(crate) fn local_drop(&mut self, ty: &Ty) -> Result<()> {
+        let key = (Callee::LocalDrop, vec![ty.clone()]);
+        if let Some(why) = self.skipped.get(&key) {
+            return Err(format!(
+                "takes `Local<{}>`, whose drop isn't compiled: it {why}",
                 ty.display(self.res)
             ));
         }
