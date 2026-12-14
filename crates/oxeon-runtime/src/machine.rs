@@ -208,8 +208,9 @@ impl FileOps {
     /// left: the call is refused as with too many stuck (Wasmtime's own
     /// runtime would run its operations, uncounted). A runtime is let go
     /// only once the next one has started, so a call already running keeps
-    /// one: where the held one can't start, the live one serves, held
-    /// (`true`); where a new live one can't, the held one goes on.
+    /// one: where the held one can't start, a live one already there
+    /// serves (`false`, at most one past the limit); where a new live one
+    /// can't, the held one goes on.
     pub(crate) fn handle(&self) -> Option<(tokio::runtime::Handle, bool)> {
         use std::sync::atomic::Ordering::SeqCst;
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -225,8 +226,14 @@ impl FileOps {
                 }));
                 s.full = Some((pool, hold));
             }
-            let pool = s.full.as_ref().map(|(p, _)| p).or(s.live.as_ref())?;
-            return Some((pool.handle()?, true));
+            if let Some((pool, _)) = &s.full {
+                return Some((pool.handle()?, true));
+            }
+            // The held one can't start: the live one serves as usual (an
+            // operation of its given up past its bound is counted stuck),
+            // so a running call goes on; none is started past the limit,
+            // so at most one more gets stuck.
+            return Some((s.live.as_ref()?.handle()?, false));
         }
         if s.live.is_none() {
             s.live = Pool::new();
@@ -318,6 +325,21 @@ mod tests {
         assert!(matches!(kept, Some((_, true))));
         assert!(matches!(ops.handle(), Some((_, false))));
         assert!(ops.state.lock().unwrap().full.is_none());
+        // With the limit reached and no held one able to start, the live
+        // one serves unheld (what gets stuck on it is counted), no new one.
+        let ops = FileOps::default();
+        assert!(matches!(ops.handle(), Some((_, false))));
+        ops.state.lock().unwrap().stuck = (0..STUCK_FILE_OPS)
+            .map(|_| Arc::new(std::sync::atomic::AtomicUsize::new(1)))
+            .collect();
+        NO_POOL.set(true);
+        let live = ops.handle();
+        ops.abandon();
+        let after = ops.handle();
+        NO_POOL.set(false);
+        assert!(matches!(live, Some((_, false))));
+        assert!(after.is_none());
+        assert_eq!(ops.state.lock().unwrap().stuck.len(), STUCK_FILE_OPS);
         // Nothing to keep: refused.
         NO_POOL.set(true);
         let none = FileOps::default().handle();
