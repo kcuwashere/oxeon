@@ -805,8 +805,9 @@ impl<'a> Tables<'a> {
 
     /// Whether a value of `ty` can change through a shared reference: it
     /// holds the library's `Cell` or an atomic (as `RefCell`, `Mutex`,
-    /// `RwLock`, `OnceLock` and `Condvar` do), in its fields or its type
-    /// arguments (`Option<AtomicU32>`, `[Cell<u8>; 2]`).
+    /// `RwLock`, `OnceLock` and `Condvar` do), in its fields, an enum's
+    /// variants' fields or its type arguments (`Option<AtomicU32>`,
+    /// `[Cell<u8>; 2]`).
     pub(crate) fn changes_through_shared(&self, ty: &Ty, seen: &mut HashSet<Ty>) -> bool {
         if !seen.insert(ty.clone()) {
             return false;
@@ -828,6 +829,19 @@ impl<'a> Tables<'a> {
                     }
                 {
                     return true;
+                }
+                if def.kind == DefKind::Enum {
+                    // Each variant's fields, with the enum's arguments
+                    // (`enum E { A(AtomicU32) }`), and the arguments.
+                    let variants = (self.res.defs.iter().enumerate())
+                        .filter(|(_, v)| v.kind == DefKind::Variant && v.parent == Some(*d))
+                        .map(|(i, _)| DefId(i as u32));
+                    for v in variants {
+                        let fields = self.struct_fields(v, args).unwrap_or_default();
+                        if fields.iter().any(|t| self.changes_through_shared(t, seen)) {
+                            return true;
+                        }
+                    }
                 }
                 let inside = self.struct_fields(*d, args).unwrap_or_else(|| args.clone());
                 inside.iter().any(|t| self.changes_through_shared(t, seen))

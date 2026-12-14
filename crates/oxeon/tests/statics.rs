@@ -169,6 +169,148 @@ pub fn plugin(app: &mut App) { app.add_systems(Update, tick); }
     );
 }
 
+/// A static whose type is the mod's own, holding a cell where only a type
+/// walk finds it.
+fn refused_static(decls: &str, name: &str) {
+    refused(
+        &format!(
+            "{decls}\nfn tick() {{ println!(\"tick\"); }}\npub fn plugin(app: &mut App) {{ app.add_systems(Update, tick); }}\n"
+        ),
+        name,
+    );
+}
+
+#[test]
+fn a_static_enum_holding_an_atomic_is_refused() {
+    refused_static(
+        "use std::sync::atomic::AtomicU32;\nenum Counter { Off, On(AtomicU32) }\nstatic E: Counter = Counter::On(AtomicU32::new(0));",
+        "`static E`",
+    );
+    refused_static(
+        "use std::cell::Cell;\nenum Slot<T> { Empty, Full { v: T } }\nstruct Wrap(Slot<Cell<u8>>);\nunsafe impl Sync for Wrap {}\nstatic W: Wrap = Wrap(Slot::Empty);",
+        "`static W`",
+    );
+}
+
+#[test]
+fn a_static_tuple_struct_of_an_atomic_is_refused() {
+    refused_static(
+        "use std::sync::atomic::AtomicU64;\nstruct Ticks(u8, AtomicU64);\nstatic T: Ticks = Ticks(0, AtomicU64::new(0));",
+        "`static T`",
+    );
+    refused_static(
+        "use std::sync::atomic::AtomicBool;\nstatic P: (u8, AtomicBool) = (0, AtomicBool::new(false));",
+        "`static P`",
+    );
+}
+
+#[test]
+fn static_cells_behind_wrappers_are_refused() {
+    refused_static(
+        "use std::cell::Cell;\nstruct C(Cell<u32>);\nunsafe impl Sync for C {}\nstatic C1: C = C(Cell::new(0));",
+        "`static C1`",
+    );
+    refused_static(
+        "use std::sync::{Arc, Mutex};\nstatic A: Option<Arc<Mutex<u32>>> = None;",
+        "`static A`",
+    );
+    refused_static(
+        "use std::cell::RefCell;\nstruct B(Box<RefCell<u32>>);\nunsafe impl Sync for B {}\nstatic B1: Option<B> = None;",
+        "`static B1`",
+    );
+}
+
+#[test]
+fn statics_in_bodies_impls_and_modules_are_refused() {
+    refused(
+        r#"
+use std::sync::atomic::{AtomicU32, Ordering};
+fn tick() {
+    static SEEN: AtomicU32 = AtomicU32::new(0);
+    println!("{}", SEEN.fetch_add(1, Ordering::Relaxed));
+}
+pub fn plugin(app: &mut App) { app.add_systems(Update, tick); }
+"#,
+        "`static SEEN`",
+    );
+    refused(
+        r#"
+struct S;
+impl S {
+    fn bump() -> u32 {
+        static mut N: u32 = 0;
+        unsafe { N += 1; N }
+    }
+}
+fn tick() { println!("{}", S::bump()); }
+pub fn plugin(app: &mut App) { app.add_systems(Update, tick); }
+"#,
+        "`static mut N`",
+    );
+    refused(
+        r#"
+mod inner {
+    pub mod deeper {
+        pub static mut HITS: u32 = 0;
+    }
+}
+fn tick() { unsafe { inner::deeper::HITS += 1; } }
+pub fn plugin(app: &mut App) { app.add_systems(Update, tick); }
+"#,
+        "`static mut HITS`",
+    );
+}
+
+#[test]
+fn thread_local_by_path_is_refused() {
+    refused(
+        r#"
+use std::cell::Cell;
+std::thread_local! {
+    static SEEN: Cell<u32> = Cell::new(0);
+}
+fn tick() { println!("tick"); }
+pub fn plugin(app: &mut App) { app.add_systems(Update, tick); }
+"#,
+        "thread_local!",
+    );
+}
+
+/// An editor plugin is built as a mod (`editor/app`), with the editor's
+/// prelude and whatever the machine's grants reach: its statics are refused
+/// as a game's mod's are.
+#[test]
+fn an_editor_plugin_is_refused_statics_too() {
+    let source = r#"
+use std::sync::atomic::{AtomicU32, Ordering};
+static OPENED: AtomicU32 = AtomicU32::new(0);
+fn on_open() { OPENED.fetch_add(1, Ordering::Relaxed); }
+pub fn plugin(app: &mut App) { app.add_systems(Update, on_open); }
+"#;
+    let options = oxeon_compiler::Options {
+        target: oxeon_compiler::Target::Mod,
+        reach: oxeon_compiler::Reach {
+            fs: true,
+            net: true,
+            process: true,
+        },
+        ..Default::default()
+    };
+    let error =
+        oxeon_compiler::compile_with_options(source, &oxeon_compiler::editor_prelude(), &options)
+            .err()
+            .unwrap_or_else(|| panic!("compiled:\n{source}"));
+    let error = error
+        .iter()
+        .find(|d| d.code == Some("static_in_mod"))
+        .unwrap_or_else(|| panic!("no `static_in_mod` error: {error:?}"));
+    assert!(
+        error.message.contains("`static OPENED`"),
+        "{}",
+        error.message
+    );
+}
+
 #[test]
 fn immutable_statics_and_constants_work_in_a_mod() {
     let mut app = game();
