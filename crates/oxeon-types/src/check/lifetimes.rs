@@ -207,6 +207,19 @@ impl Tables<'_> {
     }
 }
 
+/// Which of `sig`'s parameters (`self` first) are a `&T`.
+pub(super) fn shared_params(sig: &ast::FnSig) -> Vec<bool> {
+    let shared = |ty: &ast::Ty| matches!(&ty.kind, TyKind::Ref { mutability, .. } if *mutability != ast::Mutability::Mut);
+    let this = sig.self_param.as_ref().map(|sp| match &sp.kind {
+        ast::SelfKind::Ref(_, m) => *m != ast::Mutability::Mut,
+        ast::SelfKind::Explicit(_, ty) => shared(ty),
+        _ => false,
+    });
+    this.into_iter()
+        .chain(sig.params.iter().map(|p| shared(&p.ty)))
+        .collect()
+}
+
 fn name(l: Option<&ast::Lifetime>) -> Lifetime {
     l.map(|l| l.name.clone()).filter(|n| n != "'_")
 }
