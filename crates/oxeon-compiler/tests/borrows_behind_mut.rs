@@ -363,6 +363,44 @@ const REFUSED: &[(&str, &str, &str, &str)] = &[
         "self.items",
         r#"struct Bag<T> { items: Vec<T> } impl<T: Clone> Bag<T> { fn first(&self) -> Option<&T> { self.items.first() } fn f(&mut self) -> Option<T> { let x = self.first(); self.items.clear(); x.cloned() } }"#,
     ),
+    // A loan stored through `p` (`&mut c`, or `&mut &mut c`) is held by
+    // everything `*p` outlives: `c` and the references to it.
+    (
+        "stored_through_a_reference_used_later",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let p = &mut c; p.push(&a); a += 1; println!("{}", p.len()); }"#,
+    ),
+    (
+        "stored_through_a_reference_container_used_later",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let p = &mut c; p.push(&a); a += 1; println!("{}", c.len()); }"#,
+    ),
+    (
+        "stored_through_a_mut_variable_reference",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut pp = &mut c; pp.push(&a); a += 1; println!("{}", pp.len()); }"#,
+    ),
+    (
+        "stored_through_a_reference_to_a_reference",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut pp = &mut c; let ppp = &mut pp; ppp.push(&a); a += 1; println!("{}", ppp.len()); }"#,
+    ),
+    (
+        "stored_through_a_reference_to_a_reference_container_used_later",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut pp = &mut c; let ppp = &mut pp; ppp.push(&a); a += 1; println!("{}", c.len()); }"#,
+    ),
+    (
+        "stored_through_a_reference_after_another_container",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut o: Vec<&i32> = vec![]; o.push(&a); let p = &mut c; p.push(&a); drop(o); a += 1; println!("{}", p.len()); }"#,
+    ),
 ];
 
 #[test]
@@ -858,6 +896,42 @@ const ACCEPTED: &[(&str, &str)] = &[
     (
         "generic_element_clone_pushed",
         r#"fn f<T: Clone>(v: &mut Vec<T>) { let x = &v[0]; v.push(x.clone()); }"#,
+    ),
+    (
+        "stored_through_a_reference_used_before_the_change",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let p = &mut c; p.push(&a); println!("{}", p.len()); a += 1; println!("{a}"); }"#,
+    ),
+    (
+        "another_stored_through_a_reference",
+        r#"fn main() { let mut a = 1; let b = 2; let mut c: Vec<&i32> = vec![]; let p = &mut c; p.push(&b); a += 1; println!("{} {a}", p.len()); }"#,
+    ),
+    (
+        "container_refilled_after_its_reference",
+        r#"fn main() { let mut a = 1; let b = 2; let mut c: Vec<&i32> = vec![]; let p = &mut c; p.push(&b); a += 1; c.push(&a); println!("{}", c.len()); }"#,
+    ),
+    (
+        "other_container_dropped_before_the_change",
+        r#"fn main() { let mut a = 1; let b = 2; let mut c: Vec<&i32> = vec![]; let mut o: Vec<&i32> = vec![]; o.push(&a); let p = &mut c; p.push(&b); drop(o); a += 1; println!("{} {a}", p.len()); }"#,
+    ),
+    (
+        "another_stored_through_a_reference_to_a_reference",
+        r#"fn main() { let mut a = 1; let b = 2; let mut c: Vec<&i32> = vec![]; let mut pp = &mut c; let ppp = &mut pp; ppp.push(&b); a += 1; println!("{} {a}", ppp.len()); }"#,
+    ),
+    (
+        "reference_to_a_reference_gone_before_the_change",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; { let mut pp = &mut c; let ppp = &mut pp; ppp.push(&a); println!("{}", ppp.len()); } a += 1; println!("{a}"); }"#,
+    ),
+    (
+        "stored_through_a_new_reference_each_turn",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; for _ in 0..2 { let p = &mut c; p.clear(); p.push(&a); println!("{}", p.len()); } a += 1; println!("{a}"); }"#,
+    ),
+    (
+        "a_borrow_passed_beside_a_reference_to_owned_lines",
+        r#"struct Line { text: String } fn one(c: &str, field: Option<&str>, lines: &mut Vec<Line>) { lines.push(Line { text: format!("{c}{:?}", field) }); } fn all(c: &str, field: Option<&str>, lines: &mut Vec<Line>) { for i in 0..2 { let path = format!("{}.{}", field.unwrap_or(""), i); one(c, Some(path.as_str()), lines); } one(c, field, lines); }"#,
+    ),
+    (
+        "stored_through_a_reference_last_used_before_the_change",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let p = &mut c; p.push(&a); let n = p.len(); a += 1; println!("{n} {a}"); }"#,
     ),
 ];
 

@@ -1,0 +1,1 @@
+- A loan stored through a `&mut` reference is held by that reference too, not only by what it points to: `let p = &mut c; p.push(&a); a += 1; p.len()` (and the same through `&mut &mut c`) is refused with E0506, as rustc refuses it. Such programs compiled before and could read a changed value: **code accepted by earlier versions may now be refused**; rustc refuses it too.

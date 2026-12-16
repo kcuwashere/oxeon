@@ -1691,6 +1691,34 @@ impl Checker<'_> {
                 }
             }
         }
+        // A reference through which a store into `*r` happens, and the
+        // references it was made from (`r = &mut *p`) or points to (`*r`
+        // being `pp`, a `&mut Vec`): what's stored is in each of their
+        // referents' types.
+        let outlived_by_store = |r: Local| -> Vec<Local> {
+            // (Only where what's stored can be kept: `&mut Vec<&i32>`, not
+            // `&mut Vec<String>`.)
+            let opens = |x: Local| {
+                let ty = self.body.local_ty(x);
+                matches!(ty, Ty::Ref(_, inner)
+                    if self.stores_through(ty) && self.may_hold_reference(inner))
+            };
+            let mut seen: Vec<Local> = Vec::new();
+            let mut todo = vec![r];
+            while let Some(x) = todo.pop() {
+                if seen.contains(&x) {
+                    continue;
+                }
+                if opens(x) {
+                    todo.extend(reborrows.iter().filter(|(d, _)| *d == x).map(|(_, f)| *f));
+                    todo.extend(pointee.get(&x).copied());
+                } else if x == r || !self.may_hold_reference(self.body.local_ty(x)) {
+                    continue;
+                }
+                seen.push(x);
+            }
+            seen
+        };
         // The locals each operand's value may hold loans from. A value read
         // through a reference known to point at a local (`*r` after
         // `let r = &t;`) holds what that local holds, not the reference's
@@ -1922,6 +1950,13 @@ impl Checker<'_> {
                         .collect();
                     if from.is_empty() {
                         continue;
+                    }
+                    // `*r` outlives what's stored into it: so do the
+                    // references `r` was made from and those it points
+                    // through (`p` and `pp` for `&mut **ppp`), which hold it
+                    // as long as they're used (`&mut T` is invariant in `T`).
+                    for h in outlived_by_store(r) {
+                        flows.push((h, from.clone()));
                     }
                     match pointee.get(&r).copied() {
                         // (And into a cell the reference's loans borrow:
