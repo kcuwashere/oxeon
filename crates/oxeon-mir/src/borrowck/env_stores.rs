@@ -1,0 +1,201 @@
+//! What a closure's body may store through one of its captures from
+//! another (`|| c.push(&a)` stores capture `a`'s borrow in what capture
+//! `c`, a `&mut Vec<&i32>`, points to), so that a call of the closure is a
+//! store as `c.push(&a)` would be where the closure is called.
+
+use oxeon_types::Ty;
+use oxeon_types::fast::{HashMap, HashSet};
+
+use super::Checker;
+use crate::{Context, Local, Operand, Place, Projection, Rvalue, Statement, Terminator};
+
+/// For the closure `id` (with these generic arguments): the pairs of
+/// capture fields `(into, from)` such that its body may store what `from`
+/// holds through the reference `into`. Worked out once per closure.
+pub fn closure_stores(cx: &Context, id: u32, generics: &[Ty]) -> Vec<(String, String)> {
+    let key = (id, generics.to_vec());
+    let lock = || cx.env_stores.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = lock().get(&key) {
+        return known.clone();
+    }
+    // (Nothing while it's worked out, should it be asked again.)
+    lock().insert(key.clone(), Vec::new());
+    let stores = cx
+        .types
+        .closures
+        .get(&id)
+        .and_then(|info| {
+            let subst: HashMap<_, Ty> = info
+                .generics
+                .iter()
+                .copied()
+                .zip(generics.iter().cloned())
+                .collect();
+            crate::build_closure(cx, id, &subst).ok()
+        })
+        .map(|body| {
+            Checker {
+                body: &body,
+                res: cx.res,
+                types: cx.types,
+                adts: &cx.adts,
+                consumes: &|id, generics| crate::drops::closure_moves_out(cx, id, generics),
+                env_stores: &|id, generics| closure_stores(cx, id, generics),
+                errors: Vec::new(),
+                reported: HashSet::default(),
+            }
+            .env_stores()
+        })
+        .unwrap_or_default();
+    lock().insert(key, stores.clone());
+    stores
+}
+
+impl Checker<'_> {
+    /// For a closure's body, [`closure_stores`]: flow-insensitive, each
+    /// local with the captures its value may come from.
+    fn env_stores(&self) -> Vec<(String, String)> {
+        let Some(env) = self.body.env else {
+            return Vec::new();
+        };
+        // The capture a place is in (`env.0`, `(*env.0).x`).
+        let capture = |p: &Place| -> Option<String> {
+            if p.local != env {
+                return None;
+            }
+            match p.projection.iter().find(|x| **x != Projection::Deref) {
+                Some(Projection::Field { name, .. }) => Some(name.clone()),
+                _ => None,
+            }
+        };
+        let origins = |p: &Place, from: &HashMap<Local, HashSet<String>>| -> HashSet<String> {
+            match capture(p) {
+                Some(f) => HashSet::from_iter([f]),
+                None => from.get(&p.local).cloned().unwrap_or_default(),
+            }
+        };
+        let operand_places = |ops: &mut dyn Iterator<Item = &Operand>| -> Vec<Place> {
+            ops.filter_map(|op| match op {
+                Operand::Copy(p) => Some(p.clone()),
+                Operand::Const(_) => None,
+            })
+            .collect()
+        };
+        let rvalue_places = |rv: &Rvalue| -> Vec<Place> {
+            match rv {
+                Rvalue::Ref(_, p) | Rvalue::Duplicate(p) => vec![p.clone()],
+                Rvalue::Use(o) | Rvalue::Cast(o, _) => operand_places(&mut std::iter::once(o)),
+                Rvalue::MakeDyn { value, .. } => operand_places(&mut std::iter::once(value)),
+                Rvalue::Aggregate(_, fields) => operand_places(&mut fields.iter().map(|(_, o)| o)),
+                _ => Vec::new(),
+            }
+        };
+        let call_args = |t: &Terminator| -> Vec<Place> {
+            match t {
+                Terminator::Call { args, .. }
+                | Terminator::Intrinsic { args, .. }
+                | Terminator::CallClosure { args, .. }
+                | Terminator::CallDyn { args, .. } => operand_places(&mut args.iter()),
+                _ => Vec::new(),
+            }
+        };
+        let mut from: HashMap<Local, HashSet<String>> = HashMap::default();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for block in &self.body.blocks {
+                let mut flows: Vec<(Local, Vec<Place>)> = block
+                    .statements
+                    .iter()
+                    .map(|Statement::Assign(dest, rv)| (dest.local, rvalue_places(rv)))
+                    .collect();
+                if let Some(dest) = block.terminator.dest() {
+                    flows.push((dest.local, call_args(&block.terminator)));
+                }
+                for (dest, places) in flows {
+                    let add: HashSet<String> =
+                        places.iter().flat_map(|p| origins(p, &from)).collect();
+                    let into = from.entry(dest).or_default();
+                    for f in add {
+                        changed |= into.insert(f);
+                    }
+                }
+            }
+        }
+        // A reference through which what's stored may be kept.
+        let opens = |p: &Place| {
+            let ty = self.body.place_ty(p);
+            matches!(&ty, Ty::Ref(_, inner)
+                if self.stores_through(&ty) && self.may_hold_reference(inner))
+        };
+        let mut stores: Vec<(String, String)> = Vec::new();
+        let mut add = |into: HashSet<String>, what: HashSet<String>| {
+            for i in &into {
+                for w in &what {
+                    let pair = (i.clone(), w.clone());
+                    if i != w && !stores.contains(&pair) {
+                        stores.push(pair);
+                    }
+                }
+            }
+        };
+        for block in &self.body.blocks {
+            // `*r = x`, `r` from a capture.
+            for Statement::Assign(dest, rv) in &block.statements {
+                // (The reference the last `*` goes through.)
+                let Some(last) = dest
+                    .projection
+                    .iter()
+                    .rposition(|x| *x == Projection::Deref)
+                else {
+                    continue;
+                };
+                let base = Place {
+                    local: dest.local,
+                    projection: dest.projection[..last].to_vec(),
+                };
+                if opens(&base) {
+                    let what = rvalue_places(rv)
+                        .iter()
+                        .flat_map(|p| origins(p, &from))
+                        .collect();
+                    add(origins(&base, &from), what);
+                }
+            }
+            // `r.push(x)`, as `carriers` reads such a call.
+            if let Terminator::Call {
+                func,
+                type_args,
+                args,
+                ..
+            } = &block.terminator
+                && let Some(kept) = self.types.stores_into.get(func)
+            {
+                let storable = |j: usize| -> bool {
+                    kept.get(j).copied().unwrap_or(true)
+                        && match self.types.store_via.get(func).and_then(|v| v.get(j)) {
+                            Some(Some(list)) => list.iter().any(|&g| {
+                                type_args.get(g).is_none_or(|t| self.may_hold_reference(t))
+                            }),
+                            _ => true,
+                        }
+                };
+                for (i, a) in args.iter().enumerate() {
+                    let Operand::Copy(r) = a else { continue };
+                    if !opens(r) {
+                        continue;
+                    }
+                    let what = args
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != i && storable(*j))
+                        .flat_map(|(_, b)| operand_places(&mut std::iter::once(b)))
+                        .flat_map(|p| origins(&p, &from))
+                        .collect();
+                    add(origins(r, &from), what);
+                }
+            }
+        }
+        stores
+    }
+}

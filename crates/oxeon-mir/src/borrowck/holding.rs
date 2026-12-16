@@ -13,7 +13,7 @@ use oxeon_types::Ty;
 use oxeon_types::fast::{HashMap, HashSet};
 
 use super::{Access, AccessKind, Checker, Loan, Loc};
-use crate::Local;
+use crate::{Local, Rvalue, Statement};
 
 impl Checker<'_> {
     /// The carriers of `loan` that may hold it before and after each
@@ -101,6 +101,12 @@ impl Checker<'_> {
             matches!(ty, Ty::Ref(_, inner)
                 if self.stores_through(ty) && self.may_hold_reference(inner))
         };
+        let put_together = |(b, i): Loc| {
+            matches!(
+                self.body.blocks[b].statements.get(i),
+                Some(Statement::Assign(_, Rvalue::Aggregate(..)))
+            )
+        };
         let step = |at: Loc, state: &mut HashSet<Local>| {
             let acc = accesses.get(&at).map(Vec::as_slice).unwrap_or(&[]);
             let live = state.contains(&born);
@@ -139,6 +145,17 @@ impl Checker<'_> {
                         // is in it (`p.push(&a)`, `p` being `&mut c`): its
                         // referent's type outlives it.
                         if opens(c) {
+                            state.insert(exposed(c));
+                        }
+                        // So is what's stored through such a reference put
+                        // in a struct, tuple, array or closure (`W { v: p }`).
+                        if put_together(at)
+                            && acc.iter().any(|s| {
+                                s.kind != AccessKind::Write
+                                    && opens(s.place.local)
+                                    && state.contains(&exposed(s.place.local))
+                            })
+                        {
                             state.insert(exposed(c));
                         }
                     }

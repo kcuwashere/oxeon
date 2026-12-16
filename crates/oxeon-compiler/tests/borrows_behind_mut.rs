@@ -401,6 +401,63 @@ const REFUSED: &[(&str, &str, &str, &str)] = &[
         "a",
         r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut o: Vec<&i32> = vec![]; o.push(&a); let p = &mut c; p.push(&a); drop(o); a += 1; println!("{}", p.len()); }"#,
     ),
+    // What's stored through a `&mut` held in a struct, tuple or array, or
+    // by a closure that captured it, is held as if stored through it.
+    (
+        "stored_by_a_closure_capturing_the_container",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut f = || { c.push(&a); }; f(); a += 1; println!("{}", c.len()); }"#,
+    ),
+    (
+        "stored_by_a_closure_through_its_own_reference",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut f = || { let p = &mut c; p.push(&a); }; f(); a += 1; println!("{}", c.len()); }"#,
+    ),
+    (
+        "stored_through_a_struct_field_used_later",
+        "E0506",
+        "a",
+        r#"struct W<'a, 'b> { v: &'a mut Vec<&'b i32> } fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let w = W { v: &mut c }; w.v.push(&a); a += 1; println!("{}", w.v.len()); }"#,
+    ),
+    (
+        "stored_through_a_struct_field_container_used_later",
+        "E0506",
+        "a",
+        r#"struct W<'a, 'b> { v: &'a mut Vec<&'b i32> } fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; { let w = W { v: &mut c }; w.v.push(&a); } a += 1; println!("{}", c.len()); }"#,
+    ),
+    (
+        "stored_through_an_array_element",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut arr = [&mut c]; arr[0].push(&a); a += 1; println!("{}", arr.len()); }"#,
+    ),
+    (
+        "stored_through_a_tuple_field",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let p = &mut c; let t = (p, 1); t.0.push(&a); a += 1; println!("{}", t.0.len()); }"#,
+    ),
+    (
+        "stored_through_a_tuple_field_container_used_later",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let t = (&mut c, 1); t.0.push(&a); a += 1; println!("{}", c.len()); }"#,
+    ),
+    // A reference to a value holding a borrow holds it while it's used.
+    (
+        "reference_to_a_container_used_later",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let c: Vec<&i32> = vec![&a]; let r = &c; a += 1; println!("{}", r.len()); }"#,
+    ),
+    (
+        "mut_reference_to_a_container_used_later",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let b = 2; let mut c: Vec<&i32> = vec![&a]; let p = &mut c; p.clear(); a += 1; p.push(&b); println!("{}{}", p.len(), a); }"#,
+    ),
 ];
 
 #[test]
@@ -933,6 +990,54 @@ const ACCEPTED: &[(&str, &str)] = &[
         "stored_through_a_reference_last_used_before_the_change",
         r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let p = &mut c; p.push(&a); let n = p.len(); a += 1; println!("{n} {a}"); }"#,
     ),
+    (
+        "closure_storing_nothing_through_its_capture",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut f = || { c.clear(); println!("{a}"); }; f(); a += 1; println!("{} {a}", c.len()); }"#,
+    ),
+    (
+        "closure_storing_another_borrow",
+        r#"fn main() { let mut a = 1; let b = 2; let mut c: Vec<&i32> = vec![]; let mut f = || { c.push(&b); println!("{a}"); }; f(); a += 1; println!("{} {a}", c.len()); }"#,
+    ),
+    (
+        "closure_store_last_used_before_the_change",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut f = || { c.push(&a); }; f(); println!("{}", c.len()); a += 1; println!("{a}"); }"#,
+    ),
+    (
+        "struct_field_last_used_before_the_change",
+        r#"struct W<'a, 'b> { v: &'a mut Vec<&'b i32> } fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let w = W { v: &mut c }; w.v.push(&a); println!("{}", w.v.len()); a += 1; println!("{a}"); }"#,
+    ),
+    (
+        "stored_through_another_struct_field",
+        r#"struct W2<'a, 'b, 'c> { v: &'a mut Vec<&'b i32>, u: &'a mut Vec<&'c i32> } fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut d: Vec<&i32> = vec![]; let w = W2 { v: &mut c, u: &mut d }; w.v.push(&a); w.u.push(&0); a += 1; println!("{} {a}", d.len()); }"#,
+    ),
+    (
+        "another_stored_through_an_array_element",
+        r#"fn main() { let mut a = 1; let b = 2; let mut c: Vec<&i32> = vec![]; let mut arr = [&mut c]; arr[0].push(&b); a += 1; println!("{} {a}", arr.len()); }"#,
+    ),
+    (
+        "tuple_field_last_used_before_the_change",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let t = (&mut c, 1); t.0.push(&a); println!("{}", t.0.len()); a += 1; println!("{a}"); }"#,
+    ),
+    (
+        "stored_through_another_tuple_field",
+        r#"fn main() { let mut a = 1; let b = 2; let mut c: Vec<&i32> = vec![]; let mut d: Vec<&i32> = vec![]; let t = (&mut c, &mut d); t.0.push(&a); t.1.push(&b); a += 1; println!("{} {a}", d.len()); }"#,
+    ),
+    (
+        "reference_to_a_container_last_used_before_the_change",
+        r#"fn main() { let mut a = 1; let c: Vec<&i32> = vec![&a]; let r = &c; println!("{}", r.len()); a += 1; println!("{a}"); }"#,
+    ),
+    (
+        "reference_to_a_container_of_other_borrows",
+        r#"fn main() { let mut a = 1; let b = 2; let c: Vec<&i32> = vec![&b]; let r = &c; a += 1; println!("{} {a}", r.len()); }"#,
+    ),
+    (
+        "reference_to_a_container_of_copies",
+        r#"fn main() { let mut a = 1; let c: Vec<i32> = vec![a]; let r = &c; a += 1; println!("{} {a}", r.len()); }"#,
+    ),
+    (
+        "reference_to_a_field_without_the_borrow",
+        r#"fn main() { let mut a = 1; let c: (i32, &i32) = (0, &a); let r = &c.0; a += 1; println!("{} {a}", r); }"#,
+    ),
 ];
 
 #[test]
@@ -1033,4 +1138,13 @@ fn main() {
         run(src),
         "[0, 1, 0, 3] [(\"a\", 2), (\"b\", 1), (\"z\", 5)] 3\n"
     );
+}
+
+/// Stores through captures and fields run as in Rust (rustc's output).
+#[test]
+fn stores_through_captures_and_fields_run() {
+    let closure = r#"fn main() { let mut a = 1; let b = 2; let mut c: Vec<&i32> = vec![]; let mut f = || { c.push(&b); println!("{a}"); }; f(); a += 1; println!("{} {a}", c.len()); }"#;
+    assert_eq!(run(closure), "1\n1 2\n");
+    let tuple = r#"fn main() { let mut a = 1; let b = 2; let mut c: Vec<&i32> = vec![]; let mut d: Vec<&i32> = vec![]; let t = (&mut c, &mut d); t.0.push(&a); t.1.push(&b); a += 1; println!("{} {a}", d.len()); }"#;
+    assert_eq!(run(tuple), "1 2\n");
 }

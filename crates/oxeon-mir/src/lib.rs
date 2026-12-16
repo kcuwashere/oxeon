@@ -36,6 +36,10 @@ use oxeon_types::fast::HashMap;
 use oxeon_syntax::ast;
 use oxeon_types::{Resolution, TypeckResults};
 
+/// Pairs of a closure's capture fields `(into, from)`: what its body may
+/// store through `into` from `from`.
+pub type CaptureStores = Vec<(String, String)>;
+
 /// What lowering needs to know about the file a function is in.
 pub struct Context<'a> {
     pub res: &'a Resolution,
@@ -67,6 +71,9 @@ pub struct Context<'a> {
     /// dropping) out of what it captured ([`drops::closure_moves_out`]):
     /// a second call is then a use of a moved value.
     pub moves_out: std::sync::Mutex<HashMap<(u32, Vec<Ty>), bool>>,
+    /// What each closure's body may store through one capture from
+    /// another, by field (`(into, from)`; [`borrowck::closure_stores`]).
+    pub env_stores: std::sync::Mutex<HashMap<(u32, Vec<Ty>), CaptureStores>>,
     /// Integer arithmetic that overflows panics, as in Rust's debug builds
     /// (`attempt to add with overflow`), in the program's own code (the
     /// file's first `own_len` bytes) and in the library's functions marked
@@ -95,6 +102,7 @@ impl<'a> Context<'a> {
             impl_refs: collect_impl_refs(&file.items, res),
             consumes: Default::default(),
             moves_out: Default::default(),
+            env_stores: Default::default(),
             overflow_checks: false,
             own_len: u32::MAX,
             inherit_overflow: collect_inherit_overflow(&file.items),
@@ -132,6 +140,7 @@ impl<'a> Context<'a> {
             impl_refs: collect_impl_refs(&file.items, res),
             consumes: Default::default(),
             moves_out: Default::default(),
+            env_stores: Default::default(),
             overflow_checks: false,
             own_len: u32::MAX,
             inherit_overflow: library.inherit_overflow.clone(),

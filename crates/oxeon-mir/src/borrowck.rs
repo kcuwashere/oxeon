@@ -21,8 +21,15 @@
 //! used (`behind.rs`). Behind a `&`, nothing can change: no loan is needed.
 
 mod behind;
+mod env_stores;
 mod holding;
 mod types;
+
+pub use env_stores::closure_stores;
+
+/// What a closure (by id and generic arguments) may store through one of
+/// its captures from another, by field: `(into, from)`.
+pub type EnvStores<'a> = dyn Fn(u32, &[Ty]) -> Vec<(String, String)> + 'a;
 
 use oxeon_types::fast::{HashMap, HashSet};
 
@@ -42,6 +49,7 @@ pub fn check(
     types: &TypeckResults,
     adts: &crate::adt::AdtTable,
     consumes: &dyn Fn(u32, &[Ty]) -> bool,
+    env_stores: &EnvStores<'_>,
 ) -> Vec<Diagnostic> {
     let cx = Checker {
         body,
@@ -49,6 +57,7 @@ pub fn check(
         types,
         adts,
         consumes,
+        env_stores,
         errors: Vec::new(),
         reported: HashSet::default(),
     };
@@ -136,6 +145,9 @@ struct Checker<'a> {
     /// Whether calling a closure consumes it (Rust's `FnOnce`): its body
     /// moves out of what it captured.
     consumes: &'a dyn Fn(u32, &[Ty]) -> bool,
+    /// What a closure's body may store through one capture from another
+    /// ([`closure_stores`]).
+    env_stores: &'a EnvStores<'a>,
     errors: Vec<Diagnostic>,
     /// (message, span) already reported, so loops don't repeat errors.
     reported: HashSet<(String, u32)>,
@@ -1586,9 +1598,35 @@ impl Checker<'_> {
         // (`&*r`, as a deref coercion does): the local each points into.
         let mut pointee: HashMap<Local, Local> = HashMap::default();
         let mut reborrows: Vec<(Local, Local)> = Vec::new();
+        // The locals put whole into a struct's, tuple's, array's or
+        // closure's fields (`W { v: p }`, `[p]`, a closure capturing `p`),
+        // by field, and whole copies of such values (`let g = f;`).
+        let mut fields_of: HashMap<Local, Vec<(String, Local)>> = HashMap::default();
+        let mut copies: Vec<(Local, Local)> = Vec::new();
         let mut assigned: HashMap<Local, usize> = HashMap::default();
         for block in &self.body.blocks {
             for Statement::Assign(dest, rvalue) in &block.statements {
+                if let Rvalue::Aggregate(_, fields) = rvalue
+                    && dest.projection.is_empty()
+                {
+                    for (name, op) in fields {
+                        if let Operand::Copy(p) = op
+                            && p.projection.is_empty()
+                        {
+                            fields_of
+                                .entry(dest.local)
+                                .or_default()
+                                .push((name.clone(), p.local));
+                        }
+                    }
+                }
+                if let Rvalue::Use(Operand::Copy(src)) = rvalue
+                    && dest.projection.is_empty()
+                    && src.projection.is_empty()
+                    && !matches!(self.body.local_ty(src.local), Ty::Ref(..))
+                {
+                    copies.push((dest.local, src.local));
+                }
                 // (A store through it, `*r = ..`, doesn't change where `r`
                 // points.)
                 if dest.projection.first() != Some(&Projection::Deref) {
@@ -1681,6 +1719,20 @@ impl Checker<'_> {
         let mut changed = true;
         while changed {
             changed = false;
+            for (dest, src) in &copies {
+                let add: Vec<(String, Local)> = fields_of.get(src).cloned().unwrap_or_default();
+                let into = fields_of.entry(*dest).or_default();
+                for f in add {
+                    if !into.contains(&f) {
+                        into.push(f);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
             for (dest, from) in &reborrows {
                 if assigned.get(dest) == Some(&1)
                     && !pointee.contains_key(dest)
@@ -1695,16 +1747,33 @@ impl Checker<'_> {
         // references it was made from (`r = &mut *p`) or points to (`*r`
         // being `pp`, a `&mut Vec`): what's stored is in each of their
         // referents' types.
-        let outlived_by_store = |r: Local| -> Vec<Local> {
-            // (Only where what's stored can be kept: `&mut Vec<&i32>`, not
-            // `&mut Vec<String>`.)
-            let opens = |x: Local| {
-                let ty = self.body.local_ty(x);
-                matches!(ty, Ty::Ref(_, inner)
-                    if self.stores_through(ty) && self.may_hold_reference(inner))
-            };
+        // (Only where what's stored can be kept: `&mut Vec<&i32>`, not
+        // `&mut Vec<String>`.)
+        let opens = |x: Local| {
+            let ty = self.body.local_ty(x);
+            matches!(ty, Ty::Ref(_, inner)
+                if self.stores_through(ty) && self.may_hold_reference(inner))
+        };
+        // A store through a reference held in a value's field (`w.v.push(&a)`
+        // for `w = W { v: p }`; `field` when the place names it, or any of
+        // an array's or a closure's) is in that value too, and outlives the
+        // references put there as a store through them does.
+        let outlived_by_store = |r: Local, field: Option<&str>| -> Vec<Local> {
             let mut seen: Vec<Local> = Vec::new();
             let mut todo = vec![r];
+            if !opens(r)
+                && let Some(fields) = fields_of.get(&r)
+            {
+                if self.may_hold_reference(self.body.local_ty(r)) {
+                    seen.push(r);
+                }
+                todo = fields
+                    .iter()
+                    .filter(|(name, _)| field.is_none_or(|f| f == name))
+                    .map(|(_, l)| *l)
+                    .filter(|l| opens(*l))
+                    .collect();
+            }
             while let Some(x) = todo.pop() {
                 if seen.contains(&x) {
                     continue;
@@ -1772,6 +1841,14 @@ impl Checker<'_> {
                     // A reborrow (`&*r`, `&r.x` for a reference `r`) holds
                     // `r`'s loans.
                     Rvalue::Ref(_, place) if self.through_reference(place).is_some() => {
+                        vec![place.local]
+                    }
+                    // A reference to a value that may hold borrows (`&mut c`
+                    // for `c: Vec<&i32>`) holds them as long as it's used:
+                    // its type names their lifetime.
+                    Rvalue::Ref(_, place)
+                        if self.may_hold_reference(&self.body.place_ty(place)) =>
+                    {
                         vec![place.local]
                     }
                     _ => Vec::new(),
@@ -1923,9 +2000,25 @@ impl Checker<'_> {
                     let Some(r) = roots(&mut std::iter::once(a)).first().copied() else {
                         continue;
                     };
-                    if !self.stores_through(self.body.local_ty(r)) {
+                    // (Or a reference in a field of a value put together
+                    // here, `w.v` or `arr[0]`.)
+                    let held = !opens(r)
+                        && fields_of.contains_key(&r)
+                        && matches!(a, Operand::Copy(p) if {
+                            let ty = self.body.place_ty(p);
+                            matches!(&ty, Ty::Ref(_, inner)
+                                if self.stores_through(&ty) && self.may_hold_reference(inner))
+                        });
+                    if !held && !self.stores_through(self.body.local_ty(r)) {
                         continue;
                     }
+                    let field = match a {
+                        Operand::Copy(p) if p.local == r => match p.projection.first() {
+                            Some(Projection::Field { name, .. }) => Some(name.as_str()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
                     // `mem::swap(&mut h, &mut c)`, `a.swap_with(&mut b)`:
                     // what's behind another such argument may be moved
                     // behind this one, whatever the references' own
@@ -1955,8 +2048,11 @@ impl Checker<'_> {
                     // references `r` was made from and those it points
                     // through (`p` and `pp` for `&mut **ppp`), which hold it
                     // as long as they're used (`&mut T` is invariant in `T`).
-                    for h in outlived_by_store(r) {
+                    for h in outlived_by_store(r, field) {
                         flows.push((h, from.clone()));
+                    }
+                    if held {
+                        continue;
                     }
                     match pointee.get(&r).copied() {
                         // (And into a cell the reference's loans borrow:
@@ -1968,6 +2064,37 @@ impl Checker<'_> {
                         // A reference made by a call: into what its loans
                         // borrow.
                         None => blind.push((r, from, false)),
+                    }
+                }
+            }
+            // A closure's call stores what it may through its captures
+            // (`|| c.push(&a)`, capturing `&mut c` and `&a`): as such a store
+            // where the closure was made from them.
+            if let Terminator::CallClosure {
+                closure,
+                generics,
+                args,
+                ..
+            } = &block.terminator
+                && let Some(f) = roots(&mut args.iter().take(1)).first().copied()
+            {
+                let f = pointee.get(&f).copied().unwrap_or(f);
+                let captured = |name: &str| -> Vec<Local> {
+                    fields_of
+                        .get(&f)
+                        .into_iter()
+                        .flatten()
+                        .filter(|(n, _)| n == name)
+                        .map(|(_, l)| *l)
+                        .collect()
+                };
+                for (into, what) in (self.env_stores)(*closure, generics) {
+                    let from = captured(&what);
+                    if from.is_empty() || captured(&into).is_empty() {
+                        continue;
+                    }
+                    for h in outlived_by_store(f, Some(&into)) {
+                        flows.push((h, from.clone()));
                     }
                 }
             }
