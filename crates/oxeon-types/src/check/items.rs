@@ -64,6 +64,7 @@ impl<'a> Tables<'a> {
             store_via: HashMap::default(),
             stores_into: HashMap::default(),
             shared_params: HashMap::default(),
+            borrow_params: HashSet::default(),
             proj_bounds: HashMap::default(),
             assoc_type_bounds: HashMap::default(),
             assoc_type_fixed: HashMap::default(),

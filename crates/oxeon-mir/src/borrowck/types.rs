@@ -8,6 +8,52 @@ use oxeon_types::fast::{HashMap, HashSet};
 use super::Checker;
 
 impl Checker<'_> {
+    /// `ty` with its type parameters as `()`, for what a function's result
+    /// can borrow from a parameter whose lifetime it doesn't name: a value
+    /// of a type parameter (`-> Option<K>`) was chosen by the caller before
+    /// that borrow began, so it can't hold it, as in Rust (a bound can make
+    /// one from a borrow of what its own lifetime names only).
+    pub(super) fn erase_params(ty: &Ty) -> Ty {
+        Self::erase_params_but(ty, &HashSet::default())
+    }
+
+    /// `ty` with the type parameters no bound can make from a borrow a body
+    /// makes as `()`: a value of one was chosen by the caller before any
+    /// borrow in the body began, so it holds none of them. One a bound can
+    /// make from such a borrow (`T` in `T: From<&'a mut i32>`, see
+    /// [`oxeon_types::TypeckResults::borrow_params`]) stays: it may.
+    pub(super) fn erase_free_params(&self, ty: &Ty) -> Ty {
+        Self::erase_params_but(ty, &self.types.borrow_params)
+    }
+
+    fn erase_params_but(ty: &Ty, keep: &HashSet<oxeon_types::resolve::DefId>) -> Ty {
+        fn params(
+            ty: &Ty,
+            keep: &HashSet<oxeon_types::resolve::DefId>,
+            out: &mut HashMap<oxeon_types::resolve::DefId, Ty>,
+        ) {
+            match ty {
+                Ty::Param(d) if !keep.contains(d) => {
+                    out.insert(*d, Ty::Tuple(Vec::new()));
+                }
+                Ty::Adt(_, ts) | Ty::Tuple(ts) | Ty::Dyn(_, ts, _) => {
+                    ts.iter().for_each(|t| params(t, keep, out))
+                }
+                Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
+                    params(t, keep, out)
+                }
+                Ty::FnPtr(ps, r) => {
+                    ps.iter().for_each(|t| params(t, keep, out));
+                    params(r, keep, out);
+                }
+                _ => {}
+            }
+        }
+        let mut map = HashMap::default();
+        params(ty, keep, &mut map);
+        ty.subst(&map)
+    }
+
     /// Whether a value of type `holder` may hold a reference into memory a
     /// value of type `target` owns, from the types alone: `Vec<&str>` points
     /// only at text, never into a `[&str; 2]` or a struct of `&str`s (what
@@ -15,34 +61,6 @@ impl Checker<'_> {
     /// `&'a [&'b str]` gives a `Vec<&'b str>`. When either type doesn't say
     /// (a type parameter, `dyn`, a type with a lifetime parameter, which
     /// holds an address), it may.
-    /// `ty` with its type parameters as `()`, for what a function's result
-    /// can borrow from a parameter whose lifetime it doesn't name: a value
-    /// of a type parameter (`-> Option<K>`) was chosen by the caller before
-    /// that borrow began, so it can't hold it, as in Rust.
-    pub(super) fn erase_params(ty: &Ty) -> Ty {
-        fn params(ty: &Ty, out: &mut HashMap<oxeon_types::resolve::DefId, Ty>) {
-            match ty {
-                Ty::Param(d) => {
-                    out.insert(*d, Ty::Tuple(Vec::new()));
-                }
-                Ty::Adt(_, ts) | Ty::Tuple(ts) | Ty::Dyn(_, ts, _) => {
-                    ts.iter().for_each(|t| params(t, out))
-                }
-                Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
-                    params(t, out)
-                }
-                Ty::FnPtr(ps, r) => {
-                    ps.iter().for_each(|t| params(t, out));
-                    params(r, out);
-                }
-                _ => {}
-            }
-        }
-        let mut map = HashMap::default();
-        params(ty, &mut map);
-        ty.subst(&map)
-    }
-
     pub(super) fn may_point_into(&self, holder: &Ty, target: &Ty) -> bool {
         let mut pointees = Vec::new();
         if !self.pointees(holder, &mut pointees) {
@@ -195,5 +213,120 @@ impl Checker<'_> {
             );
         }
         fields.into_iter().any(owns)
+    }
+    /// The fields of a struct or enum, every variant's.
+    fn all_fields(&self, def: oxeon_types::DefId) -> Vec<&Ty> {
+        let mut fields: Vec<&Ty> = Vec::new();
+        if let Some(list) = self.adts.structs.get(&def) {
+            fields.extend(list.iter().map(|(_, t)| t));
+        }
+        if let Some(variants) = self.adts.enums.get(&def) {
+            fields.extend(
+                variants
+                    .iter()
+                    .flat_map(|(_, list)| list.iter().map(|(_, t)| t)),
+            );
+        }
+        fields
+    }
+
+    /// Whether a value of type `ty` can be changed through a shared
+    /// reference to it: it holds a cell (`Cell`, `RefCell`, a lock, ...),
+    /// or a shared reference to one. A `&Cell<Option<T>>` argument can
+    /// store a `&mut` passed beside it.
+    pub(super) fn interior_mut(&self, ty: &Ty) -> bool {
+        self.interior_mut_in(ty, &mut HashSet::default())
+    }
+
+    fn interior_mut_in(&self, ty: &Ty, seen: &mut HashSet<oxeon_types::DefId>) -> bool {
+        const CELLS: &[&str] = &[
+            "Cell",
+            "RefCell",
+            "UnsafeCell",
+            "OnceCell",
+            "LazyCell",
+            "Mutex",
+            "RwLock",
+            "OnceLock",
+            "LazyLock",
+        ];
+        match ty {
+            Ty::Adt(d, ts) => {
+                if self.in_library(*d) {
+                    CELLS.contains(&self.res.def(*d).name.as_str())
+                        || ts.iter().any(|t| self.interior_mut_in(t, seen))
+                } else {
+                    ts.iter().any(|t| self.interior_mut_in(t, seen))
+                        || (seen.insert(*d)
+                            && self
+                                .all_fields(*d)
+                                .into_iter()
+                                .any(|t| self.interior_mut_in(t, seen)))
+                }
+            }
+            Ty::Tuple(ts) => ts.iter().any(|t| self.interior_mut_in(t, seen)),
+            Ty::Ref(false, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) => {
+                self.interior_mut_in(t, seen)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether dropping a value of type `ty` may use the borrows it holds:
+    /// it holds (by value, in a field, a box or a collection) a value of a
+    /// type with an `impl Drop` that may hold a borrow. The library's
+    /// collections and boxes don't use their elements' borrows themselves
+    /// (Rust's `#[may_dangle]`), only through their elements' drops:
+    /// `Vec<&T>` doesn't, `Vec<H<'a>>` does; its guards (`Ref<'b, T>`,
+    /// `MutexGuard<'a, T>`) use their own.
+    pub(super) fn drop_uses_borrows(&self, ty: &Ty) -> bool {
+        self.drop_uses_in(ty, &mut HashSet::default())
+    }
+
+    fn drop_uses_in(&self, ty: &Ty, seen: &mut HashSet<Ty>) -> bool {
+        if !seen.insert(ty.clone()) {
+            return false;
+        }
+        match ty {
+            Ty::Adt(d, ts) => {
+                let library = self.in_library(*d);
+                if crate::drops::has_drop_impl(self.res, self.types, *d)
+                    && self.may_hold_reference(ty)
+                    && (!library || self.types.adt_lifetimes.contains(d))
+                {
+                    return true;
+                }
+                if ts.iter().any(|t| self.drop_uses_in(t, seen)) {
+                    return true;
+                }
+                if library {
+                    return false;
+                }
+                let generics = self.adts.generics.get(d);
+                let map: HashMap<oxeon_types::DefId, Ty> = generics
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .zip(ts.iter().cloned())
+                    .collect();
+                self.all_fields(*d)
+                    .into_iter()
+                    .any(|f| self.drop_uses_in(&f.subst(&map), seen))
+            }
+            Ty::Tuple(ts) => ts.iter().any(|t| self.drop_uses_in(t, seen)),
+            Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) => self.drop_uses_in(t, seen),
+            Ty::Closure(id, args) => self.types.closures.get(id).is_some_and(|c| {
+                let map = c
+                    .generics
+                    .iter()
+                    .copied()
+                    .zip(args.iter().cloned())
+                    .collect();
+                c.captures
+                    .iter()
+                    .any(|cap| self.drop_uses_in(&cap.stored_ty().subst(&map), seen))
+            }),
+            _ => false,
+        }
     }
 }

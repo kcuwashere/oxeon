@@ -13,7 +13,10 @@
 //! reference takes one level off, which tells `self.it.next()`'s result
 //! (`Option<&'a T>`, what the iterator borrows) from a borrow of `self.it`.
 //!
-//! Behind a shared reference nothing is tracked: nothing can change there.
+//! Borrows made through a shared reference aren't loans here: nothing can
+//! be changed through one but a cell's contents, and those are reached by
+//! method calls (`c.set(x)`), whose arguments' loans a `&Cell<..>` argument
+//! may store (see `stores_through`).
 
 use std::cell::RefCell;
 
@@ -516,7 +519,7 @@ impl Checker<'_> {
             loans,
             targets: loans
                 .iter()
-                .map(|l| Self::erase_params(&self.body.place_ty(&l.place)))
+                .map(|l| self.erase_free_params(&self.body.place_ty(&l.place)))
                 .collect(),
             made,
             sources: sources.clone(),
@@ -739,10 +742,13 @@ impl Checker<'_> {
             return *m;
         }
         let mut m = 0;
-        // A value of the function's type parameters' types was chosen
-        // before any borrow in its body began: it holds none of them (a
-        // reference to one may point into a target, erased the same way).
-        let erased = Self::erase_params(ty);
+        // A value of a type parameter's type no bound can make from a
+        // borrow was chosen by the caller before any borrow in the body
+        // began: it holds none of them (a reference to one may point into
+        // a target, erased the same way). One a bound can make from a
+        // borrow (`T: From<&'a mut i32>`, `F: FnOnce(&'a mut i32) -> T`)
+        // may hold any.
+        let erased = self.erase_free_params(ty);
         if self.may_hold_reference(&erased) {
             for (l, t) in flow.targets.iter().enumerate() {
                 if self.may_point_into(&erased, t) {
@@ -971,13 +977,15 @@ impl Checker<'_> {
             };
             for (i, a) in args.iter().enumerate() {
                 let Operand::Copy(p) = a else { continue };
-                let Ty::Ref(true, inner) = self.body.place_ty(p) else {
+                let ty = self.body.place_ty(p);
+                let Ty::Ref(_, inner) = &ty else { continue };
+                if !self.stores_through(&ty) {
                     continue;
-                };
+                }
                 let stored = (0..args.len())
                     .filter(|j| *j != i && storable(*j))
                     .fold(0, |v, j| v | values[j])
-                    & self.mask(flow, &inner);
+                    & self.mask(flow, inner);
                 if stored != 0 {
                     self.store(flow, p.local, up(stored), state);
                 }

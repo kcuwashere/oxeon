@@ -777,6 +777,10 @@ pub struct TypeckResults {
     /// For each function with a `&T` parameter: which parameters (`self`
     /// first) are one, so that a `&mut` passed to it is only read through.
     pub shared_params: HashMap<DefId, Vec<bool>>,
+    /// The type parameters a bound can make a value of from a borrow made
+    /// in a body (`T` in `T: From<&'a mut i32>` or `F: FnOnce(&'a mut i32)
+    /// -> T`): a value of one may hold such a borrow.
+    pub borrow_params: HashSet<DefId>,
     /// `x?` whose error the function's error type is made `From`, by the
     /// `?` expression's span: that `from`, and its type arguments.
     pub try_conversions: HashMap<Span, (DefId, Vec<Ty>)>,
@@ -900,6 +904,7 @@ fn check_bodies(
         store_via: tables.store_via.clone(),
         stores_into: tables.stores_into.clone(),
         shared_params: tables.shared_params.clone(),
+        borrow_params: tables.borrow_params.clone(),
         adt_lifetimes: tables.adt_lifetimes.clone(),
         all_checked: own_len.is_none(),
         ..TypeckResults::default()
@@ -1049,6 +1054,7 @@ pub struct CheckedLibrary {
     store_via: HashMap<DefId, Vec<Option<Vec<usize>>>>,
     stores_into: HashMap<DefId, Vec<bool>>,
     shared_params: HashMap<DefId, Vec<bool>>,
+    borrow_params: HashSet<DefId>,
 }
 
 /// Collects the signatures of the library's module (`items`), resolved as
@@ -1112,6 +1118,7 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         store_via: tables.store_via.clone(),
         stores_into: tables.stores_into.clone(),
         shared_params: tables.shared_params.clone(),
+        borrow_params: tables.borrow_params.clone(),
     }
 }
 
@@ -1196,6 +1203,7 @@ impl Tables<'_> {
             .extend(lib.stores_into.iter().map(|(k, v)| (*k, v.clone())));
         self.shared_params
             .extend(lib.shared_params.iter().map(|(k, v)| (*k, v.clone())));
+        self.borrow_params.extend(lib.borrow_params.iter().copied());
     }
 }
 
@@ -1344,6 +1352,8 @@ struct Tables<'a> {
     stores_into: HashMap<DefId, Vec<bool>>,
     /// [`TypeckResults::shared_params`].
     shared_params: HashMap<DefId, Vec<bool>>,
+    /// [`TypeckResults::borrow_params`].
+    borrow_params: HashSet<DefId>,
     /// Bounds on a parameter's associated type, from a `where` clause
     /// (`where I::Item: Named`), by (parameter, associated type).
     proj_bounds: HashMap<(DefId, DefId), Vec<DefId>>,

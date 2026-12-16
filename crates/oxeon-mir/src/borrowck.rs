@@ -1826,7 +1826,7 @@ impl Checker<'_> {
                     let Some(r) = roots(&mut std::iter::once(a)).first().copied() else {
                         continue;
                     };
-                    if !matches!(self.body.local_ty(r), Ty::Ref(true, _)) {
+                    if !self.stores_through(self.body.local_ty(r)) {
                         continue;
                     }
                     let Some(target) = pointee.get(&r).copied() else {
@@ -1927,13 +1927,25 @@ impl Checker<'_> {
         )
     }
 
-    /// Whether a value of this type can contain a reference.
+    /// Whether what's passed beside an argument of type `ty` may be stored
+    /// through it: a `&mut`, or a `&` to a cell that may hold a borrow
+    /// (`&Cell<Option<&mut String>>`).
+    fn stores_through(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Ref(true, _) => true,
+            Ty::Ref(false, inner) => self.interior_mut(inner) && self.may_hold_reference(inner),
+            _ => false,
+        }
+    }
+
     /// Whether a type may hold a reference other than through a type
     /// parameter: what a closure bound's return type (`Option<T>`) can
-    /// borrow from the bound's arguments, whose lifetimes `T` can't name.
+    /// borrow from the bound's arguments, whose lifetimes `T` can't name
+    /// (unless a bound gives `T` from a borrow: `F: FnOnce(&'a mut i32) ->
+    /// T`).
     fn may_hold_reference_besides_params(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Param(_) => false,
+            Ty::Param(d) => self.types.borrow_params.contains(d),
             Ty::Tuple(ts) => ts.iter().any(|t| self.may_hold_reference_besides_params(t)),
             Ty::Adt(d, ts) => {
                 self.types.adt_lifetimes.contains(d)
@@ -1947,6 +1959,7 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether a value of this type can contain a reference.
     fn may_hold_reference(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Ref(..) | Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => true,
@@ -2096,6 +2109,130 @@ impl Checker<'_> {
         }
     }
 
+    /// The uses of locals no access shows, by position: a value whose drop
+    /// uses its borrows ([`Self::drop_uses_borrows`]) is used where it's
+    /// dropped (its scope's end) or overwritten (its old value is dropped),
+    /// if it may hold a value there; and what a reference parameter points
+    /// to outlives the function, so what's stored through one
+    /// ([`Self::stores_through`]) is used as it returns.
+    fn hidden_uses(
+        &self,
+        reachable: &[bool],
+        accesses: &HashMap<Loc, Vec<Access>>,
+    ) -> HashMap<Loc, Vec<Local>> {
+        let mut out: HashMap<Loc, Vec<Local>> = HashMap::default();
+        let params: Vec<Local> = (1..=self.body.arg_count)
+            .map(|i| Local(i as u32))
+            .filter(|l| {
+                let ty = self.body.local_ty(*l);
+                self.stores_through(ty)
+                    && matches!(ty, Ty::Ref(_, inner) if self.may_hold_reference(inner))
+            })
+            .collect();
+        let dropped: Vec<Local> = (0..self.body.locals.len())
+            .map(|i| Local(i as u32))
+            .filter(|l| *l != Local::RETURN && self.drop_uses_borrows(self.body.local_ty(*l)))
+            .collect();
+        for (b, block) in self.body.blocks.iter().enumerate() {
+            if reachable[b] && matches!(block.terminator, Terminator::Return) {
+                out.entry((b, block.statements.len()))
+                    .or_default()
+                    .extend(params.iter().copied());
+            }
+        }
+        if dropped.is_empty() {
+            return out;
+        }
+        // Where each of `dropped` may hold a value: assigned, and not moved
+        // out of (in whole or in part) or dropped since.
+        let n = self.body.blocks.len();
+        let mut entry: Vec<Option<HashSet<Local>>> = vec![None; n];
+        entry[0] = Some(
+            dropped
+                .iter()
+                .copied()
+                .filter(|l| l.index() <= self.body.arg_count)
+                .collect(),
+        );
+        let step = |b: usize,
+                    i: usize,
+                    init: &mut HashSet<Local>,
+                    out: Option<&mut HashMap<Loc, Vec<Local>>>| {
+            let block = &self.body.blocks[b];
+            let mut uses = Vec::new();
+            for a in accesses.get(&(b, i)).into_iter().flatten() {
+                if !dropped.contains(&a.place.local) {
+                    continue;
+                }
+                match a.kind {
+                    AccessKind::Write if a.place.projection.is_empty() => {
+                        if init.contains(&a.place.local) {
+                            uses.push(a.place.local);
+                        }
+                        init.insert(a.place.local);
+                    }
+                    AccessKind::Write => {
+                        init.insert(a.place.local);
+                    }
+                    AccessKind::Borrow { .. }
+                        if block.info.get(i).map(|info| info.kind) == Some(StatementKind::Fill) =>
+                    {
+                        init.insert(a.place.local);
+                    }
+                    AccessKind::Move if !a.place.projection.contains(&Projection::Deref) => {
+                        init.remove(&a.place.local);
+                    }
+                    _ => {}
+                }
+            }
+            if i == block.statements.len()
+                && let Terminator::Drop { place, .. } = &block.terminator
+                && dropped.contains(&place.local)
+                && init.remove(&place.local)
+            {
+                uses.push(place.local);
+            }
+            if let Some(out) = out
+                && !uses.is_empty()
+            {
+                out.entry((b, i)).or_default().extend(uses);
+            }
+        };
+        let mut todo = vec![0];
+        while let Some(b) = todo.pop() {
+            let mut init = entry[b].clone().unwrap_or_default();
+            for i in 0..=self.body.blocks[b].statements.len() {
+                step(b, i, &mut init, None);
+            }
+            for s in self.body.blocks[b].terminator.successors() {
+                let s = s.index();
+                let changed = match &mut entry[s] {
+                    Some(old) => {
+                        let before = old.len();
+                        old.extend(init.iter().copied());
+                        old.len() != before
+                    }
+                    none => {
+                        *none = Some(init.clone());
+                        true
+                    }
+                };
+                if changed && !todo.contains(&s) {
+                    todo.push(s);
+                }
+            }
+        }
+        for b in 0..n {
+            let Some(mut init) = entry[b].clone().filter(|_| reachable[b]) else {
+                continue;
+            };
+            for i in 0..=self.body.blocks[b].statements.len() {
+                step(b, i, &mut init, Some(&mut out));
+            }
+        }
+        out
+    }
+
     /// The locals that may still be used after each position.
     fn liveness(
         &self,
@@ -2103,6 +2240,7 @@ impl Checker<'_> {
         accesses: &HashMap<Loc, Vec<Access>>,
     ) -> HashMap<Loc, HashSet<Local>> {
         let n = self.body.blocks.len();
+        let hidden = self.hidden_uses(reachable, accesses);
         let mut live_in: Vec<HashSet<Local>> = vec![HashSet::default(); n];
         let mut after: HashMap<Loc, HashSet<Local>> = HashMap::default();
         let mut changed = true;
@@ -2135,6 +2273,7 @@ impl Checker<'_> {
                             }
                         }
                     }
+                    live.extend(hidden.get(&(b, i)).into_iter().flatten().copied());
                 }
                 if live != live_in[b] {
                     live_in[b] = live;

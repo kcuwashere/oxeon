@@ -110,17 +110,18 @@ impl Tables<'_> {
             .collect()
     }
 
-    /// For a function with a `&mut` parameter (`self` first): whether each
-    /// parameter's value may be stored through it (`v.push(x)`). Not a
-    /// reference with a lifetime of its own (`fn feed(&mut self, s: &str)`:
-    /// `s` lives only for the call).
+    /// For a function with a reference parameter (`self` first): whether
+    /// each parameter's value may be stored through it (`v.push(x)`, or
+    /// `c.set(x)` through a `&Cell<T>`). Not a reference with a lifetime of
+    /// its own (`fn feed(&mut self, s: &str)`: `s` lives only for the
+    /// call).
     pub(super) fn stores_into(&self, sig: &ast::FnSig) -> Option<Vec<bool>> {
-        let mut_ref = |ty: &ast::Ty| matches!(&ty.kind, TyKind::Ref { mutability, .. } if *mutability == ast::Mutability::Mut);
-        let self_mut = sig
+        let is_ref = |ty: &ast::Ty| matches!(&ty.kind, TyKind::Ref { .. });
+        let self_ref = sig
             .self_param
             .as_ref()
-            .is_some_and(|sp| matches!(sp.kind, ast::SelfKind::Ref(_, ast::Mutability::Mut)));
-        if !self_mut && !sig.params.iter().any(|p| mut_ref(&p.ty)) {
+            .is_some_and(|sp| matches!(sp.kind, ast::SelfKind::Ref(..)));
+        if !self_ref && !sig.params.iter().any(|p| is_ref(&p.ty)) {
             return None;
         }
         let mut out = Vec::new();
@@ -337,7 +338,24 @@ impl Tables<'_> {
         // Each parameter's names (`self` first, as `Self`).
         let mut each: Vec<Vec<String>> = Vec::new();
         if let Some(sp) = &sig.self_param {
+            // `Self` may hold any of the impl's or trait's type parameters
+            // (`Vec<T>` in `impl<T> Extend<T> for Vec<T>`).
+            let own: Vec<&str> = sig
+                .generics
+                .params
+                .iter()
+                .filter_map(|p| match p {
+                    ast::GenericParam::Type { name, .. } => Some(name.name.as_str()),
+                    _ => None,
+                })
+                .collect();
             let mut names = vec!["Self".to_owned()];
+            names.extend(
+                generics
+                    .iter()
+                    .filter(|g| !own.contains(&g.as_str()))
+                    .cloned(),
+            );
             if let ast::SelfKind::Explicit(_, ty) = &sp.kind {
                 mentions(ty, &mut names, &mut false);
             }
@@ -478,4 +496,226 @@ fn replace_self(ty: &ast::Ty, with: &ast::Ty) -> ast::Ty {
         k => k.clone(),
     };
     ast::Ty { kind, ..ty.clone() }
+}
+
+impl Tables<'_> {
+    /// Records the type parameters of `generics` that a bound can make a
+    /// value of from a borrow a body makes: an output of a trait whose
+    /// inputs have a lifetime such a borrow can have. `T` in `T:
+    /// From<&'a mut i32>` and `T: Extend<&'a i32>` (the bounded type is an
+    /// input's output), `T` in `F: FnOnce(&'a mut i32) -> T` (the result)
+    /// and in `X: Index<&'a K, Output = T>` (an associated type). Not in
+    /// `F: FnOnce(&mut i32) -> T`, whose elided lifetime is the bound's own
+    /// (as are `for<'x>`'s), nor in `I: Iterator<Item = &'a T>`: nothing
+    /// there takes a borrow in. `'static` isn't a body's borrow's.
+    pub(super) fn record_borrow_params(&mut self, generics: &ast::Generics) {
+        let mut found: Vec<DefId> = Vec::new();
+        let mut predicate = |this: &Self,
+                             bounded: &ast::Ty,
+                             own: Option<DefId>,
+                             bounds: &[ast::GenericBound]| {
+            let mut self_lifetime = false;
+            let mut self_params = Vec::new();
+            this.borrow_walk(bounded, &[], false, &mut self_params, &mut self_lifetime);
+            self_params.extend(own);
+            for b in bounds {
+                let ast::GenericBound::Trait {
+                    path,
+                    for_lifetimes,
+                    ..
+                } = b
+                else {
+                    continue;
+                };
+                let mut lifetime = self_lifetime;
+                let mut inputs = Vec::new();
+                let mut outputs = Vec::new();
+                for seg in &path.segments {
+                    match &seg.args {
+                        Some(ast::GenericArgs::AngleBracketed { args, .. }) => {
+                            for a in args {
+                                match a {
+                                    ast::GenericArg::Lifetime(l) => {
+                                        lifetime |= counts(l, for_lifetimes, false)
+                                    }
+                                    ast::GenericArg::Type(t) => this.borrow_walk(
+                                        t,
+                                        for_lifetimes,
+                                        false,
+                                        &mut inputs,
+                                        &mut lifetime,
+                                    ),
+                                    ast::GenericArg::Binding { ty, .. } => this.borrow_walk(
+                                        ty,
+                                        for_lifetimes,
+                                        false,
+                                        &mut outputs,
+                                        &mut false,
+                                    ),
+                                    ast::GenericArg::Const(_) => {}
+                                }
+                            }
+                        }
+                        Some(ast::GenericArgs::Parenthesized {
+                            inputs: ins,
+                            output,
+                            ..
+                        }) => {
+                            for t in ins {
+                                this.borrow_walk(
+                                    t,
+                                    for_lifetimes,
+                                    true,
+                                    &mut inputs,
+                                    &mut lifetime,
+                                );
+                            }
+                            if let Some(o) = output {
+                                this.borrow_walk(o, for_lifetimes, true, &mut outputs, &mut false);
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                if lifetime {
+                    found.extend(self_params.iter().copied());
+                    found.extend(outputs);
+                }
+            }
+        };
+        for p in &generics.params {
+            if let ast::GenericParam::Type { name, bounds, .. } = p
+                && let Some(def) = self.named(name)
+            {
+                let unit = ast::Ty {
+                    kind: TyKind::Tuple(Vec::new()),
+                    span: name.span,
+                };
+                predicate(self, &unit, Some(def), bounds);
+            }
+        }
+        for w in &generics.where_clause {
+            if let ast::WherePredicate::Bound { ty, bounds, .. } = w {
+                predicate(self, ty, None, bounds);
+            }
+        }
+        self.borrow_params.extend(found);
+    }
+
+    /// The type parameters `ty` names (into `params`), and whether it has a
+    /// lifetime a body's borrow can have (`lifetime`). In a function's
+    /// arguments (`in_fn`), an elided lifetime is the function's own.
+    fn borrow_walk(
+        &self,
+        ty: &ast::Ty,
+        bound: &[ast::Lifetime],
+        in_fn: bool,
+        params: &mut Vec<DefId>,
+        lifetime: &mut bool,
+    ) {
+        match &ty.kind {
+            TyKind::Ref {
+                lifetime: l, ty, ..
+            } => {
+                *lifetime |= match l {
+                    Some(l) => counts(l, bound, in_fn),
+                    None => !in_fn,
+                };
+                self.borrow_walk(ty, bound, in_fn, params, lifetime);
+            }
+            TyKind::Ptr { ty, .. } | TyKind::Slice(ty) | TyKind::Array { elem: ty, .. } => {
+                self.borrow_walk(ty, bound, in_fn, params, lifetime)
+            }
+            TyKind::Tuple(ts) => {
+                for t in ts {
+                    self.borrow_walk(t, bound, in_fn, params, lifetime);
+                }
+            }
+            TyKind::Path(path) => self.borrow_walk_path(path, bound, in_fn, params, lifetime),
+            TyKind::QualifiedPath {
+                self_ty, trait_ref, ..
+            } => {
+                self.borrow_walk(self_ty, bound, in_fn, params, lifetime);
+                if let Some(t) = trait_ref {
+                    self.borrow_walk_path(t, bound, in_fn, params, lifetime);
+                }
+            }
+            TyKind::FnPtr { inputs, output, .. } => {
+                for t in inputs {
+                    self.borrow_walk(t, bound, true, params, lifetime);
+                }
+                if let Some(o) = output {
+                    self.borrow_walk(o, bound, true, params, lifetime);
+                }
+            }
+            TyKind::ImplTrait(bounds) | TyKind::DynTrait(bounds) => {
+                for b in bounds {
+                    match b {
+                        ast::GenericBound::Trait { path, .. } => {
+                            self.borrow_walk_path(path, bound, in_fn, params, lifetime)
+                        }
+                        ast::GenericBound::Lifetime(l) => *lifetime |= counts(l, bound, in_fn),
+                    }
+                }
+            }
+            TyKind::Never | TyKind::Infer | TyKind::MacroCall(_) => {}
+        }
+    }
+
+    fn borrow_walk_path(
+        &self,
+        path: &ast::Path,
+        bound: &[ast::Lifetime],
+        in_fn: bool,
+        params: &mut Vec<DefId>,
+        lifetime: &mut bool,
+    ) {
+        if let Some(first) = path.segments.first()
+            && let Some(def) = self.res.use_at(first.ident.span.start)
+            && self.res.def(def).kind == DefKind::GenericParam
+        {
+            params.push(def);
+        }
+        for seg in &path.segments {
+            match &seg.args {
+                Some(ast::GenericArgs::AngleBracketed { args, .. }) => {
+                    for a in args {
+                        match a {
+                            ast::GenericArg::Lifetime(l) => *lifetime |= counts(l, bound, in_fn),
+                            ast::GenericArg::Type(t) | ast::GenericArg::Binding { ty: t, .. } => {
+                                self.borrow_walk(t, bound, in_fn, params, lifetime)
+                            }
+                            ast::GenericArg::Const(_) => {}
+                        }
+                    }
+                }
+                Some(ast::GenericArgs::Parenthesized { inputs, output, .. }) => {
+                    for t in inputs {
+                        self.borrow_walk(t, bound, true, params, lifetime);
+                    }
+                    if let Some(o) = output {
+                        self.borrow_walk(o, bound, true, params, lifetime);
+                    }
+                }
+                None => {}
+            }
+        }
+        // A struct's lifetime left out (`View` for `View<'a>`), elided.
+        if !in_fn
+            && let Some(d) = self.path_def(path)
+            && self.adt_lifetimes.contains(&d)
+            && !path.segments.iter().any(|s| {
+                matches!(&s.args, Some(ast::GenericArgs::AngleBracketed { args, .. })
+                    if args.iter().any(|a| matches!(a, ast::GenericArg::Lifetime(_))))
+            })
+        {
+            *lifetime = true;
+        }
+    }
+}
+
+/// Whether a body's borrow can have lifetime `l`: not `'static`, nor one
+/// of a `for<..>`, nor one elided in a function's arguments.
+fn counts(l: &ast::Lifetime, bound: &[ast::Lifetime], in_fn: bool) -> bool {
+    l.name != "'static" && !bound.iter().any(|b| b.name == l.name) && !(in_fn && l.name == "'_")
 }
