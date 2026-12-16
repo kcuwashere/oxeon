@@ -1249,7 +1249,7 @@ impl Checker<'_> {
                     }
                     // Not if the carriers used later have let go of it.
                     let held = holding[l].get_or_insert_with(|| {
-                        self.holding(loan, &carriers[l], &points_into, reachable, accesses)
+                        self.holding(loan, &carriers[l], &points_into, reachable, accesses, live)
                     });
                     let holds = |[before, after_it]: &[HashSet<Local>; 2]| {
                         if again {
@@ -1579,6 +1579,9 @@ impl Checker<'_> {
         // the places of the loans it holds (only those that are cells, when
         // it is known).
         let mut blind: Vec<(Local, Vec<Local>, bool)> = Vec::new();
+        // Two references passed to one call (`mem::swap(&mut h, &mut c)`):
+        // what the second points to may be moved behind the first.
+        let mut exchange: Vec<(Local, Local)> = Vec::new();
         // References made once, by `&x` of a local, or by reborrowing one
         // (`&*r`, as a deref coercion does): the local each points into.
         let mut pointee: HashMap<Local, Local> = HashMap::default();
@@ -1879,12 +1882,35 @@ impl Checker<'_> {
                         _ => true,
                     }
                 };
+                // What a reference argument through which stores may happen
+                // points to, when that may hold a reference.
+                let open = |a: &Operand| -> Option<Local> {
+                    let r = roots(&mut std::iter::once(a)).first().copied()?;
+                    let ty = self.body.local_ty(r);
+                    (self.stores_through(ty)
+                        && matches!(ty, Ty::Ref(_, inner) if self.may_hold_reference(inner)))
+                    .then_some(r)
+                };
                 for (i, a) in args.iter().enumerate() {
                     let Some(r) = roots(&mut std::iter::once(a)).first().copied() else {
                         continue;
                     };
                     if !self.stores_through(self.body.local_ty(r)) {
                         continue;
+                    }
+                    // `mem::swap(&mut h, &mut c)`, `a.swap_with(&mut b)`:
+                    // what's behind another such argument may be moved
+                    // behind this one, whatever the references' own
+                    // lifetimes say.
+                    if open(a).is_some() {
+                        for (j, b) in args.iter().enumerate() {
+                            if j != i
+                                && storable(j)
+                                && let Some(s) = open(b)
+                            {
+                                exchange.push((r, s));
+                            }
+                        }
                     }
                     let from: Vec<Local> = args
                         .iter()
@@ -1994,6 +2020,33 @@ impl Checker<'_> {
                     if from.iter().any(|f| set.contains(f)) {
                         for t in &targets {
                             changed |= set.insert(*t);
+                        }
+                    }
+                }
+            }
+            // What a reference points to: the local it was made from, or
+            // else the places of the loans it holds.
+            let behind = |r: Local, carriers: &[HashSet<Local>]| -> Vec<Local> {
+                match pointee.get(&r) {
+                    Some(p) => vec![*p],
+                    None => loans
+                        .iter()
+                        .zip(carriers)
+                        .filter(|(_, set)| set.contains(&r))
+                        .map(|(loan, _)| loan.place.local)
+                        .filter(|t| self.may_hold_reference(self.body.local_ty(*t)))
+                        .collect(),
+                }
+            };
+            for (r, s) in &exchange {
+                let into = behind(*r, &carriers);
+                let from = behind(*s, &carriers);
+                for (set, target) in carriers.iter_mut().zip(&targets) {
+                    if from.iter().any(|f| set.contains(f)) {
+                        for t in &into {
+                            if self.may_point_into(self.body.local_ty(*t), target) {
+                                changed |= set.insert(*t);
+                            }
                         }
                     }
                 }

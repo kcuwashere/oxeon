@@ -216,6 +216,48 @@ const REFUSED: &[(&str, &str, &str, &str)] = &[
         "",
         r#"fn main() { let v = vec![1]; let mut r = &v; println!("{}", r.len()); r = &Vec::new(); println!("{}", r.len()); }"#,
     ),
+    (
+        "a_call_result_borrowed_by_an_assignment",
+        "E0716",
+        "",
+        r#"fn main() { let r; r = &String::from("a").len(); println!("{}", r); }"#,
+    ),
+    (
+        "a_loan_swapped_into_another_option",
+        "E0502",
+        "a",
+        r#"fn main() { let mut a = vec![1]; let b = vec![2]; let mut h = Some(&a); let mut c = Some(&b); std::mem::swap(&mut h, &mut c); h = None; a.push(1); println!("{:?} {:?}", c, h); }"#,
+    ),
+    (
+        "a_loan_swapped_into_another_reference",
+        "E0502",
+        "a",
+        r#"fn main() { let mut a = vec![1]; let b = vec![2]; let mut r = &a; let mut s = &b; std::mem::swap(&mut r, &mut s); a.push(1); println!("{} {}", s[0], r[0]); }"#,
+    ),
+    (
+        "a_loan_swapped_by_a_function_of_the_program",
+        "E0502",
+        "a",
+        r#"fn sw<'a>(x: &mut Option<&'a Vec<i32>>, y: &mut Option<&'a Vec<i32>>) { std::mem::swap(x, y); } fn main() { let mut a = vec![1]; let b = vec![2]; let mut h = Some(&a); let mut c = Some(&b); sw(&mut h, &mut c); h = None; a.push(1); println!("{:?} {:?}", c, h); }"#,
+    ),
+    (
+        "a_loan_swapped_out_of_a_vec",
+        "E0502",
+        "a",
+        r#"fn main() { let mut a = vec![1]; let b = vec![2]; let h = &a; let mut c = &b; let mut x = vec![h]; std::mem::swap(&mut c, &mut x[0]); x = vec![&b]; a.push(1); println!("{} {}", c.len(), x.len()); }"#,
+    ),
+    (
+        "a_loan_replaced_and_taken_back",
+        "E0502",
+        "a",
+        r#"fn main() { let mut a = vec![1]; let b = vec![2]; let mut h = Some(&a); let mut c = Some(&b); h.replace(c.take().unwrap()); c = std::mem::replace(&mut h, None); a.push(1); println!("{:?} {:?}", c, h); }"#,
+    ),
+    (
+        "a_vec_cleared_in_a_loop_keeps_its_borrows",
+        "E0499",
+        "a",
+        r#"fn main() { let mut a = 1; let mut v: Vec<&mut i32> = vec![]; for _ in 0..2 { v.clear(); v.push(&mut a); } println!("{}", v.len()); }"#,
+    ),
 ];
 
 #[test]
@@ -301,6 +343,46 @@ const ACCEPTED: &[(&str, &str, &str)] = &[
         "a_reference_pointed_elsewhere",
         r#"fn main() { let mut v = vec![1]; let w = vec![2]; let mut r = &v; println!("{}", r.len()); r = &w; v.push(2); println!("{} {}", r.len(), v.len()); }"#,
         "1\n1 2\n",
+    ),
+    (
+        "a_promoted_constant_borrowed_by_an_assignment",
+        r#"fn main() { let r = &5; let s; s = &0; println!("{} {}", r, s); }"#,
+        "5 0\n",
+    ),
+    (
+        "a_swap_beside_a_value_that_holds_no_reference",
+        r#"fn bump(n: &mut i32, h: &mut Option<&Vec<i32>>) { *n += 1; if n == &mut 5 { *h = None; } } fn main() { let mut a = vec![1]; let mut n = 0; let mut h = Some(&a); bump(&mut n, &mut h); a.push(2); println!("{} {}", n, a.len()); }"#,
+        "1 2\n",
+    ),
+    (
+        "a_swap_of_values_that_hold_no_loan",
+        r#"fn main() { let mut a = vec![1]; let mut x = vec![1]; let mut y = vec![2]; let h = Some(&a); std::mem::swap(&mut x, &mut y); println!("{:?}", h); a.push(1); println!("{:?} {:?} {}", x, y, a.len()); }"#,
+        "Some([1])\n[2] [1] 2\n",
+    ),
+    (
+        "both_swapped_options_cleared",
+        r#"fn main() { let mut a = vec![1]; let b = vec![2]; let mut h = Some(&a); let mut c = Some(&b); std::mem::swap(&mut h, &mut c); h = None; c = None; a.push(1); println!("{:?} {:?} {}", c, h, a.len()); }"#,
+        "None None 2\n",
+    ),
+    (
+        "a_vec_made_anew_in_a_loop",
+        r#"fn main() { let mut a = 1; let mut v: Vec<&mut i32> = vec![]; for _ in 0..2 { v = Vec::new(); v.push(&mut a); } println!("{}", v.len()); }"#,
+        "1\n",
+    ),
+    (
+        "a_vec_made_anew_by_vec_in_a_loop",
+        r#"fn main() { let mut a = 1; let mut v: Vec<&mut i32> = vec![]; for _ in 0..2 { v = vec![]; v.push(&mut a); } println!("{}", v.len()); }"#,
+        "1\n",
+    ),
+    (
+        "a_vec_made_anew_then_filled_through_a_reference",
+        r#"fn main() { let mut a = 1; let mut v: Vec<&mut i32> = vec![]; for _ in 0..2 { v = vec![]; { let w = &mut v; w.push(&mut a); } } println!("{}", v.len()); }"#,
+        "1\n",
+    ),
+    (
+        "a_vec_filled_in_a_loop_then_moved",
+        r#"fn main() { let mut a = vec![1]; let mut v: Vec<&mut Vec<i32>> = vec![]; for _ in 0..2 { let mut w = vec![]; w.push(&mut a); v = w; } println!("{}", v.len()); }"#,
+        "1\n",
     ),
     (
         "an_option_of_a_reference_cleared",

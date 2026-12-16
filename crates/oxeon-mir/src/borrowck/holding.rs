@@ -5,7 +5,9 @@
 //! the loan lets go of it (`h = None;`, `r = &w;` after `r = &v;`), until
 //! something may give it the loan again: an assignment from a value that may
 //! hold it, an assignment to a part of it, or a borrow through which it may
-//! be changed (`&mut h`, or `&h` for a value with a cell in it).
+//! be changed (`&mut h`, or `&h` for a value with a cell in it) while
+//! another carrier that may still be used holds the loan, or before the
+//! loan is made again.
 
 use oxeon_types::fast::{HashMap, HashSet};
 
@@ -22,6 +24,7 @@ impl Checker<'_> {
         points_into: &HashMap<Local, Vec<Local>>,
         reachable: &[bool],
         accesses: &HashMap<Loc, Vec<Access>>,
+        live: &HashMap<Loc, HashSet<Local>>,
     ) -> HashMap<Loc, [HashSet<Local>; 2]> {
         // Whether a value made of these locals may hold the loan: one of
         // them is a carrier, or points (perhaps through other references)
@@ -55,6 +58,32 @@ impl Checker<'_> {
             .copied()
             .filter(|c| self.has_shared_owner(self.body.local_ty(*c)))
             .collect();
+        // Whether a carrier other than `c` holding the loan may still be
+        // used at `at` (itself, or through a reference into it): what a
+        // reference to `c` made there can be given (a loan made again later
+        // is given to it at its borrow). One that's never used again
+        // (`v.push(&mut a)`'s argument, on a loop's next turn) can't be.
+        let in_use = |at: Loc, c: Local, state: &HashSet<Local>, acc: &[Access]| -> bool {
+            let mut seen: HashSet<Local> = HashSet::default();
+            let mut todo: Vec<Local> = live.get(&at).into_iter().flatten().copied().collect();
+            todo.extend(
+                acc.iter()
+                    .filter(|a| a.kind != AccessKind::Write)
+                    .map(|a| a.place.local),
+            );
+            while let Some(s) = todo.pop() {
+                if !seen.insert(s) {
+                    continue;
+                }
+                if s != c && carriers.contains(&s) && state.contains(&s) {
+                    return true;
+                }
+                if let Some(into) = points_into.get(&s) {
+                    todo.extend(into.iter().copied());
+                }
+            }
+            false
+        };
         let step = |at: Loc, state: &mut HashSet<Local>| {
             let acc = accesses.get(&at).map(Vec::as_slice).unwrap_or(&[]);
             let live = state.contains(&born);
@@ -81,7 +110,7 @@ impl Checker<'_> {
                     }
                     AccessKind::Borrow { mutable: true, .. } => {
                         state.insert(exposed(c));
-                        if live {
+                        if live && in_use(at, c, state, acc) {
                             state.insert(c);
                         }
                     }
@@ -89,7 +118,7 @@ impl Checker<'_> {
                         if self.interior_mut(&self.body.place_ty(&a.place)) =>
                     {
                         state.insert(exposed(c));
-                        if live {
+                        if live && in_use(at, c, state, acc) {
                             state.insert(c);
                         }
                     }

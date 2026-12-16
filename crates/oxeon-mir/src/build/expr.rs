@@ -19,13 +19,15 @@ impl Builder<'_> {
             if own_scope {
                 self.push_scope();
             }
+            let first = (self.locals.len(), self.current.index());
             let r = self.stmt(stmt, tail, &mut value);
             if own_scope {
                 let (v, escaped) = self.escape(std::mem::replace(&mut value, Operand::unit()));
                 value = v;
                 // Its temporaries can't be borrowed after it (E0716:
-                // `r = &Vec::new();`).
-                let temps = self.drop_scopes.last().cloned().unwrap_or_default();
+                // `r = &Vec::new();`, `r = &s.len();`).
+                let mut temps = self.drop_scopes.last().cloned().unwrap_or_default();
+                temps.extend(self.computed_temps(first, &value));
                 if let Some(live) = self.live_scopes.last_mut() {
                     live.extend(temps);
                 }
@@ -73,6 +75,48 @@ impl Builder<'_> {
         self.span = saved;
         self.adopt(escaped);
         Ok(value)
+    }
+
+    /// The temporaries made since `first` (locals, block) that hold a call's
+    /// result, or a copy of one, and that nothing drops: they end with the
+    /// statement too. (Not a constant's: Rust promotes `&5` to a static.)
+    fn computed_temps(&self, first: (usize, usize), value: &Operand) -> Vec<Local> {
+        let (locals, block) = first;
+        let ours = |l: Local| {
+            l.index() >= locals
+                && self.locals[l.index()].name.is_none()
+                && !matches!(value, Operand::Copy(p) if p.local == l)
+                && !self.drop_scopes.iter().flatten().any(|d| *d == l)
+        };
+        let blocks = &self.blocks[block.min(self.blocks.len())..];
+        let mut out: Vec<Local> = blocks
+            .iter()
+            .filter_map(|b| match b.terminator.as_ref()? {
+                Terminator::Call { dest, .. }
+                | Terminator::CallClosure { dest, .. }
+                | Terminator::CallDyn { dest, .. }
+                | Terminator::CallPointer { dest, .. }
+                    if dest.projection.is_empty() && ours(dest.local) =>
+                {
+                    Some(dest.local)
+                }
+                _ => None,
+            })
+            .collect();
+        for b in blocks {
+            for Statement::Assign(dest, rvalue) in &b.statements {
+                if let Rvalue::Use(Operand::Copy(from)) = rvalue
+                    && dest.projection.is_empty()
+                    && from.projection.is_empty()
+                    && out.contains(&from.local)
+                    && ours(dest.local)
+                    && !out.contains(&dest.local)
+                {
+                    out.push(dest.local);
+                }
+            }
+        }
+        out
     }
 
     pub(super) fn stmt(
