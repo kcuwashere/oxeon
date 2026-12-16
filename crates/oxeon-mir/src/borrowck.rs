@@ -21,6 +21,7 @@
 //! used (`behind.rs`). Behind a `&`, nothing can change: no loan is needed.
 
 mod behind;
+mod holding;
 mod types;
 
 use oxeon_types::fast::{HashMap, HashSet};
@@ -1211,6 +1212,15 @@ impl Checker<'_> {
                 .find(|(s, l)| s.start >= after.end && holders.contains(l))
                 .map(|(s, _)| *s)
         };
+        // What each local may point into: the places of the loans it carries.
+        let mut points_into: HashMap<Local, Vec<Local>> = HashMap::default();
+        for (l, loan) in loans.iter().enumerate() {
+            for c in &carriers[l] {
+                points_into.entry(*c).or_default().push(loan.place.local);
+            }
+        }
+        let mut holding: Vec<Option<HashMap<Loc, [HashSet<Local>; 2]>>> =
+            (0..loans.len()).map(|_| None).collect();
         let mut locs: Vec<&Loc> = accesses.keys().collect();
         locs.sort();
         for loc in locs {
@@ -1219,10 +1229,14 @@ impl Checker<'_> {
                 // Accesses through a reference reach what it points to.
                 let through = self.through_reference(&a.place).is_some();
                 for (l, loan) in loans.iter().enumerate() {
+                    // (At the borrow itself, only what holds the loan from
+                    // a loop's earlier turn: `for _ in 0..2 { gs.push(&mut
+                    // v); }`.)
+                    let again = loan.at == *loc;
                     if through
-                        || loan.at == *loc
+                        || (again && !after_block[loc.0][loc.0])
                         || !overlaps(&loan.place, &a.place)
-                        || !reaches(loan.at, *loc)
+                        || (!again && !reaches(loan.at, *loc))
                     {
                         continue;
                     }
@@ -1231,6 +1245,20 @@ impl Checker<'_> {
                         continue;
                     }
                     if !carriers[l].iter().any(|c| after.contains(c)) {
+                        continue;
+                    }
+                    // Not if the carriers used later have let go of it.
+                    let held = holding[l].get_or_insert_with(|| {
+                        self.holding(loan, &carriers[l], &points_into, reachable, accesses)
+                    });
+                    let holds = |[before, after_it]: &[HashSet<Local>; 2]| {
+                        if again {
+                            before.iter().any(|c| *c != loan.dest && after.contains(c))
+                        } else {
+                            after_it.iter().any(|c| after.contains(c))
+                        }
+                    };
+                    if !held.get(loc).is_some_and(holds) {
                         continue;
                     }
                     let what = match a.kind {
@@ -1547,6 +1575,10 @@ impl Checker<'_> {
         // The same for calls, whose results hold only what their types can
         // (see `may_point_into`).
         let mut calls: Vec<(Local, Vec<Local>)> = Vec::new();
+        // Stores through a reference not known to point at a local: into
+        // the places of the loans it holds (only those that are cells, when
+        // it is known).
+        let mut blind: Vec<(Local, Vec<Local>, bool)> = Vec::new();
         // References made once, by `&x` of a local, or by reborrowing one
         // (`&*r`, as a deref coercion does): the local each points into.
         let mut pointee: HashMap<Local, Local> = HashMap::default();
@@ -1574,7 +1606,10 @@ impl Checker<'_> {
                     && dest.projection.is_empty()
                     && let Some((_, Operand::Copy(ptr))) =
                         fields.iter().find(|(name, _)| name == "ptr")
-                    && ptr.projection.is_empty()
+                    && (ptr.projection.is_empty()
+                        // (`&v` as `&[T]`: `(*r).ptr`, into what `r` points
+                        // to.)
+                        || ptr.projection.first() == Some(&Projection::Deref))
                     && matches!(self.body.local_ty(ptr.local), Ty::Ref(..))
                 {
                     reborrows.push((dest.local, ptr.local));
@@ -1684,7 +1719,20 @@ impl Checker<'_> {
                     Rvalue::Duplicate(place) => {
                         roots(&mut std::iter::once(&Operand::Copy(place.clone())))
                     }
-                    Rvalue::Aggregate(_, fields) => roots(&mut fields.iter().map(|(_, op)| op)),
+                    Rvalue::Aggregate(_, fields) => {
+                        let mut from = roots(&mut fields.iter().map(|(_, op)| op));
+                        // A slice of what a reference points to (`&v` as
+                        // `&[T]`: `{ ptr: (*r).ptr, len: (*r).len }`) points
+                        // where the reference does: it holds its borrow.
+                        if let Some((_, Operand::Copy(ptr))) =
+                            fields.iter().find(|(name, _)| name == "ptr")
+                            && ptr.projection.first() == Some(&Projection::Deref)
+                            && matches!(self.body.local_ty(ptr.local), Ty::Ref(..))
+                        {
+                            from.push(ptr.local);
+                        }
+                        from
+                    }
                     // A query's item holds the loop's or `get`'s borrow of
                     // the query.
                     Rvalue::QueryItem {
@@ -1697,6 +1745,15 @@ impl Checker<'_> {
                     }
                     _ => Vec::new(),
                 };
+                // A shared owner moved or copied (`let c2 = rc;`) is the
+                // same value: what's stored through the new one is in the
+                // old one's too.
+                if let Rvalue::Use(Operand::Copy(src)) = rvalue
+                    && !src.projection.contains(&Projection::Deref)
+                    && self.has_shared_owner(&self.body.place_ty(dest))
+                {
+                    flows.push((src.local, vec![dest.local]));
+                }
                 if !from.is_empty() {
                     // A store through a reference known to point at a local
                     // (`*r = &x`; an array's element as it's filled, as
@@ -1829,9 +1886,6 @@ impl Checker<'_> {
                     if !self.stores_through(self.body.local_ty(r)) {
                         continue;
                     }
-                    let Some(target) = pointee.get(&r).copied() else {
-                        continue;
-                    };
                     let from: Vec<Local> = args
                         .iter()
                         .enumerate()
@@ -1840,8 +1894,58 @@ impl Checker<'_> {
                         })
                         .flat_map(|(_, a)| roots(&mut std::iter::once(a)))
                         .collect();
-                    if !from.is_empty() {
-                        flows.push((target, from));
+                    if from.is_empty() {
+                        continue;
+                    }
+                    match pointee.get(&r).copied() {
+                        // (And into a cell the reference's loans borrow:
+                        // `c.borrow_mut().push(&x)` stores into `c`.)
+                        Some(target) => {
+                            flows.push((target, from.clone()));
+                            blind.push((r, from, true));
+                        }
+                        // A reference made by a call: into what its loans
+                        // borrow.
+                        None => blind.push((r, from, false)),
+                    }
+                }
+            }
+            if let Terminator::Call { args, dest, .. } = &block.terminator {
+                // A shared owner made from a reference to one (`Rc::clone(&c)`,
+                // `Rc::downgrade(&c)`, `w.upgrade()`) is the same value: what's
+                // stored in either is in both.
+                if self.has_shared_owner(&self.body.place_ty(dest)) {
+                    for a in args {
+                        if let Operand::Copy(p) = a
+                            && p.projection.is_empty()
+                            && let Ty::Ref(_, inner) = self.body.local_ty(p.local)
+                            && self.has_shared_owner(inner)
+                            && let Some(src) = pointee.get(&p.local).copied()
+                        {
+                            flows.push((dest.local, vec![src]));
+                            flows.push((src, vec![dest.local]));
+                        }
+                    }
+                }
+                // A shared owner of a cell passed by value (`add(Rc::clone(&c),
+                // &x)`) may keep what's passed beside it.
+                for (i, a) in args.iter().enumerate() {
+                    if let Operand::Copy(p) = a
+                        && p.projection.is_empty()
+                        && {
+                            let ty = self.body.local_ty(p.local);
+                            self.has_shared_owner(ty) && self.interior_mut(ty)
+                        }
+                    {
+                        let from: Vec<Local> = args
+                            .iter()
+                            .enumerate()
+                            .filter(|(j, _)| *j != i)
+                            .flat_map(|(_, a)| roots(&mut std::iter::once(a)))
+                            .collect();
+                        if !from.is_empty() {
+                            flows.push((p.local, from));
+                        }
                     }
                 }
             }
@@ -1872,6 +1976,25 @@ impl Checker<'_> {
                     if !set.contains(dest) && from.iter().any(|f| set.contains(f)) {
                         set.insert(*dest);
                         changed = true;
+                    }
+                }
+            }
+            for (r, from, cells) in &blind {
+                let targets: Vec<Local> = loans
+                    .iter()
+                    .zip(&carriers)
+                    .filter(|(_, set)| set.contains(r))
+                    .map(|(loan, _)| loan.place.local)
+                    .filter(|t| {
+                        let ty = self.body.local_ty(*t);
+                        self.may_hold_reference(ty) && (!cells || self.interior_mut(ty))
+                    })
+                    .collect();
+                for set in carriers.iter_mut() {
+                    if from.iter().any(|f| set.contains(f)) {
+                        for t in &targets {
+                            changed |= set.insert(*t);
+                        }
                     }
                 }
             }
@@ -1991,6 +2114,38 @@ impl Checker<'_> {
                     .any(|cap| self.may_hold_reference(&cap.stored_ty().subst(&map)))
             }),
             Ty::Query(..) => true,
+            Ty::Assoc(..) => match self.types.normalize(ty) {
+                Ty::Assoc(..) => self.assoc_of_borrow_param(ty),
+                t => self.may_hold_reference(&t),
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether `ty` has a shared owner in it (`Rc`, `Arc`, or a `Weak` of
+    /// one): copies of it share their value.
+    fn has_shared_owner(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Adt(d, ts) => {
+                (matches!(self.res.def(*d).name.as_str(), "Rc" | "Arc" | "Weak")
+                    && self.in_library(*d))
+                    || ts.iter().any(|t| self.has_shared_owner(t))
+            }
+            Ty::Tuple(ts) => ts.iter().any(|t| self.has_shared_owner(t)),
+            _ => false,
+        }
+    }
+
+    /// Whether `ty` is an associated type of a type parameter a bound ties
+    /// to a lifetime (`T::Out` for `T: Mk<'a>`): a value of it may hold a
+    /// borrow with that lifetime, as one a bound makes may (see
+    /// [`oxeon_types::TypeckResults::borrow_params`]).
+    fn assoc_of_borrow_param(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Assoc(base, _) => match &**base {
+                Ty::Param(d) => self.types.borrow_params.contains(d),
+                inner => self.assoc_of_borrow_param(inner),
+            },
             _ => false,
         }
     }
@@ -2144,7 +2299,7 @@ impl Checker<'_> {
             return out;
         }
         // Where each of `dropped` may hold a value: assigned, and not moved
-        // out of (in whole or in part) or dropped since.
+        // out of in whole or dropped since.
         let n = self.body.blocks.len();
         let mut entry: Vec<Option<HashSet<Local>>> = vec![None; n];
         entry[0] = Some(
@@ -2154,12 +2309,26 @@ impl Checker<'_> {
                 .filter(|l| l.index() <= self.body.arg_count)
                 .collect(),
         );
+        // Where a variable's scope ends: one lowering doesn't drop (`o:
+        // T::Out`, whose type isn't known to need it) is used there all the
+        // same, as rustc drops it.
+        let mut ends: HashMap<Loc, Vec<Local>> = HashMap::default();
+        for (local, block, at, _) in &self.body.dead {
+            if dropped.contains(local) {
+                ends.entry((block.index(), *at)).or_default().push(*local);
+            }
+        }
         let step = |b: usize,
                     i: usize,
                     init: &mut HashSet<Local>,
                     out: Option<&mut HashMap<Loc, Vec<Local>>>| {
             let block = &self.body.blocks[b];
             let mut uses = Vec::new();
+            for l in ends.get(&(b, i)).into_iter().flatten() {
+                if init.remove(l) {
+                    uses.push(*l);
+                }
+            }
             for a in accesses.get(&(b, i)).into_iter().flatten() {
                 if !dropped.contains(&a.place.local) {
                     continue;
@@ -2179,7 +2348,11 @@ impl Checker<'_> {
                     {
                         init.insert(a.place.local);
                     }
-                    AccessKind::Move if !a.place.projection.contains(&Projection::Deref) => {
+                    // Only a move of the whole value: what's left after a
+                    // part moves is still dropped, as rustc drops it (and
+                    // rustc counts it as dropped even after every part
+                    // moved out).
+                    AccessKind::Move if a.place.projection.is_empty() => {
                         init.remove(&a.place.local);
                     }
                     _ => {}

@@ -15,6 +15,19 @@ impl Deref for String {
     fn deref(&self) -> &str { self.as_str() }
 }
 
+impl From<&str> for String {
+    /// A copy of `s`.
+    fn from(s: &str) -> String {
+        // (Built in place, not through `with_capacity` and `push_str`: a
+        // mod pays fuel for each call, and this is the commonest copy.)
+        let n = __str_len(s);
+        if n == 0 { return String::new(); }
+        let ptr = __alloc(n, 1);
+        __copy(ptr, __str_ptr(s), n);
+        String { vec: Vec { ptr: ptr, len: n, cap: n } }
+    }
+}
+
 impl Default for String {
     fn default() -> String { String::new() }
 }
@@ -40,16 +53,6 @@ impl String {
     pub fn new() -> String { String { vec: Vec::new() } }
     /// Empty text with room for `capacity` bytes.
     pub fn with_capacity(capacity: usize) -> String { String { vec: Vec::with_capacity(capacity) } }
-    /// A copy of `s`.
-    pub fn from(s: &str) -> String {
-        // (Built in place, not through `with_capacity` and `push_str`: a
-        // mod pays fuel for each call, and this is the commonest copy.)
-        let n = __str_len(s);
-        if n == 0 { return String::new(); }
-        let ptr = __alloc(n, 1);
-        __copy(ptr, __str_ptr(s), n);
-        String { vec: Vec { ptr: ptr, len: n, cap: n } }
-    }
     /// Makes room for at least `additional` more bytes.
     pub fn reserve(&mut self, additional: usize) { self.vec.reserve(additional); }
     /// Makes room for `additional` more bytes, and no more.

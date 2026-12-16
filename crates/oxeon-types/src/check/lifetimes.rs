@@ -28,6 +28,7 @@ impl Tables<'_> {
                 Some(s) => self.lifetimes(&replace_self(ret, s), &mut output),
                 None => self.lifetimes(ret, &mut output),
             }
+            output.extend(bound_lifetimes(sig, ret).into_iter().map(Some));
         }
         // Each parameter's own lifetime, if it's a reference.
         let mut inputs: Vec<Option<Lifetime>> = Vec::new();
@@ -167,7 +168,15 @@ impl Tables<'_> {
             }
             TyKind::Tuple(ts) => ts.iter().for_each(|t| self.lifetimes(t, out)),
             TyKind::Path(path) => self.path_lifetimes(path, out),
-            TyKind::QualifiedPath { self_ty, .. } => self.lifetimes(self_ty, out),
+            // `<T as Mk<'a>>::Out`: what the trait's lifetimes give too.
+            TyKind::QualifiedPath {
+                self_ty, trait_ref, ..
+            } => {
+                self.lifetimes(self_ty, out);
+                if let Some(t) = trait_ref {
+                    self.path_lifetimes(t, out);
+                }
+            }
             TyKind::ImplTrait(bounds) | TyKind::DynTrait(bounds) => {
                 for b in bounds {
                     match b {
@@ -219,6 +228,162 @@ pub(super) fn shared_params(sig: &ast::FnSig) -> Vec<bool> {
     this.into_iter()
         .chain(sig.params.iter().map(|p| shared(&p.ty)))
         .collect()
+}
+
+/// The lifetimes a result's type parameters and associated types get
+/// from bounds, beside those written in it: `'a` for a result `T` with `T:
+/// From<&'a str>` or `T: Extend<&'a i32>`, for `Vec<U>` with `F: Fn(&'a T)
+/// -> U`, and for `T::Out` with `T: Mk<'a>` (a bound makes the value from
+/// a borrow with that lifetime, as rustc's lifetimes say it may hold it).
+/// `Self::Out` (in a trait, or an impl of one) may get any named lifetime
+/// of the parameters'. Not a bound's own (`for<'x>`, `Fn(&T)`'s elided
+/// ones) nor `'static`.
+fn bound_lifetimes(sig: &ast::FnSig, ret: &ast::Ty) -> Vec<String> {
+    let mut names = Vec::new();
+    mentions(ret, &mut names, &mut false);
+    let mut out = Vec::new();
+    // The named lifetimes in a type (not `bound`'s).
+    fn push(l: &ast::Lifetime, bound: &[ast::Lifetime], out: &mut Vec<String>) {
+        if counts(l, bound, true) && !out.contains(&l.name) {
+            out.push(l.name.clone());
+        }
+    }
+    fn named(ty: &ast::Ty, bound: &[ast::Lifetime], out: &mut Vec<String>) {
+        match &ty.kind {
+            TyKind::Ref { lifetime, ty, .. } => {
+                if let Some(l) = lifetime {
+                    push(l, bound, out);
+                }
+                named(ty, bound, out);
+            }
+            TyKind::Ptr { ty, .. } | TyKind::Slice(ty) | TyKind::Array { elem: ty, .. } => {
+                named(ty, bound, out)
+            }
+            TyKind::Tuple(ts) => ts.iter().for_each(|t| named(t, bound, out)),
+            TyKind::Path(p) => named_path(p, bound, out),
+            TyKind::QualifiedPath {
+                self_ty, trait_ref, ..
+            } => {
+                named(self_ty, bound, out);
+                if let Some(t) = trait_ref {
+                    named_path(t, bound, out);
+                }
+            }
+            TyKind::ImplTrait(bs) | TyKind::DynTrait(bs) => {
+                for b in bs {
+                    match b {
+                        ast::GenericBound::Lifetime(l) => push(l, bound, out),
+                        ast::GenericBound::Trait { path, .. } => named_path(path, bound, out),
+                    }
+                }
+            }
+            TyKind::FnPtr { .. } | TyKind::Never | TyKind::Infer | TyKind::MacroCall(_) => {}
+        }
+    }
+    fn named_path(p: &ast::Path, bound: &[ast::Lifetime], out: &mut Vec<String>) {
+        for seg in &p.segments {
+            match &seg.args {
+                Some(ast::GenericArgs::AngleBracketed { args, .. }) => {
+                    for a in args {
+                        match a {
+                            ast::GenericArg::Lifetime(l) => push(l, bound, out),
+                            ast::GenericArg::Type(t) => named(t, bound, out),
+                            // (An associated type's binding is an output.)
+                            ast::GenericArg::Binding { .. } | ast::GenericArg::Const(_) => {}
+                        }
+                    }
+                }
+                Some(ast::GenericArgs::Parenthesized { inputs, .. }) => {
+                    inputs.iter().for_each(|t| named(t, bound, out))
+                }
+                None => {}
+            }
+        }
+    }
+    let mut predicate = |bounded: Vec<String>, bounds: &[ast::GenericBound]| {
+        for b in bounds {
+            let ast::GenericBound::Trait {
+                path,
+                for_lifetimes,
+                ..
+            } = b
+            else {
+                continue;
+            };
+            // What the bound gives: the bounded type, its associated types'
+            // bindings, an `Fn`'s result.
+            let mut given = bounded.clone();
+            for seg in &path.segments {
+                match &seg.args {
+                    Some(ast::GenericArgs::AngleBracketed { args, .. }) => {
+                        for a in args {
+                            if let ast::GenericArg::Binding { ty, .. } = a {
+                                mentions(ty, &mut given, &mut false);
+                            }
+                        }
+                    }
+                    Some(ast::GenericArgs::Parenthesized {
+                        output: Some(o), ..
+                    }) => mentions(o, &mut given, &mut false),
+                    _ => {}
+                }
+            }
+            if given.iter().any(|g| names.contains(g)) {
+                named_path(path, for_lifetimes, &mut out);
+            }
+        }
+    };
+    for p in &sig.generics.params {
+        if let ast::GenericParam::Type { name, bounds, .. } = p {
+            predicate(vec![name.name.clone()], bounds);
+        }
+    }
+    for w in &sig.generics.where_clause {
+        if let ast::WherePredicate::Bound { ty, bounds, .. } = w {
+            let mut bounded = Vec::new();
+            mentions(ty, &mut bounded, &mut false);
+            predicate(bounded, bounds);
+        }
+    }
+    // `Self::Out`: from any of the parameters' named lifetimes.
+    let self_projection = |ty: &ast::Ty| {
+        matches!(&ty.kind, TyKind::Path(p)
+            if p.segments.len() > 1 && p.segments[0].ident.name == "Self")
+    };
+    let mut projections = false;
+    walk_types(ret, &mut |t| projections |= self_projection(t));
+    if projections {
+        for p in &sig.params {
+            named(&p.ty, &[], &mut out);
+        }
+    }
+    out
+}
+
+/// Calls `f` on `ty` and each type in it.
+fn walk_types(ty: &ast::Ty, f: &mut dyn FnMut(&ast::Ty)) {
+    f(ty);
+    match &ty.kind {
+        TyKind::Ref { ty, .. }
+        | TyKind::Ptr { ty, .. }
+        | TyKind::Slice(ty)
+        | TyKind::Array { elem: ty, .. } => walk_types(ty, f),
+        TyKind::Tuple(ts) => ts.iter().for_each(|t| walk_types(t, f)),
+        TyKind::Path(p) => {
+            for seg in &p.segments {
+                if let Some(ast::GenericArgs::AngleBracketed { args, .. }) = &seg.args {
+                    for a in args {
+                        if let ast::GenericArg::Type(t) | ast::GenericArg::Binding { ty: t, .. } = a
+                        {
+                            walk_types(t, f);
+                        }
+                    }
+                }
+            }
+        }
+        TyKind::QualifiedPath { self_ty, .. } => walk_types(self_ty, f),
+        _ => {}
+    }
 }
 
 fn name(l: Option<&ast::Lifetime>) -> Lifetime {

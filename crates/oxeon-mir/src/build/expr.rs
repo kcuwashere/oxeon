@@ -23,6 +23,12 @@ impl Builder<'_> {
             if own_scope {
                 let (v, escaped) = self.escape(std::mem::replace(&mut value, Operand::unit()));
                 value = v;
+                // Its temporaries can't be borrowed after it (E0716:
+                // `r = &Vec::new();`).
+                let temps = self.drop_scopes.last().cloned().unwrap_or_default();
+                if let Some(live) = self.live_scopes.last_mut() {
+                    live.extend(temps);
+                }
                 self.pop_scope();
                 self.adopt(escaped);
             }

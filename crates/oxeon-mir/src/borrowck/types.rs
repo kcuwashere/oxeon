@@ -326,6 +326,12 @@ impl Checker<'_> {
                     .iter()
                     .any(|cap| self.drop_uses_in(&cap.stored_ty().subst(&map), seen))
             }),
+            // `T::Out` for `T: Mk<'a>`: its drop may use what it borrows,
+            // for all the body knows.
+            Ty::Assoc(..) => match self.types.normalize(ty) {
+                Ty::Assoc(..) => self.assoc_of_borrow_param(ty),
+                t => self.drop_uses_in(&t, seen),
+            },
             _ => false,
         }
     }
