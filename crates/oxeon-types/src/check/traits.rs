@@ -83,6 +83,7 @@ impl<'a> Tables<'a> {
     }
 
     pub(super) fn record_fn_bounds(&mut self, generics: &ast::Generics, method: Option<DefId>) {
+        self.record_borrow_params(generics);
         let mut pairs: Vec<(DefId, &[ast::GenericBound])> = Vec::new();
         let mut own: Vec<DefId> = Vec::new();
         for p in &generics.params {
