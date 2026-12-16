@@ -1053,6 +1053,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 ret: self.finalize(&info.ret),
                 // (Below, once everything else is known.)
                 captures: Vec::new(),
+                changes: false,
             };
             out.closures.insert(*id, info);
         }

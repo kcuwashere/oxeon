@@ -554,6 +554,10 @@ pub struct Body {
     /// A closure's body: the parameter that is the closure value (its
     /// captures).
     pub env: Option<Local>,
+    /// A closure's body called as a `dyn FnOnce`: it owns the closure value,
+    /// and drops what's left of its captures as it ends, even when nothing
+    /// in it moves out of them ([`drops::closure_consumes`]).
+    pub owns_env: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -928,6 +932,9 @@ pub const DYN_DROP: usize = usize::MAX;
 /// The method number of a [`Terminator::CallDyn`] that drops the value
 /// where it is (an `Rc<dyn Trait>`'s, whose block the `Rc` frees).
 pub const DYN_DROP_IN_PLACE: usize = usize::MAX - 1;
+/// The method number of a [`Terminator::CallDyn`] that frees the block of a
+/// `Box<dyn FnOnce()>` whose value its call took, dropping nothing.
+pub const DYN_FREE: usize = usize::MAX - 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Terminator {
@@ -941,7 +948,9 @@ pub enum Terminator {
     },
     /// Calls method number `method` of `trait_def` through a `&dyn Trait`
     /// (the first argument): the slot `method` of its method table, or,
-    /// for [`DYN_DROP`], what drops the value and frees its box.
+    /// for [`DYN_DROP`], what drops the value and frees its box. Calling a
+    /// `Box<dyn FnOnce()>`, the first argument is the `dyn FnOnce()` itself
+    /// (`*b`), moved out of its box: the body drops it.
     CallDyn {
         trait_def: DefId,
         method: usize,

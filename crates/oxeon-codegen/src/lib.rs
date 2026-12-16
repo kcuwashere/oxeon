@@ -817,6 +817,13 @@ fn generate_once(
             i += 1;
             let candidate = match key.0 {
                 Callee::Closure(id) => closure_candidate(id, &key.1, types, &lcx),
+                Callee::ClosureOnce(id) => {
+                    closure_candidate(id, &key.1, types, &lcx).map(|mut c| {
+                        c.owns_env = true;
+                        c.export_name = format!("{} as dyn FnOnce", c.export_name);
+                        c
+                    })
+                }
                 Callee::StaticInit(def) => instances::static_candidate(def, types, cx, &lcx),
                 Callee::Observer(id) | Callee::ClosureSystem(id) => match cx.closure(id) {
                     Some(closure) => candidates::observer_candidate(
@@ -997,6 +1004,7 @@ fn generate_once(
                             | Callee::FnAsDyn(d) => res.def(*d).name.clone(),
                             Callee::StaticInit(d) => format!("static {}", res.def(*d).name),
                             Callee::Closure(id)
+                            | Callee::ClosureOnce(id)
                             | Callee::ClosurePointer(id)
                             | Callee::Observer(id)
                             | Callee::ClosureSystem(id)
@@ -1564,7 +1572,7 @@ fn generate_once(
             // The system taking the `Local` isn't compiled: its note says why.
             Callee::LocalDrop => continue,
             // A closure that can't be compiled: its caller's note says so too.
-            Callee::Closure(id) | Callee::ClosurePointer(id) => {
+            Callee::Closure(id) | Callee::ClosureOnce(id) | Callee::ClosurePointer(id) => {
                 notes.push(Diagnostic::note(
                     format!("a closure isn't compiled to WebAssembly yet: it {reason}"),
                     oxeon_diagnostics::Span::new(*id, *id + 1),

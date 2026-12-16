@@ -142,8 +142,12 @@ impl Builder<'_> {
 
     fn let_stmt_in(&mut self, l: &ast::LetStmt) -> Result<()> {
         match &l.pat.kind {
+            // (`let ref x = p.a;` borrows its place, as other patterns do.)
             PatKind::Ident {
-                name, sub: None, ..
+                name,
+                sub: None,
+                by_ref: false,
+                ..
             } if l.else_block.is_none() => {
                 // The initializer can't see the new variable, so lower it first.
                 let start = self.mark();
@@ -528,10 +532,28 @@ impl Builder<'_> {
                 Ok(self.rvalue_temp(ty.clone(), Rvalue::Cast(v, ty)))
             }
             // A `dyn Fn` (behind a `Box` or a reference): through slot 0 of
-            // its method table, with a reference to it as `self`.
-            ExprKind::Call { func, args } if self.types.dyn_fn_calls.contains(&e.span) => {
-                let mut place = self.place_or_temp(func)?;
+            // its method table, with a reference to it as `self`. A `Box<dyn
+            // FnOnce>` is moved into the call: the closure's body drops what
+            // it captured, then only the box's block is left to free.
+            ExprKind::Call { func, args }
+                if self.types.dyn_fn_calls.contains(&e.span)
+                    || behind_pointers(&self.ty(func)?, |t| matches!(t, Ty::Dyn(..))) =>
+            {
                 let mut t = self.ty(func)?;
+                let once = behind_pointers(
+                    &t,
+                    |t| matches!(t, Ty::Dyn(d, ..) if self.res.def(*d).name == "FnOnce"),
+                );
+                let mut place = self.place_or_temp(func)?;
+                if once {
+                    while let Ty::Ref(_, inner) = t {
+                        place.projection.push(Projection::Deref);
+                        t = *inner;
+                    }
+                    if matches!(t, Ty::Box(_)) {
+                        place = Place::local(self.temp_of(t.clone(), Operand::Copy(place)));
+                    }
+                }
                 while let Ty::Ref(_, inner) | Ty::Box(inner) = t {
                     place.projection.push(Projection::Deref);
                     t = *inner;
@@ -539,10 +561,16 @@ impl Builder<'_> {
                 let Ty::Dyn(trait_def, _, _) = t else {
                     return Err("calls a `dyn Fn` that isn't one".to_owned());
                 };
-                let m = self.res.def(trait_def).name == "FnMut";
-                let r = self.temp(Ty::Ref(m, Box::new(t)));
-                self.assign(Place::local(r), Rvalue::Ref(m, place));
-                let mut operands = vec![Operand::Copy(Place::local(r))];
+                let callee = match once {
+                    true => place,
+                    false => {
+                        let m = self.res.def(trait_def).name == "FnMut";
+                        let r = self.temp(Ty::Ref(m, Box::new(t)));
+                        self.assign(Place::local(r), Rvalue::Ref(m, place));
+                        Place::local(r)
+                    }
+                };
+                let mut operands = vec![Operand::Copy(callee)];
                 for a in args {
                     operands.push(self.expr(a)?);
                 }

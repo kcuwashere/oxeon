@@ -596,6 +596,7 @@ impl<'a> Builder<'a> {
             def: None,
             cleanup: None,
             env: None,
+            owns_env: false,
             dead: self.dead,
             blocks: self
                 .blocks
@@ -820,6 +821,15 @@ fn type_args(ty: &Ty) -> &[Ty] {
 }
 
 pub use oxeon_syntax::lit::{parse_int, unescape_char};
+
+/// Whether the type behind any references and boxes is one `is` holds for.
+fn behind_pointers(ty: &Ty, is: impl Fn(&Ty) -> bool) -> bool {
+    let mut t = ty;
+    while let Ty::Ref(_, inner) | Ty::Box(inner) = t {
+        t = inner;
+    }
+    is(t)
+}
 
 /// The type behind any references.
 fn strip_refs(ty: &Ty) -> &Ty {

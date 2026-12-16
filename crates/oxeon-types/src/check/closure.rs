@@ -67,6 +67,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 params: params.clone(),
                 ret: ret.clone(),
                 captures: Vec::new(),
+                changes: false,
             },
         );
         // `return` and `break` inside belong to the closure.

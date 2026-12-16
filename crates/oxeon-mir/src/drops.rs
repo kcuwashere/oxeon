@@ -467,6 +467,7 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
     // A closure that doesn't consume itself leaves its captures to the
     // closure value's owner.
     if let Some(env) = body.env
+        && !body.owns_env
         && !moves_out_of_env(cx, body)
     {
         for b in &mut body.blocks {
@@ -683,16 +684,24 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
      -> Terminator {
         // `drop_in_place(&mut place)`, or for a box emptied before,
         // `__box_free(address)`.
+        // (`Err`: through the method table of the `dyn` in the box.)
         let (func, ty, arg_ty, arg) = match what {
             Left::Value(place) => {
                 let ty = body.place_ty(&place);
                 let arg_ty = Ty::Ref(true, Box::new(ty.clone()));
-                (drop_in_place, ty, arg_ty, Rvalue::Ref(true, place))
+                (Ok(drop_in_place), ty, arg_ty, Rvalue::Ref(true, place))
+            }
+            // A `Box<dyn FnOnce()>` that was called: its method table knows
+            // the block's size.
+            Left::Block(mut place, held @ Ty::Dyn(trait_def, ..), _) => {
+                place.projection.push(Projection::Deref);
+                let arg_ty = Ty::Ref(true, Box::new(held.clone()));
+                (Err(trait_def), held, arg_ty, Rvalue::Ref(true, place))
             }
             Left::Block(place, held, free) => {
                 let usize_ty = Ty::Int(IntTy::Usize);
                 let addr = Rvalue::Cast(Operand::Copy(place), usize_ty.clone());
-                (free, held, usize_ty, addr)
+                (Ok(free), held, usize_ty, addr)
             }
         };
         body.locals.push(LocalDecl {
@@ -715,15 +724,26 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
         }
         statements.push(Statement::Assign(Place::local(r), arg));
         let infos = statements.iter().map(|_| info(span)).collect();
+        let args = vec![Operand::Copy(Place::local(r))];
+        let dest = Place::local(unit);
         body.blocks.push(BlockData {
             statements,
             info: infos,
-            terminator: Terminator::Call {
-                func,
-                type_args: vec![ty],
-                args: vec![Operand::Copy(Place::local(r))],
-                dest: Place::local(unit),
-                target: Some(then),
+            terminator: match func {
+                Ok(func) => Terminator::Call {
+                    func,
+                    type_args: vec![ty],
+                    args,
+                    dest,
+                    target: Some(then),
+                },
+                Err(trait_def) => Terminator::CallDyn {
+                    trait_def,
+                    method: crate::DYN_FREE,
+                    args,
+                    dest,
+                    target: then,
+                },
             },
             terminator_span: span,
         });

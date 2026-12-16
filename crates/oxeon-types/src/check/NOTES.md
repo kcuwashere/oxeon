@@ -16,7 +16,7 @@ Facts only; add a line when a PR learns something a later agent would need.
 - Auto traits `check_auto_traits`/`auto_walk`; `is_copy`, `cloneable`, `comparable`, `hashable`.
 
 ## Captures (`captures.rs`)
-- `analyze_captures` runs at the end of `finish`, over a function's closures from the innermost out, once all types are in `TypeckResults`: until then `ClosureInfo::captures` is empty. What depends on captures waits for it: `closure_pointers` (a closure as `fn`), `later_auto_traits` (`Send`), `repeated_closures` (a `Fn`/`FnMut` bound, E0507).
+- `analyze_captures` runs at the end of `finish`, over a function's closures from the innermost out, once all types are in `TypeckResults`: until then `ClosureInfo::captures` is empty. So is `ClosureInfo::changes` (calling it needs a `mut` variable; borrowck reads it). What depends on captures waits for it: `closure_pointers` (a closure as `fn`), `later_auto_traits` (`Send`), `repeated_closures` (a `Fn`/`FnMut` bound, E0507).
 - `PlaceUses` is rustc's `ExprUseVisitor` (each place used and how), `min_captures` its `upvar.rs`. A new expression or pattern needs an arm there that says what it reads, borrows or moves.
 - The lowering (`oxeon-mir/src/build/captures.rs`) refuses a body that uses more of a variable than was captured ("using more of a variable than it's known to capture"): the walk missed a use, or the lowering reads more than the program does.
 
