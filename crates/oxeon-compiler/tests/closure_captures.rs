@@ -2597,3 +2597,35 @@ fn p() -> P {
         );
     }
 }
+
+/// Not supported yet: refused, not run with the wrong `self` (a `dyn FnOnce`
+/// is the only `dyn` a call moves out of its box).
+#[test]
+fn a_boxed_self_method_of_a_dyn_trait_isnt_compiled() {
+    for (sig, body, call) in [
+        (
+            "fn go(self: Box<Self>)",
+            "println!(\"go {}\", self.0);",
+            "b.go();",
+        ),
+        (
+            "fn go(self: Box<Self>) -> i32",
+            "self.0",
+            "println!(\"{}\", b.go());",
+        ),
+    ] {
+        let src = format!(
+            "trait T {{ {sig}; }} struct A(i32); impl T for A {{ {sig} {{ {body} }} }} \
+             fn main() {{ let b: Box<dyn T> = Box::new(A(4)); {call} }}"
+        );
+        let compiled = oxeon_compiler::compile(&src).unwrap();
+        assert!(
+            compiled
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("`main` isn't compiled")),
+            "{src}: {:#?}",
+            compiled.warnings
+        );
+    }
+}

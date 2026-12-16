@@ -659,9 +659,13 @@ impl Emitter<'_, '_> {
             return Err("calls a `dyn` method on a constant".to_owned());
         };
         // A `dyn FnOnce` moved out of its box (`*b`): the box is laid out as
-        // a reference to it.
+        // a reference to it. (Only that: a `self: Box<Self>` method of
+        // another trait would take the value's address for its box.)
         let mut receiver = receiver.clone();
-        if matches!(self.body.place_ty(&receiver), Ty::Dyn(..)) {
+        if let Ty::Dyn(d, ..) = self.body.place_ty(&receiver) {
+            if self.lcx.res.def(d).name != "FnOnce" {
+                return Err("calls a `self: Box<Self>` method of a `dyn` trait".to_owned());
+            }
             receiver.projection.pop();
         }
         let Access::Memory {
