@@ -1,0 +1,6 @@
+- Closures capture the places they use, not whole variables, as Rust's do since edition 2021: `|| self.count += 1` borrows only `self.count`, so `self.items.iter().for_each(|i| self.log.push(*i))` compiles, and `move || p.name.len()` takes only `p.name` and leaves the rest of `p`. What patterns don't read (`let _ = p;`) isn't captured, and errors name the place (`p.name`).
+- Because of that, a `move` closure that only uses a number in a struct with `impl Drop` copies the number, and the struct is dropped at the end of its own scope, as in Rust. To move all of it, use all of it (`let job = &job;` in the closure). This goes for closure systems and observers in mods too.
+- A value moved out of a box (`*b`, or a field, `b.name`) is dropped once: it was dropped again with the box. What's left beside a nested field moved out (`o.inner.name`) is dropped: it was leaked.
+- A closure that moves out of what it captured, given to a function that takes an `Fn` or `FnMut`, is error E0507, as in Rust.
+- Two closures changing the same field behind a `&mut`, or a closure changing one that's used while the closure is alive, are errors (E0499, E0502, E0503, E0506).
+- `fn header(&self, name: &str) -> Option<&str>` may look its result up with a `move` closure using `name`, which was said to make the result borrow `name`.

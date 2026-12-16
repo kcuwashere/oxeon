@@ -4,7 +4,7 @@ Facts only; add a line when a PR learns something a later agent would need.
 
 ## Files (`check.rs` declares them)
 - `body.rs`: walk over items, a function's context, what's left once a body is typed. `items.rs`: signature tables (structs, enums, fns, impls); `method(owner, name)`, `method_names`.
-- `expr.rs`: expressions, incl. `ExprKind::MethodCall` (~l.509) and `builtin_op`. `call.rs`: calls, paths to fns, `loop_item_by_method`. `pat.rs`, `structs.rs` (fields, literals, map indexing), `ops.rs` (operators; `method_for_receiver`, which skips associated fns without `self` via `Tables::method_with_self`), `array.rs`, `ord.rs` (`max`/`min`/`clamp`), `convert.rs` (`From`/`Into`/`TryFrom`, `?`), `coerce.rs`, `closure.rs`, `fmt.rs` (format macros), `exhaustive.rs` (E0004/E0005), `lifetimes.rs` (which params a result borrows), `infer.rs` (variables, unify).
+- `expr.rs`: expressions, incl. `ExprKind::MethodCall` (~l.509) and `builtin_op`. `call.rs`: calls, paths to fns, `loop_item_by_method`. `pat.rs`, `structs.rs` (fields, literals, map indexing), `ops.rs` (operators; `method_for_receiver`, which skips associated fns without `self` via `Tables::method_with_self`), `array.rs`, `ord.rs` (`max`/`min`/`clamp`), `convert.rs` (`From`/`Into`/`TryFrom`, `?`), `coerce.rs`, `closure.rs` (a closure's type), `captures.rs` (what it captures), `fmt.rs` (format macros), `exhaustive.rs` (E0004/E0005), `lifetimes.rs` (which params a result borrows), `infer.rs` (variables, unify).
 - `lazy.rs`: library bodies are checked only when used (`check_used_prelude`, `collect_pending`); a library fn nothing calls is never checked, so a bug there shows up only when a program uses it.
 - `traits.rs`: all bound/impl logic (below). `tests.rs`: unit tests; most language tests are `crates/oxeon-compiler/tests/*.rs`.
 
@@ -14,6 +14,11 @@ Facts only; add a line when a PR learns something a later agent would need.
 - `infer_from_impls` / `infer_impl` (~l.803): with something unsolved (`Ty::Infer`) in `Self` or the bound's args, picks the one impl that fits and unifies. `could_be` tries an impl's type and undoes the unification; it ignores the bound's args until PR #416 (open) adds them. Trap: impls for `T` and `&T` (`Product<u64>`, `Product<&u64>`) both match a `u64`; matching only `Self` leaves two, nothing is decided and literals default to `i32`. The bound's arguments must be compared too.
 - Methods not found on the type: `blanket_method`, `shaped_method` (slices/arrays), `method_through_deref`, `clone_through_deref`, `blanket_assoc_fn` (paths).
 - Auto traits `check_auto_traits`/`auto_walk`; `is_copy`, `cloneable`, `comparable`, `hashable`.
+
+## Captures (`captures.rs`)
+- `analyze_captures` runs at the end of `finish`, over a function's closures from the innermost out, once all types are in `TypeckResults`: until then `ClosureInfo::captures` is empty. What depends on captures waits for it: `closure_pointers` (a closure as `fn`), `later_auto_traits` (`Send`), `repeated_closures` (a `Fn`/`FnMut` bound, E0507).
+- `PlaceUses` is rustc's `ExprUseVisitor` (each place used and how), `min_captures` its `upvar.rs`. A new expression or pattern needs an arm there that says what it reads, borrows or moves.
+- The lowering (`oxeon-mir/src/build/captures.rs`) refuses a body that uses more of a variable than was captured ("using more of a variable than it's known to capture"): the walk missed a use, or the lowering reads more than the program does.
 
 ## Adding a std item
 - Library source in `crates/oxeon-types/library/{core,alloc,std,bevy}`; most items need no checker change. `*.gen.ox` come from `src/prelude/generate.rs`: edit that, then `scripts/gen-library.sh` (`generated_library_is_current` fails otherwise).

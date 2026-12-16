@@ -311,7 +311,7 @@ fn operand_places_mut(op: &mut Operand, f: &mut dyn FnMut(&mut Place)) {
 }
 
 /// Each place an rvalue reads or borrows.
-fn rvalue_places_mut(rvalue: &mut Rvalue, f: &mut dyn FnMut(&mut Place)) {
+pub(super) fn rvalue_places_mut(rvalue: &mut Rvalue, f: &mut dyn FnMut(&mut Place)) {
     match rvalue {
         Rvalue::Use(op) | Rvalue::Unary(_, op) | Rvalue::Cast(op, _) => operand_places_mut(op, f),
         Rvalue::MakeDyn { value, .. } => operand_places_mut(value, f),
@@ -375,7 +375,7 @@ fn terminator_operands(t: &Terminator) -> Vec<&Operand> {
 }
 
 /// Each place a terminator reads, writes or drops.
-fn terminator_places_mut(t: &mut Terminator, f: &mut dyn FnMut(&mut Place)) {
+pub(super) fn terminator_places_mut(t: &mut Terminator, f: &mut dyn FnMut(&mut Place)) {
     match t {
         Terminator::Call { args, dest, .. }
         | Terminator::CallDyn { args, dest, .. }

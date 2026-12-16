@@ -21,8 +21,8 @@ impl Builder<'_> {
                     if let Some(&local) = self.vars.get(&def) {
                         return Ok(Place::local(local));
                     }
-                    if let Some(place) = self.captured.get(&def) {
-                        return Ok(place.clone());
+                    if let Some(place) = self.captured(def) {
+                        return Ok(place);
                     }
                     if self.res.def(def).kind == DefKind::Static {
                         let ty = self.ty(e)?;
@@ -204,7 +204,7 @@ impl Builder<'_> {
         let is_place = match &e.kind {
             ExprKind::Path(path) => self.path_def(path).is_some_and(|d| {
                 self.vars.contains_key(&d)
-                    || self.captured.contains_key(&d)
+                    || self.captured(d).is_some()
                     || self.res.def(d).kind == DefKind::Static
             }),
             ExprKind::Paren(inner) => return self.place_or_temp(inner),

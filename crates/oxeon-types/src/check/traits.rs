@@ -169,6 +169,9 @@ impl<'a> Tables<'a> {
                     if last.ident.name == "FnOnce" {
                         self.fn_once_params.insert(def);
                     }
+                    if last.ident.name == "FnMut" {
+                        self.fn_mut_params.insert(def);
+                    }
                 }
             }
         }
@@ -1397,6 +1400,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// as rustc does: the type inside it that isn't, and the captured
     /// variable it came through.
     pub(super) fn check_auto_traits(&mut self, ty: &Ty, auto: AutoTraits, span: Span) {
+        let mut holds_closure = false;
+        self.walk_ty(&self.deep(ty), &mut |t| {
+            holds_closure |= matches!(t, Ty::Closure(..));
+        });
+        if holds_closure {
+            self.later_auto_traits.push((ty.clone(), auto, span));
+        } else {
+            self.report_auto_traits(ty, auto, span);
+        }
+    }
+
+    /// [`Self::check_auto_traits`], once closures' captures are known.
+    pub(super) fn report_auto_traits(&mut self, ty: &Ty, auto: AutoTraits, span: Span) {
         for sync in [false, true] {
             if (sync && !auto.sync()) || (!sync && !auto.send()) {
                 continue;

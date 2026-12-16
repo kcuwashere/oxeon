@@ -466,41 +466,15 @@ impl Ty {
     }
 }
 
-/// Finds the variables a closure body uses that are declared outside it.
-struct Captures<'t, 'a> {
-    t: &'t Tables<'a>,
-    /// The closure's span: variables declared inside it aren't captures.
-    span: Span,
-    found: Vec<DefId>,
-    /// Captured variables the closure changes: assigned, borrowed `&mut`,
-    /// or (if declared `mut`) used as a method receiver.
-    changed: HashSet<DefId>,
-    /// Of those, the ones changed themselves (`r = ..`, `&mut r`), not only
-    /// what they hold or point at.
-    direct: HashSet<DefId>,
-    /// Methods called on a place in a variable not declared `mut`, by the
-    /// method name's span: a change through it if it's a `&mut` and the
-    /// method takes `&mut self`.
-    ref_receivers: Vec<(DefId, Span)>,
-    /// Captured variables the closure calls (`f()`).
-    called: HashSet<DefId>,
-    /// Uses of variables as values (`let n = name;`, `f(name)`, `name` as
-    /// the result), by the use's span: what moves the value if its type
-    /// isn't `Copy`.
-    moved: Vec<(DefId, Span)>,
-    /// Methods called on a variable (`name.into_bytes()`), by the method
-    /// name's span: what moves it if the method takes `self`.
-    receivers: Vec<(DefId, Span)>,
-}
-
 /// Whether `ty` is Bevy's `Entity` (from the host bindings), which queries
 /// yield by value rather than by reference.
 pub fn is_entity(ty: &Ty, res: &Resolution) -> bool {
     matches!(ty, Ty::Adt(d, _) if res.lang(LangItem::Entity) == Some(*d))
 }
 
-/// A closure's parameter and return types, and the variables it captures
-/// with their types, in order of first use.
+/// A closure's parameter and return types, and the places it captures with
+/// their types: by variable, in the order they're first used, then in the
+/// order the fields are declared, which is the order they drop in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClosureInfo {
     /// The generic parameters of the function the closure is in, in a fixed
@@ -511,10 +485,16 @@ pub struct ClosureInfo {
     pub captures: Vec<Capture>,
 }
 
-/// A variable a closure uses from outside it.
+/// A place a closure uses from outside it: a variable, or a part of one
+/// (`p.a`). A closure may capture several parts of a variable, none of them
+/// in another.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Capture {
+    /// The variable.
     pub def: DefId,
+    /// The way from the variable to the place: empty for all of it.
+    pub path: Vec<CaptureStep>,
+    /// The place's type.
     pub ty: Ty,
     pub mode: CaptureMode,
     /// A `Mut` capture of a `&mut` reference not declared `mut`, changed
@@ -523,7 +503,19 @@ pub struct Capture {
     pub unique: bool,
 }
 
-/// How a closure captures a variable, as in Rust: by reference, by mutable
+/// A step from a variable to a part of it ([`Capture::path`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CaptureStep {
+    /// What a reference or a box points at.
+    Deref,
+    /// A struct's or tuple's field, its position in the declaration and its
+    /// type.
+    Field { name: String, index: usize, ty: Ty },
+    /// An enum with one variant, seen as that variant (a field follows).
+    Variant(DefId),
+}
+
+/// How a closure captures a place, as in Rust: by reference, by mutable
 /// reference when it changes it, or by value for a `move` closure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureMode {
@@ -1033,6 +1025,8 @@ pub struct CheckedLibrary {
     /// call moves the value, so a closure that calls one captures it by
     /// value.
     fn_once_params: HashSet<DefId>,
+    /// Generic parameters bounded by `FnMut`: a call changes the value.
+    fn_mut_params: HashSet<DefId>,
     bound_args: HashMap<(DefId, DefId), Vec<ast::Ty>>,
     supertraits: HashMap<DefId, Vec<DefId>>,
     proj_bounds: HashMap<(DefId, DefId), Vec<DefId>>,
@@ -1096,6 +1090,7 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         trait_impls: tables.trait_impls.clone(),
         copy_params: tables.copy_params.clone(),
         fn_once_params: tables.fn_once_params.clone(),
+        fn_mut_params: tables.fn_mut_params.clone(),
         bound_args: tables.bound_args.clone(),
         supertraits: tables.supertraits.clone(),
         proj_bounds: tables.proj_bounds.clone(),
@@ -1167,6 +1162,7 @@ impl Tables<'_> {
         self.copy_params.extend(lib.copy_params.iter().cloned());
         self.fn_once_params
             .extend(lib.fn_once_params.iter().cloned());
+        self.fn_mut_params.extend(lib.fn_mut_params.iter().cloned());
         self.bound_args
             .extend(lib.bound_args.iter().map(|(k, v)| (*k, v.clone())));
         self.supertraits
@@ -1411,6 +1407,8 @@ struct Tables<'a> {
     copy_params: HashSet<DefId>,
     /// See `Tables::fn_once_params`.
     fn_once_params: HashSet<DefId>,
+    /// Generic parameters bounded by `FnMut`: a call changes the value.
+    fn_mut_params: HashSet<DefId>,
     /// A bound's trait arguments: `Self::Item` in `S: Sum<Self::Item>`, by
     /// the parameter and the trait.
     bound_args: HashMap<(DefId, DefId), Vec<ast::Ty>>,
@@ -1585,6 +1583,15 @@ struct FnCx<'t, 'a> {
     string_derefs: Vec<Span>,
     deref_target_coercions: Vec<(Span, Vec<Ty>)>,
     fn_pointers: Vec<Span>,
+    /// Closures made `fn` pointers, and where: they can't capture anything.
+    closure_pointers: Vec<(u32, Span)>,
+    /// Closures given to a parameter bounded by `Fn` or `FnMut` (`true`),
+    /// which may call them more than once: they can't move out of what they
+    /// captured.
+    repeated_closures: Vec<(u32, bool)>,
+    /// Types with a closure in them that must be `Send` or `Sync`: checked
+    /// once what it captures is known.
+    later_auto_traits: Vec<(Ty, AutoTraits, Span)>,
     /// Calls with bounded type arguments, for [`FnCx::infer_from_impls`]
     /// again once the whole function is checked, and E0282 if they're
     /// unknown.
@@ -1634,6 +1641,7 @@ struct FnCx<'t, 'a> {
 mod array;
 mod body;
 mod call;
+mod captures;
 mod closure;
 mod coerce;
 mod convert;
@@ -1650,6 +1658,7 @@ mod pat;
 mod structs;
 mod traits;
 
+use captures::Code;
 pub use fmt::{arg_kind, dyn_text_method, fmt_method, is_glam};
 use items::{adt_generics, impl_self, param_bounds};
 use lazy::{Uses, check_used_prelude};

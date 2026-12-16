@@ -307,7 +307,7 @@ impl FnCx<'_, '_> {
 
     /// The field names of a struct or variant, in order (`0`, `1`, .. for
     /// tuple ones).
-    fn field_names(&self, def: DefId) -> Vec<String> {
+    pub(super) fn field_names(&self, def: DefId) -> Vec<String> {
         match self.t.adts.get(&def).map(|a| &a.fields) {
             Some(Fields::Named(fs)) => fs.iter().map(|(n, ..)| n.clone()).collect(),
             Some(Fields::Tuple(ts)) => (0..ts.len()).map(|i| i.to_string()).collect(),

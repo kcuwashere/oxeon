@@ -675,7 +675,7 @@ pub(crate) fn observer_candidate<'a>(
         if let Err(why) = heap.node(&ty) {
             return Err(format!(
                 "captures `{}`, a `{}`: {what} captures numbers, `bool`, `char`, `Entity`, `String`, `Vec`, `Box`, `Option` and the mod's own structs and enums of them yet{why}",
-                res.def(capture.def).name,
+                capture.name(res),
                 ty.display(res)
             ));
         }
