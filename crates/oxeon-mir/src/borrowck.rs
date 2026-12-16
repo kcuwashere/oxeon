@@ -15,11 +15,12 @@
 //!
 //! Where a loan goes is tracked through copies of references, values that
 //! contain them, and calls (a call's result may hold any of its arguments'
-//! loans, as with Rust's lifetime elision). Places reached through a
-//! reference (`*r`, `self.x` for `&self`) aren't tracked as loans (but
-//! where a closure captures one behind a `&mut`, `self.n`): they
-//! belong to the caller, and the reference's own loan covers them.
+//! loans, as with Rust's lifetime elision). A borrow of a place behind a
+//! `&mut` (`&mut self.v`, `&mut *r`, `r` passed to a call) is a loan of that
+//! place too, checked against other uses of it while what holds it may be
+//! used (`behind.rs`). Behind a `&`, nothing can change: no loan is needed.
 
+mod behind;
 mod types;
 
 use oxeon_types::fast::{HashMap, HashSet};
@@ -147,7 +148,9 @@ impl Checker<'_> {
         self.check_drop_moves(&accesses);
         self.check_initialized(&reachable, &accesses);
         self.check_moves(&reachable, &accesses);
-        self.check_borrows(&reachable, &accesses);
+        let mut live = None;
+        self.check_borrows(&reachable, &accesses, &mut live);
+        self.check_behind_mut(&reachable, &accesses, &mut live);
         self.check_lifetimes(&reachable);
         self.check_observers(&reachable);
         self.errors
@@ -441,8 +444,13 @@ impl Checker<'_> {
         for (i, p) in place.projection.iter().enumerate().skip(skip) {
             // `p.x` reaches through a reference or box by itself: `(*p).x`
             // is written `p.x`.
-            let before_field =
-                matches!(place.projection.get(i + 1), Some(Projection::Field { .. }));
+            // (So is `(**r).x`: `r.x`.)
+            let before_field = matches!(
+                place.projection[i + 1..]
+                    .iter()
+                    .find(|p| **p != Projection::Deref),
+                Some(Projection::Field { .. })
+            );
             text = match p {
                 Projection::Deref if before_field => text,
                 Projection::Deref => format!("*{text}"),
@@ -963,7 +971,12 @@ impl Checker<'_> {
 
     // ---- Borrows -----------------------------------------------------------------
 
-    fn check_borrows(&mut self, reachable: &[bool], accesses: &HashMap<Loc, Vec<Access>>) {
+    fn check_borrows(
+        &mut self,
+        reachable: &[bool],
+        accesses: &HashMap<Loc, Vec<Access>>,
+        live: &mut Option<HashMap<Loc, HashSet<Local>>>,
+    ) {
         // Loans: `dest = &place` (not through a reference).
         let mut loans = Vec::new();
         for (b, block) in self.body.blocks.iter().enumerate() {
@@ -987,40 +1000,13 @@ impl Checker<'_> {
                 }
             }
         }
-        // What a closure captures behind a `&mut` (`self.n`) is borrowed for
-        // as long as the closure is used. These aren't loans of a local: only
-        // other uses of the place matter, not where the local ends.
-        let of_locals = loans.len();
-        self.closure_loans(reachable, &mut loans);
         if loans.is_empty() {
             return;
         }
         let carriers = self.carriers(&loans, reachable);
-        let live = self.liveness(reachable, accesses);
-        // The blocks reachable from each block's successors: a loan only
-        // matters where its borrow may have happened before.
-        let n = self.body.blocks.len();
-        let mut after_block: Vec<Vec<bool>> = vec![vec![false; n]; n];
-        for (b, seen) in after_block.iter_mut().enumerate() {
-            let mut todo: Vec<usize> = self.body.blocks[b]
-                .terminator
-                .successors()
-                .iter()
-                .map(|s| s.index())
-                .collect();
-            while let Some(x) = todo.pop() {
-                if !seen[x] {
-                    seen[x] = true;
-                    todo.extend(
-                        self.body.blocks[x]
-                            .terminator
-                            .successors()
-                            .iter()
-                            .map(|s| s.index()),
-                    );
-                }
-            }
-        }
+        let live = live.get_or_insert_with(|| self.liveness(reachable, accesses));
+        // A loan only matters where its borrow may have happened before.
+        let after_block = self.blocks_after();
         let reaches =
             |at: Loc, loc: Loc| (at.0 == loc.0 && loc.1 > at.1) || after_block[at.0][loc.0];
 
@@ -1041,7 +1027,7 @@ impl Checker<'_> {
                 if matches!(self.body.place_ty(dest), Ty::Ref(..)) {
                     continue;
                 }
-                for (l, loan) in loans.iter().enumerate().take(of_locals) {
+                for (l, loan) in loans.iter().enumerate() {
                     if carriers[l].contains(&from.local) {
                         let what = self.describe(&loan.place);
                         let d = Diagnostic::error(
@@ -1136,7 +1122,7 @@ impl Checker<'_> {
                         Operand::Const(_) => None,
                     })
                     .collect();
-                for (l, loan) in loans.iter().enumerate().take(of_locals) {
+                for (l, loan) in loans.iter().enumerate() {
                     if loan.place.projection.contains(&Projection::Deref)
                         || constant[loan.place.local.index()]
                         || !from.iter().any(|f| carriers[l].contains(f))
@@ -1173,7 +1159,7 @@ impl Checker<'_> {
             if !reachable[b] {
                 continue;
             }
-            for (l, loan) in loans.iter().enumerate().take(of_locals) {
+            for (l, loan) in loans.iter().enumerate() {
                 if loan.place.projection.contains(&Projection::Deref)
                     || constant[loan.place.local.index()]
                     || !carriers[l].contains(&closure.local)
@@ -1191,7 +1177,7 @@ impl Checker<'_> {
                 );
             }
         }
-        for (l, loan) in loans.iter().enumerate().take(of_locals) {
+        for (l, loan) in loans.iter().enumerate() {
             // A reference to a local mustn't outlive the function.
             if carriers[l].contains(&Local::RETURN)
                 && loan.place.local != Local::RETURN
@@ -1233,7 +1219,7 @@ impl Checker<'_> {
                 // Accesses through a reference reach what it points to.
                 let through = self.through_reference(&a.place).is_some();
                 for (l, loan) in loans.iter().enumerate() {
-                    if (through && l < of_locals)
+                    if through
                         || loan.at == *loc
                         || !overlaps(&loan.place, &a.place)
                         || !reaches(loan.at, *loc)
@@ -1245,15 +1231,6 @@ impl Checker<'_> {
                         continue;
                     }
                     if !carriers[l].iter().any(|c| after.contains(c)) {
-                        continue;
-                    }
-                    // `r = ..` leaves what `*r` was as it is.
-                    if l >= of_locals
-                        && a.kind == AccessKind::Write
-                        && self
-                            .through_reference(&loan.place)
-                            .is_some_and(|(r, _)| a.place.projection.len() <= r.projection.len())
-                    {
                         continue;
                     }
                     let what = match a.kind {
@@ -1325,7 +1302,7 @@ impl Checker<'_> {
                 );
                 l
             };
-            for (l, loan) in loans.iter().enumerate().take(of_locals) {
+            for (l, loan) in loans.iter().enumerate() {
                 // (Returning it is reported as such.)
                 if loan.place.local != *local
                     || !reaches(loan.at, (b, *at))
@@ -1546,65 +1523,6 @@ impl Checker<'_> {
                 );
             }
         }
-    }
-
-    /// The borrows closures take of places behind a `&mut`, added to
-    /// `loans`. (Behind a `&`, nothing can change while it's borrowed.)
-    fn closure_loans(&self, reachable: &[bool], loans: &mut Vec<Loan>) {
-        for (b, block) in self.body.blocks.iter().enumerate() {
-            if !reachable[b] {
-                continue;
-            }
-            let mut captured: HashSet<Local> = HashSet::default();
-            for Statement::Assign(_, rvalue) in &block.statements {
-                if let Rvalue::Aggregate(crate::AggregateKind::Closure(_), fields) = rvalue {
-                    captured.extend(fields.iter().filter_map(|(_, op)| match op {
-                        Operand::Copy(p) if p.projection.is_empty() => Some(p.local),
-                        _ => None,
-                    }));
-                }
-            }
-            if captured.is_empty() {
-                continue;
-            }
-            for (i, Statement::Assign(dest, rvalue)) in block.statements.iter().enumerate() {
-                if let Rvalue::Ref(mutable, place) = rvalue
-                    && dest.projection.is_empty()
-                    && captured.contains(&dest.local)
-                    && self.behind_mut_only(place)
-                {
-                    loans.push(Loan {
-                        place: place.clone(),
-                        mutable: *mutable,
-                        two_phase: false,
-                        span: block.info[i].span,
-                        at: (b, i),
-                        dest: dest.local,
-                    });
-                }
-            }
-        }
-    }
-
-    /// Whether `place` is behind a reference, and every one it's behind is
-    /// a `&mut`.
-    fn behind_mut_only(&self, place: &Place) -> bool {
-        let mut behind = false;
-        for (i, p) in place.projection.iter().enumerate() {
-            if *p != Projection::Deref {
-                continue;
-            }
-            let prefix = Place {
-                local: place.local,
-                projection: place.projection[..i].to_vec(),
-            };
-            match self.body.place_ty(&prefix) {
-                Ty::Ref(true, _) => behind = true,
-                Ty::Ref(false, _) => return false,
-                _ => {}
-            }
-        }
-        behind
     }
 
     /// Whether argument `i` of a call of `func` may reach its result: an

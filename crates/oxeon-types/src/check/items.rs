@@ -63,6 +63,7 @@ impl<'a> Tables<'a> {
             result_via: HashMap::default(),
             store_via: HashMap::default(),
             stores_into: HashMap::default(),
+            shared_params: HashMap::default(),
             proj_bounds: HashMap::default(),
             assoc_type_bounds: HashMap::default(),
             assoc_type_fixed: HashMap::default(),
@@ -1345,6 +1346,10 @@ impl Collect<'_, '_> {
             }
             if let Some(stores) = self.tables.stores_into(&f.sig) {
                 self.tables.stores_into.insert(def, stores);
+            }
+            let shared = super::lifetimes::shared_params(&f.sig);
+            if shared.contains(&true) {
+                self.tables.shared_params.insert(def, shared);
             }
             let info = FnInfo {
                 sig: f.sig.clone(),

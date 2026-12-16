@@ -454,6 +454,9 @@ impl Builder<'_> {
             },
             ExprKind::Assign { lhs, rhs } => {
                 let v = self.expr(rhs)?;
+                // Read first (`v[1] = v[0]`): indexing the left side borrows
+                // what the right side may be read through.
+                let v = if indexes(lhs) { self.read_now(v) } else { v };
                 let place = self.place_for_write(lhs)?;
                 self.assign_as(place, Rvalue::Use(v), StatementKind::User);
                 Ok(Operand::unit())
@@ -2481,5 +2484,18 @@ impl Builder<'_> {
             ty.clone(),
             Rvalue::Cast(Operand::Copy(Place::local(value)), ty),
         ))
+    }
+}
+
+/// Whether a place expression indexes (`v[i]`, `s.v[i].x`).
+fn indexes(e: &ast::Expr) -> bool {
+    match &e.kind {
+        ExprKind::Index { .. } => true,
+        ExprKind::Paren(inner) | ExprKind::Field { expr: inner, .. } => indexes(inner),
+        ExprKind::Unary {
+            op: UnaryOp::Deref,
+            expr,
+        } => indexes(expr),
+        _ => false,
     }
 }
