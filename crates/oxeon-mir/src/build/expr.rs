@@ -25,11 +25,17 @@ impl Builder<'_> {
                 let (v, escaped) = self.escape(std::mem::replace(&mut value, Operand::unit()));
                 value = v;
                 // Its temporaries can't be borrowed after it (E0716:
-                // `r = &Vec::new();`, `r = &s.len();`).
-                let mut temps = self.drop_scopes.last().cloned().unwrap_or_default();
-                temps.extend(self.computed_temps(first, &value));
-                if let Some(live) = self.live_scopes.last_mut() {
-                    live.extend(temps);
+                // `r = &Vec::new();`, `r = &s.len();`). Not the block's tail:
+                // its temporaries live as long as the enclosing statement's,
+                // or longer (`let r = { &f() };`).
+                let is_tail =
+                    matches!(&stmt.kind, StmtKind::Expr { expr, .. } if Some(expr.span) == tail);
+                if !is_tail {
+                    let mut temps = self.drop_scopes.last().cloned().unwrap_or_default();
+                    temps.extend(self.computed_temps(first, &value));
+                    if let Some(live) = self.live_scopes.last_mut() {
+                        live.extend(temps);
+                    }
                 }
                 self.pop_scope();
                 self.adopt(escaped);

@@ -389,6 +389,11 @@ const ACCEPTED: &[(&str, &str, &str)] = &[
         r#"fn main() { let mut v = vec![1]; let mut h = Some(P(&v)); println!("{}", h.is_some()); h = None; v.push(2); println!("{} {}", v.len(), h.is_none()); }"#,
         "true\n2 true\n",
     ),
+    (
+        "a_blocks_tail_temporary_borrowed_by_a_let",
+        r#"fn f() -> i32 { 3 } fn main() { let r = { &f() }; let s = { let n = 2; &(f() + n) }; println!("{} {}", r, s); }"#,
+        "3 5\n",
+    ),
 ];
 
 #[test]
