@@ -9,6 +9,7 @@
 //! another carrier that may still be used holds the loan, or before the
 //! loan is made again.
 
+use oxeon_types::Ty;
 use oxeon_types::fast::{HashMap, HashSet};
 
 use super::{Access, AccessKind, Checker, Loan, Loc};
@@ -64,6 +65,17 @@ impl Checker<'_> {
         // is given to it at its borrow). One that's never used again
         // (`v.push(&mut a)`'s argument, on a loop's next turn) can't be.
         let in_use = |at: Loc, c: Local, state: &HashSet<Local>, acc: &[Access]| -> bool {
+            // (Not a local assigned anew here, whose old value is gone:
+            // `r = &mut c;` on a loop's next turn.)
+            let replaced = |s: Local| {
+                acc.iter().any(|a| {
+                    a.kind == AccessKind::Write
+                        && a.place.local == s
+                        && a.place.projection.is_empty()
+                }) && !acc
+                    .iter()
+                    .any(|a| a.kind != AccessKind::Write && a.place.local == s)
+            };
             let mut seen: HashSet<Local> = HashSet::default();
             let mut todo: Vec<Local> = live.get(&at).into_iter().flatten().copied().collect();
             todo.extend(
@@ -75,7 +87,7 @@ impl Checker<'_> {
                 if !seen.insert(s) {
                     continue;
                 }
-                if s != c && carriers.contains(&s) && state.contains(&s) {
+                if s != c && carriers.contains(&s) && state.contains(&s) && !replaced(s) {
                     return true;
                 }
                 if let Some(into) = points_into.get(&s) {
@@ -83,6 +95,11 @@ impl Checker<'_> {
                 }
             }
             false
+        };
+        let opens = |c: Local| {
+            let ty = self.body.local_ty(c);
+            matches!(ty, Ty::Ref(_, inner)
+                if self.stores_through(ty) && self.may_hold_reference(inner))
         };
         let step = |at: Loc, state: &mut HashSet<Local>| {
             let acc = accesses.get(&at).map(Vec::as_slice).unwrap_or(&[]);
@@ -98,11 +115,31 @@ impl Checker<'_> {
                             .iter()
                             .filter(|s| s.kind != AccessKind::Write)
                             .map(|s| s.place.local);
-                        if live && (shared.contains(&c) || may_hold(&mut from)) {
+                        // (A reference made from a carrier holds the loan
+                        // only if that carrier does now: not `&mut v` after
+                        // `v = vec![]`, on a loop's next turn.)
+                        let holds = if opens(c) {
+                            from.any(|s| {
+                                if carriers.contains(&s) {
+                                    state.contains(&s)
+                                } else {
+                                    may_hold(&mut std::iter::once(s))
+                                }
+                            })
+                        } else {
+                            may_hold(&mut from)
+                        };
+                        if live && (shared.contains(&c) || holds) {
                             state.insert(c);
                         } else {
                             state.remove(&c);
                             state.remove(&exposed(c));
+                        }
+                        // What's stored through a reference after the borrow
+                        // is in it (`p.push(&a)`, `p` being `&mut c`): its
+                        // referent's type outlives it.
+                        if opens(c) {
+                            state.insert(exposed(c));
                         }
                     }
                     AccessKind::Write if live => {
