@@ -29,7 +29,7 @@ fn main() {
 2
 ```
 
-A closure borrows what it uses (or borrows it mutably, if it changes it, like `tick`). `move |x| ..` takes it instead. A function takes a closure through a generic bounded by `Fn`, `FnMut` (it may change what it captured) or `FnOnce` (it may be called once).
+A closure borrows what it uses (or borrows it mutably, if it changes it, like `tick`). `move |x| ..` takes it instead. Either way it's the fields it uses, not the whole struct: while a closure changes `game.score`, the code around it can still read `game.name`. A function takes a closure through a generic bounded by `Fn`, `FnMut` (it may change what it captured) or `FnOnce` (it may be called once).
 
 ## Functions as values
 

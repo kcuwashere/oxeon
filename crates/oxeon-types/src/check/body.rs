@@ -86,7 +86,7 @@ impl Visitor for Bodies<'_, '_> {
                         .map(|r| r.def),
                 );
             }
-            cx.finish(self.out);
+            cx.finish(Code::Block(body), self.out);
         }
         // Items nested in the body (functions in blocks) are checked on
         // their own.
@@ -312,7 +312,7 @@ impl Bodies<'_, '_> {
                     .map(|r| r.def),
             );
         }
-        cx.finish(self.out);
+        cx.finish(Code::Expr(value), self.out);
     }
 }
 
@@ -380,6 +380,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
             string_derefs: Vec::new(),
             deref_target_coercions: Vec::new(),
             fn_pointers: Vec::new(),
+            closure_pointers: Vec::new(),
+            repeated_closures: Vec::new(),
+            later_auto_traits: Vec::new(),
             bounded_calls: Vec::new(),
             callee_path: false,
             string_methods: Vec::new(),
@@ -935,7 +938,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         u
     }
 
-    pub(super) fn finish(mut self, out: &mut TypeckResults) {
+    pub(super) fn finish(mut self, code: Code, out: &mut TypeckResults) {
         out.diagnostics.extend(self.literal_overflows());
         // `x.try_into()`: now that the target is known, its `try_from` for
         // the receiver says what the error is.
@@ -1048,14 +1051,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 generics: info.generics.clone(),
                 params: info.params.iter().map(|t| self.finalize(t)).collect(),
                 ret: self.finalize(&info.ret),
-                captures: info
-                    .captures
-                    .iter()
-                    .map(|c| Capture {
-                        ty: self.finalize(&c.ty),
-                        ..c.clone()
-                    })
-                    .collect(),
+                // (Below, once everything else is known.)
+                captures: Vec::new(),
             };
             out.closures.insert(*id, info);
         }
@@ -1387,6 +1384,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             .extend(self.string_methods.iter().copied());
         out.slice_coercions
             .extend(self.slice_coercions.iter().copied());
+        self.analyze_captures(code, out);
         out.member_refs.extend(self.member_refs);
         out.diagnostics.extend(self.diagnostics);
     }

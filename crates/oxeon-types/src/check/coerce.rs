@@ -302,20 +302,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
 
     /// `f` (a function or a closure) as a `fn(ps) -> r`.
     pub(super) fn fn_pointer(&mut self, f: &Ty, ps: &[Ty], r: &Ty, span: Span) -> bool {
-        if let Ty::Closure(id, _) = f
-            && self
-                .closures
-                .get(id)
-                .is_some_and(|c| !c.captures.is_empty())
-        {
-            self.diagnostics.push(
-                Diagnostic::error(
-                    "closures can only be coerced to `fn` types if they do not capture any variables",
-                    span,
-                )
-                .with_code("E0308"),
-            );
-            return true;
+        if let Ty::Closure(id, _) = f {
+            self.closure_pointers.push((*id, span));
         }
         let Some((params, ret)) = self.fn_like_signature(f) else {
             return true;

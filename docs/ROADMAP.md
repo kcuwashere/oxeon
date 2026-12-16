@@ -82,6 +82,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Macros another crate exports (`#[macro_export]`): a library's, or an extension's (`rusqlite::params!` in `ext::sqlite`)
 - [ ] References an array's iterator hands out (`a.iter().next()`, `a.iter().collect::<Vec<&i32>>()`) keep the array borrowed, and `str::from_utf8(&bytes)`'s result the bytes: assigning to the array, or pushing to the bytes, while they're used is accepted now (rustc: E0506, E0502)
 - [ ] A closure's returned reference taken as borrowing what the closure captured: `self.map.get_mut(k).map(|e| { e.1 = now; &e.0 })` in a method generic over the value's type is refused (E0515, a reference to `now`); with a concrete type it's accepted
+- [ ] Borrows behind a `&mut` tracked wherever they're made, not only where a closure captures them: `let r = &mut self.n; self.n` and `self.v.iter().for_each(|i| self.v.push(*i))` are refused by rustc (E0503, E0502), as is `v.retain(|i| v.len() > *i)`
+- [ ] A closure given where `T: Copy` or `T: Clone` is asked for checked by what it captures (E0277), and a closure's `.clone()`
+- [ ] What's left of an enum of several variants when a pattern moves a part of it out (`if let Two::A(x, _) = two`) dropped: it's leaked now
 - [ ] Const generics: `struct Matrix<const R: usize, const C: usize>`, `[0; N]` and `[T; N]` in generic code, `impl<const N: usize>`
 - [x] A call's result holds only the borrows its type can hold: a `map` closure that copies a reference out (`self.v.iter().map(|w| *w).collect()` for a `Vec<&'a str>` field) no longer "borrows `self`", and a `Vec` made from an array's elements (`arr.to_vec()`, `arr.iter().copied().collect()` of `&str`s) no longer borrows the array
 - [x] An array calling a slice's trait method (`a.total()` with `impl Total for [i32]`), unsized as Rust's method lookup does
@@ -108,6 +111,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Methods on `Option` and `Result` (`is_some`, `unwrap_or`, `ok_or`, `ok`, ...), written in Oxeon in the prelude; `panic!` traps
 - [x] Closures: their own types, called directly or through `Fn`/`FnMut`/`FnOnce`-bounded generics (monomorphized); `map`, `and_then`, `map_or`, `unwrap_or_else`, `is_some_and`, `map_err`, ... in the prelude
 - [x] Closures capture by reference (`&`, or `&mut` for variables they change), or by value with `move`
+- [x] Closures capture the places they use (`p.a`), not whole variables, as since edition 2021 (RFC 2229): disjoint fields, what patterns read, references rather than what's behind them; drop order and partial moves as rustc's
 - [x] The language server knows the built-in prelude (`Option`, `Result`, Bevy's types) and the game's types (from the bindings file `OxeonPlugin` writes)
 - [x] Monomorphization
 - [x] `for` loops over types implementing `Iterator<Item = T>`, with `next(&mut self)` and associated item types

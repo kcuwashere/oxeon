@@ -85,6 +85,7 @@ impl<'a> Tables<'a> {
             trait_impls: Vec::new(),
             copy_params: HashSet::default(),
             fn_once_params: HashSet::default(),
+            fn_mut_params: HashSet::default(),
             bound_args: HashMap::default(),
             all_generics: res
                 .defs

@@ -1128,6 +1128,15 @@ impl Resolution {
         self.lang_items.get(&item).copied()
     }
 
+    /// How many variants the enum `variant` is in has.
+    pub fn variant_count(&self, variant: DefId) -> usize {
+        let parent = self.def(variant).parent;
+        self.defs
+            .iter()
+            .filter(|d| d.kind == DefKind::Variant && d.parent == parent)
+            .count()
+    }
+
     /// Whether `def` is an auto trait, `Send` or `Sync`: one a type has by
     /// what it's made of, unless an impl says otherwise.
     pub fn is_auto_trait(&self, def: DefId) -> bool {

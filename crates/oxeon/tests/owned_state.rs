@@ -1023,7 +1023,7 @@ pub fn plugin(app: &mut App) {
         println!("then {m}");
     }).chain());
     let loud = Loud(5);
-    app.add_systems(Update, move || println!("loud {}", loud.0));
+    app.add_systems(Update, move || { let loud = &loud; println!("loud {}", loud.0); });
 }
 "#;
     let mut app = game();
@@ -2830,6 +2830,8 @@ impl Drop for Loud {
 pub fn plugin(app: &mut App) {
     let mut loud = Loud { n: 10 };
     app.add_systems(Update, move || {
+        // (All of it, not only the number: `loud.n` would copy that.)
+        let loud = &mut loud;
         loud.n += 1;
         println!("tick {}", loud.n);
     });
@@ -3141,4 +3143,80 @@ pub fn plugin(app: &mut App) { app.add_systems(Update, tick); }
         "{reported:?}"
     );
     assert_eq!(oxeon::reflect::kept_bytes(app.world(), "owned.ox"), 0);
+}
+
+/// A closure system and a closure observer using one field of a struct
+/// capture that field (`job.name`), as in Rust: it's kept between calls
+/// and dropped once, when they go; the rest drops where the variable's
+/// scope ends.
+#[test]
+fn closures_capture_a_structs_field() {
+    let source = r#"
+#[derive(Component)]
+struct Marker;
+#[derive(Component)]
+struct Ping;
+
+struct Name(String);
+impl Drop for Name {
+    fn drop(&mut self) { println!("drop {}", self.0); }
+}
+struct Job { name: Name, rest: Name, n: u32, text: String }
+
+fn job(name: &str) -> Job {
+    Job {
+        name: Name(format!("{name}.name")),
+        rest: Name(format!("{name}.rest")),
+        n: 0,
+        text: String::from("t"),
+    }
+}
+
+fn setup(mut commands: Commands) {
+    let mut job = job("observer");
+    let e = commands.spawn(Marker).observe(move |_ping: On<Insert<Ping>>| {
+        let name = &job.name;
+        job.n += 1;
+        job.text.push('!');
+        println!("ping {} {} {}", name.0.len(), job.n, job.text);
+    }).id();
+    commands.entity(e).insert(Ping);
+    commands.entity(e).insert(Ping);
+    println!("set up");
+}
+
+pub fn plugin(app: &mut App) {
+    let mut job = job("system");
+    app.add_systems(Startup, setup);
+    app.add_systems(Update, move || {
+        let name = &mut job.name;
+        name.0.push('+');
+        job.n += 1;
+        println!("tick {} {}", name.0, job.n);
+    });
+}
+"#;
+    let mut app = game();
+    load(&mut app, source).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 1));
+    assert_eq!(
+        said,
+        [
+            "drop system.rest",
+            // (What `setup` says comes after what its commands cause.)
+            "ping 13 1 t!",
+            "ping 13 2 t!!",
+            "set up",
+            "drop observer.rest",
+            "tick system.name+ 1",
+            "tick system.name++ 2",
+        ],
+        "{:?}",
+        reports(&mut app)
+    );
+    let mut gone = unload(&mut app);
+    gone.retain(|l| l.starts_with("drop"));
+    gone.sort();
+    assert_eq!(gone, ["drop observer.name", "drop system.name+++"]);
 }

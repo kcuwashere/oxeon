@@ -35,17 +35,21 @@ impl Builder<'_> {
             .adts
             .fields_in(def, type_args(ty))
             .ok_or("matches a type it can't lay out")?;
-        let Some(&(_, index)) = self.adts.variants.get(&def) else {
+        let Some(&(owner, index)) = self.adts.variants.get(&def) else {
             return Ok((place.clone(), fields));
         };
-        let d = self.rvalue_temp(Ty::Int(IntTy::U32), Rvalue::Discriminant(place.clone()));
-        let next = self.new_block();
-        self.terminate(Terminator::SwitchInt {
-            discr: d,
-            targets: vec![(index as u128, next)],
-            otherwise: fail,
-        });
-        self.current = next;
+        // An enum's only variant needs no look: the pattern reads only what
+        // it names of it (as a closure captures it).
+        if self.adts.enums.get(&owner).is_none_or(|v| v.len() > 1) {
+            let d = self.rvalue_temp(Ty::Int(IntTy::U32), Rvalue::Discriminant(place.clone()));
+            let next = self.new_block();
+            self.terminate(Terminator::SwitchInt {
+                discr: d,
+                targets: vec![(index as u128, next)],
+                otherwise: fail,
+            });
+            self.current = next;
+        }
         let mut inner = place.clone();
         inner.projection.push(Projection::Downcast(def));
         Ok((inner, fields))

@@ -1225,8 +1225,8 @@ impl Builder<'_> {
                         // (In a closure, `x` may be a capture.)
                         None => {
                             let def = self.res.def_at(f.name.span.start);
-                            let v = match def.and_then(|d| self.captured.get(&d)) {
-                                Some(place) => Operand::Copy(place.clone()),
+                            let v = match def.and_then(|d| self.captured(d)) {
+                                Some(place) => Operand::Copy(place),
                                 None => {
                                     let var = def
                                         .and_then(|d| self.vars.get(&d).copied())
@@ -1299,12 +1299,7 @@ impl Builder<'_> {
                     .clone();
                 let mut fields = Vec::new();
                 for (i, capture) in info.captures.iter().enumerate() {
-                    let place = match (self.vars.get(&capture.def), self.captured.get(&capture.def))
-                    {
-                        (Some(&local), _) => Place::local(local),
-                        (None, Some(place)) => place.clone(),
-                        (None, None) => return Err("captures a variable it can't find".to_owned()),
-                    };
+                    let place = self.capture_place(capture)?;
                     use oxeon_types::check::CaptureMode;
                     let value = match capture.mode {
                         CaptureMode::Value => Operand::Copy(place),
@@ -1716,8 +1711,8 @@ impl Builder<'_> {
         };
         match self.res.def(def).kind {
             DefKind::Local | DefKind::Param => {
-                if let Some(place) = self.captured.get(&def) {
-                    return Ok(Operand::Copy(place.clone()));
+                if let Some(place) = self.captured(def) {
+                    return Ok(Operand::Copy(place));
                 }
                 let local = *self
                     .vars

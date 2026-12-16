@@ -294,6 +294,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.coerce(&t, p, arg.span);
                 self.cause = None;
             }
+            if let Ty::Closure(id, _) = self.deep(&t)
+                && let Some(Ty::Param(g)) = raw_params.get(i + skip)
+                && self.t.fn_bounds.contains_key(g)
+                && !self.t.fn_once_params.contains(g)
+            {
+                self.repeated_closures
+                    .push((id, self.t.fn_mut_params.contains(g)));
+            }
             // The closure's signature decides the bound's types (`U` in
             // `map<U, F: FnOnce(T) -> U>`).
             if let (Some((bparams, bret)), Ty::Closure(id, cargs)) = (&bound, self.deep(&t))

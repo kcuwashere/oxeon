@@ -17,6 +17,7 @@ use oxeon_diagnostics::Span;
 mod array;
 mod boxed;
 mod call;
+mod captures;
 mod control;
 mod derive;
 mod ecs;
@@ -248,18 +249,7 @@ pub fn build_closure(cx: &Context, id: u32, subst: &HashMap<DefId, Ty>) -> Resul
     // A `move` closure may change its own copies.
     b.locals[env.index()].mutable = true;
     b.env = Some(env);
-    for (i, capture) in info.captures.iter().enumerate() {
-        let mut place = Place::local(env);
-        place.projection.push(Projection::Field {
-            name: i.to_string(),
-            ty: cx.types.normalize(&capture.stored_ty().subst(subst)),
-        });
-        // A capture by reference is used through it.
-        if capture.mode != oxeon_types::check::CaptureMode::Value {
-            place.projection.push(Projection::Deref);
-        }
-        b.captured.insert(capture.def, place);
-    }
+    b.declare_captures(env, &info.captures)?;
     // `|x|` binds `x`; `|(a, b)|` takes the argument, then its parts.
     let mut patterns = Vec::new();
     for (i, p) in closure.params.iter().enumerate() {
@@ -284,7 +274,9 @@ pub fn build_closure(cx: &Context, id: u32, subst: &HashMap<DefId, Ty>) -> Resul
         b.bind_pat(pat, Place::local(arg), ty)?;
     }
     let value = b.expr(&closure.body)?;
+    let captures = std::mem::take(&mut b.captures);
     let mut body = b.finish(value, &ret, 1 + closure.params.len());
+    captures::resolve_captures(&mut body, env, &captures)?;
     body.env = Some(env);
     Ok(body)
 }
@@ -519,10 +511,9 @@ struct Builder<'a> {
     inlining: HashSet<DefId>,
     /// Type arguments of the instance being lowered.
     subst: HashMap<DefId, Ty>,
-    /// In a closure body: the closure value, and where each captured
-    /// variable is in it.
+    /// In a closure body: the closure value, and what it captured.
     env: Option<Local>,
-    captured: HashMap<DefId, Place>,
+    captures: Vec<captures::Captured>,
     /// The source of the statements being made.
     span: Span,
     /// The place being lowered is written to (for `v[i] = ..`).
@@ -579,7 +570,7 @@ impl<'a> Builder<'a> {
             loops: Vec::new(),
             inlining: HashSet::default(),
             env: None,
-            captured: HashMap::default(),
+            captures: Vec::new(),
             span: Span::default(),
             writing: false,
             guard_bindings: false,

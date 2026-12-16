@@ -185,7 +185,7 @@ fn check_library_body(
     cx.check_fn(p.f, body);
     let used = cx.uses();
     let mut results = TypeckResults::default();
-    cx.finish(&mut results);
+    cx.finish(Code::Block(body), &mut results);
     let mut defs = used.defs;
     defs.extend(body_refs(refs, body.span));
     CheckedBody {
@@ -496,7 +496,7 @@ pub(super) fn check_used_prelude(
         let used = cx.uses();
         defs.extend(used.defs);
         owners.extend(used.owners);
-        cx.finish(out);
+        cx.finish(Code::Block(body), out);
         // What its body names.
         defs.extend(body_refs(&refs, body.span));
     }
