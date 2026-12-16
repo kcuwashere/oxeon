@@ -25,9 +25,14 @@ pub struct Lowering {
 pub const ANALYSES: &[Analysis] = &[Analysis {
     name: "borrow checking",
     run: |cx, body| {
-        borrowck::check(body, cx.res, cx.types, &cx.adts, &|id, generics| {
-            crate::drops::closure_moves_out(cx, id, generics)
-        })
+        borrowck::check(
+            body,
+            cx.res,
+            cx.types,
+            &cx.adts,
+            &|id, generics| crate::drops::closure_moves_out(cx, id, generics),
+            &|id, generics| borrowck::closure_stores(cx, id, generics),
+        )
     },
 }];
 
