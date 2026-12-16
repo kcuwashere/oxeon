@@ -46,6 +46,9 @@ pub(crate) struct Candidate<'a> {
     pub(crate) closure: Option<u32>,
     /// A `static`'s initializer (`def`).
     pub(crate) static_init: bool,
+    /// A closure's body as a `dyn FnOnce`, which drops its captures
+    /// ([`oxeon_mir::Body::owns_env`]).
+    pub(crate) owns_env: bool,
     /// Including `self` (and a closure's environment).
     pub(crate) params: Vec<(DefId, ParamRepr)>,
     pub(crate) param_tys: Vec<Ty>,
@@ -485,6 +488,7 @@ pub(crate) fn candidate<'a>(
         item: Some(f),
         closure: None,
         static_init: false,
+        owns_env: false,
         params,
         param_tys,
         ret,

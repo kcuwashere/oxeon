@@ -34,6 +34,9 @@ pub(crate) enum Callee {
     Fn(DefId),
     /// A closure, by id.
     Closure(u32),
+    /// A closure as a `dyn FnOnce`: its body, which drops its captures even
+    /// when nothing in it moves out of them ([`oxeon_mir::Body::owns_env`]).
+    ClosureOnce(u32),
     /// A closure that captures nothing, called through a `fn` pointer:
     /// its body without the (empty) environment parameter.
     ClosurePointer(u32),
@@ -381,9 +384,14 @@ impl Instances<'_> {
         }
         let trait_name = self.res.def(trait_def).name.clone();
         // A closure as a `dyn Fn`: one slot, its body (which takes the
-        // closure by address, as the data pointer).
+        // closure by address, as the data pointer). A `dyn FnOnce` has
+        // another, which frees its box once the body took what's in it
+        // (`DYN_FREE`).
         if matches!(trait_name.as_str(), "Fn" | "FnMut" | "FnOnce") {
             let slot = match ty {
+                Ty::Closure(id, generics) if trait_name == "FnOnce" => {
+                    self.closure_once(*id, generics)?
+                }
                 Ty::Closure(id, generics) => self.closure(*id, generics)?,
                 Ty::FnDef(def, args)
                     if !matches!(self.res.def(*def).kind, DefKind::Struct | DefKind::Variant) =>
@@ -397,10 +405,23 @@ impl Instances<'_> {
                     ));
                 }
             };
-            let base = self.table.len() as u32;
             let header = self.dyn_header(ty)?;
+            let free = match trait_name.as_str() {
+                "FnOnce" => {
+                    let f = self
+                        .res
+                        .lang(oxeon_types::LangItem::BoxFree)
+                        .ok_or("needs the `box_free` lang item, which is missing")?;
+                    Some(self.callee(f, std::slice::from_ref(ty), None)?)
+                }
+                _ => None,
+            };
+            let base = self.table.len() as u32;
             self.table.extend(header);
             self.table.push(slot);
+            if let Some(free) = free {
+                self.table.push(free);
+            }
             self.vtables.insert((trait_def, ty.clone()), base);
             return Ok(base);
         }
@@ -561,7 +582,26 @@ impl Instances<'_> {
     /// The function index of a closure's body, for these generic arguments
     /// of the function it's in.
     pub(crate) fn closure(&mut self, id: u32, generics: &[Ty]) -> Result<u32> {
-        let key = (Callee::Closure(id), generics.to_vec());
+        self.closure_body((Callee::Closure(id), generics.to_vec()))
+    }
+
+    /// The function index of a closure's body as a `dyn FnOnce`, which drops
+    /// the closure's captures: the same as a direct call's when it holds
+    /// none by value.
+    fn closure_once(&mut self, id: u32, generics: &[Ty]) -> Result<u32> {
+        let owns = self.types.closures.get(&id).is_some_and(|info| {
+            info.captures
+                .iter()
+                .any(|c| c.mode == oxeon_types::check::CaptureMode::Value)
+        });
+        let callee = match owns {
+            true => Callee::ClosureOnce(id),
+            false => Callee::Closure(id),
+        };
+        self.closure_body((callee, generics.to_vec()))
+    }
+
+    fn closure_body(&mut self, key: (Callee, Vec<Ty>)) -> Result<u32> {
         if self.skipped.contains_key(&key) {
             return Err("calls a closure that isn't compiled yet".to_owned());
         }
@@ -781,6 +821,7 @@ pub(crate) fn compile_fn_body(
     }
     if let Some(id) = c.closure {
         let mut mir = oxeon_mir::build_closure(cx, id, &c.subst)?;
+        mir.owns_env = c.owns_env;
         oxeon_mir::passes::lower(cx, &mut mir)?;
         return emit::function(&mir, &reprs, c.ret, lcx, calls, caller);
     }
@@ -891,6 +932,7 @@ pub(crate) fn closure_candidate_with<'a>(
         item: None,
         closure: Some(id),
         static_init: false,
+        owns_env: false,
         params,
         param_tys,
         ret,
@@ -935,6 +977,7 @@ pub(crate) fn static_candidate<'a>(
         item: None,
         closure: None,
         static_init: true,
+        owns_env: false,
         params: Vec::new(),
         param_tys: Vec::new(),
         ret,

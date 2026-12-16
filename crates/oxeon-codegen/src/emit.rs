@@ -294,7 +294,7 @@ pub(crate) fn function<'r>(
     e.fp = e.new_local(POINTER);
     // Locals whose address is taken (`&x`, or captured by a closure) live in
     // the frame: a WebAssembly local has no address.
-    let addressed: HashSet<usize> = body
+    let mut addressed: HashSet<usize> = body
         .blocks
         .iter()
         .flat_map(|b| &b.statements)
@@ -308,6 +308,24 @@ pub(crate) fn function<'r>(
     // What the cleanup reads of the function's locals (the drop flags,
     // what it drops) it reads from the frame.
     let cleanup_blocks = cleanup_blocks(body);
+    // A box whose value was moved out (its block is left to free), or that
+    // holds something to drop by itself: the cleanup reads the pointer.
+    let statements = || {
+        cleanup_blocks
+            .iter()
+            .flat_map(|b| &body.blocks[b.index()].statements)
+    };
+    let made: HashSet<usize> = statements()
+        .map(|Statement::Assign(p, _)| p.local.index())
+        .collect();
+    addressed.extend(
+        statements()
+            .filter_map(|Statement::Assign(_, rvalue)| match rvalue {
+                Rvalue::Ref(_, p) | Rvalue::Cast(Operand::Copy(p), _) => Some(p.local.index()),
+                _ => None,
+            })
+            .filter(|l| !made.contains(l)),
+    );
     let mut flags: Vec<usize> = Vec::new();
     for b in &cleanup_blocks {
         let block = &body.blocks[b.index()];
@@ -325,7 +343,7 @@ pub(crate) fn function<'r>(
         .iter()
         .flat_map(|b| &body.blocks[b.index()].statements)
         .filter_map(|Statement::Assign(_, rvalue)| match rvalue {
-            Rvalue::Ref(_, p) => Some(p.local.index()),
+            Rvalue::Ref(_, p) | Rvalue::Cast(Operand::Copy(p), _) => Some(p.local.index()),
             _ => None,
         })
         .collect();

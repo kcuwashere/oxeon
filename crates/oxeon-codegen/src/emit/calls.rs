@@ -658,11 +658,21 @@ impl Emitter<'_, '_> {
         let Operand::Copy(receiver) = &args[0] else {
             return Err("calls a `dyn` method on a constant".to_owned());
         };
+        // A `dyn FnOnce` moved out of its box (`*b`): the box is laid out as
+        // a reference to it. (Only that: a `self: Box<Self>` method of
+        // another trait would take the value's address for its box.)
+        let mut receiver = receiver.clone();
+        if let Ty::Dyn(d, ..) = self.body.place_ty(&receiver) {
+            if self.lcx.res.def(d).name != "FnOnce" {
+                return Err("calls a `self: Box<Self>` method of a `dyn` trait".to_owned());
+            }
+            receiver.projection.pop();
+        }
         let Access::Memory {
             base: fat,
             offset: fat_offset,
             ..
-        } = self.access(receiver)?
+        } = self.access(&receiver)?
         else {
             return Err("calls a `dyn` method on something that isn't a `&dyn`".to_owned());
         };
@@ -705,6 +715,7 @@ impl Emitter<'_, '_> {
         let slot = match method {
             oxeon_mir::DYN_DROP => 0,
             oxeon_mir::DYN_DROP_IN_PLACE => 1,
+            oxeon_mir::DYN_FREE => crate::instances::DYN_HEADER + 1,
             _ => method + crate::instances::DYN_HEADER,
         };
         self.emit(I::I32Const(slot as i32));

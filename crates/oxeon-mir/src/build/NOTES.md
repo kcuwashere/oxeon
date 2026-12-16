@@ -12,6 +12,7 @@ Facts only; a PR that changes this area keeps this file current. Line numbers ar
 
 - `captures.rs`: a captured variable is lowered as a field `upvar <def>` of the closure value, as if all of it were there; `resolve_captures` then puts the capture that holds each such place in its stead.
 - `drops.rs`: a local moved out of in part has a flag per part (`split_parts`: fields, nested ones, `*b` of a box, and the box's block).
+- A call of a `Box<dyn FnOnce>` moves the box into a temporary `b` and calls with `*b` moved out: `drops.rs` then frees `b`'s block alone (`DYN_FREE`, a slot only a `dyn FnOnce`'s method table has), and the body in the table is `Callee::ClosureOnce`, which owns its captures (`Body::owns_env`). A `Box<dyn Fn>`, a `Box<dyn FnMut>` and a direct call of a closure that doesn't consume itself only use it.
 
 ## Recipes
 - Add an intrinsic: declare it in `library/*/*.ox` as `#[intrinsic] pub fn __x(..);`; add a variant and a `("x", ..)` row to `IntrinsicFn` / `IntrinsicFn::ALL` (`oxeon-types/src/resolve.rs` ~l.309/382); lower it in `intrinsics.rs` (`I::X => Intrinsic::X` or inline MIR); add `Intrinsic::X` in `oxeon-mir/src/lib.rs` (~l.760); emit it in `oxeon-codegen/src/emit/calls.rs` (~l.158). The checker leaves intrinsics bodyless (`check/lazy.rs`), so nothing else changes.

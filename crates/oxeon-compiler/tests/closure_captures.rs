@@ -1959,3 +1959,673 @@ fn p() -> P { P { a: "a".into(), b: "b".into(), n: 1, v: vec![1] } }
         );
     }
 }
+
+/// Calling a `Box<dyn FnOnce()>` takes the box: its body drops what it
+/// captured, moved out or only looked at, and nothing drops it again (what
+/// it moved out was dropped twice, what it looked at only with the box).
+#[test]
+fn a_boxed_fn_once_call_takes_the_box() {
+    assert_eq!(
+        run(r##"
+struct N(&'static str);
+impl Drop for N {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+struct S {
+    f: Option<Box<dyn FnOnce()>>,
+    g: Box<dyn FnOnce(i32) -> String>,
+    n: N,
+}
+fn mk(s: &'static str, takes: bool) -> Box<dyn FnOnce()> {
+    let a = N(s);
+    if takes {
+        Box::new(move || {
+            let _b = a;
+            println!("takes {s}");
+        })
+    } else {
+        Box::new(move || {
+            let r = &a;
+            println!("looks at {}", r.0);
+        })
+    }
+}
+fn parameter(f: Box<dyn FnOnce()>) {
+    f();
+    println!("parameter called");
+}
+fn sometimes(f: Box<dyn FnOnce()>, call: bool) {
+    if call {
+        f();
+        println!("called");
+    }
+    println!("sometimes ends");
+}
+fn generic<F: FnOnce()>(f: F) {
+    f();
+    println!("generic called");
+}
+fn main() {
+    for t in [true, false] {
+        let g = N("g");
+        let mut s = S {
+            f: Some(mk("field", t)),
+            g: Box::new(move |i| {
+                let r = &g;
+                format!("{}{i}", r.0)
+            }),
+            n: N("n"),
+        };
+        if let Some(f) = s.f.take() {
+            f();
+            println!("field called");
+        }
+        println!("{}", (s.g)(3));
+        println!("{} is left", s.n.0);
+        let mut v = vec![mk("v0", t), mk("v1", t), mk("v2", t)];
+        v.pop().unwrap()();
+        println!("popped");
+        for f in v {
+            f();
+            println!("looped");
+        }
+        for f in vec![mk("w0", t), mk("w1", t)].into_iter().rev() {
+            f();
+            println!("looped");
+        }
+        parameter(mk("parameter", t));
+        sometimes(mk("sometimes", t), t);
+        sometimes(mk("not now", t), !t);
+        generic(mk("generic", t));
+        mk("temporary", t)();
+        println!("temporary called");
+        let nested: Box<Box<dyn FnOnce()>> = Box::new(mk("nested", t));
+        nested();
+        println!("nested called");
+        let outer = mk("inner", t);
+        let outer: Box<dyn FnOnce()> = Box::new(move || {
+            outer();
+            println!("inner called");
+        });
+        outer();
+        let _uncalled = mk("uncalled", t);
+        println!("turn ends");
+    }
+    let nothing: Box<dyn FnOnce() -> u8> = Box::new(|| 7);
+    println!("{}", nothing());
+    let function: Box<dyn FnOnce(f64) -> f64> = Box::new(f64::sqrt);
+    println!("{}", function(16.0));
+    let held = N("held");
+    let f: Box<dyn FnOnce(N, (i32, String)) -> N> = Box::new(move |x, (i, s)| {
+        let r = &held;
+        println!("{} {i} {s} {}", x.0, r.0);
+        x
+    });
+    let r = f(N("given"), (1, "s".to_string()));
+    println!("got {}", r.0);
+}
+"##),
+        r##"takes field
+drop field
+field called
+drop g
+g3
+n is left
+takes v2
+drop v2
+popped
+takes v0
+drop v0
+looped
+takes v1
+drop v1
+looped
+takes w1
+drop w1
+looped
+takes w0
+drop w0
+looped
+takes parameter
+drop parameter
+parameter called
+takes sometimes
+drop sometimes
+called
+sometimes ends
+sometimes ends
+drop not now
+takes generic
+drop generic
+generic called
+takes temporary
+drop temporary
+temporary called
+takes nested
+drop nested
+nested called
+takes inner
+drop inner
+inner called
+turn ends
+drop uncalled
+drop n
+looks at field
+drop field
+field called
+drop g
+g3
+n is left
+looks at v2
+drop v2
+popped
+looks at v0
+drop v0
+looped
+looks at v1
+drop v1
+looped
+looks at w1
+drop w1
+looped
+looks at w0
+drop w0
+looped
+looks at parameter
+drop parameter
+parameter called
+sometimes ends
+drop sometimes
+looks at not now
+drop not now
+called
+sometimes ends
+looks at generic
+drop generic
+generic called
+looks at temporary
+drop temporary
+temporary called
+looks at nested
+drop nested
+nested called
+looks at inner
+drop inner
+inner called
+turn ends
+drop uncalled
+drop n
+7
+4
+given 1 s held
+drop held
+got given
+drop given
+"##
+    );
+}
+
+/// `Box<dyn Fn()>` and `Box<dyn FnMut()>` keep what they hold from call to
+/// call.
+#[test]
+fn boxed_fn_and_fn_mut_are_called_again() {
+    assert_eq!(
+        run(r##"
+struct N(&'static str);
+impl Drop for N {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+fn main() {
+    let a = N("a");
+    let f: Box<dyn Fn()> = Box::new(move || {
+        let r = &a;
+        println!("{}", r.0);
+    });
+    f();
+    f();
+    let (b, mut n) = (N("b"), 0);
+    let mut g: Box<dyn FnMut() -> i32> = Box::new(move || {
+        let _r = &b;
+        n += 1;
+        n
+    });
+    println!("{} {}", g(), g());
+    println!("end");
+}
+"##),
+        r##"a
+a
+1 2
+end
+drop b
+drop a
+"##
+    );
+}
+
+/// A panic in the closure's body, in an argument (the box is whole then) and
+/// after the call: each capture is dropped once, and so is what's left of a
+/// box moved out of in part (its cleanup read the box from the wrong place).
+#[test]
+fn a_panic_in_a_boxed_fn_once_drops_once() {
+    assert_eq!(
+        run(r##"
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+struct N(&'static str);
+impl Drop for N {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+fn boom(n: i32) -> i32 {
+    if n > 0 {
+        resume_unwind(Box::new(n));
+    }
+    n
+}
+fn main() {
+    for t in 0..5 {
+        let r = catch_unwind(AssertUnwindSafe(move || {
+            let (a, b, _c) = (N("a"), N("b"), N("c"));
+            let f: Box<dyn FnOnce(i32) -> i32> = if t % 2 == 0 {
+                Box::new(move |n| {
+                    drop(a);
+                    let _r = &b;
+                    boom(n)
+                })
+            } else {
+                Box::new(move |n| {
+                    let _r = (&a, &b);
+                    boom(n)
+                })
+            };
+            match t {
+                0 | 1 => f(1),
+                2 => f(boom(1)),
+                _ => {
+                    let f: Box<Box<dyn FnOnce(i32) -> i32>> = Box::new(f);
+                    f(0) + boom(1)
+                }
+            }
+        }));
+        println!("{t} {}", r.is_err());
+    }
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        let _z = N("z");
+        let b = Box::new((N("b0"), N("b1")));
+        let _x = b.0;
+        boom(1)
+    }));
+    println!("{}", r.is_err());
+}
+"##)
+        // (The panic's message, which rustc doesn't print.)
+        .replace("panicked: a caught panic, resumed", ""),
+        r##"drop a
+drop b
+drop c
+0 true
+drop a
+drop b
+drop c
+1 true
+drop a
+drop b
+drop c
+2 true
+drop a
+drop b
+drop c
+3 true
+drop a
+drop b
+drop c
+4 true
+drop b0
+drop b1
+drop z
+true
+"##
+    );
+}
+
+/// `ref` and `ref mut` borrow the place they bind, in a plain `let` too
+/// (`let ref r = p.a` moved it), nested and in `match` arms; a closure
+/// captures it by reference.
+#[test]
+fn ref_bindings_borrow() {
+    assert_eq!(
+        run(r##"
+struct N(&'static str);
+impl Drop for N {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+struct P {
+    a: N,
+    b: N,
+    c: (N, N),
+}
+fn p() -> P {
+    P { a: N("a"), b: N("b"), c: (N("c0"), N("c1")) }
+}
+enum E {
+    A(N, i32),
+    B,
+}
+fn twice(f: impl Fn()) {
+    f();
+    f();
+}
+fn main() {
+    let mut p = p();
+    let v = vec![N("v")];
+    let arr = [N("x"), N("y")];
+    twice(|| {
+        let ref r = p.a;
+        let ref s: N = p.b;
+        let ref e = v[0];
+        let [ref x, _] = arr;
+        let (ref c, _) = p.c;
+        let P { b: ref q, .. } = p;
+        println!("{} {} {} {} {} {}", r.0, s.0, e.0, x.0, c.0, q.0);
+    });
+    let e = [E::A(N("e"), 3), E::A(N("f"), 1), E::B];
+    twice(|| {
+        for i in 0..3 {
+            match e[i] {
+                E::A(ref n, k) if k > 2 => println!("{} {k}", n.0),
+                E::A(ref n, _) => println!("{}", n.0),
+                E::B => println!("b"),
+            }
+        }
+        match p.a {
+            ref whole => println!("{}", whole.0),
+        }
+    });
+    let mut change = || {
+        let ref mut r = p.a;
+        r.0 = "a2";
+        let (_, ref mut c) = p.c;
+        c.0 = "c2";
+    };
+    change();
+    change();
+    println!("{} {}", p.a.0, p.c.1.0);
+    {
+        let ref mut r = p.b;
+        r.0 = "b2";
+    }
+    let ref whole = p;
+    println!("{}", whole.b.0);
+    let ref t = N("temporary");
+    println!("{}", t.0);
+    let mut list = vec![1];
+    let x = &mut list;
+    let len = || {
+        let ref r: &mut Vec<i32> = x;
+        r.len()
+    };
+    println!("{}", len() + len());
+}
+"##),
+        r##"a b v x c0 b
+a b v x c0 b
+e 3
+f
+b
+a
+e 3
+f
+b
+a
+a2 c2
+b2
+temporary
+2
+drop temporary
+drop e
+drop f
+drop x
+drop y
+drop v
+drop a2
+drop b2
+drop c0
+drop c2
+"##
+    );
+}
+
+/// A closure that changes what it captured is called through a `mut`
+/// variable, a temporary or a `&mut`; one that consumes itself or changes
+/// only its own variables needs no `mut`.
+#[test]
+fn closures_that_change_captures_are_called_through_mut() {
+    assert_eq!(
+        run(r##"
+struct N(&'static str);
+impl Drop for N {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+struct P {
+    a: N,
+    b: N,
+    c: (N, N),
+}
+fn p() -> P {
+    P { a: N("a"), b: N("b"), c: (N("c0"), N("c1")) }
+}
+struct S<F> {
+    f: F,
+}
+fn counts(mut n: i32) -> impl FnMut() -> i32 {
+    move || {
+        n += 1;
+        n
+    }
+}
+fn main() {
+    let mut n = 0;
+    let mut s = S { f: || n += 1 };
+    (s.f)();
+    {
+        let t = (1, &mut s);
+        (t.1.f)();
+    }
+    let mut c = || n += 2;
+    c();
+    let r = &mut c;
+    r();
+    (*r)();
+    (&mut c)();
+    (|| n += 1)();
+    counts(1)();
+    let mut k = counts(5);
+    println!("{} {}", k(), k());
+    let a = N("a");
+    let once = || {
+        n += 1;
+        drop(a);
+    };
+    once();
+    let own = |x: i32| {
+        let mut y = x;
+        y += 1;
+        y
+    };
+    println!("{} {}", own(1), own(2));
+    let mut list = vec![1];
+    let l = &mut list;
+    let mut push = move |i| l.push(i);
+    push(2);
+    push(3);
+    println!("{n} {list:?}");
+}
+"##),
+        r##"6 7
+drop a
+2 3
+12 [1, 2, 3]
+"##
+    );
+}
+
+/// A `Box<dyn FnOnce()>` is called once, and a closure that changes what it
+/// captured needs a `mut` variable: rustc's codes, and the place each names.
+#[test]
+fn calls_that_move_or_change_a_closure_are_refused() {
+    let p = r##"
+struct N(&'static str);
+impl Drop for N {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+struct P {
+    a: N,
+    b: N,
+    c: (N, N),
+}
+fn p() -> P {
+    P { a: N("a"), b: N("b"), c: (N("c0"), N("c1")) }
+}
+"##;
+    for (code, place, main) in [
+        (
+            "E0382",
+            "`f`",
+            r#"fn main() { let a = N("a"); let f: Box<dyn FnOnce()> = Box::new(move || drop(a)); f(); f(); }"#,
+        ),
+        (
+            "E0382",
+            "`f`",
+            r#"fn main() { let f: Box<dyn FnOnce()> = Box::new(|| ()); f(); let g = f; g(); }"#,
+        ),
+        (
+            "E0382",
+            "`f`",
+            r#"fn main() { let f: Box<dyn FnOnce()> = Box::new(|| ()); for _ in 0..2 { f(); } }"#,
+        ),
+        (
+            "E0382",
+            "`f`",
+            r#"fn main() { let f: Box<Box<dyn FnOnce()>> = Box::new(Box::new(|| ()) as Box<dyn FnOnce()>); f(); f(); }"#,
+        ),
+        (
+            "E0507",
+            "`s.f`",
+            r#"struct S { f: Box<dyn FnOnce()> } fn go(s: &mut S) { (s.f)(); } fn main() { go(&mut S { f: Box::new(|| ()) }); }"#,
+        ),
+        (
+            "E0507",
+            "`*f`",
+            r#"fn go(f: &mut Box<dyn FnOnce()>) { f(); } fn main() { go(&mut (Box::new(|| ()) as Box<dyn FnOnce()>)); }"#,
+        ),
+        (
+            "E0596",
+            "`c`",
+            r#"fn main() { let mut p = p(); let c = move || { p.a = N("a2"); let _x = &p.a; }; c(); }"#,
+        ),
+        (
+            "E0596",
+            "`c`",
+            r#"fn main() { let mut p = p(); let c = || std::mem::replace(&mut p.a, N("r")); let _o = c(); }"#,
+        ),
+        (
+            "E0596",
+            "`c`",
+            r#"fn main() { let mut v = vec![1]; let r = &mut v; let c = || r.push(1); c(); }"#,
+        ),
+        (
+            "E0596",
+            "`c`",
+            r#"fn main() { let mut n = 0; let c = || n += 1; let mut d = || c(); d(); }"#,
+        ),
+        (
+            "E0596",
+            "`c`",
+            r#"fn main() { let mut n = 0; let c = || n += 1; let mut d = move || c(); d(); }"#,
+        ),
+        (
+            "E0596",
+            "`*r`",
+            r#"fn main() { let mut n = 0; let c = || n += 1; let r = &c; r(); }"#,
+        ),
+        (
+            "E0596",
+            "`s.f`",
+            r#"struct S<F> { f: F } fn main() { let mut n = 0; let s = S { f: || n += 1 }; (s.f)(); }"#,
+        ),
+        (
+            "E0596",
+            "`c`",
+            r#"fn main() { let mut n = 0; for c in [|| n += 1] { c(); } }"#,
+        ),
+        (
+            "E0596",
+            "`v`",
+            r#"fn main() { let v = vec![1]; let mut d = move || v.push(1); d(); }"#,
+        ),
+        (
+            "E0594",
+            "`n`",
+            r#"fn main() { let n = 1; let mut d = move || { n += 1; n }; d(); }"#,
+        ),
+        (
+            "E0502",
+            "`c`",
+            r#"fn main() { let mut n = 0; let mut c = || n += 1; let r = &c; c(); let _q = r; }"#,
+        ),
+        (
+            "E0502",
+            "`p.a`",
+            r#"fn main() { let mut p = p(); let mut c = || { let ref mut r = p.a; r.0 = "z"; }; let y = &p.a; c(); println!("{}", y.0); }"#,
+        ),
+    ] {
+        let errors = errors(&format!("{p}{main}"));
+        assert!(
+            errors.iter().any(|(c, m)| c == code && m.contains(place)),
+            "{main}: {errors:?}"
+        );
+    }
+}
+
+/// Not supported yet: refused, not run with the wrong `self` (a `dyn FnOnce`
+/// is the only `dyn` a call moves out of its box).
+#[test]
+fn a_boxed_self_method_of_a_dyn_trait_isnt_compiled() {
+    for (sig, body, call) in [
+        (
+            "fn go(self: Box<Self>)",
+            "println!(\"go {}\", self.0);",
+            "b.go();",
+        ),
+        (
+            "fn go(self: Box<Self>) -> i32",
+            "self.0",
+            "println!(\"{}\", b.go());",
+        ),
+    ] {
+        let src = format!(
+            "trait T {{ {sig}; }} struct A(i32); impl T for A {{ {sig} {{ {body} }} }} \
+             fn main() {{ let b: Box<dyn T> = Box::new(A(4)); {call} }}"
+        );
+        let compiled = oxeon_compiler::compile(&src).unwrap();
+        assert!(
+            compiled
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("`main` isn't compiled")),
+            "{src}: {:#?}",
+            compiled.warnings
+        );
+    }
+}

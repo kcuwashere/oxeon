@@ -483,6 +483,9 @@ pub struct ClosureInfo {
     pub params: Vec<Ty>,
     pub ret: Ty,
     pub captures: Vec<Capture>,
+    /// Calling it changes what it captured (Rust's `FnMut`), so its variable
+    /// must be `mut`. Known with the captures.
+    pub changes: bool,
 }
 
 /// A place a closure uses from outside it: a variable, or a part of one

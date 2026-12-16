@@ -300,11 +300,37 @@ impl Checker<'_> {
                     }
                     dest = Some(d);
                 }
+                Terminator::CallDyn { args, dest: d, .. }
+                    if args
+                        .first()
+                        .is_some_and(|f| matches!(self.body.operand_ty(f), Ty::Dyn(..))) =>
+                {
+                    // As does a call of a `Box<dyn FnOnce()>`.
+                    for a in args {
+                        self.operand_access(a, span, &mut acc);
+                    }
+                    dest = Some(d);
+                }
                 Terminator::CallClosure { args, dest: d, .. }
                 | Terminator::CallDyn { args, dest: d, .. } => {
-                    // The closure or `&dyn` itself is only used.
-                    if let Some(first) = args.first() {
-                        Self::read_operand(first, span, &mut acc);
+                    // The closure or `&dyn` itself is only used: borrowed
+                    // mutably by a call of a closure that changes what it
+                    // captured (Rust's `FnMut`).
+                    let changes = matches!(&block.terminator,
+                        Terminator::CallClosure { closure, .. }
+                            if self.types.closures.get(closure).is_some_and(|c| c.changes));
+                    match args.first() {
+                        Some(Operand::Copy(place)) if changes => acc.push(Access {
+                            place: place.clone(),
+                            kind: AccessKind::Borrow {
+                                mutable: true,
+                                two_phase: false,
+                            },
+                            span,
+                            user: true,
+                        }),
+                        Some(first) => Self::read_operand(first, span, &mut acc),
+                        None => {}
                     }
                     for a in &args[1.min(args.len())..] {
                         self.operand_access(a, span, &mut acc);
@@ -368,6 +394,21 @@ impl Checker<'_> {
         (reference.local == place.local && reference.projection.is_empty()).then(|| name.to_owned())
     }
 
+    /// In a closure's body, the capture `place` is (in).
+    fn capture_at(&self, place: &Place) -> Option<&oxeon_types::check::Capture> {
+        let Ty::Closure(id, _) = self.body.local_ty(place.local) else {
+            return None;
+        };
+        let Some(Projection::Field { name, .. }) = place.projection.first() else {
+            return None;
+        };
+        if Some(place.local) != self.body.env {
+            return None;
+        }
+        let i: usize = name.parse().ok()?;
+        self.types.closures.get(id)?.captures.get(i)
+    }
+
     /// How the user would write a place: `p.x`, `*r`, or `value` for a
     /// temporary.
     fn describe(&self, place: &Place) -> String {
@@ -388,14 +429,7 @@ impl Checker<'_> {
         // Captured places in a closure body are `env.N`: name them.
         let mut text = name.clone();
         let mut skip = 0;
-        if Some(place.local) == self.body.env
-            && let Ty::Closure(id, _) = self.body.local_ty(place.local)
-            && let Some(Projection::Field { name, .. }) = place.projection.first()
-            && let Some(c) = name
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| self.types.closures.get(id)?.captures.get(i))
-        {
+        if let Some(c) = self.capture_at(place) {
             text = c.name(self.res);
             let by_ref = c.mode != oxeon_types::check::CaptureMode::Value;
             skip = if by_ref && place.projection.get(1) == Some(&Projection::Deref) {
@@ -723,7 +757,13 @@ impl Checker<'_> {
                 continue;
             }
             let decl = &self.body.locals[a.place.local.index()];
-            if decl.mutable {
+            // A `move` closure's own copy of a variable is `mut` if the
+            // variable is.
+            let captured = self
+                .capture_at(&a.place)
+                .map(|c| self.res.def(c.def))
+                .filter(|d| !d.mutable);
+            if decl.mutable && captured.is_none() {
                 continue;
             }
             // The first assignment of `let x;` initializes it.
@@ -733,7 +773,10 @@ impl Checker<'_> {
             {
                 continue;
             }
-            let name = decl.name.clone().unwrap_or_default();
+            let (name, decl_span) = match captured {
+                Some(d) => (d.name.clone(), Some(d.name_span)),
+                None => (decl.name.clone().unwrap_or_default(), decl.span),
+            };
             let (code, message) = match a.kind {
                 AccessKind::Write if a.place.projection.is_empty() => (
                     "E0384",
@@ -749,7 +792,7 @@ impl Checker<'_> {
                 ),
             };
             let mut d = Diagnostic::error(message, a.span).with_code(code);
-            if let Some(decl_span) = decl.span {
+            if let Some(decl_span) = decl_span {
                 d = d.with_help(format!("declare it `mut {name}`")).with_fix(
                     format!("Make `{name}` mutable"),
                     Span::new(decl_span.start, decl_span.start),

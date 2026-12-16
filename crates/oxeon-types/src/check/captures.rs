@@ -181,6 +181,7 @@ impl Closures<'_, '_, '_> {
         for closures in [&mut self.cx.closures, &mut self.out.closures] {
             if let Some(info) = closures.get_mut(&span.start) {
                 info.captures = captures.clone();
+                info.changes = matches!(call, Use::Mut | Use::Unique);
             }
         }
     }
@@ -283,23 +284,19 @@ fn is_place(e: &ast::Expr) -> bool {
     }
 }
 
-/// Whether a pattern has a `ref mut` in it.
-fn binds_ref_mut(pat: &ast::Pat) -> bool {
-    struct Find(bool);
+/// Whether a pattern has a `ref` in it (or `ref mut`) that `counts`.
+fn binds_ref(pat: &ast::Pat, counts: fn(Mutability) -> bool) -> bool {
+    struct Find(bool, fn(Mutability) -> bool);
     impl Visitor for Find {
         fn visit_pat(&mut self, p: &ast::Pat) {
             self.0 |= matches!(
                 p.kind,
-                PatKind::Ident {
-                    by_ref: true,
-                    mutability: Mutability::Mut,
-                    ..
-                }
+                PatKind::Ident { by_ref: true, mutability, .. } if self.1(mutability)
             );
             visit::walk_pat(self, p);
         }
     }
-    let mut f = Find(false);
+    let mut f = Find(false, counts);
     f.visit_pat(pat);
     f.0
 }
@@ -551,15 +548,18 @@ impl PlaceUses<'_, '_, '_> {
             match &s.kind {
                 ast::StmtKind::Let(l) => {
                     if let Some(init) = &l.init {
-                        let to =
-                            l.ty.as_ref()
-                                .and_then(|t| match &t.kind {
-                                    ast::TyKind::Ref { mutability, .. } => {
-                                        Some(*mutability == Mutability::Mut)
-                                    }
-                                    _ => None,
-                                })
-                                .filter(|_| !matches!(l.pat.kind, PatKind::Wild));
+                        let to = l
+                            .ty
+                            .as_ref()
+                            .and_then(|t| match &t.kind {
+                                ast::TyKind::Ref { mutability, .. } => {
+                                    Some(*mutability == Mutability::Mut)
+                                }
+                                _ => None,
+                            })
+                            .filter(|_| {
+                                !matches!(l.pat.kind, PatKind::Wild) && !binds_ref(&l.pat, |_| true)
+                            });
                         match to {
                             Some(_) => self.consume(init, to),
                             None => self.matched(init, &[(&l.pat, false)]),
@@ -577,7 +577,9 @@ impl PlaceUses<'_, '_, '_> {
 
     /// `e` is matched against each pattern (with whether it has a guard).
     fn matched(&mut self, e: &ast::Expr, pats: &[(&ast::Pat, bool)]) {
-        let mutable = pats.iter().any(|(p, _)| binds_ref_mut(p));
+        let mutable = pats
+            .iter()
+            .any(|(p, _)| binds_ref(p, |m| m == Mutability::Mut));
         if let Some(place) = self.place(e, mutable) {
             for (p, guard) in pats {
                 self.pat(place.clone(), p, None, *guard);

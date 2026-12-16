@@ -400,3 +400,46 @@ fn main() {
         out
     });
 }
+
+/// Calling a `Box<dyn FnOnce()>` gives its block back, whether the body
+/// moves what it captured or not, in a box of a box, and when a panic
+/// unwinds through the call or past it.
+#[test]
+fn a_called_boxed_fn_once_frees_its_block() {
+    stays_flat(
+        r#"
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+fn turn(i: usize, panics: bool) -> usize {
+    let big = [i; 100];
+    let looks: Box<dyn FnOnce() -> usize> = Box::new(move || big[7]);
+    let nested: Box<Box<dyn FnOnce() -> usize>> =
+        Box::new(Box::new(move || big[9]) as Box<dyn FnOnce() -> usize>);
+    let v = vec![i; 100];
+    let takes: Box<dyn FnOnce() -> usize> = Box::new(move || {
+        let v = v;
+        v.len()
+    });
+    let last: Box<dyn FnOnce(bool) -> usize> = Box::new(move |p| {
+        if p {
+            resume_unwind(Box::new(1));
+        }
+        big[0]
+    });
+    looks() + nested() + takes() + last(panics) - 3 * i
+}
+fn main() {
+    let mut total = 0;
+    for i in 0..TURNS {
+        total += turn(i, false);
+        total += catch_unwind(AssertUnwindSafe(|| turn(i, true))).unwrap_or(1);
+    }
+    println!("{total}");
+}
+"#,
+        |turns| {
+            let mut out = "panicked: a caught panic, resumed".repeat(turns as usize);
+            out.push_str(&format!("{}\n", turns * 101));
+            out
+        },
+    );
+}
