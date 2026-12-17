@@ -55,6 +55,51 @@ impl Builder<'_> {
         Ok(())
     }
 
+    /// The queries the closure holds a reference to (`&q`, `&mut q`, or a
+    /// `&Query` it was lent, by value): each reborrowed into a local of
+    /// its own at the body's start, which the variable then stands for,
+    /// so the query is used through a local as a lent one is
+    /// ([`Builder::query_local`]). Code generation loads its rows and
+    /// count from the closure's value there. (After the parameters'
+    /// locals, which come first.)
+    pub(super) fn capture_queries(&mut self, env: Local, captures: &[Capture]) {
+        for (i, c) in captures.iter().enumerate() {
+            let mut field = Place::local(env);
+            field.projection.push(Projection::Field {
+                name: i.to_string(),
+                ty: self.types.normalize(&c.stored_ty().subst(&self.subst)),
+            });
+            self.capture_query(c, &field);
+        }
+    }
+
+    fn capture_query(&mut self, c: &Capture, field: &Place) {
+        let stored = self.types.normalize(&c.stored_ty().subst(&self.subst));
+        let Ty::Ref(mutable, inner) = &stored else {
+            return;
+        };
+        if !matches!(**inner, Ty::Query(..)) {
+            return;
+        }
+        // The variable is the query (captured by reference), or a
+        // `&Query` (its `*q` captured by reference, or itself moved in).
+        let deref = match (c.mode, c.path.as_slice()) {
+            (CaptureMode::Ref | CaptureMode::Mut, []) => true,
+            (CaptureMode::Ref | CaptureMode::Mut, [CaptureStep::Deref])
+            | (CaptureMode::Value, []) => false,
+            _ => return,
+        };
+        let local = self.new_local(stored.clone(), None);
+        let mut source = field.clone();
+        source.projection.push(Projection::Deref);
+        self.assign(Place::local(local), Rvalue::Ref(*mutable, source));
+        let mut place = Place::local(local);
+        if deref {
+            place.projection.push(Projection::Deref);
+        }
+        self.query_captures.insert(c.def, place);
+    }
+
     /// The place of a variable from outside the closure whose body this is
     /// (`None` elsewhere, and for the body's own variables).
     pub(super) fn captured(&self, def: DefId) -> Option<Place> {
@@ -63,6 +108,9 @@ impl Builder<'_> {
             || !matches!(self.res.def(def).kind, DefKind::Local | DefKind::Param)
         {
             return None;
+        }
+        if let Some(place) = self.query_captures.get(&def) {
+            return Some(place.clone());
         }
         let mut place = Place::local(env);
         place.projection.push(Projection::Field {

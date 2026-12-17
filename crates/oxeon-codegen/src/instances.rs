@@ -831,6 +831,10 @@ pub(crate) fn compile_fn_body(
     calls: &RefCell<Instances>,
     caller: Option<oxeon_diagnostics::Span>,
 ) -> Result<emit::Emitted> {
+    // (Generic instances too: `Option<&Query<..>>::unwrap`'s `T`.)
+    if crate::candidates::holds_lent_query(lcx, &c.ret_ty)? {
+        return Err("returns a lent query (`&Query`), which isn't supported yet".to_owned());
+    }
     let reprs: Vec<ParamRepr> = c.params.iter().map(|(_, r)| r.clone()).collect();
     if c.static_init {
         let mut mir = oxeon_mir::build_static(cx, c.def)?;

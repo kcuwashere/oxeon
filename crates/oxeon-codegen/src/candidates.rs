@@ -1177,6 +1177,42 @@ pub(crate) fn param_repr(lcx: &LayoutCx, ty: &Ty) -> Result<ParamRepr> {
     }
 }
 
+/// Whether a value of `ty` holds a lent query (`&Query`/`&mut Query`):
+/// is one, or has one in a field, variant or element (not behind another
+/// reference or a box). A function returning one isn't compiled yet:
+/// a lent query is its rows and count in locals, and nothing writes them
+/// to the caller's memory.
+pub(crate) fn holds_lent_query(lcx: &LayoutCx, ty: &Ty) -> Result<bool> {
+    match ty {
+        Ty::Ref(_, inner) => return Ok(matches!(**inner, Ty::Query(..))),
+        Ty::Box(_) | Ty::FnPtr(..) | Ty::FnDef(..) => return Ok(false),
+        Ty::Tuple(_) | Ty::Adt(..) | Ty::Array(..) | Ty::Closure(..) | Ty::Range(_) => {}
+        _ => return Ok(false),
+    }
+    let layout = lcx.layout(ty)?;
+    let any = |fields: &[crate::layout::FieldSlot]| -> Result<bool> {
+        for f in fields {
+            if holds_lent_query(lcx, &f.ty)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    match &layout.shape {
+        crate::layout::Shape::Scalar => Ok(false),
+        crate::layout::Shape::Struct(fields) => any(fields),
+        crate::layout::Shape::Enum(variants) => {
+            for (_, fields) in variants {
+                if any(fields)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        crate::layout::Shape::Array { elem, .. } => holds_lent_query(lcx, elem),
+    }
+}
+
 /// A `&Query`/`&mut Query` a function is lent (`fn helper(q: &Query<..>)`):
 /// passed as the system's query is, its rows pointer and count, so the
 /// helper reads the system's rows. Its rows are laid out from its type
@@ -1291,6 +1327,25 @@ impl GetFinder<'_> {
     }
 }
 
+/// Whether `e` names the variable `name` anywhere.
+fn mentions(e: &ast::Expr, name: &str) -> bool {
+    struct Mentions<'n>(&'n str, bool);
+    impl oxeon_syntax::visit::Visitor for Mentions<'_> {
+        fn visit_expr(&mut self, e: &ast::Expr) {
+            if let ast::ExprKind::Path(p) = &e.kind
+                && p.segments.len() == 1
+                && p.segments[0].ident.name == self.0
+            {
+                self.1 = true;
+            }
+            oxeon_syntax::visit::walk_expr(self, e);
+        }
+    }
+    let mut m = Mentions(name, false);
+    oxeon_syntax::visit::Visitor::visit_expr(&mut m, e);
+    m.1
+}
+
 fn unparen(e: &ast::Expr) -> &ast::Expr {
     match &e.kind {
         ast::ExprKind::Paren(inner) => unparen(inner),
@@ -1307,6 +1362,8 @@ impl oxeon_syntax::visit::Visitor for GetFinder<'_> {
                 self.1 = true;
             }
             ast::ExprKind::Ref { expr, .. } if self.names(expr) => self.1 = true,
+            // A closure naming it may capture it: lent, as `&q`.
+            ast::ExprKind::Closure(c) if mentions(&c.body, self.0) => self.1 = true,
             // `for x in &q`: the loop's own borrow, not a lend.
             ast::ExprKind::For {
                 pat, iter, body, ..
