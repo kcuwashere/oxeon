@@ -40,8 +40,52 @@ pub(crate) struct Image {
     pub relocs: Vec<u32>,
     /// Where `bytes` holds an `Arc`'s pointer (left 0), and the block of
     /// the mod's [`ArcStore`] it points to: blocks aren't copied into the
-    /// image, as other kept values may hold clones of the same `Arc`.
+    /// image, as other kept values may hold clones of the same `Arc`. A
+    /// `std::sync::Weak`'s pointer is one too, its offset marked [`WEAK`].
     pub arcs: Vec<(u32, u32)>,
+}
+
+/// Marks an [`Image::arcs`] entry as a `std::sync::Weak`'s pointer to
+/// the block rather than an `Arc`'s: a bit of its offset, as offsets in
+/// an image stay below it ([`walk`] refuses one past). Images are the
+/// host's, never read from the mod.
+pub(crate) const WEAK: u32 = 1 << 31;
+
+/// An [`Image::arcs`] entry's offset, and whether it's a `Weak`'s.
+fn arc_at(entry: u32) -> (usize, bool) {
+    ((entry & !WEAK) as usize, entry & WEAK != 0)
+}
+
+/// How many `Arc`s and how many `Weak`s point to a block.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Holders {
+    strong: u32,
+    weak: u32,
+}
+
+impl Holders {
+    fn add(&mut self, weak: bool, n: u32) {
+        let c = if weak {
+            &mut self.weak
+        } else {
+            &mut self.strong
+        };
+        *c = c.saturating_add(n);
+    }
+
+    /// One `Weak` (`weak`), or one `Arc`.
+    fn one(weak: bool) -> Holders {
+        let mut h = Holders::default();
+        h.add(weak, 1);
+        h
+    }
+
+    fn minus(self, other: Holders) -> Holders {
+        Holders {
+            strong: self.strong.saturating_sub(other.strong),
+            weak: self.weak.saturating_sub(other.weak),
+        }
+    }
 }
 
 impl Image {
@@ -76,8 +120,9 @@ impl Image {
         self.place(buf, base)?;
         let mut waiting: Vec<(usize, &[(u32, u32)])> = vec![(at, &self.arcs)];
         while let Some((at, arcs)) = waiting.pop() {
-            for &(off, id) in arcs {
-                *placed.refs.entry(id).or_default() += 1;
+            for &(entry, id) in arcs {
+                let (off, weak) = arc_at(entry);
+                placed.refs.entry(id).or_default().add(weak, 1);
                 let addr = match placed.at.get(&id) {
                     Some(&addr) => addr,
                     None => {
@@ -96,7 +141,7 @@ impl Image {
                         addr
                     }
                 };
-                set_word(buf, at + off as usize, addr)?;
+                set_word(buf, at + off, addr)?;
             }
         }
         buf.resize(buf.len().div_ceil(8) * 8, 0);
@@ -131,8 +176,10 @@ impl Image {
 /// them all, as in Rust. A call places the blocks its values point to
 /// once ([`Image::place_with`]) and saves them back by address
 /// ([`ArcSave`]); [`ArcStore::commit`] keeps what a call that checked
-/// left. A block goes when no kept value points to it any more (its
-/// value dropped in the mod by the last one's drop, or let go with it).
+/// left. A `std::sync::Weak` points to the same block, counted apart:
+/// when no kept `Arc` points to a block any more its value goes (dropped
+/// in the mod by the last one's drop, or let go with it), and the block
+/// stays, its counts only, until no kept `Weak` points to it either.
 #[derive(Default)]
 pub(crate) struct ArcStore {
     blocks: HashMap<u32, ArcBlock>,
@@ -146,9 +193,9 @@ pub(crate) struct ArcStore {
     /// while it waited on the machine: let go when it ends without
     /// keeping what it left (its own end decides otherwise).
     lent: Vec<Image>,
-    /// How many `Arc`s to each block were let go while a call held the
-    /// store: taken off the strong count the call saves for the block.
-    released: HashMap<u32, u32>,
+    /// How many `Arc`s and `Weak`s to each block were let go while a
+    /// call held the store: taken off the counts the call saves for it.
+    released: HashMap<u32, Holders>,
 }
 
 /// Who holds an [`ArcStore`].
@@ -169,8 +216,12 @@ struct ArcBlock {
     shape: Arc<HeapShape>,
     size: u32,
     inner: Option<u32>,
-    /// How many `Arc` pointers kept values and other blocks hold to it.
-    holders: u32,
+    /// How many `Arc` and `Weak` pointers kept values and other blocks
+    /// hold to it.
+    holders: Holders,
+    /// Whether it holds its value: not once its strong count is 0 (the
+    /// image is then its counts, and zeros).
+    alive: bool,
 }
 
 /// The blocks of an [`ArcStore`] a call placed: their addresses, and how
@@ -179,7 +230,7 @@ struct ArcBlock {
 pub(crate) struct ArcPlaced {
     at: HashMap<u32, u32>,
     by_addr: HashMap<u32, u32>,
-    refs: HashMap<u32, u32>,
+    refs: HashMap<u32, Holders>,
 }
 
 /// A block an [`ArcSave`] has yet to read: its id, address, shape (and
@@ -227,7 +278,7 @@ impl ArcStore {
         room: usize,
         too_much: &dyn Fn() -> String,
     ) -> Result<(), String> {
-        save.drain(placed, mem, room, too_much)?;
+        save.drain(placed, &self.released, mem, room, too_much)?;
         let mut ids: Vec<_> = placed.at.iter().map(|(&id, &addr)| (id, addr)).collect();
         ids.sort_unstable();
         for (id, addr) in ids {
@@ -236,14 +287,14 @@ impl ArcStore {
             };
             let others = b
                 .holders
-                .saturating_sub(placed.refs.get(&id).copied().unwrap_or(0));
-            if others == 0 || save.found.contains_key(&addr) {
+                .minus(placed.refs.get(&id).copied().unwrap_or_default());
+            if others == Holders::default() || save.found.contains_key(&addr) {
                 continue;
             }
             save.found.insert(addr, id);
             save.waiting
                 .push((id, addr, b.shape.clone(), b.size, b.inner));
-            save.drain(placed, mem, room, too_much)?;
+            save.drain(placed, &self.released, mem, room, too_much)?;
         }
         Ok(())
     }
@@ -259,11 +310,13 @@ impl ArcStore {
     }
 
     /// Keeps what a call that checked left: the values it placed (their
-    /// `Arc`s no longer count) are replaced by those it saved and keeps
-    /// (`new`: their `Arc`s), and the blocks `save` read replace theirs;
-    /// blocks no one points to any more go. `dropped` are values the call
-    /// left that the host lets go without their `Drop` (their system went
-    /// while the call waited): each of their `Arc`s counts one fewer.
+    /// `Arc`s and `Weak`s no longer count) are replaced by those it saved
+    /// and keeps (`new`: their `Arc`s and `Weak`s), and the blocks `save`
+    /// read replace theirs. A block no `Arc` points to any more loses its
+    /// value (the mod dropped it, or it goes without its `Drop`), and one
+    /// no `Weak` points to either goes. `dropped` are values the call left
+    /// that the host lets go without their `Drop` (their system went while
+    /// the call waited): each of their pointers counts one fewer.
     pub fn commit(
         &mut self,
         placed: &ArcPlaced,
@@ -273,15 +326,15 @@ impl ArcStore {
     ) {
         // Holders after: those of kept values the call didn't place, then
         // the saved values' and saved blocks'.
-        let mut holders: HashMap<u32, u32> = HashMap::new();
+        let mut holders: HashMap<u32, Holders> = HashMap::new();
         for (&id, refs) in &placed.refs {
             if let Some(b) = self.blocks.get(&id) {
-                holders.insert(id, b.holders.saturating_sub(*refs));
+                holders.insert(id, b.holders.minus(*refs));
             }
         }
-        let count = |arcs: &[(u32, u32)], holders: &mut HashMap<u32, u32>| {
-            for &(_, id) in arcs {
-                *holders.entry(id).or_default() += 1;
+        let count = |arcs: &[(u32, u32)], holders: &mut HashMap<u32, Holders>| {
+            for &(entry, id) in arcs {
+                holders.entry(id).or_default().add(arc_at(entry).1, 1);
             }
         };
         for arcs in new {
@@ -297,13 +350,7 @@ impl ArcStore {
         }
         self.room = self.room_after(&save);
         self.next = self.next.max(save.next);
-        for (id, mut b) in save.blocks {
-            // What was let go meanwhile isn't in the count the call saw.
-            if placed.at.contains_key(&id)
-                && let Some(&n) = self.released.get(&id)
-            {
-                strong_less(&mut b.image, n);
-            }
+        for (id, b) in save.blocks {
             self.blocks.insert(id, b);
         }
         for (&id, &h) in &holders {
@@ -311,73 +358,127 @@ impl ArcStore {
                 b.holders = h;
             }
         }
-        // Blocks placed but neither read again nor held go. (What they
-        // point to was placed with them, its holders counted above
-        // without them: the call dropped their values.)
+        // Blocks placed but neither read again nor held go; those only
+        // `Weak`s hold lose their value. (What they point to was placed
+        // with them, its holders counted above without them: the call
+        // dropped their values.)
         let mut gone = Vec::new();
-        for (id, h) in holders {
-            if h > 0 {
+        let mut ids: Vec<_> = holders.into_iter().collect();
+        ids.sort_unstable_by_key(|(id, _)| *id);
+        for (id, h) in ids {
+            if h.strong > 0 {
                 continue;
             }
-            if let Some(b) = self.blocks.remove(&id) {
-                self.room = self.room.saturating_sub(b.image.room());
-                if read.contains(&id) {
-                    self.unhold(&b.image.arcs, &mut gone);
-                }
+            let held = if h.weak == 0 {
+                self.blocks.remove(&id).map(|b| {
+                    self.room = self.room.saturating_sub(b.image.room());
+                    b.image.arcs
+                })
+            } else {
+                self.empty(id)
+            };
+            if let Some(arcs) = held.filter(|_| read.contains(&id)) {
+                self.unhold(&arcs, &mut gone);
             }
         }
         for arcs in dropped {
-            for &(_, id) in *arcs {
+            for &(entry, id) in *arcs {
                 if let Some(b) = self.blocks.get_mut(&id) {
-                    strong_less(&mut b.image, 1);
+                    let weak = arc_at(entry).1;
+                    counts_less(&mut b.image, Holders::one(weak));
                 }
             }
         }
         self.release(gone);
     }
 
-    /// Lets go of `image`'s `Arc`s without running anything in the mod
-    /// (a kept value let go without its `Drop`, or with none): each
-    /// block's strong count goes down as the `Arc`'s drop would take it,
-    /// and a block no kept value points to any more goes with what it
-    /// holds.
+    /// Lets go of `image`'s `Arc`s and `Weak`s without running anything
+    /// in the mod (a kept value let go without its `Drop`, or with none):
+    /// each block's counts go down as their drops would take them, a
+    /// block no kept `Arc` points to any more loses its value (without
+    /// its `Drop`), and one no kept `Weak` points to either goes, with
+    /// what they held.
     pub fn let_go(&mut self, image: &Image) {
         let mut gone = Vec::new();
         self.unhold(&image.arcs, &mut gone);
         self.release(gone);
     }
 
-    /// Removes the blocks `gone` and, as their values go without their
+    /// Of the blocks `gone`, removes those nothing points to and empties
+    /// those only `Weak`s point to; as their values go without their
     /// `Drop`, lets go of what they hold.
     fn release(&mut self, mut gone: Vec<u32>) {
         while let Some(id) = gone.pop() {
-            if let Some(b) = self.blocks.remove(&id) {
-                self.room = self.room.saturating_sub(b.image.room());
-                self.unhold(&b.image.arcs, &mut gone);
+            let Some(b) = self.blocks.get(&id) else {
+                continue;
+            };
+            if b.holders.strong > 0 {
+                continue;
+            }
+            let held = if b.holders.weak == 0 {
+                self.blocks.remove(&id).map(|b| {
+                    self.room = self.room.saturating_sub(b.image.room());
+                    b.image.arcs
+                })
+            } else {
+                self.empty(id)
+            };
+            if let Some(arcs) = held {
+                self.unhold(&arcs, &mut gone);
             }
         }
     }
 
+    /// Takes the value out of a block no `Arc` points to any more, as the
+    /// last `Arc`'s drop does (strong count 0, the `Arc`s' weak reference
+    /// gone), its bytes zeroed: the `Arc`s and `Weak`s it held, or `None`
+    /// if it had no value left.
+    fn empty(&mut self, id: u32) -> Option<Vec<(u32, u32)>> {
+        let b = self.blocks.get_mut(&id).filter(|b| b.alive)?;
+        let old = std::mem::take(&mut b.image);
+        let before = old.room();
+        let mut bytes = old.bytes;
+        bytes.resize(b.size as usize, 0);
+        let weak = word(&bytes, 4).unwrap_or(0).saturating_sub(1);
+        bytes.fill(0);
+        let _ = set_word(&mut bytes, 4, weak);
+        b.image = Image::plain(bytes);
+        b.alive = false;
+        self.room = self
+            .room
+            .saturating_sub(before)
+            .saturating_add(b.image.room());
+        Some(old.arcs)
+    }
+
     fn unhold(&mut self, arcs: &[(u32, u32)], gone: &mut Vec<u32>) {
-        for &(_, id) in arcs {
+        for &(entry, id) in arcs {
+            let less = Holders::one(arc_at(entry).1);
             if let Some(b) = self.blocks.get_mut(&id) {
-                strong_less(&mut b.image, 1);
-                b.holders = b.holders.saturating_sub(1);
-                if b.holders == 0 {
+                counts_less(&mut b.image, less);
+                b.holders = b.holders.minus(less);
+                if b.holders.strong == 0 {
                     gone.push(id);
                 }
                 if self.busy != Busy::Free {
-                    *self.released.entry(id).or_default() += 1;
+                    let r = self.released.entry(id).or_default();
+                    r.strong = r.strong.saturating_add(less.strong);
+                    r.weak = r.weak.saturating_add(less.weak);
                 }
             }
         }
     }
 }
 
-/// Takes `n` off the strong count of an `ArcInner`'s image (at 0).
-fn strong_less(image: &mut Image, n: u32) {
-    if let Ok(count) = word(&image.bytes, 0) {
-        let _ = set_word(&mut image.bytes, 0, count.saturating_sub(n));
+/// Takes `n`'s counts off those of an `ArcInner`'s image (the strong
+/// count at 0, the weak at 4).
+fn counts_less(image: &mut Image, n: Holders) {
+    for (at, n) in [(0, n.strong), (4, n.weak)] {
+        if n > 0
+            && let Ok(count) = word(&image.bytes, at)
+        {
+            let _ = set_word(&mut image.bytes, at, count.saturating_sub(n));
+        }
     }
 }
 
@@ -613,10 +714,14 @@ impl ArcSave {
     }
 
     /// Reads the blocks waiting, and those they point to, each within
-    /// what's left of `room` for all of them.
-    pub fn drain(
+    /// what's left of `room` for all of them. The counts of those the
+    /// call placed lose what was `released` meanwhile; a block whose
+    /// strong count is then 0 is read as its counts only (its value was
+    /// dropped, or goes without its `Drop`).
+    fn drain(
         &mut self,
         placed: &ArcPlaced,
+        released: &HashMap<u32, Holders>,
         mem: &mut dyn Memory,
         room: usize,
         too_much: &dyn Fn() -> String,
@@ -626,9 +731,25 @@ impl ArcSave {
             if size as usize > left {
                 return Err(too_much());
             }
-            let root = mem.read(addr, size as usize)?;
-            let image = match inner {
-                Some(node) => walk(
+            let mut root = mem.read(addr, size as usize)?;
+            let (strong, mut weak) = (word(&root, 0)?, word(&root, 4)?);
+            let gone = match placed.at.contains_key(&id) {
+                true => released.get(&id).copied().unwrap_or_default(),
+                false => Holders::default(),
+            };
+            let alive = strong > gone.strong;
+            if strong > 0 && !alive {
+                // (The `Arc`s' weak reference went with the last.)
+                weak = weak.saturating_sub(1);
+            }
+            weak = weak.saturating_sub(gone.weak);
+            // A value dropped (its memory maybe freed) isn't read: the
+            // block keeps its counts, and zeros.
+            if !alive {
+                root.fill(0);
+            }
+            let mut image = match inner {
+                Some(node) if alive => walk(
                     &shape,
                     Some(shape.clone()),
                     node,
@@ -638,8 +759,10 @@ impl ArcSave {
                     too_much,
                     Some((self, placed)),
                 )?,
-                None => Image::plain(root),
+                _ => Image::plain(root),
             };
+            set_word(&mut image.bytes, 0, strong.saturating_sub(gone.strong))?;
+            set_word(&mut image.bytes, 4, weak)?;
             self.room = self.room.saturating_add(image.room());
             if self.room > room {
                 return Err(too_much());
@@ -651,7 +774,8 @@ impl ArcSave {
                     shape,
                     size,
                     inner,
-                    holders: 0,
+                    holders: Holders::default(),
+                    alive,
                 },
             ));
         }
@@ -943,15 +1067,27 @@ fn walk(
                     }
                 }
             }
-            HeapNode::Arc { size, inner, .. } => {
+            HeapNode::Arc {
+                size, inner, weak, ..
+            } => {
                 let (save, placed) = arcs
                     .as_mut()
                     .ok_or("the captures hold an `Arc` where the host keeps none")?;
                 let ptr = word(&image.bytes, at)?;
+                // `Weak::new()` points to nothing.
+                if *weak && ptr == 0 {
+                    continue;
+                }
+                let entry = u32::try_from(at)
+                    .ok()
+                    .filter(|at| at & WEAK == 0)
+                    .ok_or_else(too_much)?;
                 let shape = shared.get_or_insert_with(|| Arc::new(shape.clone()));
                 let id = save.block(placed, ptr, shape, *size, *inner)?;
                 set_word(&mut image.bytes, at, 0)?;
-                image.arcs.push((at as u32, id));
+                image
+                    .arcs
+                    .push((if *weak { entry | WEAK } else { entry }, id));
             }
             HeapNode::Box { size, align, inner } => {
                 let ptr = word(&image.bytes, at)?;
@@ -1849,6 +1985,7 @@ mod tests {
             size,
             align: 4,
             inner,
+            weak: false,
         }];
         if inner.is_some() {
             // The value after the counts: an `Option<Arc<..>>`-like
@@ -1906,7 +2043,7 @@ mod tests {
         assert_eq!(store.blocks.len(), 1);
         assert_eq!(store.room, 12);
         let id = a.arcs[0].1;
-        assert_eq!(store.blocks[&id].holders, 2);
+        assert_eq!(store.blocks[&id].holders.strong, 2);
 
         // A call placing `a` drops its clone; `b` still holds the block,
         // which is read again from where it was placed.
@@ -1926,13 +2063,195 @@ mod tests {
             .save_left(&placed, &mut save, &mut mem, 4096, &too_much)
             .unwrap();
         store.commit(&placed, save, &[], &[]);
-        assert_eq!(store.blocks[&id].holders, 1);
+        assert_eq!(store.blocks[&id].holders.strong, 1);
         assert_eq!(word(&store.blocks[&id].image.bytes, 0).unwrap(), 1);
 
         // `b` let go without its drop: the block goes.
         store.let_go(&b);
         assert!(store.blocks.is_empty());
         assert_eq!(store.room, 0);
+    }
+
+    /// An `Arc` and a `Weak` to one block, as two kept values: letting
+    /// the `Arc` go takes the value (strong 0, the `Arc`s' weak reference
+    /// gone, its bytes zeroed) and keeps the block's counts for the `Weak`,
+    /// placed so `upgrade` sees 0; the block goes with the `Weak`.
+    #[test]
+    fn a_weak_keeps_the_block_not_the_value() {
+        let mut shape = arc_shape(None, 12);
+        let weak_shape = {
+            let HeapNode::Arc { size, align, .. } = shape.nodes[0] else {
+                unreachable!()
+            };
+            HeapShape {
+                nodes: vec![HeapNode::Arc {
+                    size,
+                    align,
+                    inner: None,
+                    weak: true,
+                }],
+            }
+        };
+        // `ArcInner` at 64: strong 1, weak 2 (the `Arc`s', the `Weak`).
+        let mut bytes = vec![0u8; 64];
+        bytes.extend(words(&[1, 2, 7]));
+        let mut mem = crate::heap::Bytes {
+            base: 0,
+            bytes,
+            left: usize::MAX,
+        };
+        let mut store = ArcStore::default();
+        let placed = ArcPlaced::default();
+        let mut save = store.save();
+        let mut sharing = |shape: &HeapShape, root: Vec<u8>, save: &mut ArcSave| {
+            save_sharing(shape, root, &mut mem, 4096, &too_much, (save, &placed)).unwrap()
+        };
+        let strong = sharing(&shape, words(&[64]), &mut save);
+        let weak = sharing(&weak_shape, words(&[64]), &mut save);
+        let never = sharing(&weak_shape, words(&[0]), &mut save);
+        assert!(never.arcs.is_empty(), "`Weak::new()` points to nothing");
+        let id = strong.arcs[0].1;
+        assert_eq!(weak.arcs, [(WEAK, id)]);
+        store
+            .save_left(&placed, &mut save, &mut mem, 4096, &too_much)
+            .unwrap();
+        store.commit(&placed, save, &[&strong.arcs, &weak.arcs], &[]);
+        let b = &store.blocks[&id];
+        assert_eq!((b.holders.strong, b.holders.weak, b.alive), (1, 1, true));
+
+        // The `Arc` let go without its drop: the value goes, the block stays.
+        store.let_go(&strong);
+        let b = &store.blocks[&id];
+        assert_eq!((b.holders.strong, b.holders.weak, b.alive), (0, 1, false));
+        assert_eq!(b.image.bytes, words(&[0, 1, 0]));
+        assert_eq!(store.room, 12);
+
+        // Placed with the `Weak`, its counts only.
+        let (mut placed, mut buf) = (ArcPlaced::default(), Vec::new());
+        weak.place_with(&mut buf, 0, &store, &mut placed).unwrap();
+        assert_eq!(word(&buf, 0).unwrap(), 8);
+        assert_eq!(&buf[8..20], words(&[0, 1, 0]));
+        assert_eq!(placed.refs[&id], Holders { strong: 0, weak: 1 });
+
+        // Read again from a call where the mod dropped the `Weak` (weak
+        // 0): no kept value holds it, so it goes.
+        buf[12..16].copy_from_slice(&0u32.to_le_bytes());
+        let mut mem = crate::heap::Bytes {
+            base: 0,
+            bytes: buf,
+            left: usize::MAX,
+        };
+        let mut save = store.save();
+        store
+            .save_left(&placed, &mut save, &mut mem, 4096, &too_much)
+            .unwrap();
+        store.commit(&placed, save, &[], &[]);
+        assert!(store.blocks.is_empty());
+        assert_eq!(store.room, 0);
+
+        // A value whose `Arc` the mod dropped in the call (strong 0, weak
+        // 1 left for the `Weak`) is read as the block's counts only.
+        shape = weak_shape;
+        let mut bytes = vec![0u8; 64];
+        bytes.extend(words(&[0, 1, 0xdead]));
+        let mut mem = crate::heap::Bytes {
+            base: 0,
+            bytes,
+            left: usize::MAX,
+        };
+        let placed = ArcPlaced::default();
+        let mut save = store.save();
+        let weak = save_sharing(
+            &shape,
+            words(&[64]),
+            &mut mem,
+            4096,
+            &too_much,
+            (&mut save, &placed),
+        )
+        .unwrap();
+        store
+            .save_left(&placed, &mut save, &mut mem, 4096, &too_much)
+            .unwrap();
+        store.commit(&placed, save, &[&weak.arcs], &[]);
+        let b = &store.blocks[&weak.arcs[0].1];
+        assert_eq!((b.holders.weak, b.alive), (1, false));
+        assert_eq!(
+            b.image.bytes,
+            words(&[0, 1, 0]),
+            "the dropped value isn't kept"
+        );
+        store.let_go(&weak);
+        assert!(store.blocks.is_empty());
+    }
+
+    /// A kept `Weak` naming a block the store doesn't have (an image
+    /// tampered with, or a block gone) is refused when placed, not
+    /// trusted; one at an offset past its value is refused too, and one
+    /// pointing past the mod's memory isn't read.
+    #[test]
+    fn a_tampered_weak_is_refused_not_trusted() {
+        let store = ArcStore::default();
+        let image = Image {
+            bytes: words(&[0]),
+            arcs: vec![(WEAK, 9)],
+            ..Image::default()
+        };
+        let e = image
+            .place_with(&mut Vec::new(), 0, &store, &mut ArcPlaced::default())
+            .unwrap_err();
+        assert!(e.contains("doesn't keep"), "{e}");
+
+        let mut store = ArcStore::default();
+        store.blocks.insert(
+            9,
+            ArcBlock {
+                image: Image::plain(words(&[0, 1])),
+                shape: Arc::new(HeapShape::default()),
+                size: 8,
+                inner: None,
+                holders: Holders { strong: 0, weak: 1 },
+                alive: false,
+            },
+        );
+        let image = Image {
+            bytes: words(&[0]),
+            arcs: vec![(WEAK | 64, 9)],
+            ..Image::default()
+        };
+        let e = image
+            .place_with(&mut Vec::new(), 0, &store, &mut ArcPlaced::default())
+            .unwrap_err();
+        assert!(e.contains("past their value"), "{e}");
+
+        let shape = HeapShape {
+            nodes: vec![HeapNode::Arc {
+                size: 12,
+                align: 4,
+                inner: None,
+                weak: true,
+            }],
+        };
+        let mut mem = crate::heap::Bytes {
+            base: 0,
+            bytes: vec![0; 64],
+            left: usize::MAX,
+        };
+        let placed = ArcPlaced::default();
+        let mut save = store.save();
+        save_sharing(
+            &shape,
+            words(&[u32::MAX - 4]),
+            &mut mem,
+            4096,
+            &too_much,
+            (&mut save, &placed),
+        )
+        .unwrap();
+        let e = store
+            .save_left(&placed, &mut save, &mut mem, 4096, &too_much)
+            .unwrap_err();
+        assert!(e.contains("past the mod's memory"), "{e}");
     }
 
     /// A crafted module's `Arc`s: one pointing at itself is read once
@@ -2001,6 +2320,7 @@ mod tests {
                     size: 8,
                     align: 4,
                     inner: None,
+                    weak: false,
                 },
             ],
         };

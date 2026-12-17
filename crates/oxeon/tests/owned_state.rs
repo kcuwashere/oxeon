@@ -1927,6 +1927,133 @@ fn closure_systems_and_locals_share_an_arc_as_in_bevy() {
     assert_eq!(said, expected, "{:?}", reports(&mut app));
 }
 
+static RUST_WEAKS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// [`WEAK_SYSTEMS`]' plugin, in Rust.
+mod rust_weak_systems {
+    use super::*;
+    use std::sync::{Arc, Weak};
+
+    fn say(s: String) {
+        RUST_WEAKS.lock().unwrap().push(s);
+    }
+
+    pub struct Loud(pub u32);
+
+    impl Drop for Loud {
+        fn drop(&mut self) {
+            say(format!("drop {}", self.0));
+        }
+    }
+
+    pub fn plugin(app: &mut App) {
+        let loud = Arc::new(Loud(7));
+        let weak = Arc::downgrade(&loud);
+        let w = weak.clone();
+        let never: Weak<Loud> = Weak::new();
+        let mut keep = Some(loud);
+        app.add_systems(Update, move |mut frame: Local<u32>| {
+            *frame += 1;
+            let counts = keep
+                .as_ref()
+                .map(|l| (Arc::strong_count(l), Arc::weak_count(l)));
+            say(format!("keep {} {counts:?}", *frame));
+            if *frame == 2 {
+                keep = None;
+            }
+        });
+        app.add_systems(
+            PostUpdate,
+            move |mut mine: Local<Option<Weak<Loud>>>, kept: Local<Weak<Loud>>| {
+                if mine.is_none() {
+                    *mine = Some(w.clone());
+                }
+                let up = mine
+                    .as_ref()
+                    .unwrap()
+                    .upgrade()
+                    .map(|l| (l.0, Arc::strong_count(&l)));
+                say(format!(
+                    "up {up:?} {} {} {}",
+                    weak.strong_count(),
+                    weak.weak_count(),
+                    kept.upgrade().is_none()
+                ));
+                say(format!(
+                    "never {} {} {}",
+                    never.upgrade().is_none(),
+                    never.strong_count(),
+                    never.weak_count()
+                ));
+            },
+        );
+    }
+}
+
+const WEAK_SYSTEMS: &str = r#"
+use std::sync::{Arc, Weak};
+
+fn say(s: String) {
+    println!("{s}");
+}
+
+struct Loud(u32);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        say(format!("drop {}", self.0));
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    let loud = Arc::new(Loud(7));
+    let weak = Arc::downgrade(&loud);
+    let w = weak.clone();
+    let never: Weak<Loud> = Weak::new();
+    let mut keep = Some(loud);
+    app.add_systems(Update, move |mut frame: Local<u32>| {
+        *frame += 1;
+        let counts = keep.as_ref().map(|l| (Arc::strong_count(l), Arc::weak_count(l)));
+        say(format!("keep {} {counts:?}", *frame));
+        if *frame == 2 {
+            keep = None;
+        }
+    });
+    app.add_systems(PostUpdate, move |mut mine: Local<Option<Weak<Loud>>>, kept: Local<Weak<Loud>>| {
+        if mine.is_none() {
+            *mine = Some(w.clone());
+        }
+        let up = mine.as_ref().unwrap().upgrade().map(|l| (l.0, Arc::strong_count(&l)));
+        say(format!("up {up:?} {} {} {}", weak.strong_count(), weak.weak_count(), kept.upgrade().is_none()));
+        say(format!("never {} {} {}", never.upgrade().is_none(), never.strong_count(), never.weak_count()));
+    });
+}
+"#;
+
+/// Closure systems and `Local`s holding `std::sync::Weak`s of an `Arc`
+/// another system holds, as in Bevy: `upgrade` gives the value while the
+/// `Arc` is kept and `None` after its system drops it (its `Drop` running
+/// once), `strong_count` and `weak_count` count as Rust's do, and
+/// `Weak::new()` (a `Local<Weak<T>>`'s default) points to nothing.
+#[test]
+fn closure_systems_and_locals_hold_weaks_as_in_bevy() {
+    let mut bevy = App::new();
+    rust_weak_systems::plugin(&mut bevy);
+    for _ in 0..4 {
+        bevy.update();
+    }
+    drop(bevy);
+    let expected = std::mem::take(&mut *RUST_WEAKS.lock().unwrap());
+    assert_eq!(expected.len(), 13, "{expected:?}");
+    assert!(expected.contains(&"drop 7".to_owned()), "{expected:?}");
+    let mut app = game();
+    load(&mut app, WEAK_SYSTEMS).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 2));
+    said.extend(unload(&mut app));
+    assert_eq!(said, expected, "{:?}", reports(&mut app));
+}
+
 /// An `Arc<T>` is `Send` only when `T` is `Send + Sync`: rustc refuses
 /// one of a `Cell` in a `Local` (error[E0277]).
 #[test]

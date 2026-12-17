@@ -277,7 +277,8 @@ impl HeapShape {
         self.nodes.is_empty()
     }
 
-    /// Whether a value of it may hold an `Arc` (one of its nodes is one).
+    /// Whether a value of it may hold an `Arc` or a `Weak` (one of its
+    /// nodes is one).
     pub fn holds_arc(&self) -> bool {
         self.nodes.iter().any(|n| matches!(n, HeapNode::Arc { .. }))
     }
@@ -334,7 +335,9 @@ impl HeapShape {
                         index(*e)?;
                     }
                 }
-                HeapNode::Arc { size, align, inner } => {
+                HeapNode::Arc {
+                    size, align, inner, ..
+                } => {
                     // Its counts come first: 8 bytes at least.
                     if *size < 8 || !align.is_power_of_two() || *align > 8 {
                         return Err(format!("has an `Arc` of {size} bytes aligned to {align}"));
@@ -449,10 +452,14 @@ pub enum HeapNode {
     /// value), a value of node `inner` if it holds pointers itself. The
     /// host keeps one block per allocation, by its address, however many
     /// kept values hold a clone of it (`oxeon`'s `captures::ArcStore`).
+    /// A `std::sync::Weak<T>` (`weak`) is the same pointer to the same
+    /// block, 0 for `Weak::new()`'s; once the last `Arc` went, the block
+    /// holds only its counts (the value was dropped).
     Arc {
         size: u32,
         align: u32,
         inner: Option<u32>,
+        weak: bool,
     },
     /// A `HashMap<K, V>` (the library's, `std/std.ox`): its slots' states
     /// a `Vec<u8>` at offset 0 (0 empty, 1 holding an entry, 2 emptied),
