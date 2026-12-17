@@ -458,6 +458,88 @@ const REFUSED: &[(&str, &str, &str, &str)] = &[
         "a",
         r#"fn main() { let mut a = 1; let b = 2; let mut c: Vec<&i32> = vec![&a]; let p = &mut c; p.clear(); a += 1; p.push(&b); println!("{}{}", p.len(), a); }"#,
     ),
+    (
+        "a_closure_passed_to_a_generic_fn_stores",
+        "E0506",
+        "a",
+        r#"fn run<F: FnMut()>(mut f: F) { f(); f(); }
+fn main() { let mut a = 5; let mut c: Vec<&i32> = vec![]; run(|| c.push(&a)); a += 1; println!("{:?} {}", c, a); }"#,
+    ),
+    (
+        "a_closure_stored_then_passed_stores",
+        "E0506",
+        "a",
+        r#"fn run<F: FnMut()>(mut f: F) { f(); }
+fn main() { let mut a = 5; let mut c: Vec<&i32> = vec![]; let f = || c.push(&a); run(f); a += 1; println!("{:?} {}", c, a); }"#,
+    ),
+    (
+        "a_closure_passed_by_mut_reference_stores",
+        "E0506",
+        "a",
+        r#"fn run<F: FnMut()>(f: &mut F) { f(); }
+fn main() { let mut a = 5; let mut c: Vec<&i32> = vec![]; let mut f = || c.push(&a); run(&mut f); a += 1; println!("{:?} {}", c, a); }"#,
+    ),
+    (
+        "a_closure_stores_its_parameter_from_an_iterator",
+        "E0502",
+        "words",
+        r#"fn main() { let mut out: Vec<&str> = vec![]; let mut words = vec![String::from("a"), String::from("b")]; words.iter().for_each(|w| out.push(w.as_str())); words.push(String::new()); println!("{:?}", out); }"#,
+    ),
+    (
+        "a_closure_stores_its_parameter_after_an_adaptor",
+        "E0502",
+        "words",
+        r#"fn main() { let mut out: Vec<&String> = vec![]; let mut words = vec![String::from("a")]; words.iter().filter(|w| !w.is_empty()).for_each(|w| out.push(w)); words.push(String::new()); println!("{:?}", out); }"#,
+    ),
+    (
+        "a_closure_stores_a_map_key",
+        "E0502",
+        "m",
+        r#"fn main() { let mut m: HashMap<String, i32> = HashMap::new(); m.insert("a".into(), 1); let mut keys: Vec<&String> = vec![]; m.iter().for_each(|(k, _)| keys.push(k)); m.insert("b".into(), 2); println!("{:?}", keys); }"#,
+    ),
+    (
+        "a_closure_stores_what_its_parameter_points_to",
+        "E0506",
+        "x",
+        r#"fn main() { let mut x = 1; let mut out: Vec<&i32> = vec![]; { let v = vec![&x]; v.iter().for_each(|r| out.push(*r)); } x += 1; println!("{:?} {}", out, x); }"#,
+    ),
+    (
+        "fields_sharing_a_lifetime_share_stores",
+        "E0506",
+        "b",
+        r#"struct P<'a, 'b> { x: &'a mut Vec<&'b i32>, y: &'a mut Vec<&'b i32> }
+fn main() { let mut a = 1; let mut b = 1; let mut c = vec![]; let mut d = vec![]; let p = P { x: &mut c, y: &mut d }; p.x.push(&a); p.y.push(&b); b = 2; println!("{:?} {}", c, b); }"#,
+    ),
+    (
+        "a_mut_borrow_tied_to_its_elements_lifetime",
+        "E0502",
+        "c",
+        r#"struct W<'a> { v: &'a mut Vec<&'a i32> }
+fn main() { let a = 1; let mut c = vec![]; let w = W { v: &mut c }; w.v.push(&a); println!("{:?}", c.len()); }"#,
+    ),
+    (
+        "a_mut_borrow_tied_to_its_elements_lifetime_unused",
+        "E0499",
+        "c",
+        r#"struct W<'a> { v: &'a mut Vec<&'a i32> }
+fn main() { let mut c = vec![]; { let w = W { v: &mut c }; let _ = w.v.len(); } c.clear(); }"#,
+    ),
+    (
+        "a_method_stores_its_argument_through_self",
+        "E0502",
+        "s",
+        r#"struct Ctx<'a, 'b> { out: &'a mut Vec<&'b str> }
+impl<'a, 'b> Ctx<'a, 'b> { fn emit(&mut self, s: &'b str) { self.out.push(s); } }
+fn main() { let mut o = vec![]; let mut c = Ctx { out: &mut o }; let mut s = String::from("a"); c.emit(&s); s.push('b'); println!("{:?}", o); }"#,
+    ),
+    (
+        "a_method_stores_its_argument_then_is_called_again",
+        "E0502",
+        "s",
+        r#"struct Ctx<'a, 'b> { out: &'a mut Vec<&'b str> }
+impl<'a, 'b> Ctx<'a, 'b> { fn emit(&mut self, s: &'b str) { self.out.push(s); } }
+fn main() { let mut o = vec![]; let mut s = String::from("a"); let mut c = Ctx { out: &mut o }; c.emit(&s); s.push('b'); c.emit("x"); println!("{:?}", o.len()); }"#,
+    ),
 ];
 
 #[test]
@@ -1038,6 +1120,111 @@ const ACCEPTED: &[(&str, &str)] = &[
         "reference_to_a_field_without_the_borrow",
         r#"fn main() { let mut a = 1; let c: (i32, &i32) = (0, &a); let r = &c.0; a += 1; println!("{} {a}", r); }"#,
     ),
+    (
+        "for_each_adding_to_a_capture",
+        r#"fn main() { let mut v = vec![1, 2, 3]; let mut sum = 0; v.iter().for_each(|x| sum += *x); v.push(4); println!("{} {:?}", sum, v); }"#,
+    ),
+    (
+        "map_reading_lengths",
+        r#"fn main() { let mut words = vec![String::from("ab"), String::from("c")]; let lens: Vec<usize> = words.iter().map(|w| w.len()).collect(); words.push(String::new()); println!("{:?} {:?}", lens, words); }"#,
+    ),
+    (
+        "fn_mut_in_a_generic_fn_without_stores",
+        r#"fn run<F: FnMut()>(mut f: F) { f(); f(); }
+fn main() { let mut n = 0; let mut a = 5; run(|| n += a); a += 1; println!("{} {}", n, a); }"#,
+    ),
+    (
+        "for_each_pushing_clones",
+        r#"fn main() { let mut words = vec![String::from("a"), String::from("b")]; let mut out: Vec<String> = vec![]; words.iter().for_each(|w| out.push(w.clone())); words.push(String::new()); println!("{:?} {:?}", out, words); }"#,
+    ),
+    (
+        "for_each_pushing_a_capture_not_the_iterated",
+        r#"fn main() { let a = 5; let mut c: Vec<&i32> = vec![]; let v = vec![1, 2]; v.iter().for_each(|_| c.push(&a)); println!("{:?} {:?}", c, v); }"#,
+    ),
+    (
+        "filter_reading_a_capture",
+        r#"fn main() { let mut v = vec![3, 1, 2]; let k = 2; let n = v.iter().filter(|x| **x > k).count(); v.sort(); println!("{} {:?}", n, v); }"#,
+    ),
+    (
+        "a_closure_by_reference_reading_a_capture",
+        r#"fn apply<F: Fn(i32) -> i32>(f: &F, x: i32) -> i32 { f(x) }
+fn main() { let mut a = 5; let r = { let f = |x| x + a; apply(&f, 1) }; a += 1; println!("{} {}", r, a); }"#,
+    ),
+    (
+        "for_each_storing_until_last_use",
+        r#"fn main() { let mut words = vec![String::from("a"), String::from("b")]; let mut out: Vec<&str> = vec![]; words.iter().for_each(|w| out.push(w.as_str())); println!("{:?}", out); words.push(String::new()); println!("{:?}", words); }"#,
+    ),
+    (
+        "fields_with_lifetimes_of_their_own",
+        r#"struct P<'a, 'b, 'c> { x: &'a mut Vec<&'b i32>, y: &'a mut Vec<&'c i32> }
+fn main() { let a = 1; let mut b = 1; let mut c = vec![]; let mut d = vec![]; let p = P { x: &mut c, y: &mut d }; p.x.push(&a); p.y.push(&b); b = 2; println!("{:?} {}", c, b); }"#,
+    ),
+    (
+        "a_closure_reading_a_capture_and_its_parameter",
+        r#"fn main() { let mut a = 5; let mut c: Vec<&i32> = vec![]; let mut f = |x: &i32| c.len() + *x as usize; let n = f(&a); a += 1; println!("{} {} {:?}", n, a, c); }"#,
+    ),
+    (
+        "retain_into_a_set_of_values",
+        r#"fn main() { let mut v = vec![1, 2, 3]; let mut seen = std::collections::HashSet::new(); v.retain(|x| seen.insert(*x)); v.push(9); println!("{:?} {}", v, seen.len()); }"#,
+    ),
+    (
+        "a_closure_by_mut_reference_to_for_each",
+        r#"fn main() { let mut v = vec![String::from("x")]; let mut total = 0; let mut f = |s: &String| total += s.len(); v.iter().for_each(&mut f); v.push(String::new()); println!("{} {:?}", total, v); }"#,
+    ),
+    (
+        "a_struct_with_two_lifetimes_stores",
+        r#"struct W<'a, 'b> { v: &'a mut Vec<&'b i32> }
+fn main() { let a = 1; let mut c = vec![]; let w = W { v: &mut c }; w.v.push(&a); println!("{:?}", c.len()); }"#,
+    ),
+    (
+        "a_method_storing_a_literal",
+        r#"struct Ctx<'a, 'b> { out: &'a mut Vec<&'b str> }
+impl<'a, 'b> Ctx<'a, 'b> { fn emit(&mut self, s: &'b str) { self.out.push(s); } }
+fn main() { let mut o = vec![]; let mut s = String::from("a"); { let mut c = Ctx { out: &mut o }; c.emit("lit"); } s.push('b'); println!("{:?} {}", o, s); }"#,
+    ),
+    (
+        "a_method_not_storing_its_argument",
+        r#"struct Ctx<'a> { n: &'a mut usize }
+impl<'a> Ctx<'a> { fn bump(&mut self, s: &str) { *self.n += s.len(); } }
+fn main() { let mut n = 0; let mut s = String::from("a"); let mut c = Ctx { n: &mut n }; c.bump(&s); s.push('b'); c.bump(&s); println!("{} {}", n, s); }"#,
+    ),
+    (
+        "a_tied_borrow_dropped_with_its_scope",
+        r#"struct W<'a> { v: &'a mut Vec<&'a i32> }
+fn main() { let a = 1; let mut c = vec![]; { let w = W { v: &mut c }; w.v.push(&a); } }"#,
+    ),
+    (
+        "a_tied_borrow_used_through_its_struct",
+        r#"struct W<'a> { v: &'a mut Vec<&'a i32> }
+fn main() { let a = 1; let mut c = vec![]; let w = W { v: &mut c }; w.v.push(&a); println!("{}", w.v.len()); }"#,
+    ),
+    (
+        "a_shared_borrow_tied_to_its_elements",
+        r#"struct W<'a> { v: &'a Vec<&'a i32> }
+fn main() { let a = 1; let c = vec![&a]; let w = W { v: &c }; println!("{} {}", w.v.len(), c.len()); }"#,
+    ),
+    (
+        "for_each_copying_out_elements",
+        r#"fn main() { let mut out: Vec<&str> = vec![]; let mut words = vec!["a", "b"]; words.iter().for_each(|w| out.push(*w)); words.push("c"); println!("{:?} {:?}", out, words); }"#,
+    ),
+    (
+        "retain_into_a_set_of_str",
+        r#"fn main() { let mut v = vec!["a", "b", "a"]; let mut seen = std::collections::HashSet::new(); v.retain(|x| seen.insert(*x)); v.push("z"); println!("{:?} {}", v, seen.len()); }"#,
+    ),
+    (
+        "for_each_copying_out_behind_self",
+        r#"struct Items<'a> { items: Vec<&'a str> }
+impl<'a> Items<'a> { fn f(&mut self) -> usize { let mut out: Vec<&str> = vec![]; self.items.iter().for_each(|x| out.push(*x)); self.items.push("z"); out.len() } }
+fn main() { let mut s = Items { items: vec!["a"] }; println!("{}", s.f()); }"#,
+    ),
+    (
+        "map_after_a_loop_storing",
+        r#"fn main() { let mut out: Vec<&str> = vec![]; let mut words = vec![String::from("a")]; for w in &words { out.push(w); } let n: Vec<usize> = words.iter().map(|w| w.len()).collect(); words.push(String::new()); println!("{:?}", n); }"#,
+    ),
+    (
+        "for_each_storing_cleared_before_the_change",
+        r#"fn main() { let mut out: Vec<&str> = vec![]; let mut words = vec![String::from("a")]; words.iter().for_each(|w| out.push(w.as_str())); println!("{:?}", out); out.clear(); words.push(String::new()); }"#,
+    ),
 ];
 
 #[test]
@@ -1147,4 +1334,14 @@ fn stores_through_captures_and_fields_run() {
     assert_eq!(run(closure), "1\n1 2\n");
     let tuple = r#"fn main() { let mut a = 1; let b = 2; let mut c: Vec<&i32> = vec![]; let mut d: Vec<&i32> = vec![]; let t = (&mut c, &mut d); t.0.push(&a); t.1.push(&b); a += 1; println!("{} {a}", d.len()); }"#;
     assert_eq!(run(tuple), "1 2\n");
+}
+
+/// Closures storing through captures from their parameters run as in Rust
+/// (rustc's output).
+#[test]
+fn closures_storing_their_parameters_run() {
+    let iter = r#"fn main() { let mut words = vec![String::from("a"), String::from("b")]; let mut out: Vec<&str> = vec![]; words.iter().for_each(|w| out.push(w.as_str())); println!("{:?}", out); words.push(String::new()); println!("{:?}", words); }"#;
+    assert_eq!(run(iter), "[\"a\", \"b\"]\n[\"a\", \"b\", \"\"]\n");
+    let copied = r#"fn main() { let mut out: Vec<&str> = vec![]; let mut words = vec!["a", "b"]; words.iter().for_each(|w| out.push(*w)); words.push("c"); println!("{:?} {:?}", out, words); }"#;
+    assert_eq!(run(copied), "[\"a\", \"b\"] [\"a\", \"b\", \"c\"]\n");
 }

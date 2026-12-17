@@ -711,6 +711,10 @@ pub struct TypeckResults {
     /// The structs and enums with a lifetime parameter (`Iter<'a, T>`):
     /// they may hold a borrow, whatever their fields are.
     pub adt_lifetimes: HashSet<DefId>,
+    /// Each such struct's fields with the lifetime parameters their types
+    /// name (`x: &'a mut Vec<&'b i32>`: `x` with `'a` and `'b`): what's
+    /// stored through one field may be kept by another naming one of them.
+    pub adt_field_lifetimes: HashMap<DefId, Vec<(String, Vec<String>)>>,
     /// `a == b` and `a != b` that call an `eq` of `a`'s type, by the
     /// expression's span: an `impl PartialEq<B> for A` (`os_str == "txt"`),
     /// or the one of several that takes `a`'s own type. It takes `&a` and
@@ -906,6 +910,7 @@ fn check_bodies(
         shared_params: tables.shared_params.clone(),
         borrow_params: tables.borrow_params.clone(),
         adt_lifetimes: tables.adt_lifetimes.clone(),
+        adt_field_lifetimes: tables.adt_field_lifetimes.clone(),
         all_checked: own_len.is_none(),
         ..TypeckResults::default()
     };
@@ -1049,6 +1054,7 @@ pub struct CheckedLibrary {
     assoc_root: HashMap<DefId, DefId>,
     assoc_bounds_of: HashMap<DefId, Vec<(DefId, ast::Ty)>>,
     adt_lifetimes: HashSet<DefId>,
+    adt_field_lifetimes: HashMap<DefId, Vec<(String, Vec<String>)>>,
     result_borrows: HashMap<DefId, Vec<bool>>,
     result_via: HashMap<DefId, Vec<Option<Vec<usize>>>>,
     store_via: HashMap<DefId, Vec<Option<Vec<usize>>>>,
@@ -1113,6 +1119,7 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         assoc_root: tables.assoc_root.clone(),
         assoc_bounds_of: tables.assoc_bounds_of.clone(),
         adt_lifetimes: tables.adt_lifetimes.clone(),
+        adt_field_lifetimes: tables.adt_field_lifetimes.clone(),
         result_borrows: tables.result_borrows.clone(),
         result_via: tables.result_via.clone(),
         store_via: tables.store_via.clone(),
@@ -1233,6 +1240,7 @@ pub fn check_on(
     tables.adt_generics = library.adt_generics.clone();
     tables.adt_defaults = library.adt_defaults.clone();
     tables.adt_lifetimes = library.adt_lifetimes.clone();
+    tables.adt_field_lifetimes = library.adt_field_lifetimes.clone();
     adt_generics(before, &mut tables);
     adt_generics(after, &mut tables);
     let mut collect = Collect {
@@ -1339,6 +1347,8 @@ struct Tables<'a> {
     supertraits: HashMap<DefId, Vec<DefId>>,
     /// The structs and enums with lifetime parameters (`struct View<'a>`).
     adt_lifetimes: HashSet<DefId>,
+    /// Those structs' fields, with the lifetimes their types name.
+    adt_field_lifetimes: HashMap<DefId, Vec<(String, Vec<String>)>>,
     /// The traits each struct's or enum's type parameters are bounded by,
     /// in order (for `Drop` impls, which can't add bounds: E0367).
     adt_param_bounds: HashMap<DefId, Vec<Vec<DefId>>>,

@@ -335,4 +335,69 @@ impl Checker<'_> {
             _ => false,
         }
     }
+
+    /// Whether what's stored through field `a` of a value of type `ty` may
+    /// be kept by field `b` too: a struct's fields whose referents name a
+    /// lifetime parameter in common (`x: &'a mut Vec<&'b i32>` and `y:
+    /// &'a mut Vec<&'b i32>` share `'b`), as rustc's lifetimes tie them.
+    pub(super) fn fields_share(&self, ty: &Ty, a: &str, b: &str) -> bool {
+        let Ty::Adt(d, _) = ty else {
+            return false;
+        };
+        let Some(fields) = self.types.adt_field_lifetimes.get(d) else {
+            return false;
+        };
+        // The lifetimes in what a field points to (not a `&'a mut`'s own).
+        let inner = |f: &str| -> Vec<&String> {
+            let outer = self
+                .adts
+                .structs
+                .get(d)
+                .is_some_and(|fs| fs.iter().any(|(n, t)| n == f && matches!(t, Ty::Ref(..))));
+            fields
+                .iter()
+                .find(|(n, _)| n == f)
+                .map(|(_, ls)| {
+                    ls.iter()
+                        .skip(usize::from(outer))
+                        .filter(|l| *l != "'static")
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let of_b = inner(b);
+        inner(a).iter().any(|l| of_b.contains(l))
+    }
+
+    /// Whether field `f` of a value of type `ty` is a `&mut` whose own
+    /// lifetime its referent's type names too (`&'a mut Vec<&'a i32>`).
+    pub(super) fn field_ties_borrow(&self, ty: &Ty, f: &str) -> bool {
+        let Ty::Adt(d, _) = ty else {
+            return false;
+        };
+        let is_ref = self.adts.structs.get(d).is_some_and(|fs| {
+            fs.iter()
+                .any(|(n, t)| n == f && matches!(t, Ty::Ref(true, _)))
+        });
+        is_ref
+            && (self.types.adt_field_lifetimes.get(d))
+                .and_then(|fields| fields.iter().find(|(n, _)| n == f))
+                .is_some_and(|(_, ls)| {
+                    ls.len() > 1 && ls[0] != "'static" && ls[1..].contains(&ls[0])
+                })
+    }
+
+    /// Whether the reference `r` is put in such a field
+    /// ([`Self::field_ties_borrow`]): what it borrows then holds the borrow
+    /// itself, as long as it's used.
+    pub(super) fn ties_own_borrow(&self, r: crate::Local) -> bool {
+        self.body.blocks.iter().any(|b| {
+            b.statements.iter().any(|crate::Statement::Assign(dest, rv)| {
+                matches!(rv, crate::Rvalue::Aggregate(_, fields) if fields.iter().any(|(name, op)| {
+                    matches!(op, crate::Operand::Copy(p) if p.local == r && p.projection.is_empty())
+                        && self.field_ties_borrow(&self.body.place_ty(dest), name)
+                }))
+            })
+        })
+    }
 }

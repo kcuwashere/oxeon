@@ -1233,6 +1233,12 @@ impl Checker<'_> {
         }
         let mut holding: Vec<Option<HashMap<Loc, [HashSet<Local>; 2]>>> =
             (0..loans.len()).map(|_| None).collect();
+        // The loans what they borrow holds itself (`W { v: &mut c }` for
+        // `v: &'a mut Vec<&'a i32>`): any use of it conflicts.
+        let tied: Vec<bool> = loans
+            .iter()
+            .map(|l| l.mutable && self.ties_own_borrow(l.dest))
+            .collect();
         let mut locs: Vec<&Loc> = accesses.keys().collect();
         locs.sort();
         for loc in locs {
@@ -1252,11 +1258,13 @@ impl Checker<'_> {
                     {
                         continue;
                     }
-                    // Using the loan's own reference isn't a conflict.
-                    if carriers[l].contains(&a.place.local) {
+                    // Using the loan's own reference isn't a conflict (but
+                    // using what holds its own borrow is).
+                    let own = tied[l] && !again && a.place.local == loan.place.local;
+                    if carriers[l].contains(&a.place.local) && !own {
                         continue;
                     }
-                    if !carriers[l].iter().any(|c| after.contains(c)) {
+                    if !own && !carriers[l].iter().any(|c| after.contains(c)) {
                         continue;
                     }
                     // Not if the carriers used later have let go of it.
@@ -1264,7 +1272,9 @@ impl Checker<'_> {
                         self.holding(loan, &carriers[l], &points_into, reachable, accesses, live)
                     });
                     let holds = |[before, after_it]: &[HashSet<Local>; 2]| {
-                        if again {
+                        if own {
+                            before.contains(&loan.place.local)
+                        } else if again {
                             before.iter().any(|c| *c != loan.dest && after.contains(c))
                         } else {
                             after_it.iter().any(|c| after.contains(c))
@@ -1594,6 +1604,9 @@ impl Checker<'_> {
         // Two references passed to one call (`mem::swap(&mut h, &mut c)`):
         // what the second points to may be moved behind the first.
         let mut exchange: Vec<(Local, Local)> = Vec::new();
+        // Stores from behind a closure's parameters, by the values holding
+        // them and the arguments of the call the closure was passed to.
+        let mut behind_params: Vec<(Vec<Local>, Vec<Local>)> = Vec::new();
         // References made once, by `&x` of a local, or by reborrowing one
         // (`&*r`, as a deref coercion does): the local each points into.
         let mut pointee: HashMap<Local, Local> = HashMap::default();
@@ -1769,7 +1782,11 @@ impl Checker<'_> {
                 }
                 todo = fields
                     .iter()
-                    .filter(|(name, _)| field.is_none_or(|f| f == name))
+                    .filter(|(name, _)| {
+                        field.is_none_or(|f| {
+                            f == name || self.fields_share(self.body.local_ty(r), f, name)
+                        })
+                    })
                     .map(|(_, l)| *l)
                     .filter(|l| opens(*l))
                     .collect();
@@ -1783,6 +1800,11 @@ impl Checker<'_> {
                     todo.extend(pointee.get(&x).copied());
                 } else if x == r || !self.may_hold_reference(self.body.local_ty(x)) {
                     continue;
+                } else if let Some(fields) = fields_of.get(&x) {
+                    // A value put together here, stored into through a
+                    // reference to it (`c.emit(&s)` for `c = Ctx { out:
+                    // &mut o }`): through the references in its fields too.
+                    todo.extend(fields.iter().map(|(_, l)| *l).filter(|l| opens(*l)));
                 }
                 seen.push(x);
             }
@@ -2069,16 +2091,60 @@ impl Checker<'_> {
             }
             // A closure's call stores what it may through its captures
             // (`|| c.push(&a)`, capturing `&mut c` and `&a`): as such a store
-            // where the closure was made from them.
+            // where the closure was made from them. A closure passed to a
+            // call (`run(|| c.push(&a))`, by value or reference) may be
+            // called there: so is that call. What it stores from its
+            // parameters (`it.for_each(|w| out.push(w.as_str()))`) may come
+            // from any of the call's other arguments; what it reads from
+            // behind them (`|x: &&str| out.push(*x)`), from what those
+            // arguments point to (`behind_params`, once `calls` is known).
+            let mut called: Vec<(Local, u32, Vec<Ty>, Vec<Local>)> = Vec::new();
+            let others = |args: &[Operand], i: usize| -> Vec<Local> {
+                roots(
+                    &mut args
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != i)
+                        .map(|(_, a)| a),
+                )
+            };
+            let closure_root = |a: &Operand| -> Option<Local> {
+                let f = roots(&mut std::iter::once(a)).first().copied()?;
+                Some(pointee.get(&f).copied().unwrap_or(f))
+            };
             if let Terminator::CallClosure {
                 closure,
                 generics,
                 args,
                 ..
             } = &block.terminator
-                && let Some(f) = roots(&mut args.iter().take(1)).first().copied()
+                && let Some(f) = args.first().and_then(closure_root)
             {
-                let f = pointee.get(&f).copied().unwrap_or(f);
+                called.push((f, *closure, generics.clone(), others(args, 0)));
+            }
+            let args: &[Operand] = match &block.terminator {
+                Terminator::Call { args, .. }
+                | Terminator::CallDyn { args, .. }
+                | Terminator::CallPointer { args, .. }
+                | Terminator::CallClosure { args, .. } => args,
+                _ => &[],
+            };
+            for (i, a) in args.iter().enumerate() {
+                if i == 0 && matches!(block.terminator, Terminator::CallClosure { .. }) {
+                    continue;
+                }
+                let Operand::Copy(p) = a else { continue };
+                let mut ty = self.body.place_ty(p);
+                while let Ty::Ref(_, inner) = ty {
+                    ty = *inner;
+                }
+                if let Ty::Closure(id, generics) = ty
+                    && let Some(f) = closure_root(a)
+                {
+                    called.push((f, id, generics, others(args, i)));
+                }
+            }
+            for (f, closure, generics, params) in called {
                 let captured = |name: &str| -> Vec<Local> {
                     fields_of
                         .get(&f)
@@ -2088,8 +2154,26 @@ impl Checker<'_> {
                         .map(|(_, l)| *l)
                         .collect()
                 };
-                for (into, what) in (self.env_stores)(*closure, generics) {
-                    let from = captured(&what);
+                for (into, what) in (self.env_stores)(closure, &generics) {
+                    if what == env_stores::PARAM_TARGET {
+                        if captured(&into).is_empty() {
+                            continue;
+                        }
+                        behind_params.push((outlived_by_store(f, Some(&into)), params.clone()));
+                        continue;
+                    }
+                    let from = if what == env_stores::PARAM {
+                        params.clone()
+                    } else if let Some(name) = what.strip_prefix('*') {
+                        // (What a capture by reference holds, not its
+                        // borrow: `names.push(*n)` for `n: &str`.)
+                        captured(name)
+                            .into_iter()
+                            .map(|l| pointee.get(&l).copied().unwrap_or(l))
+                            .collect()
+                    } else {
+                        captured(&what)
+                    };
                     if from.is_empty() || captured(&into).is_empty() {
                         continue;
                     }
@@ -2135,6 +2219,62 @@ impl Checker<'_> {
                             flows.push((p.local, from));
                         }
                     }
+                }
+            }
+        }
+        // A `&'a mut` put in a struct's field whose referent's type names
+        // `'a` too (`v: &'a mut Vec<&'a i32>`): the borrow lasts as long as
+        // what it points to is used, as rustc's lifetimes say.
+        for (b, block) in self.body.blocks.iter().enumerate() {
+            if !reachable[b] {
+                continue;
+            }
+            for Statement::Assign(dest, rvalue) in &block.statements {
+                if let Rvalue::Aggregate(_, fields) = rvalue {
+                    let ty = self.body.place_ty(dest);
+                    for (name, op) in fields {
+                        if let Operand::Copy(p) = op
+                            && p.projection.is_empty()
+                            && let Some(target) = pointee.get(&p.local)
+                            && self.field_ties_borrow(&ty, name)
+                        {
+                            flows.push((*target, vec![p.local]));
+                        }
+                    }
+                }
+            }
+        }
+        // What the values a closure's parameters may be given point to: the
+        // locals the call's other arguments were borrowed or made from
+        // (`words` for `words.iter()`), not their borrows.
+        for (holders, params) in behind_params {
+            let mut from: Vec<Local> = Vec::new();
+            let mut seen: Vec<Local> = Vec::new();
+            let mut todo = params;
+            while let Some(x) = todo.pop() {
+                if seen.contains(&x) {
+                    continue;
+                }
+                seen.push(x);
+                if let Some(p) = pointee.get(&x) {
+                    from.push(*p);
+                    continue;
+                }
+                let before = todo.len();
+                todo.extend(reborrows.iter().filter(|(d, _)| *d == x).map(|(_, r)| *r));
+                todo.extend(
+                    calls
+                        .iter()
+                        .filter(|(d, _)| *d == x)
+                        .flat_map(|(_, f)| f.iter().copied()),
+                );
+                if todo.len() == before {
+                    from.push(x);
+                }
+            }
+            if !from.is_empty() {
+                for h in holders {
+                    flows.push((h, from.clone()));
                 }
             }
         }
