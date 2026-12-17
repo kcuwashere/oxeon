@@ -1,0 +1,1 @@
+- A `&mut` a method call returns (`v.iter_mut().next().unwrap()`, `v.chunks_mut(2).next()`, `v.first_mut()`, an `iter_mut()` kept in a variable or a `for` loop) keeps the receiver mutably borrowed while it's used: reading the receiver then (`v.len()`) is refused with E0502, as in Rust, instead of accepted.

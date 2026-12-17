@@ -3,9 +3,10 @@
 //! bound makes from an argument's borrow (`T: From<&'a Vec<i32>>`, `T::Out`
 //! for `T: Mk<'a>`), a `Vec` passed as a slice, loans stored through a
 //! cell's borrow or a shared owner (`Rc`), loans a loop keeps from an
-//! earlier turn, and, the other way, a variable assigned anew, which lets go
-//! of what it held. Each program is also Rust: the codes, the places named
-//! and the output are rustc's.
+//! earlier turn, a `&mut` a call returns (`v.iter_mut().next()`), which
+//! keeps its receiver's borrow while it's live, and, the other way, a
+//! variable assigned anew, which lets go of what it held. Each program is
+//! also Rust: the codes, the places named and the output are rustc's.
 
 use oxeon_compiler::format::render;
 use oxeon_runtime::{HostCall, Runtime, RuntimeConfig};
@@ -258,6 +259,42 @@ const REFUSED: &[(&str, &str, &str, &str)] = &[
         "a",
         r#"fn main() { let mut a = 1; let mut v: Vec<&mut i32> = vec![]; for _ in 0..2 { v.clear(); v.push(&mut a); } println!("{}", v.len()); }"#,
     ),
+    (
+        "a_read_while_iter_mut_next_is_live",
+        "E0502",
+        "v",
+        r#"fn main() { let mut v = vec![1, 2, 3, 4]; let a = v.iter_mut().next().unwrap(); println!("{}", v.len()); *a = 1; }"#,
+    ),
+    (
+        "a_read_while_a_chunk_mut_is_live",
+        "E0502",
+        "v",
+        r#"fn main() { let mut v = vec![1, 2, 3, 4]; let a = v.chunks_mut(2).next().unwrap(); println!("{}", v.len()); a[0] = 1; }"#,
+    ),
+    (
+        "a_read_while_first_mut_is_live",
+        "E0502",
+        "v",
+        r#"fn main() { let mut v = vec![1, 2]; let a = v.first_mut(); println!("{:?}", v); if let Some(a) = a { *a = 1; } }"#,
+    ),
+    (
+        "a_read_while_iter_mut_is_live",
+        "E0502",
+        "v",
+        r#"fn main() { let mut v = vec![1, 2]; let mut it = v.iter_mut(); let n = v.len(); it.next(); println!("{}", n); }"#,
+    ),
+    (
+        "a_read_in_a_loop_over_iter_mut",
+        "E0502",
+        "v",
+        r#"fn main() { let mut v = vec![1, 2]; for x in v.iter_mut() { println!("{}", v.len()); *x += 1; } }"#,
+    ),
+    (
+        "a_use_while_a_call_made_mut_is_live",
+        "E0503",
+        "x",
+        r#"fn main() { let mut x = 5; let a = std::convert::identity(&mut x); let y = x; *a = 1; println!("{}", y); }"#,
+    ),
 ];
 
 #[test]
@@ -393,6 +430,21 @@ const ACCEPTED: &[(&str, &str, &str)] = &[
         "a_blocks_tail_temporary_borrowed_by_a_let",
         r#"fn f() -> i32 { 3 } fn main() { let r = { &f() }; let s = { let n = 2; &(f() + n) }; println!("{} {}", r, s); }"#,
         "3 5\n",
+    ),
+    (
+        "a_read_after_a_call_made_muts_last_use",
+        r#"fn main() { let mut v = vec![1, 2, 3, 4]; let a = v.iter_mut().next().unwrap(); *a = 7; println!("{}", v.len()); let c = v.chunks_mut(2).next().unwrap(); c[1] = 8; println!("{:?}", v); }"#,
+        "4\n[7, 8, 3, 4]\n",
+    ),
+    (
+        "a_receivers_read_before_its_call",
+        r#"fn main() { let mut v = vec![1usize]; v.push(v.len()); for _ in 0..2 { v.push(v.len()); let a = v.first_mut().unwrap(); *a += 1; } println!("{:?}", v); }"#,
+        "[3, 1, 2, 3]\n",
+    ),
+    (
+        "call_made_results_that_hold_no_borrow",
+        r#"fn main() { let mut v = vec![1, 2]; let n = v.iter_mut().count(); let m = v.first_mut().map(|x| *x); println!("{} {:?} {}", n, m, v.len()); }"#,
+        "2 Some(1) 2\n",
     ),
 ];
 
