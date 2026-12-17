@@ -993,6 +993,329 @@ pub enum GridAutoFlow {
     RowDense,
     ColumnDense,
 }
+/// The game's `GridTrackRepetition`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GridTrackRepetition {
+    Count(u16),
+    AutoFill,
+    AutoFit,
+}
+/// The game's `MinTrackSizingFunction`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MinTrackSizingFunction {
+    Px(f32),
+    Percent(f32),
+    Em(f32),
+    Rem(f32),
+    MinContent,
+    MaxContent,
+    Auto,
+    VMin(f32),
+    VMax(f32),
+    Vh(f32),
+    Vw(f32),
+}
+/// The game's `MaxTrackSizingFunction`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MaxTrackSizingFunction {
+    Px(f32),
+    Percent(f32),
+    Em(f32),
+    Rem(f32),
+    MinContent,
+    MaxContent,
+    FitContentPx(f32),
+    FitContentPercent(f32),
+    Auto,
+    Fraction(f32),
+    VMin(f32),
+    VMax(f32),
+    Vh(f32),
+    Vw(f32),
+}
+/// The game's `GridTrack`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridTrack {
+    min_sizing_function: MinTrackSizingFunction,
+    max_sizing_function: MaxTrackSizingFunction,
+}
+impl GridTrack {
+    /// `auto` at both ends, as Bevy's `Default`.
+    pub const DEFAULT: GridTrack = GridTrack {
+        min_sizing_function: MinTrackSizingFunction::Auto,
+        max_sizing_function: MaxTrackSizingFunction::Auto,
+    };
+    fn both<T: From<GridTrack>>(min: MinTrackSizingFunction, max: MaxTrackSizingFunction) -> T {
+        T::from(GridTrack { min_sizing_function: min, max_sizing_function: max })
+    }
+    /// A track of this many pixels.
+    pub fn px<T: From<GridTrack>>(value: f32) -> T {
+        GridTrack::both(MinTrackSizingFunction::Px(value), MaxTrackSizingFunction::Px(value))
+    }
+    /// A track of this percentage of the grid's size.
+    pub fn percent<T: From<GridTrack>>(value: f32) -> T {
+        GridTrack::both(MinTrackSizingFunction::Percent(value), MaxTrackSizingFunction::Percent(value))
+    }
+    /// A track of this many times the font size.
+    pub fn em<T: From<GridTrack>>(value: f32) -> T {
+        GridTrack::both(MinTrackSizingFunction::Em(value), MaxTrackSizingFunction::Em(value))
+    }
+    /// A track of this many times the root font size.
+    pub fn rem<T: From<GridTrack>>(value: f32) -> T {
+        GridTrack::both(MinTrackSizingFunction::Rem(value), MaxTrackSizingFunction::Rem(value))
+    }
+    /// A share of the room left (`fr` in CSS), at least its content's minimum.
+    pub fn fr<T: From<GridTrack>>(value: f32) -> T {
+        GridTrack::both(MinTrackSizingFunction::Auto, MaxTrackSizingFunction::Fraction(value))
+    }
+    /// A share of the room left, from zero (`minmax(0, Nfr)` in CSS).
+    pub fn flex<T: From<GridTrack>>(value: f32) -> T {
+        GridTrack::both(MinTrackSizingFunction::Px(0.0), MaxTrackSizingFunction::Fraction(value))
+    }
+    /// A track sized by its content.
+    pub fn auto<T: From<GridTrack>>() -> T {
+        GridTrack::both(MinTrackSizingFunction::Auto, MaxTrackSizingFunction::Auto)
+    }
+    /// A track as small as its content can be.
+    pub fn min_content<T: From<GridTrack>>() -> T {
+        GridTrack::both(MinTrackSizingFunction::MinContent, MaxTrackSizingFunction::MinContent)
+    }
+    /// A track as large as its content wants.
+    pub fn max_content<T: From<GridTrack>>() -> T {
+        GridTrack::both(MinTrackSizingFunction::MaxContent, MaxTrackSizingFunction::MaxContent)
+    }
+    /// Sized by its content, at most this many pixels.
+    pub fn fit_content_px<T: From<GridTrack>>(limit: f32) -> T {
+        GridTrack::both(MinTrackSizingFunction::Auto, MaxTrackSizingFunction::FitContentPx(limit))
+    }
+    /// Sized by its content, at most this percentage.
+    pub fn fit_content_percent<T: From<GridTrack>>(limit: f32) -> T {
+        GridTrack::both(MinTrackSizingFunction::Auto, MaxTrackSizingFunction::FitContentPercent(limit))
+    }
+    /// Between `min` and `max` (`minmax()` in CSS).
+    pub fn minmax<T: From<GridTrack>>(min: MinTrackSizingFunction, max: MaxTrackSizingFunction) -> T {
+        GridTrack::both(min, max)
+    }
+    /// A track of this percentage of the viewport's smaller side.
+    pub fn vmin<T: From<GridTrack>>(value: f32) -> T {
+        GridTrack::both(MinTrackSizingFunction::VMin(value), MaxTrackSizingFunction::VMin(value))
+    }
+    /// A track of this percentage of the viewport's larger side.
+    pub fn vmax<T: From<GridTrack>>(value: f32) -> T {
+        GridTrack::both(MinTrackSizingFunction::VMax(value), MaxTrackSizingFunction::VMax(value))
+    }
+    /// A track of this percentage of the viewport's height.
+    pub fn vh<T: From<GridTrack>>(value: f32) -> T {
+        GridTrack::both(MinTrackSizingFunction::Vh(value), MaxTrackSizingFunction::Vh(value))
+    }
+    /// A track of this percentage of the viewport's width.
+    pub fn vw<T: From<GridTrack>>(value: f32) -> T {
+        GridTrack::both(MinTrackSizingFunction::Vw(value), MaxTrackSizingFunction::Vw(value))
+    }
+}
+
+impl From<GridTrack> for Vec<GridTrack> {
+    /// A list of this one track.
+    fn from(track: GridTrack) -> Vec<GridTrack> { vec![track] }
+}
+
+impl From<GridTrack> for Vec<RepeatedGridTrack> {
+    /// A list of this one track, once.
+    fn from(track: GridTrack) -> Vec<RepeatedGridTrack> { vec![RepeatedGridTrack::from(track)] }
+}
+
+impl From<GridTrack> for GridTrack {
+    /// The same track (Rust's `impl<T> From<T> for T`).
+    fn from(track: GridTrack) -> GridTrack { track }
+}
+/// The game's `RepeatedGridTrack`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepeatedGridTrack {
+    repetition: GridTrackRepetition,
+    tracks: Vec<GridTrack>,
+}
+impl RepeatedGridTrack {
+    fn of<T: From<RepeatedGridTrack>>(repetition: GridTrackRepetition, track: GridTrack) -> T {
+        T::from(RepeatedGridTrack { repetition, tracks: vec![track] })
+    }
+    /// `repetition` tracks of this many pixels.
+    pub fn px<T: From<RepeatedGridTrack>, R: Into<GridTrackRepetition>>(repetition: R, value: f32) -> T {
+        RepeatedGridTrack::of(repetition.into(), GridTrack::px(value))
+    }
+    /// `repetition` tracks of this percentage.
+    pub fn percent<T: From<RepeatedGridTrack>, R: Into<GridTrackRepetition>>(repetition: R, value: f32) -> T {
+        RepeatedGridTrack::of(repetition.into(), GridTrack::percent(value))
+    }
+    /// `repetition` tracks of this many times the font size.
+    pub fn em<T: From<RepeatedGridTrack>, R: Into<GridTrackRepetition>>(repetition: R, value: f32) -> T {
+        RepeatedGridTrack::of(repetition.into(), GridTrack::em(value))
+    }
+    /// `repetition` tracks of this many times the root font size.
+    pub fn rem<T: From<RepeatedGridTrack>, R: Into<GridTrackRepetition>>(repetition: R, value: f32) -> T {
+        RepeatedGridTrack::of(repetition.into(), GridTrack::rem(value))
+    }
+    /// `repetition` tracks sized by their content.
+    pub fn auto<T: From<RepeatedGridTrack>>(repetition: u16) -> T {
+        RepeatedGridTrack::of(GridTrackRepetition::Count(repetition), GridTrack::auto())
+    }
+    /// `repetition` tracks sharing the room left (`fr`).
+    pub fn fr<T: From<RepeatedGridTrack>>(repetition: u16, value: f32) -> T {
+        RepeatedGridTrack::of(GridTrackRepetition::Count(repetition), GridTrack::fr(value))
+    }
+    /// `repetition` tracks sharing the room left, from zero.
+    pub fn flex<T: From<RepeatedGridTrack>>(repetition: u16, value: f32) -> T {
+        RepeatedGridTrack::of(GridTrackRepetition::Count(repetition), GridTrack::flex(value))
+    }
+    /// `repetition` tracks as small as their content can be.
+    pub fn min_content<T: From<RepeatedGridTrack>>(repetition: u16) -> T {
+        RepeatedGridTrack::of(GridTrackRepetition::Count(repetition), GridTrack::min_content())
+    }
+    /// `repetition` tracks as large as their content wants.
+    pub fn max_content<T: From<RepeatedGridTrack>>(repetition: u16) -> T {
+        RepeatedGridTrack::of(GridTrackRepetition::Count(repetition), GridTrack::max_content())
+    }
+    /// `repetition` tracks sized by their content, at most this many pixels.
+    pub fn fit_content_px<T: From<RepeatedGridTrack>>(repetition: u16, limit: f32) -> T {
+        RepeatedGridTrack::of(GridTrackRepetition::Count(repetition), GridTrack::fit_content_px(limit))
+    }
+    /// `repetition` tracks sized by their content, at most this percentage.
+    pub fn fit_content_percent<T: From<RepeatedGridTrack>>(repetition: u16, limit: f32) -> T {
+        RepeatedGridTrack::of(GridTrackRepetition::Count(repetition), GridTrack::fit_content_percent(limit))
+    }
+    /// `repetition` tracks between `min` and `max`.
+    pub fn minmax<T: From<RepeatedGridTrack>, R: Into<GridTrackRepetition>>(
+        repetition: R,
+        min: MinTrackSizingFunction,
+        max: MaxTrackSizingFunction,
+    ) -> T {
+        RepeatedGridTrack::of(repetition.into(), GridTrack::minmax(min, max))
+    }
+    /// `repetition` tracks of this percentage of the viewport's smaller side.
+    pub fn vmin<T: From<RepeatedGridTrack>, R: Into<GridTrackRepetition>>(repetition: R, value: f32) -> T {
+        RepeatedGridTrack::of(repetition.into(), GridTrack::vmin(value))
+    }
+    /// `repetition` tracks of this percentage of the viewport's larger side.
+    pub fn vmax<T: From<RepeatedGridTrack>, R: Into<GridTrackRepetition>>(repetition: R, value: f32) -> T {
+        RepeatedGridTrack::of(repetition.into(), GridTrack::vmax(value))
+    }
+    /// `repetition` tracks of this percentage of the viewport's height.
+    pub fn vh<T: From<RepeatedGridTrack>, R: Into<GridTrackRepetition>>(repetition: R, value: f32) -> T {
+        RepeatedGridTrack::of(repetition.into(), GridTrack::vh(value))
+    }
+    /// `repetition` tracks of this percentage of the viewport's width.
+    pub fn vw<T: From<RepeatedGridTrack>, R: Into<GridTrackRepetition>>(repetition: R, value: f32) -> T {
+        RepeatedGridTrack::of(repetition.into(), GridTrack::vw(value))
+    }
+    /// These tracks, repeated (`repeat()` in CSS).
+    pub fn repeat_many<T: From<RepeatedGridTrack>, R: Into<GridTrackRepetition>, V: Into<Vec<GridTrack>>>(
+        repetition: R,
+        tracks: V,
+    ) -> T {
+        T::from(RepeatedGridTrack { repetition: repetition.into(), tracks: tracks.into() })
+    }
+}
+
+impl From<GridTrack> for RepeatedGridTrack {
+    /// This track, once.
+    fn from(track: GridTrack) -> RepeatedGridTrack {
+        RepeatedGridTrack { repetition: GridTrackRepetition::Count(1), tracks: vec![track] }
+    }
+}
+
+impl From<RepeatedGridTrack> for Vec<RepeatedGridTrack> {
+    /// A list of these tracks only.
+    fn from(track: RepeatedGridTrack) -> Vec<RepeatedGridTrack> { vec![track] }
+}
+
+impl From<u16> for GridTrackRepetition {
+    /// This many times (Bevy's derived `From` for `Count`).
+    fn from(count: u16) -> GridTrackRepetition { GridTrackRepetition::Count(count) }
+}
+
+impl From<i32> for GridTrackRepetition {
+    /// This many times.
+    fn from(count: i32) -> GridTrackRepetition { GridTrackRepetition::Count(count as u16) }
+}
+
+impl From<usize> for GridTrackRepetition {
+    /// This many times.
+    fn from(count: usize) -> GridTrackRepetition { GridTrackRepetition::Count(count as u16) }
+}
+
+impl From<RepeatedGridTrack> for RepeatedGridTrack {
+    /// The same tracks (Rust's `impl<T> From<T> for T`).
+    fn from(track: RepeatedGridTrack) -> RepeatedGridTrack { track }
+}
+/// The game's `GridPlacement`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GridPlacement {
+    start: Option<i16>,
+    span: Option<u16>,
+    end: Option<i16>,
+}
+impl GridPlacement {
+    /// Placed by the grid, one track long.
+    pub const DEFAULT: GridPlacement = GridPlacement { start: None, span: Some(1), end: None };
+    fn index(index: i16, which: &str) -> Option<i16> {
+        if index == 0 {
+            panic!("Invalid {} value of 0.: InvalidZeroIndex", which);
+        }
+        Some(index)
+    }
+    fn spans(span: u16) -> Option<u16> {
+        if span == 0 {
+            panic!("Invalid span value of 0.: InvalidZeroSpan");
+        }
+        Some(span)
+    }
+    /// Placed by the grid, one track long.
+    pub fn auto() -> GridPlacement { GridPlacement::DEFAULT }
+    /// Placed by the grid, `span` tracks long. Panics if `span` is zero.
+    pub fn span(span: u16) -> GridPlacement {
+        GridPlacement { start: None, end: None, span: GridPlacement::spans(span) }
+    }
+    /// From line `start` (negative: from the end), one track long. Panics if `start` is zero.
+    pub fn start(start: i16) -> GridPlacement {
+        GridPlacement { start: GridPlacement::index(start, "start"), span: Some(1), end: None }
+    }
+    /// Up to line `end`, one track long. Panics if `end` is zero.
+    pub fn end(end: i16) -> GridPlacement {
+        GridPlacement { start: None, span: Some(1), end: GridPlacement::index(end, "end") }
+    }
+    /// From line `start`, `span` tracks long.
+    pub fn start_span(start: i16, span: u16) -> GridPlacement {
+        GridPlacement { start: GridPlacement::index(start, "start"), end: None, span: GridPlacement::spans(span) }
+    }
+    /// From line `start` up to line `end`.
+    pub fn start_end(start: i16, end: i16) -> GridPlacement {
+        GridPlacement { start: GridPlacement::index(start, "start"), end: GridPlacement::index(end, "end"), span: None }
+    }
+    /// Up to line `end`, `span` tracks long.
+    pub fn end_span(end: i16, span: u16) -> GridPlacement {
+        GridPlacement { start: None, end: GridPlacement::index(end, "end"), span: GridPlacement::spans(span) }
+    }
+    /// The same, from line `start`.
+    pub fn set_start(mut self, start: i16) -> GridPlacement {
+        self.start = GridPlacement::index(start, "start");
+        self
+    }
+    /// The same, up to line `end`.
+    pub fn set_end(mut self, end: i16) -> GridPlacement {
+        self.end = GridPlacement::index(end, "end");
+        self
+    }
+    /// The same, `span` tracks long.
+    pub fn set_span(mut self, span: u16) -> GridPlacement {
+        self.span = GridPlacement::spans(span);
+        self
+    }
+    /// Its start line, if it has one.
+    pub fn get_start(self) -> Option<i16> { self.start }
+    /// Its end line, if it has one.
+    pub fn get_end(self) -> Option<i16> { self.end }
+    /// Its length in tracks, if it has one.
+    pub fn get_span(self) -> Option<u16> { self.span }
+}
 /// The game's `Node`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
@@ -1032,6 +1355,12 @@ pub struct Node {
     pub row_gap: Val,
     pub column_gap: Val,
     pub grid_auto_flow: GridAutoFlow,
+    pub grid_template_rows: Vec<RepeatedGridTrack>,
+    pub grid_template_columns: Vec<RepeatedGridTrack>,
+    pub grid_auto_rows: Vec<GridTrack>,
+    pub grid_auto_columns: Vec<GridTrack>,
+    pub grid_row: GridPlacement,
+    pub grid_column: GridPlacement,
 }
 /// The game's `Text`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1477,7 +1806,7 @@ pub struct Activate {
 }
 impl Default for Node {
     /// Bevy's default.
-    fn default() -> Node { Node { display: Display::Flex, box_sizing: BoxSizing::BorderBox, position_type: PositionType::Relative, overflow: Overflow { x: OverflowAxis::Visible, y: OverflowAxis::Visible }, scrollbar_width: 0.0, overflow_clip_margin: OverflowClipMargin { visual_box: VisualBox::PaddingBox, margin: 0.0 }, left: Val::Auto, right: Val::Auto, top: Val::Auto, bottom: Val::Auto, width: Val::Auto, height: Val::Auto, min_width: Val::Auto, min_height: Val::Auto, max_width: Val::Auto, max_height: Val::Auto, aspect_ratio: None, align_items: AlignItems::Default, justify_items: JustifyItems::Default, align_self: AlignSelf::Auto, justify_self: JustifySelf::Auto, align_content: AlignContent::Default, justify_content: JustifyContent::Default, direction: InlineDirection::Ltr, margin: UiRect { left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0) }, padding: UiRect { left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0) }, border: UiRect { left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0) }, border_radius: BorderRadius { top_left: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, top_right: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, bottom_right: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, bottom_left: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) } }, flex_direction: FlexDirection::Row, flex_wrap: FlexWrap::NoWrap, flex_grow: 0.0, flex_shrink: 1.0, flex_basis: Val::Auto, row_gap: Val::Px(0.0), column_gap: Val::Px(0.0), grid_auto_flow: GridAutoFlow::Row } }
+    fn default() -> Node { Node { display: Display::Flex, box_sizing: BoxSizing::BorderBox, position_type: PositionType::Relative, overflow: Overflow { x: OverflowAxis::Visible, y: OverflowAxis::Visible }, scrollbar_width: 0.0, overflow_clip_margin: OverflowClipMargin { visual_box: VisualBox::PaddingBox, margin: 0.0 }, left: Val::Auto, right: Val::Auto, top: Val::Auto, bottom: Val::Auto, width: Val::Auto, height: Val::Auto, min_width: Val::Auto, min_height: Val::Auto, max_width: Val::Auto, max_height: Val::Auto, aspect_ratio: None, align_items: AlignItems::Default, justify_items: JustifyItems::Default, align_self: AlignSelf::Auto, justify_self: JustifySelf::Auto, align_content: AlignContent::Default, justify_content: JustifyContent::Default, direction: InlineDirection::Ltr, margin: UiRect { left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0) }, padding: UiRect { left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0) }, border: UiRect { left: Val::Px(0.0), right: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0) }, border_radius: BorderRadius { top_left: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, top_right: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, bottom_right: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) }, bottom_left: CornerRadius { x: Val::Px(0.0), y: Val::Px(0.0) } }, flex_direction: FlexDirection::Row, flex_wrap: FlexWrap::NoWrap, flex_grow: 0.0, flex_shrink: 1.0, flex_basis: Val::Auto, row_gap: Val::Px(0.0), column_gap: Val::Px(0.0), grid_auto_flow: GridAutoFlow::Row, grid_template_rows: Vec::new(), grid_template_columns: Vec::new(), grid_auto_rows: Vec::new(), grid_auto_columns: Vec::new(), grid_row: GridPlacement { start: None, span: Some(1), end: None }, grid_column: GridPlacement { start: None, span: Some(1), end: None } } }
 }
 impl Default for Display {
     /// Bevy's default.
@@ -1546,6 +1875,30 @@ impl Default for FlexWrap {
 impl Default for GridAutoFlow {
     /// Bevy's default.
     fn default() -> GridAutoFlow { GridAutoFlow::Row }
+}
+impl Default for GridTrack {
+    /// Bevy's default.
+    fn default() -> GridTrack { GridTrack { min_sizing_function: MinTrackSizingFunction::Auto, max_sizing_function: MaxTrackSizingFunction::Auto } }
+}
+impl Default for RepeatedGridTrack {
+    /// Bevy's default.
+    fn default() -> RepeatedGridTrack { RepeatedGridTrack { repetition: GridTrackRepetition::Count(1), tracks: vec![GridTrack { min_sizing_function: MinTrackSizingFunction::Auto, max_sizing_function: MaxTrackSizingFunction::Auto }] } }
+}
+impl Default for GridPlacement {
+    /// Bevy's default.
+    fn default() -> GridPlacement { GridPlacement { start: None, span: Some(1), end: None } }
+}
+impl Default for GridTrackRepetition {
+    /// Bevy's default.
+    fn default() -> GridTrackRepetition { GridTrackRepetition::Count(1) }
+}
+impl Default for MinTrackSizingFunction {
+    /// Bevy's default.
+    fn default() -> MinTrackSizingFunction { MinTrackSizingFunction::Auto }
+}
+impl Default for MaxTrackSizingFunction {
+    /// Bevy's default.
+    fn default() -> MaxTrackSizingFunction { MaxTrackSizingFunction::Auto }
 }
 impl Default for BorderRadius {
     /// Bevy's default.
