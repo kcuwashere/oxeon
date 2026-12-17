@@ -329,6 +329,16 @@ impl HeapShape {
                         index(*e)?;
                     }
                 }
+                HeapNode::Table { key, value } => {
+                    for s in [key, value] {
+                        if !s.align.is_power_of_two() || s.align > 8 {
+                            return Err(format!("has memory aligned to {}", s.align));
+                        }
+                        if let Some(e) = s.elem {
+                            index(e)?;
+                        }
+                    }
+                }
             }
         }
         // Children before parents (Kahn's algorithm, from the leaves): a
@@ -355,7 +365,7 @@ impl HeapShape {
                 HeapNode::Array { len, elem, .. } => {
                     unfolded[*elem as usize].saturating_mul(u64::from(*len))
                 }
-                HeapNode::Vec { .. } | HeapNode::Box { .. } => 0,
+                HeapNode::Vec { .. } | HeapNode::Box { .. } | HeapNode::Table { .. } => 0,
             }
             .saturating_add(1);
             if count > Self::MAX_UNFOLDED {
@@ -408,6 +418,32 @@ pub enum HeapNode {
         align: u32,
         inner: Option<u32>,
     },
+    /// A `HashMap<K, V>` (the library's, `std/std.ox`): its slots' states
+    /// a `Vec<u8>` at offset 0 (0 empty, 1 holding an entry, 2 emptied),
+    /// the addresses of its `cap` keys and `cap` values at offsets 12 and
+    /// 16, `cap` at 20 (the states' length). Only the slots holding an
+    /// entry hold values of `key`'s and `value`'s nodes.
+    Table { key: Slots, value: Slots },
+}
+
+/// The keys' or values' slots of a [`HeapNode::Table`]: `size` bytes
+/// each, aligned to `align`, each a value of node `elem` if they hold
+/// pointers themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slots {
+    pub size: u32,
+    pub align: u32,
+    pub elem: Option<u32>,
+}
+
+impl HeapNode {
+    /// The offsets of a [`HeapNode::Table`]'s fields, as the library's
+    /// `HashMap` lays them out: the states (a `Vec<u8>`), keys, values
+    /// and `cap`.
+    pub const TABLE_STATES: u32 = 0;
+    pub const TABLE_KEYS: u32 = 12;
+    pub const TABLE_VALUES: u32 = 16;
+    pub const TABLE_CAP: u32 = 20;
 }
 
 /// The export name of what drops a closure observer's captures

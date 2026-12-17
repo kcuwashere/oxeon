@@ -19,7 +19,7 @@ use oxeon_diagnostics::Span;
 pub const SECTION: &str = "oxeon";
 
 /// The section's format; a module of another one isn't loaded.
-const VERSION: u32 = 12;
+const VERSION: u32 = 13;
 
 /// `compiled`'s module with its metadata, for `bindings` (the host
 /// prelude it was compiled with), in a custom section at its end.
@@ -534,6 +534,14 @@ impl Writer {
                     self.u32(*align);
                     opt(self, *inner);
                 }
+                HeapNode::Table { key, value } => {
+                    self.u8(5);
+                    for s in [key, value] {
+                        self.u32(s.size);
+                        self.u32(s.align);
+                        opt(self, s.elem);
+                    }
+                }
             }
         }
     }
@@ -645,6 +653,19 @@ impl Reader<'_> {
                     align: self.u32()?,
                     inner: opt(self)?,
                 },
+                5 => {
+                    let slots = |r: &mut Self| {
+                        Some(crate::Slots {
+                            size: r.u32()?,
+                            align: r.u32()?,
+                            elem: opt(r)?,
+                        })
+                    };
+                    HeapNode::Table {
+                        key: slots(self)?,
+                        value: slots(self)?,
+                    }
+                }
                 _ => return None,
             });
         }

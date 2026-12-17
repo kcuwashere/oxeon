@@ -26,7 +26,7 @@ pub const SOURCE_EXTENSION: &str = "ox";
 
 pub use oxeon_codegen::{
     ENTITY_OBSERVER, FieldLayout, FunctionInfo, HeapNode, HeapShape, Layout, MethodUse, OBSERVER,
-    OWN_PREFIX, QueryComponent, SystemInfo, SystemParam, VariantLayout, capture_drop_name,
+    OWN_PREFIX, QueryComponent, Slots, SystemInfo, SystemParam, VariantLayout, capture_drop_name,
     is_shared_type, shown_type_names,
 };
 

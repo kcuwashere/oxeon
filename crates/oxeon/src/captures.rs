@@ -229,6 +229,59 @@ pub(crate) fn save_within(
                     }
                 }
             }
+            HeapNode::Table { key, value } => {
+                let field = |offset: u32| at + offset as usize;
+                let (states, keys, values, cap_at) = (
+                    field(HeapNode::TABLE_STATES),
+                    field(HeapNode::TABLE_KEYS),
+                    field(HeapNode::TABLE_VALUES),
+                    field(HeapNode::TABLE_CAP),
+                );
+                let (ptr, len) = (word(&image.bytes, states)?, word(&image.bytes, states + 4)?);
+                word(&image.bytes, states + 8)?;
+                let cap = word(&image.bytes, cap_at)?;
+                if len != cap {
+                    return Err(format!(
+                        "the captures hold a map of {cap} slots with {len} states"
+                    ));
+                }
+                if cap == 0 {
+                    for at in [states, states + 8, keys, values] {
+                        set_word(&mut image.bytes, at, 0)?;
+                    }
+                    continue;
+                }
+                let n = |s: u32| {
+                    (cap as usize)
+                        .checked_mul(s as usize)
+                        .filter(|&n| n <= room)
+                        .ok_or_else(too_much)
+                };
+                let (kn, vn) = (n(key.size)?, n(value.size)?);
+                mem.charge(cap as usize)?;
+                let flags = mem.read(ptr, cap as usize)?;
+                let to = append(&mut image.bytes, &flags, 1)?;
+                set_word(&mut image.bytes, states, to as u32)?;
+                set_word(&mut image.bytes, states + 8, cap)?;
+                image.relocs.push(states as u32);
+                let mut slots = [(keys, key, kn, 0usize), (values, value, vn, 0usize)];
+                for (at, s, n, to) in &mut slots {
+                    let block = mem.read(word(&image.bytes, *at)?, *n)?;
+                    *to = append(&mut image.bytes, &block, s.align)?;
+                    set_word(&mut image.bytes, *at, *to as u32)?;
+                    image.relocs.push(*at as u32);
+                }
+                for i in (0..cap as usize).rev() {
+                    if flags[i] != 1 {
+                        continue;
+                    }
+                    for (_, s, _, to) in slots.iter().rev() {
+                        if let Some(elem) = s.elem {
+                            work.push((elem, to + i * s.size as usize));
+                        }
+                    }
+                }
+            }
             HeapNode::Box { size, align, inner } => {
                 let ptr = word(&image.bytes, at)?;
                 if *size == 0 {
@@ -791,7 +844,7 @@ pub(crate) fn layout_shape(layout: LayoutRef<'_>) -> HeapShape {
             HeapNode::Vec { elem: Some(e), .. } | HeapNode::Box { inner: Some(e), .. } => {
                 *e = swap(*e)
             }
-            HeapNode::Vec { .. } | HeapNode::Box { .. } => {}
+            HeapNode::Vec { .. } | HeapNode::Box { .. } | HeapNode::Table { .. } => {}
         }
     }
     HeapShape { nodes }
