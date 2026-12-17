@@ -1114,6 +1114,12 @@ fn a_lent_query_s_rows_stay_in_the_system() {
         "q: Query<&Text>, mut keep: Local<Option<&'static Text>>) {{ *keep = first(&q); }}{first}"
     ));
     assert!(
+        !ok && seen.contains("error[E0597]: `q` does not live long enough"),
+        "{seen}"
+    );
+    let (ok, seen) =
+        refused("q: Query<&Text>, mut keep: Local<Option<&'static Text>>) { *keep = None; }");
+    assert!(
         !ok && seen.contains("Loaded")
             && seen.contains(
                 "`look` isn't compiled to WebAssembly yet: it takes `Local<Option<&Text>>`: a `Local` holds"

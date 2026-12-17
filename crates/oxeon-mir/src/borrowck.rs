@@ -1222,6 +1222,7 @@ impl Checker<'_> {
                 self.error(d);
             }
         }
+        self.check_stores_into_params(&loans, &carriers, &constant);
 
         // Every use of a local, by where it is: where a borrow is used later.
         let mut uses: Vec<(Span, Local)> = accesses
@@ -1444,6 +1445,9 @@ impl Checker<'_> {
                     || !reaches(loan.at, (b, *at))
                     || carriers[l].contains(local)
                     || carriers[l].contains(&Local::RETURN)
+                    || self
+                        .escapes_into_param(loan, &carriers[l], &constant)
+                        .is_some()
                     || !carriers[l].iter().any(|c| live_before.contains(c))
                 {
                     continue;
@@ -2143,7 +2147,16 @@ impl Checker<'_> {
                 };
                 // What a reference argument through which stores may happen
                 // points to, when that may hold a reference.
+                // (A value read through a reference whose type holds none,
+                // `self.len`, passes no reference to store through.)
+                let plain_value = |a: &Operand| {
+                    matches!(a, Operand::Copy(p) if !p.projection.is_empty()
+                        && !self.may_hold_reference(&self.body.place_ty(p)))
+                };
                 let open = |a: &Operand| -> Option<Local> {
+                    if plain_value(a) {
+                        return None;
+                    }
                     let r = roots(&mut std::iter::once(a)).first().copied()?;
                     let ty = self.body.local_ty(r);
                     (self.stores_through(ty)
@@ -2151,6 +2164,9 @@ impl Checker<'_> {
                     .then_some(r)
                 };
                 for (i, a) in args.iter().enumerate() {
+                    if plain_value(a) {
+                        continue;
+                    }
                     let Some(r) = roots(&mut std::iter::once(a)).first().copied() else {
                         continue;
                     };
