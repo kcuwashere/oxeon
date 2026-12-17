@@ -3516,3 +3516,50 @@ pub fn plugin(app: &mut App) {
     gone.sort();
     assert_eq!(gone, ["drop observer.name", "drop system.name+++"]);
 }
+
+/// A resource of a type holding itself through a `Vec` (a tree, as Bevy's
+/// `FontSource` and its `List`) keeps what it owns across frames, nested
+/// lists included.
+#[test]
+fn a_resource_holding_itself_through_a_vec_keeps_it() {
+    let mut app = game();
+    load(
+        &mut app,
+        r#"
+#[derive(Clone, Debug)]
+struct Node { name: String, kids: Vec<Node> }
+
+#[derive(Resource)]
+struct Tree { root: Node }
+
+fn grow(mut t: ResMut<Tree>) {
+    let n = t.root.kids.len();
+    let leaf = Node { name: format!("k{n}"), kids: Vec::new() };
+    match t.root.kids.last_mut() {
+        Some(last) => last.kids.push(leaf.clone()),
+        None => {}
+    }
+    t.root.kids.push(leaf);
+    println!("{:?}", t.root);
+}
+
+pub fn plugin(app: &mut App) {
+    app.insert_resource(Tree { root: Node { name: String::from("r"), kids: Vec::new() } });
+    app.add_systems(Update, grow);
+}
+"#,
+    )
+    .unwrap();
+    // (The frame it loaded in ran its system too.)
+    let said = run(&mut app, 2);
+    assert_eq!(
+        said,
+        [
+            "Node { name: \"r\", kids: [Node { name: \"k0\", kids: [] }] }",
+            "Node { name: \"r\", kids: [Node { name: \"k0\", kids: [Node { name: \"k1\", kids: [] }] }, Node { name: \"k1\", kids: [] }] }",
+            "Node { name: \"r\", kids: [Node { name: \"k0\", kids: [Node { name: \"k1\", kids: [] }] }, Node { name: \"k1\", kids: [Node { name: \"k2\", kids: [] }] }, Node { name: \"k2\", kids: [] }] }",
+        ],
+        "{:?}",
+        reports(&mut app)
+    );
+}

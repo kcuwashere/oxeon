@@ -1549,10 +1549,16 @@ pub(crate) fn elem_align(e: oxeon_compiler::layout::Elem<'_>) -> usize {
 /// through its structs, enums and `Vec`s' elements. Its node first; empty
 /// for plain data.
 pub(crate) fn layout_shape(layout: LayoutRef<'_>) -> HeapShape {
+    /// A layout's node: being walked (and the node reserved for it if
+    /// it was met again, holding itself through a `Vec`), or done.
+    enum Seen {
+        Walking(Option<u32>),
+        Done(Option<u32>),
+    }
     fn node(
         ty: FieldType<'_>,
         nodes: &mut Vec<Option<HeapNode>>,
-        seen: &mut HashMap<String, Option<u32>>,
+        seen: &mut HashMap<String, Seen>,
     ) -> Option<u32> {
         match ty {
             FieldType::Scalar(_) | FieldType::Handle(_) => None,
@@ -1576,10 +1582,20 @@ pub(crate) fn layout_shape(layout: LayoutRef<'_>) -> HeapShape {
                 ))
             }
             FieldType::Struct(l) | FieldType::Enum(l) => {
-                if let Some(n) = seen.get(l.name()) {
-                    return *n;
+                match seen.get(l.name()) {
+                    Some(Seen::Done(n)) => return *n,
+                    Some(Seen::Walking(Some(n))) => return Some(*n),
+                    // Met inside itself (through a `Vec`, so it owns
+                    // memory): a node of its own, filled when its walk ends.
+                    Some(Seen::Walking(None)) => {
+                        let n = push_none(nodes);
+                        seen.insert(l.name().to_owned(), Seen::Walking(Some(n)));
+                        return Some(n);
+                    }
+                    None => {}
                 }
-                let n = if l.is_enum() {
+                seen.insert(l.name().to_owned(), Seen::Walking(None));
+                let made = if l.is_enum() {
                     let variants: Vec<Vec<(u32, u32)>> = l
                         .variants()
                         .map(|v| fields(v.fields(), nodes, seen))
@@ -1587,12 +1603,20 @@ pub(crate) fn layout_shape(layout: LayoutRef<'_>) -> HeapShape {
                     variants
                         .iter()
                         .any(|v| !v.is_empty())
-                        .then(|| push(nodes, HeapNode::Enum(variants)))
+                        .then_some(HeapNode::Enum(variants))
                 } else {
                     let fs = fields(l.fields(), nodes, seen);
-                    (!fs.is_empty()).then(|| push(nodes, HeapNode::Fields(fs)))
+                    (!fs.is_empty()).then_some(HeapNode::Fields(fs))
                 };
-                seen.insert(l.name().to_owned(), n);
+                let n = match seen.get(l.name()) {
+                    Some(Seen::Walking(Some(n))) => {
+                        // (It holds the `Vec` it was met through.)
+                        nodes[*n as usize] = Some(made.unwrap_or(HeapNode::Fields(Vec::new())));
+                        Some(*n)
+                    }
+                    _ => made.map(|m| push(nodes, m)),
+                };
+                seen.insert(l.name().to_owned(), Seen::Done(n));
                 n
             }
         }
@@ -1600,13 +1624,17 @@ pub(crate) fn layout_shape(layout: LayoutRef<'_>) -> HeapShape {
     fn fields<'a>(
         fs: impl Iterator<Item = Field<'a>>,
         nodes: &mut Vec<Option<HeapNode>>,
-        seen: &mut HashMap<String, Option<u32>>,
+        seen: &mut HashMap<String, Seen>,
     ) -> Vec<(u32, u32)> {
         fs.filter_map(|f| node(f.ty(), nodes, seen).map(|n| (f.offset() as u32, n)))
             .collect()
     }
     fn push(nodes: &mut Vec<Option<HeapNode>>, n: HeapNode) -> u32 {
         nodes.push(Some(n));
+        nodes.len() as u32 - 1
+    }
+    fn push_none(nodes: &mut Vec<Option<HeapNode>>) -> u32 {
+        nodes.push(None);
         nodes.len() as u32 - 1
     }
     let mut nodes = Vec::new();
@@ -1620,15 +1648,14 @@ pub(crate) fn layout_shape(layout: LayoutRef<'_>) -> HeapShape {
         return HeapShape::default();
     };
     let mut nodes: Vec<HeapNode> = nodes.into_iter().map(|n| n.expect("filled")).collect();
-    // The root goes first: it's pushed last, after what it holds.
-    let last = nodes.len() as u32 - 1;
-    debug_assert_eq!(root, last);
+    // The root goes first (it's pushed after what it holds, unless it
+    // holds itself).
     let swap = |i: u32| match i {
-        0 => last,
-        i if i == last => 0,
+        0 => root,
+        i if i == root => 0,
         i => i,
     };
-    nodes.swap(0, last as usize);
+    nodes.swap(0, root as usize);
     for n in &mut nodes {
         match n {
             HeapNode::Fields(fs) => fs.iter_mut().for_each(|f| f.1 = swap(f.1)),

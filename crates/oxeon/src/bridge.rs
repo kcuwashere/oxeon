@@ -1628,6 +1628,10 @@ fn field_value(
                     owner.name()
                 ));
             };
+            if elem.nests_too_deep() && parts.len > 0 {
+                let what = format!("`{}.{name}`", owner.name());
+                return Err(oxeon_compiler::layout::Elem::too_deep(&what));
+            }
             let stride = elem.size();
             let len = parts.len as usize;
             // The host builds a value for each element: charged so, what
@@ -1895,6 +1899,9 @@ fn write_view(
             let ReflectRef::List(list) = v.reflect_ref() else {
                 return Err(format!("`{}` isn't a `Vec`", what()));
             };
+            if elem.nests_too_deep() && !list.is_empty() {
+                return Err(oxeon_compiler::layout::Elem::too_deep(&what()));
+            }
             let len = list.len();
             let stride = elem.size();
             let parts = if len == 0 {
@@ -2596,6 +2603,84 @@ fn spawn(mut commands: Commands) {
         let err =
             write_fields(&value, &mut bag.view_mut(&mut out).unwrap(), &mut heap).unwrap_err();
         assert!(err.contains("more than the mod's memory can hold"), "{err}");
+    }
+
+    /// A type holding itself through a `Vec` (as Bevy's `FontSource`)
+    /// crosses both ways, its `Vec`s nesting up to `MAX_NESTING` deep;
+    /// deeper fails, from the game or the mod, as do a `Vec` pointing at
+    /// itself (however deep the mod's memory would let it go) and a length
+    /// longer than the memory: errors, not a stack overflow.
+    #[test]
+    fn a_type_holding_itself_crosses_checked() {
+        use bevy_reflect::{FromReflect, Reflect, Typed};
+        use oxeon_compiler::layout::MAX_NESTING;
+        #[derive(Reflect, Debug, PartialEq, Clone)]
+        struct Tree {
+            kids: Vec<Tree>,
+        }
+        let nested = |depth: usize| {
+            let mut t = Tree { kids: Vec::new() };
+            for _ in 0..depth {
+                t = Tree { kids: vec![t] };
+            }
+            t
+        };
+        let layouts = Layouts::new([Layout {
+            name: "Tree".to_owned(),
+            size: 12,
+            align: 4,
+            fields: vec![oxeon_compiler::FieldLayout {
+                name: "kids".to_owned(),
+                ty: "Vec<Tree>".to_owned(),
+                offset: 0,
+            }],
+            ..Layout::default()
+        }])
+        .unwrap();
+        let tree = layouts.get("Tree").unwrap();
+        let write = |value: &Tree| {
+            let mut data = Vec::new();
+            let mut out = vec![0u8; 12];
+            let mut heap = Heap::new(&mut data, 1000, 1 << 20);
+            write_fields(value, &mut tree.view_mut(&mut out).unwrap(), &mut heap)
+                .map(|()| (out, data))
+        };
+        let read = |out: &[u8], data: Vec<u8>| {
+            let mut mem = crate::heap::Bytes {
+                base: 1000,
+                bytes: data,
+                left: 1 << 20,
+            };
+            component_value(Tree::type_info(), tree.view(out).unwrap(), &mut mem)
+                .map(|v| Tree::from_reflect(v.as_partial_reflect()).expect("a `Tree`"))
+        };
+        let wide = Tree {
+            kids: vec![nested(2), Tree { kids: Vec::new() }, nested(1)],
+        };
+        for value in [wide, nested(MAX_NESTING)] {
+            let (out, data) = write(&value).unwrap();
+            assert_eq!(read(&out, data), Ok(value));
+        }
+        // From the game: too deep to write (`nested(MAX_NESTING)`'s
+        // innermost `kids` is empty).
+        let err = write(&nested(MAX_NESTING + 1)).unwrap_err();
+        assert!(err.contains("nests `Vec`s more than 16 deep"), "{err}");
+        // From the mod: a `Vec` whose one element is itself.
+        let mut looped = vec![0u8; 12];
+        let parts = |ptr: u32, len: u32| {
+            let mut b = vec![0u8; 12];
+            HeapParts { ptr, len, cap: len }.write(&mut b);
+            b
+        };
+        looped.copy_from_slice(&parts(1000, 1));
+        let err = read(&looped, looped.clone()).unwrap_err();
+        assert!(err.contains("nests `Vec`s more than 16 deep"), "{err}");
+        // A length past what the mod's memory holds.
+        let long = parts(1000, u32::MAX);
+        let err = read(&long, parts(1000, 1)).unwrap_err();
+        assert!(err.contains("more than its memory holds"), "{err}");
+        let err = read(&parts(1000, 2), parts(1000, 1)).unwrap_err();
+        assert!(err.contains("past the mod's memory"), "{err}");
     }
 
     #[test]

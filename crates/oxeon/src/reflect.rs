@@ -967,6 +967,9 @@ fn write_slot(
                 ReflectRef::Array(a) => a.iter().collect(),
                 _ => return Err(wrong()),
             };
+            if elem.nests_too_deep() && !items.is_empty() {
+                return Err(oxeon_compiler::layout::Elem::too_deep(what));
+            }
             let size = elem.size();
             let n = items.len().saturating_mul(size);
             if size == 0 {

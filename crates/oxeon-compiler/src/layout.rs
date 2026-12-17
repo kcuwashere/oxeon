@@ -16,7 +16,9 @@ use std::sync::Arc;
 use crate::{FieldLayout, Layout, VariantLayout};
 
 /// How deep layouts may nest (a struct field laid out by its own layout,
-/// and so on). The host walks them recursively.
+/// and so on), and how many `Vec`s deep a value of a layout that holds
+/// itself through a `Vec` (`FontSource`, whose `List` holds
+/// `FontSource`s) may nest. The host walks them recursively.
 pub const MAX_NESTING: usize = 16;
 
 /// The largest struct a layout may describe: 1 MiB.
@@ -199,7 +201,10 @@ impl HeapParts {
 /// tag, a `u32` at offset 0), an enum's
 /// variants have different names, alignments are powers of two up to
 /// [`MAX_ALIGN`], sizes are at most [`MAX_SIZE`], and no layout contains
-/// itself or nests more than [`MAX_NESTING`] deep.
+/// itself (but as a `Vec`'s elements) or nests more than [`MAX_NESTING`]
+/// deep. A layout holding itself through a `Vec` is walked by value: each
+/// [`Elem`] knows how many `Vec`s deep it is, and one past
+/// [`MAX_NESTING`] has no view ([`Elem::nests_too_deep`]).
 ///
 /// Only [`Layouts::new`] makes one, so a function that takes one can rely on
 /// all of that. Cloning one shares it.
@@ -341,7 +346,10 @@ impl Layouts {
         // once: a layout used by many fields is still walked once, so
         // checking can't take exponential time. `level` is how deep the walk
         // is; it stops past `MAX_NESTING`, so however long a chain of
-        // layouts it's given, it can't overflow the stack.
+        // layouts it's given, it can't overflow the stack. A `Vec` whose
+        // elements are a layout being walked (one holding itself through
+        // the `Vec`) isn't followed: its values' depth is checked as
+        // they're walked ([`Elem::nests_too_deep`]).
         #[derive(Clone, Copy, PartialEq)]
         enum State {
             New,
@@ -364,7 +372,11 @@ impl Layouts {
                     state[i] = State::Visiting;
                     let mut deepest = 0;
                     let inner = kinds[i].iter().chain(variant_kinds[i].iter().flatten());
-                    for j in inner.filter_map(|k| k.layout(elems)) {
+                    for k in inner {
+                        let Some(j) = k.layout(elems) else { continue };
+                        if matches!(k, Kind::Vec(_)) && state[j] == State::Visiting {
+                            continue;
+                        }
                         deepest = deepest
                             .max(depth(j, level + 1, kinds, variant_kinds, elems, state)? + 1);
                     }
@@ -384,7 +396,8 @@ impl Layouts {
             }
         }
         // Which hold a `String` or `Vec`: in depth order, so the layouts a
-        // layout holds are known first (no layout contains itself).
+        // layout holds are mostly known first; again until nothing
+        // changes, for those holding themselves through a `Vec`.
         let mut order: Vec<usize> = (0..list.len()).collect();
         order.sort_by_key(|&i| match state[i] {
             State::Done(d) => d,
@@ -401,14 +414,20 @@ impl Layouts {
                 Kind::Scalar(_) | Kind::String => false,
             }
         }
-        for i in order {
-            let all = || kinds[i].iter().chain(variant_kinds[i].iter().flatten());
-            heap[i] = all().any(|k| match *k {
-                Kind::String | Kind::Vec(_) => true,
-                Kind::Struct(j) | Kind::Enum(j) => heap[j],
-                Kind::Scalar(_) | Kind::Handle(_) => false,
-            });
-            handles[i] = all().any(|k| holds_handle(*k, &elems, &handles));
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &i in &order {
+                let all = || kinds[i].iter().chain(variant_kinds[i].iter().flatten());
+                let h = all().any(|k| match *k {
+                    Kind::String | Kind::Vec(_) => true,
+                    Kind::Struct(j) | Kind::Enum(j) => heap[j],
+                    Kind::Scalar(_) | Kind::Handle(_) => false,
+                });
+                let a = all().any(|k| holds_handle(*k, &elems, &handles));
+                changed |= h != heap[i] || a != handles[i];
+                (heap[i], handles[i]) = (h, a);
+            }
         }
         Ok(Layouts(Arc::new(Checked {
             list,
@@ -425,12 +444,20 @@ impl Layouts {
     /// The layout named `name`.
     pub fn get(&self, name: &str) -> Option<LayoutRef<'_>> {
         let &index = self.0.by_name.get(name)?;
-        Some(LayoutRef { set: self, index })
+        Some(LayoutRef {
+            set: self,
+            index,
+            vecs: 0,
+        })
     }
 
     /// Every layout in the set.
     pub fn iter(&self) -> impl Iterator<Item = LayoutRef<'_>> {
-        (0..self.0.list.len()).map(|index| LayoutRef { set: self, index })
+        (0..self.0.list.len()).map(|index| LayoutRef {
+            set: self,
+            index,
+            vecs: 0,
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -447,6 +474,9 @@ impl Layouts {
 pub struct LayoutRef<'a> {
     set: &'a Layouts,
     index: usize,
+    /// How many `Vec`s deep a value viewed as it is (0 for one viewed
+    /// whole; [`Elem::nests_too_deep`]).
+    vecs: usize,
 }
 
 impl<'a> LayoutRef<'a> {
@@ -477,7 +507,7 @@ impl<'a> LayoutRef<'a> {
     /// Its fields, in the layout's order.
     pub fn fields(self) -> impl ExactSizeIterator<Item = Field<'a>> + 'a {
         let layout = self.layout();
-        let (set, parent) = (self.set, self.index);
+        let (set, parent, vecs) = (self.set, self.index, self.vecs);
         layout
             .fields
             .iter()
@@ -487,6 +517,7 @@ impl<'a> LayoutRef<'a> {
                 parent,
                 raw,
                 kind,
+                vecs,
             })
     }
 
@@ -495,6 +526,7 @@ impl<'a> LayoutRef<'a> {
         OwnedLayout {
             set: self.set.clone(),
             index: self.index,
+            vecs: self.vecs,
         }
     }
 
@@ -523,8 +555,7 @@ impl<'a> LayoutRef<'a> {
 
     /// An enum's variants, by tag (none for a struct).
     pub fn variants(self) -> impl ExactSizeIterator<Item = Variant<'a>> + 'a {
-        let set = self.set;
-        let parent = self.index;
+        let (set, parent, vecs) = (self.set, self.index, self.vecs);
         self.layout()
             .variants
             .iter()
@@ -534,6 +565,7 @@ impl<'a> LayoutRef<'a> {
                 parent,
                 index,
                 raw,
+                vecs,
             })
     }
 
@@ -571,6 +603,7 @@ pub struct Variant<'a> {
     parent: usize,
     index: usize,
     raw: &'a VariantLayout,
+    vecs: usize,
 }
 
 impl<'a> Variant<'a> {
@@ -585,7 +618,7 @@ impl<'a> Variant<'a> {
 
     /// Its fields, after the tag: read with the enum's view.
     pub fn fields(self) -> impl ExactSizeIterator<Item = Field<'a>> + 'a {
-        let (set, parent) = (self.set, self.parent);
+        let (set, parent, vecs) = (self.set, self.parent, self.vecs);
         self.raw
             .fields
             .iter()
@@ -595,6 +628,7 @@ impl<'a> Variant<'a> {
                 parent,
                 raw,
                 kind,
+                vecs,
             })
     }
 
@@ -610,6 +644,7 @@ impl<'a> Variant<'a> {
 pub struct OwnedLayout {
     set: Layouts,
     index: usize,
+    vecs: usize,
 }
 
 impl OwnedLayout {
@@ -617,6 +652,7 @@ impl OwnedLayout {
         LayoutRef {
             set: &self.set,
             index: self.index,
+            vecs: self.vecs,
         }
     }
 }
@@ -629,6 +665,8 @@ pub struct Field<'a> {
     parent: usize,
     raw: &'a FieldLayout,
     kind: Kind,
+    /// Its struct's [`LayoutRef::vecs`].
+    vecs: usize,
 }
 
 /// What a [`Field`] holds.
@@ -649,11 +687,27 @@ pub enum FieldType<'a> {
 pub struct Elem<'a> {
     set: &'a Layouts,
     kind: Kind,
+    /// How many `Vec`s deep its elements are (1 in a `Vec` that isn't in
+    /// one).
+    vecs: usize,
 }
 
 impl<'a> Elem<'a> {
     pub fn ty(self) -> FieldType<'a> {
-        kind_type(self.set, self.kind)
+        kind_type(self.set, self.kind, self.vecs)
+    }
+
+    /// Whether its elements are more than [`MAX_NESTING`] `Vec`s deep: a
+    /// `Vec` of them that isn't empty is refused (its elements have no
+    /// [`view`](Self::view)), as a layout holding itself through a `Vec`
+    /// could otherwise nest as deep as memory allows.
+    pub fn nests_too_deep(self) -> bool {
+        self.vecs > MAX_NESTING
+    }
+
+    /// The error for a value whose `Vec`s nest too deep, `what` naming it.
+    pub fn too_deep(what: &str) -> String {
+        format!("{what} nests `Vec`s more than {MAX_NESTING} deep")
     }
 
     /// Its name: `f32`, `Vec2`, `String`, `Vec<u8>`, ...
@@ -673,27 +727,35 @@ impl<'a> Elem<'a> {
     }
 
     /// An element's bytes: the first [`size`](Self::size) of `bytes`.
-    /// `None` if there are fewer.
+    /// `None` if there are fewer, or it [nests too
+    /// deep](Self::nests_too_deep).
     pub fn view<'b>(self, bytes: &'b [u8]) -> Option<FieldView<'a, 'b>> {
+        if self.nests_too_deep() {
+            return None;
+        }
         Some(field_view(self.ty(), bytes.get(..self.size())?))
     }
 
     /// An element's bytes, to write: as [`view`](Self::view).
     pub fn view_mut<'b>(self, bytes: &'b mut [u8]) -> Option<FieldViewMut<'a, 'b>> {
+        if self.nests_too_deep() {
+            return None;
+        }
         let size = self.size();
         Some(field_view_mut(self.ty(), bytes.get_mut(..size)?))
     }
 }
 
-fn kind_type(set: &Layouts, kind: Kind) -> FieldType<'_> {
+fn kind_type(set: &Layouts, kind: Kind, vecs: usize) -> FieldType<'_> {
     match kind {
         Kind::Scalar(s) => FieldType::Scalar(s),
-        Kind::Struct(index) => FieldType::Struct(LayoutRef { set, index }),
-        Kind::Enum(index) => FieldType::Enum(LayoutRef { set, index }),
+        Kind::Struct(index) => FieldType::Struct(LayoutRef { set, index, vecs }),
+        Kind::Enum(index) => FieldType::Enum(LayoutRef { set, index, vecs }),
         Kind::String => FieldType::String,
         Kind::Vec(e) => FieldType::Vec(Elem {
             set,
             kind: set.0.elems[e],
+            vecs: vecs + 1,
         }),
         Kind::Handle(a) => FieldType::Handle(&set.0.assets[a]),
     }
@@ -741,7 +803,7 @@ impl<'a> Field<'a> {
     }
 
     pub fn ty(self) -> FieldType<'a> {
-        kind_type(self.set, self.kind)
+        kind_type(self.set, self.kind, self.vecs)
     }
 
     pub fn offset(self) -> usize {
@@ -1252,6 +1314,44 @@ mod tests {
             })
             .collect();
         refused(chain, "nests more than");
+    }
+
+    /// A layout may hold itself as a `Vec`'s elements (Bevy's
+    /// `FontSource::List`), directly or through another: values are walked
+    /// no more than [`MAX_NESTING`] `Vec`s deep, an element past that has
+    /// no view. Inline, it's still refused.
+    #[test]
+    fn a_layout_may_hold_itself_through_a_vec() {
+        let set = Layouts::new([layout("T", 12, &[("kids", "Vec<T>", 0)])]).unwrap();
+        let t = set.get("T").unwrap();
+        assert!(t.has_heap());
+        let set2 = Layouts::new([
+            layout("A", 12, &[("b", "B", 0)]),
+            layout("B", 12, &[("a", "Vec<Vec<A>>", 0)]),
+        ])
+        .unwrap();
+        assert!(set2.get("A").unwrap().has_heap());
+        // One `Vec` deeper each time round: the 17th has no view.
+        let bytes = [0u8; 12];
+        let mut view = t.view(&bytes).unwrap();
+        for depth in 1..=MAX_NESTING + 1 {
+            let (_, FieldView::Vec(_, elem)) = view.fields().next().unwrap() else {
+                panic!("`kids` is a `Vec`");
+            };
+            assert_eq!(elem.nests_too_deep(), depth > MAX_NESTING);
+            match elem.view(&bytes) {
+                Some(FieldView::Struct(inner)) => view = inner,
+                Some(_) => panic!("a `T`"),
+                None => assert_eq!(depth, MAX_NESTING + 1),
+            }
+        }
+        refused(
+            vec![
+                layout("A", 12, &[("b", "B", 0)]),
+                layout("B", 12, &[("a", "A", 0)]),
+            ],
+            "contains itself",
+        );
     }
 
     #[test]

@@ -79,7 +79,7 @@ With Bevy's UI plugin in the game, `expose_bevy_to_mods` gives mods Bevy UI too,
 
 - the components `Node`, `Text`, `TextFont` (its `font`, a `FontSource`; `font_size`, a `FontSize`; and `weight`), `ImageNode`, `BackgroundColor` and `BorderColor`, `TextColor`, `ChildOf`, which puts an entity under another, and `Children`, an entity's children in order;
 - images in nodes: `ImageNode::new(assets.load("icon.png"))`, `ImageNode::solid_color`, `with_color`, `with_flip_x`, `with_rect`, `with_mode` (`NodeImageMode::Stretch`, `Sliced`, `Tiled { .. }`), as in Bevy; `ImageNode::default()` holds Bevy UI's transparent image, as Bevy's does, so it compares equal to the game's default node's;
-- fonts: `TextFont::from(assets.load::<Font>("fonts/bold.ttf"))`, `with_font`, `with_family("Fira Sans")`, `TextFont::from("Arial, sans-serif")`, `TextFont::from(GenericFontFamily::Monospace)`, or `font: FontSource::Family("Fira Sans".into())`; a family name is a `String` in the mod (Bevy's `SmolStr`). Loading a font or an image needs the `assets` capability, as any load does;
+- fonts: `TextFont::from(assets.load::<Font>("fonts/bold.ttf"))`, `with_font`, `with_family("Fira Sans")`, `TextFont::from("Arial, sans-serif")`, `TextFont::from(GenericFontFamily::Monospace)`, `font: FontSource::Family("Fira Sans".into())`, or a list of fonts, `FontSource::List(vec![..])` or `FontSource::list([..])`, lists in lists too (a value crossing between the game and a mod nests no more than 16 lists deep: a deeper one fails the call, naming the field); a family name is a `String` in the mod (Bevy's `SmolStr`). Loading a font or an image needs the `assets` capability, as any load does;
 - the types `Node`'s fields use (`Val`, `UiRect`, `BorderRadius`, `FlexDirection`, `JustifyContent`, `AlignItems`, `Display`, `PositionType`, `Overflow`, ...), with Bevy's constructors (`UiRect::all`, `UiRect::axes`, `BorderColor::all`, `Text::new`, `Val::ZERO`) and its functions `px`, `percent`, `vw`, `vh`, `em` and `rem`;
 - Bevy's defaults: each type's `Default` is written from Bevy's own value when the game starts, so `Node { width: px(240), ..default() }` is the node Rust builds (`flex_shrink` 1, `Val::Auto` sizes).
 
@@ -172,7 +172,7 @@ Bevy runs the observers of every press before the button's own, and so do mods. 
 
 A grid is built as in Bevy: `display: Display::Grid` with `grid_template_columns: vec![GridTrack::px(40.0), GridTrack::flex(1.0)]`, `grid_template_rows: RepeatedGridTrack::fr(3, 1.0)`, `grid_row: GridPlacement::span(2)`, and the rest of Bevy's constructors (`GridTrack::minmax`, `RepeatedGridTrack::repeat_many`, `GridPlacement::start_end`, ...). Their fields are private, as in Bevy; `GridPlacement::get_start` and the others read them, and a zero line or span panics with Bevy's message.
 
-Not yet: `FontSource::List` (a list of fonts holds fonts, and what crosses between the game and a mod can't contain itself yet: mods don't see the variant, and a call reading a game's `TextFont` holding one fails, naming it), scrolling, and the other widgets (checkboxes, sliders, ...). Bevy 0.20's own `bevy_ui::Button` and `Interaction` are deprecated, and mods don't get them.
+Not yet: scrolling, and the other widgets (checkboxes, sliders, ...). Bevy 0.20's own `bevy_ui::Button` and `Interaction` are deprecated, and mods don't get them.
 
 ## A mod's own components
 

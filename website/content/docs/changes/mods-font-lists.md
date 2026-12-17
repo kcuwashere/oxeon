@@ -1,0 +1,1 @@
+- Mods get `FontSource::List` (and `FontSource::list`): a `TextFont`'s font may be a list of fonts, lists in lists too, read from the game and written back as in Bevy. A type holding itself through a `Vec` (Bevy's, or a mod's own tree in a resource) now crosses between the game and a mod; a value nesting more than 16 `Vec`s deep fails the call, naming the field.

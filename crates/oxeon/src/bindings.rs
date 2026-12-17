@@ -792,16 +792,13 @@ const BUILTINS: &[Builtin] = {
             )
         },
         // (Neither reflects `Default`: theirs are in the library. `List`
-        // holds `FontSource`s: layouts the host walks can't contain
-        // themselves, so mods don't see it.)
-        Builtin {
-            hidden: &["List"],
-            ..b(
-                "bevy_text::text::FontSource",
-                "Clone, Debug, PartialEq",
-                lib::FONT_SOURCE,
-            )
-        },
+        // holds `FontSource`s: its layout names itself, and values nest
+        // no more than `layout::MAX_NESTING` lists deep.)
+        b(
+            "bevy_text::text::FontSource",
+            "Clone, Debug, PartialEq",
+            lib::FONT_SOURCE,
+        ),
         b(
             "bevy_text::text::GenericFontFamily",
             "Clone, Copy, Debug, PartialEq, Eq, Hash",

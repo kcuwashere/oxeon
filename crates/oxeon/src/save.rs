@@ -654,6 +654,10 @@ fn load_slot(
             let SavedValue::List(items) = v else {
                 return report.mismatched.push(path.to_owned());
             };
+            // (Saved data nesting deeper than a value may doesn't fit.)
+            if elem.nests_too_deep() && !items.is_empty() {
+                return report.mismatched.push(path.to_owned());
+            }
             // Each element starts as the one it replaces (its fields the
             // data lacks kept), or zero; one of the wrong type leaves the
             // whole `Vec` as it was, what its elements added given back.
