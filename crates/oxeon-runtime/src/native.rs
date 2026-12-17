@@ -2321,6 +2321,7 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
                 observer,
                 captures,
                 relocs: Vec::new(),
+                arcs: Vec::new(),
             });
             Ok(())
         },

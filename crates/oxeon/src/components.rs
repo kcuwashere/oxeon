@@ -363,7 +363,11 @@ impl KeptBytes {
     /// with the systems' `Local`s and the components as counted.
     pub fn count(&self, world: &World, mod_path: &str) {
         let mut rooms = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        rooms.retain(|name, _| name.starts_with(LOCAL) || name == COMPONENTS);
+        rooms.retain(|name, _| {
+            name.starts_with(LOCAL)
+                || name == COMPONENTS
+                || name.starts_with(crate::captures::ArcStore::ROOM_NAME)
+        });
         let Some(resources) = world.get_resource::<ModResources>() else {
             return;
         };

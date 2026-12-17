@@ -4596,6 +4596,7 @@ pub mod std {
 
         /// A value owned by every `Arc` that points to it (`Arc::clone`
         /// makes another), dropped when the last one is (Rust's `Arc`).
+        #[lang = "arc"]
         pub struct Arc<T: ?Sized> {
             /// A wide pointer for an `Arc<dyn Trait>`, with the method table.
             ptr: &'static ArcInner<T>,
@@ -4606,6 +4607,11 @@ pub mod std {
         impl<T> crate::From<T> for Arc<T> {
             /// `Arc::new(value)`.
             fn from(value: T) -> Arc<T> { Arc::new(value) }
+        }
+
+        impl<T: crate::Default> crate::Default for Arc<T> {
+            /// `Arc::new(T::default())`.
+            fn default() -> Arc<T> { Arc::new(T::default()) }
         }
 
         impl<T> Arc<T> {
@@ -4734,6 +4740,7 @@ pub mod std {
 
         /// A reference to an `Arc`'s value that doesn't keep it alive
         /// (Rust's `Weak`): `upgrade` gives an `Arc` while one is left.
+        #[lang = "sync_weak"]
         pub struct Weak<T> {
             /// The `ArcInner`, or 0 for `Weak::new()`, which points to nothing.
             ptr: usize,
@@ -4917,6 +4924,7 @@ pub mod std {
         /// which it's used, which gives the lock back when dropped. A
         /// thread that panics holding it poisons it: later `lock`s give
         /// `Err`, with the guard inside.
+        #[lang = "mutex"]
         pub struct Mutex<T: ?Sized> {
             state: atomic::AtomicU32,
             poisoned: atomic::AtomicBool,
@@ -5078,6 +5086,7 @@ pub mod std {
 
         /// A value many threads may read at once, or one may write (Rust's
         /// `RwLock`). A writer that panics holding it poisons it.
+        #[lang = "rw_lock"]
         pub struct RwLock<T> {
             /// How many read it, or `WRITING`.
             state: atomic::AtomicU32,

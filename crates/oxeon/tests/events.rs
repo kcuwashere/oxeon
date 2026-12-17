@@ -2884,6 +2884,104 @@ fn a_mods_closure_observer_keeps_collections_as_rusts_does() {
     assert!(failures(&mut app).is_empty());
 }
 
+static RUST_ARC_DROPS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// [`OBSERVE_ARCS`], in Rust.
+mod observe_arcs_in_rust {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    pub struct Loud(pub u32);
+
+    impl Drop for Loud {
+        fn drop(&mut self) {
+            RUST_ARC_DROPS
+                .lock()
+                .unwrap()
+                .push(format!("drop {}", self.0));
+        }
+    }
+
+    pub fn setup(mut commands: Commands) {
+        let shared = Arc::new(Mutex::new(0u32));
+        let seen = Arc::new(AtomicU32::new(0));
+        let loud = Arc::new(Loud(7));
+        for hp in [10.0f32, 20.0] {
+            let (shared, seen, loud) = (shared.clone(), seen.clone(), loud.clone());
+            commands.spawn(Health { hp, hits: 0 }).observe(
+                move |pressed: On<Pressed>, mut tally: ResMut<Tally>| {
+                    let mut n = shared.lock().unwrap();
+                    *n += pressed.times;
+                    let calls = seen.fetch_add(1, Ordering::SeqCst) + 1;
+                    tally.n = *n * 1000
+                        + calls * 10
+                        + Arc::strong_count(&shared) as u32
+                        + 100 * loud.0
+                        + 1_000_000 * Arc::strong_count(&loud) as u32;
+                },
+            );
+        }
+    }
+}
+
+const OBSERVE_ARCS: &str = r#"
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+struct Loud(u32);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        info!("drop {}", self.0);
+    }
+}
+
+fn setup(mut commands: Commands) {
+    let shared = Arc::new(Mutex::new(0u32));
+    let seen = Arc::new(AtomicU32::new(0));
+    let loud = Arc::new(Loud(7));
+    for hp in [10.0f32, 20.0] {
+        let (shared, seen, loud) = (shared.clone(), seen.clone(), loud.clone());
+        commands.spawn(Health { hp, hits: 0 }).observe(move |pressed: On<Pressed>, mut tally: ResMut<Tally>| {
+            let mut n = shared.lock().unwrap();
+            *n += pressed.times;
+            let calls = seen.fetch_add(1, Ordering::SeqCst) + 1;
+            tally.n = *n * 1000 + calls * 10 + Arc::strong_count(&shared) as u32 + 100 * loud.0 + 1_000_000 * Arc::strong_count(&loud) as u32;
+        });
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#;
+
+/// Closure observers holding clones of one `Arc` share its value across
+/// frames, as in Rust: a write through a `Mutex` or an atomic in one is
+/// seen by the other, `Arc::strong_count` counts both, and the value is
+/// dropped once, as the last observer goes with its entity.
+#[test]
+fn closure_observers_share_an_arc_as_rusts_do() {
+    let mut rust = pressing_game(None::<fn(On<Pressed>)>);
+    rust.add_systems(bevy_app::Startup, observe_arcs_in_rust::setup);
+    rust.update();
+    let expected = press_each(&mut rust);
+    let dropped = std::mem::take(&mut *RUST_ARC_DROPS.lock().unwrap());
+    assert_eq!(dropped, ["drop 7"]);
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let loaded = load(&mut app, OBSERVE_ARCS);
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    assert_eq!(press_each(&mut app), expected);
+    assert!(failures(&mut app).is_empty());
+    assert_eq!(logs(&mut app), dropped);
+    unload(&mut app, "events.ox");
+    assert!(logs(&mut app).is_empty(), "dropped once");
+}
+
 /// Observers are systems to Bevy, which refuses conflicting parameters
 /// in one when it starts it (error[B0001]/[B0002], a panic): a global
 /// observer, an entity's and a closure taking two that conflict aren't
@@ -3200,8 +3298,8 @@ pub fn plugin(app: &mut App) {
         "captures `names`, a `RefCell<Vec<u32>>`: `RefCell<Vec<u32>>` cannot be shared between threads safely (error[E0277] in rustc",
         "captures `shared`, a `Rc<u32>`: `Rc<u32>` cannot be sent between threads safely (error[E0277] in rustc",
         "captures `weak`, a `Weak<u32>`: `Weak<u32>` cannot be sent between threads safely (error[E0277] in rustc",
-        // `std::sync::Weak` is `Send`: refused for another reason.
-        "(an `Weak` shares its value with its clones",
+        // `std::sync::Weak` is `Send`: not kept yet, which rustc doesn't say.
+        "(a `std::sync::Weak` isn't kept between calls yet)",
     ] {
         assert!(
             notes

@@ -277,6 +277,11 @@ impl HeapShape {
         self.nodes.is_empty()
     }
 
+    /// Whether a value of it may hold an `Arc` (one of its nodes is one).
+    pub fn holds_arc(&self) -> bool {
+        self.nodes.iter().any(|n| matches!(n, HeapNode::Arc { .. }))
+    }
+
     /// The most values a node may unfold to within one value (its fields,
     /// their fields, each element of an array; a `Vec` or `Box` counts
     /// one): what the host walks before it reads more memory.
@@ -329,6 +334,15 @@ impl HeapShape {
                         index(*e)?;
                     }
                 }
+                HeapNode::Arc { size, align, inner } => {
+                    // Its counts come first: 8 bytes at least.
+                    if *size < 8 || !align.is_power_of_two() || *align > 8 {
+                        return Err(format!("has an `Arc` of {size} bytes aligned to {align}"));
+                    }
+                    if let Some(e) = inner {
+                        index(*e)?;
+                    }
+                }
                 HeapNode::Table { key, value } => {
                     for s in [key, value] {
                         if !s.align.is_power_of_two() || s.align > 8 {
@@ -373,7 +387,10 @@ impl HeapShape {
                 HeapNode::Array { len, elem, .. } => {
                     unfolded[*elem as usize].saturating_mul(u64::from(*len))
                 }
-                HeapNode::Vec { .. } | HeapNode::Box { .. } | HeapNode::Table { .. } => 0,
+                HeapNode::Vec { .. }
+                | HeapNode::Box { .. }
+                | HeapNode::Arc { .. }
+                | HeapNode::Table { .. } => 0,
             }
             .saturating_add(1);
             if count > Self::MAX_UNFOLDED {
@@ -391,7 +408,7 @@ impl HeapShape {
             }
         }
         if done < n {
-            return Err("holds itself but through a `Vec` or `Box`".to_owned());
+            return Err("holds itself but through a `Vec`, `Box` or `Arc`".to_owned());
         }
         Ok(())
     }
@@ -422,6 +439,17 @@ pub enum HeapNode {
     /// A `Box<T>`: its pointer at offset 0, to `size` bytes aligned to
     /// `align`, a value of node `inner` if it holds pointers itself.
     Box {
+        size: u32,
+        align: u32,
+        inner: Option<u32>,
+    },
+    /// An `Arc<T>` (or `Arc<Mutex<T>>`, ..): its pointer at offset 0, to
+    /// the library's `ArcInner<T>` of `size` bytes aligned to `align`
+    /// (its strong count at offset 0, its weak count at 4, then the
+    /// value), a value of node `inner` if it holds pointers itself. The
+    /// host keeps one block per allocation, by its address, however many
+    /// kept values hold a clone of it (`oxeon`'s `captures::ArcStore`).
+    Arc {
         size: u32,
         align: u32,
         inner: Option<u32>,
