@@ -9,9 +9,20 @@ use oxeon_types::fast::{HashMap, HashSet};
 use super::Checker;
 use crate::{Context, Local, Operand, Place, Projection, Rvalue, Statement, Terminator};
 
+/// In [`closure_stores`]' pairs, a `from` that is one of the closure's
+/// parameters (`|w| out.push(w.as_str())`): what the closure's caller
+/// passes it.
+pub const PARAM: &str = "(param)";
+
+/// A `from` that is a value read from behind one of the closure's
+/// parameters (`|x: &&str| out.push(*x)`): what the values its caller
+/// passes it point to hold, not their borrow.
+pub const PARAM_TARGET: &str = "(behind a param)";
+
 /// For the closure `id` (with these generic arguments): the pairs of
 /// capture fields `(into, from)` such that its body may store what `from`
-/// holds through the reference `into`. Worked out once per closure.
+/// holds (or a parameter, [`PARAM`]) through the reference `into`. Worked
+/// out once per closure.
 pub fn closure_stores(cx: &Context, id: u32, generics: &[Ty]) -> Vec<(String, String)> {
     let key = (id, generics.to_vec());
     let lock = || cx.env_stores.lock().unwrap_or_else(|e| e.into_inner());
@@ -51,6 +62,19 @@ pub fn closure_stores(cx: &Context, id: u32, generics: &[Ty]) -> Vec<(String, St
     stores
 }
 
+/// What a value read from behind a reference that came from `origin`
+/// comes from: [`PARAM_TARGET`] for a parameter, `*n` for capture `n`
+/// (what the local captured holds).
+fn target(origin: String) -> String {
+    if origin == PARAM {
+        PARAM_TARGET.to_string()
+    } else if origin == PARAM_TARGET || origin.starts_with('*') {
+        origin
+    } else {
+        format!("*{origin}")
+    }
+}
+
 impl Checker<'_> {
     /// For a closure's body, [`closure_stores`]: flow-insensitive, each
     /// local with the captures its value may come from.
@@ -74,6 +98,25 @@ impl Checker<'_> {
                 None => from.get(&p.local).cloned().unwrap_or_default(),
             }
         };
+        // What a value read from a place comes from: read from behind a
+        // reference (`*x`, `*env.n` for a capture by reference), what the
+        // reference points to holds, not its borrow.
+        let read = |p: &Place, from: &HashMap<Local, HashSet<String>>| -> HashSet<String> {
+            let o = origins(p, from);
+            let after = match capture(p) {
+                Some(_) => p
+                    .projection
+                    .iter()
+                    .position(|x| matches!(x, Projection::Field { .. }))
+                    .map_or(0, |i| i + 1),
+                None => 0,
+            };
+            if p.projection[after..].contains(&Projection::Deref) {
+                o.into_iter().map(target).collect()
+            } else {
+                o
+            }
+        };
         let operand_places = |ops: &mut dyn Iterator<Item = &Operand>| -> Vec<Place> {
             ops.filter_map(|op| match op {
                 Operand::Copy(p) => Some(p.clone()),
@@ -90,6 +133,18 @@ impl Checker<'_> {
                 _ => Vec::new(),
             }
         };
+        // What an rvalue's value comes from (`&(*x).f` borrows through `x`;
+        // `*x` reads behind it).
+        let value_origins =
+            |rv: &Rvalue, from: &HashMap<Local, HashSet<String>>| -> HashSet<String> {
+                match rv {
+                    Rvalue::Ref(_, p) => origins(p, from),
+                    _ => rvalue_places(rv)
+                        .iter()
+                        .flat_map(|p| read(p, from))
+                        .collect(),
+                }
+            };
         let call_args = |t: &Terminator| -> Vec<Place> {
             match t {
                 Terminator::Call { args, .. }
@@ -99,22 +154,60 @@ impl Checker<'_> {
                 _ => Vec::new(),
             }
         };
-        let mut from: HashMap<Local, HashSet<String>> = HashMap::default();
+        let mut from: HashMap<Local, HashSet<String>> = (1..=self.body.arg_count as u32)
+            .map(Local)
+            .filter(|l| *l != env)
+            .map(|l| (l, HashSet::from_iter([PARAM.to_string()])))
+            .collect();
         let mut changed = true;
         while changed {
             changed = false;
             for block in &self.body.blocks {
-                let mut flows: Vec<(Local, Vec<Place>)> = block
+                let mut flows: Vec<(Local, HashSet<String>)> = block
                     .statements
                     .iter()
-                    .map(|Statement::Assign(dest, rv)| (dest.local, rvalue_places(rv)))
+                    .map(|Statement::Assign(dest, rv)| (dest.local, value_origins(rv, &from)))
                     .collect();
                 if let Some(dest) = block.terminator.dest() {
-                    flows.push((dest.local, call_args(&block.terminator)));
+                    let o = match &block.terminator {
+                        // (As `carriers` reads a call: only from the
+                        // arguments that reach its result, and what's
+                        // behind a reference where the result can't point
+                        // into it: `given.take()`.)
+                        Terminator::Call {
+                            func,
+                            type_args,
+                            args,
+                            ..
+                        } => {
+                            // (A type parameter's values were chosen outside: they
+                            // point into none of the body's locals.)
+                            let result = self.erase_free_params(&self.body.place_ty(dest));
+                            args.iter()
+                                .enumerate()
+                                .filter(|(i, _)| self.reaches_result(func, type_args, *i))
+                                .filter_map(|(_, a)| match a {
+                                    Operand::Copy(p) => Some(p),
+                                    Operand::Const(_) => None,
+                                })
+                                .flat_map(|p| {
+                                    let o = read(p, &from);
+                                    match self.body.place_ty(p) {
+                                        Ty::Ref(_, inner)
+                                            if !self.may_point_into(&result, &inner) =>
+                                        {
+                                            o.into_iter().map(target).collect()
+                                        }
+                                        _ => o,
+                                    }
+                                })
+                                .collect()
+                        }
+                        t => call_args(t).iter().flat_map(|p| read(p, &from)).collect(),
+                    };
+                    flows.push((dest.local, o));
                 }
-                for (dest, places) in flows {
-                    let add: HashSet<String> =
-                        places.iter().flat_map(|p| origins(p, &from)).collect();
+                for (dest, add) in flows {
                     let into = from.entry(dest).or_default();
                     for f in add {
                         changed |= into.insert(f);
@@ -155,10 +248,7 @@ impl Checker<'_> {
                     projection: dest.projection[..last].to_vec(),
                 };
                 if opens(&base) {
-                    let what = rvalue_places(rv)
-                        .iter()
-                        .flat_map(|p| origins(p, &from))
-                        .collect();
+                    let what = value_origins(rv, &from);
                     add(origins(&base, &from), what);
                 }
             }
@@ -190,7 +280,7 @@ impl Checker<'_> {
                         .enumerate()
                         .filter(|(j, _)| *j != i && storable(*j))
                         .flat_map(|(_, b)| operand_places(&mut std::iter::once(b)))
-                        .flat_map(|p| origins(&p, &from))
+                        .flat_map(|p| read(&p, &from))
                         .collect();
                     add(origins(r, &from), what);
                 }

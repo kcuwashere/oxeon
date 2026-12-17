@@ -182,6 +182,11 @@ impl Checker<'_> {
             if at == loan.at {
                 state.insert(born);
                 state.insert(loan.dest);
+                // (What's borrowed may hold its own borrow: `c` for `W { v:
+                // &mut c }` with `v: &'a mut Vec<&'a i32>`.)
+                if carriers.contains(&loan.place.local) && self.ties_own_borrow(loan.dest) {
+                    state.insert(loan.place.local);
+                }
                 state.extend(shared.iter().copied());
                 let opened: Vec<Local> = carriers
                     .iter()

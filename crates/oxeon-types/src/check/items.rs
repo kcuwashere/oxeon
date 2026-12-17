@@ -58,6 +58,7 @@ impl<'a> Tables<'a> {
             supertraits: HashMap::default(),
             own_len: u32::MAX,
             adt_lifetimes: HashSet::default(),
+            adt_field_lifetimes: HashMap::default(),
             adt_param_bounds: HashMap::default(),
             result_borrows: HashMap::default(),
             result_via: HashMap::default(),
@@ -1763,6 +1764,19 @@ pub(super) fn adt_generics(items: &[ast::Item], tables: &mut Tables) {
                 .any(|p| matches!(p, ast::GenericParam::Lifetime { .. }))
             {
                 tables.adt_lifetimes.insert(def);
+                if let ast::ItemKind::Struct(s) = &item.kind
+                    && let ast::VariantData::Named(fs) | ast::VariantData::Tuple(fs) = &s.fields
+                {
+                    let fields = (fs.iter().enumerate())
+                        .map(|(i, f)| {
+                            let mut names = Vec::new();
+                            tables.lifetimes(&f.ty, &mut names);
+                            let name = f.name.as_ref().map_or(i.to_string(), |n| n.name.clone());
+                            (name, names.into_iter().flatten().collect())
+                        })
+                        .collect();
+                    tables.adt_field_lifetimes.insert(def, fields);
+                }
             }
             let bounds = param_bounds(tables, generics);
             tables.adt_param_bounds.insert(def, bounds);

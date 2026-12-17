@@ -157,7 +157,7 @@ impl Tables<'_> {
     }
 
     /// The lifetimes in a type, in order.
-    fn lifetimes(&self, ty: &ast::Ty, out: &mut Vec<Lifetime>) {
+    pub(super) fn lifetimes(&self, ty: &ast::Ty, out: &mut Vec<Lifetime>) {
         match &ty.kind {
             TyKind::Ref { lifetime, ty, .. } => {
                 out.push(name(lifetime.as_ref()));
