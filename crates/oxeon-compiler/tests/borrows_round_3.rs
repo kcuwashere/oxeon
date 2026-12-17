@@ -393,8 +393,8 @@ fn what_rustc_refuses_is_refused() {
 const ACCEPTED: &[(&str, &str, &str)] = &[
     (
         "two_phase_receivers_of_vec_s_own_methods_and_of_slices",
-        r#"fn main() { let mut b = Box::new(vec![1, 2]); b.push(b.len()); let mut v = vec![1usize]; let r = &mut v; r.push(r.len()); let mut w = vec![3, 1, 2]; let s = w.as_mut_slice(); s.swap(0, s.len() - 1); let n = w.len(); w.swap(0, n - 1); w.truncate(w.len() - 1); w.insert(w.len(), 7); println!("{:?} {:?} {:?}", b, v, w); }"#,
-        "[1, 2, 2] [1, 1] [3, 1, 7]\n",
+        r#"fn main() { let mut b = Box::new(vec![1, 2]); b.push(b.len()); let mut v = vec![1usize]; let r = &mut v; r.push(r.len()); let mut w = vec![3, 1, 2]; let s = w.as_mut_slice(); s.swap(0, s.len() - 1); let n = w.len(); w.swap(0, n - 1); w.truncate(w.len() - 1); w.insert(w.len(), 7); w.extend(0..w.len()); println!("{:?} {:?} {:?}", b, v, w); }"#,
+        "[1, 2, 2] [1, 1] [3, 1, 7, 0, 1, 2]\n",
     ),
     (
         "a_whole_value_moved_out",

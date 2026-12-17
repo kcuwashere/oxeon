@@ -2049,6 +2049,7 @@ impl Builder<'_> {
     /// count as its own.
     fn slice_method_on_vec(&self, method: DefId, target: &Ty) -> bool {
         const VEC_OWN: &[&str] = &[
+            "extend",
             "reserve",
             "reserve_exact",
             "try_reserve",
