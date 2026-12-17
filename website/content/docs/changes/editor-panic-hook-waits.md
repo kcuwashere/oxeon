@@ -1,0 +1,1 @@
+- Editor plugins: a wait on the machine (a child, a socket, a file) in a panic hook (`std::panic::set_hook`) no longer holds the editor's frame (it failed with `TimedOut` after 250 ms): the call is suspended as one waiting inside `catch_unwind` is, and the panic goes on once the hook returns.
