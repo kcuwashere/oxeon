@@ -39,10 +39,11 @@ fn shout(mut texts: Query<&mut Text, Without<Label>>, scores: Query<(Entity, &Sc
         }
     }
     let mut loud = move |e: Entity| {
-        if let Ok(mut t) = texts.get_mut(e) {
-            if !t.0.ends_with('!') {
-                t.0.push('!');
-            }
+        let Ok(mut t) = texts.get_mut(e) else {
+            return;
+        };
+        if !t.0.ends_with('!') {
+            t.0.push('!');
         }
     };
     for e in ids {
