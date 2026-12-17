@@ -861,6 +861,13 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
         }
         let (res, lcx) = (self.res, self.lcx);
         let lang = |item| res.lang(item);
+        // `std::rc::Weak`: `Rc`'s neighbour (`std::sync::Weak` is `Arc`'s).
+        let is_rc_weak = |d: DefId| {
+            res.def(d).name == "Weak"
+                && lang(oxeon_types::LangItem::Rc).is_some_and(|rc| {
+                    res.def(rc).parent.is_some() && res.def(rc).parent == res.def(d).parent
+                })
+        };
         let layout = |ty: &Ty| lcx.layout(ty).map_err(|e| format!(": it {e}"));
         let found = match ty {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => None,
@@ -955,13 +962,14 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
             }
             Ty::Adt(d, _)
                 if Some(*d) == lang(oxeon_types::LangItem::Rc)
+                    || is_rc_weak(*d)
                     || (self.sync
                         && [oxeon_types::LangItem::Cell, oxeon_types::LangItem::RefCell]
                             .iter()
                             .any(|l| lang(*l) == Some(*d))) =>
             {
                 let (how, bound) = match self.sync {
-                    true if Some(*d) != lang(oxeon_types::LangItem::Rc) => (
+                    true if Some(*d) != lang(oxeon_types::LangItem::Rc) && !is_rc_weak(*d) => (
                         "shared",
                         "a closure Bevy runs as a system or observer must be `Send + Sync`",
                     ),

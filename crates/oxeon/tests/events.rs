@@ -3169,8 +3169,17 @@ fn setup(mut commands: Commands) {
     commands.spawn(Health { hp: 1.0, hits: 0 }).observe(move |_p: On<Pressed>| {
         info!("{}", names.borrow().len());
     });
+    let weak = Rc::downgrade(&shared);
     commands.spawn(Health { hp: 2.0, hits: 0 }).observe(move |_p: On<Pressed>| {
         info!("{}", *shared);
+    });
+    commands.spawn(Health { hp: 3.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        info!("{}", weak.upgrade().is_some());
+    });
+    let arc = std::sync::Arc::new(4u32);
+    let arc_weak = std::sync::Arc::downgrade(&arc);
+    commands.spawn(Health { hp: 4.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        info!("{}", arc_weak.upgrade().is_some());
     });
 }
 
@@ -3190,6 +3199,9 @@ pub fn plugin(app: &mut App) {
     for refused in [
         "captures `names`, a `RefCell<Vec<u32>>`: `RefCell<Vec<u32>>` cannot be shared between threads safely (error[E0277] in rustc",
         "captures `shared`, a `Rc<u32>`: `Rc<u32>` cannot be sent between threads safely (error[E0277] in rustc",
+        "captures `weak`, a `Weak<u32>`: `Weak<u32>` cannot be sent between threads safely (error[E0277] in rustc",
+        // `std::sync::Weak` is `Send`: refused for another reason.
+        "(an `Weak` shares its value with its clones",
     ] {
         assert!(
             notes

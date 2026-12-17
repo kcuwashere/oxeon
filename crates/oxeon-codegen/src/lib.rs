@@ -335,6 +335,14 @@ impl HeapShape {
                             return Err(format!("has memory aligned to {}", s.align));
                         }
                         if let Some(e) = s.elem {
+                            // Slots of no bytes hold no pointers: one naming
+                            // a node would make the host walk a value per
+                            // slot that takes no room.
+                            if s.size == 0 {
+                                return Err(
+                                    "has a map of slots of no bytes holding pointers".to_owned()
+                                );
+                            }
                             index(e)?;
                         }
                     }
