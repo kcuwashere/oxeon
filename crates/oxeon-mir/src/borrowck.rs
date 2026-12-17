@@ -88,11 +88,12 @@ pub(crate) fn is_copy(res: &Resolution, types: &TypeckResults, ty: &Ty) -> bool 
                 .copied()
                 .zip(args.iter().cloned())
                 .collect();
-            // A query held by value (a system's own, moved in) isn't
-            // `Copy`: two copies would both write its rows.
+            // A query that writes, held by value (a system's own, moved
+            // in), isn't `Copy`: two copies would both write its rows.
+            // Bevy's read-only `Query` is.
             c.captures.iter().all(|cap| {
                 let ty = cap.stored_ty().subst(&map);
-                !matches!(ty, Ty::Query(..)) && is_copy(res, types, &ty)
+                !ty.is_writing_query() && is_copy(res, types, &ty)
             })
         }),
         // A box owns its value: moved, like Rust's.
@@ -201,12 +202,13 @@ impl Checker<'_> {
 
     fn operand_access(&self, op: &Operand, span: Span, accesses: &mut Vec<Access>) {
         if let Operand::Copy(place) = op {
-            // A query by value (the system's own, moved into a closure,
-            // or one a closure's env or a tuple holds) moves: it isn't
-            // `Copy`, so a use after is rustc's E0382. (A lent query read
-            // through its `&Query`, a place ending in a deref, copies that.)
+            // A query that writes, by value (the system's own, moved into
+            // a closure, or one a closure's env or a tuple holds), moves:
+            // Bevy's `Query` is `Copy` only when read-only, so a use after
+            // is rustc's E0382. (A lent query read through its `&Query`, a
+            // place ending in a deref, copies that.)
             let ty = self.body.place_ty(place);
-            let moved_query = matches!(ty, Ty::Query(..))
+            let moved_query = ty.is_writing_query()
                 && !matches!(place.projection.last(), Some(Projection::Deref));
             let kind = if self.is_copy(&ty) && !moved_query {
                 AccessKind::Read

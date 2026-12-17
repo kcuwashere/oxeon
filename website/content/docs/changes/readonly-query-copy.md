@@ -1,0 +1,1 @@
+- Mods: a read-only `Query` (no `&mut` item) is `Copy`, as in Bevy: it can be used after it's moved into a `move` closure, moved into two closures, and a closure holding only read-only queries is `Copy` and `Clone`. A query that writes still moves (E0382).

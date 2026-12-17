@@ -1859,7 +1859,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     && (self.t.res.copy_whatever_args(*d) || args.iter().all(|t| self.is_copy(t)))
             }
             Ty::Param(p) => self.t.copy_params.contains(p),
-            Ty::Str | Ty::Slice(_) | Ty::Query(..) | Ty::Dyn(..) | Ty::Box(_) => false,
+            // Bevy's `Query` is `Copy` when read-only.
+            Ty::Query(..) => !ty.is_writing_query(),
+            Ty::Str | Ty::Slice(_) | Ty::Dyn(..) | Ty::Box(_) => false,
             Ty::Closure(..) => self.closure_is(ty, true),
             // Known once the type is: `vec![x; n]` of an `I::Item`.
             Ty::Assoc(..) => match self.t.normalize(ty) {

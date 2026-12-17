@@ -267,6 +267,13 @@ pub(crate) fn fill_array_lengths(declared: &Ty, actual: &Ty) -> Ty {
 }
 
 impl Ty {
+    /// Whether the type is a query with a `&mut` item: Bevy's `Query` is
+    /// `Copy` and `Clone` only when read-only (two copies of one that
+    /// writes would both write its rows).
+    pub fn is_writing_query(&self) -> bool {
+        matches!(self, Ty::Query(items, _) if items.iter().any(|(m, _)| *m))
+    }
+
     /// Whether the type contains no [`Ty::Unknown`] or unsolved variables.
     pub fn is_known(&self) -> bool {
         match self {

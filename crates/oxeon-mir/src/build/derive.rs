@@ -520,6 +520,8 @@ impl Builder<'_> {
             return Ok(self.rvalue_temp(ty.clone(), Rvalue::Duplicate(place)));
         }
         match ty {
+            // Bevy's read-only `Query` is `Copy`: its rows and count.
+            Ty::Query(..) if !ty.is_writing_query() => Ok(Operand::Copy(place)),
             Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::Vec) => {
                 self.vec_call("clone", place, None, ty, ty.clone())
             }
