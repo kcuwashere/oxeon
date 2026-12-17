@@ -823,7 +823,7 @@ impl<T> Vec<T> {
         if self.len < other.len { -1 } else if self.len > other.len { 1 } else { 0 }
     }
     /// The last element, to change, if there is one.
-    pub fn last_mut(&mut self) -> Option<&mut T> { if self.len == 0 { None } else { self.get_mut(self.len - 1) } }
+    pub fn last_mut(&mut self) -> Option<&mut T> { let n = self.len; if n == 0 { None } else { self.get_mut(n - 1) } }
     /// The first element, to change, if there is one.
     pub fn first_mut(&mut self) -> Option<&mut T> { self.get_mut(0) }
     /// Inserts `value` at `index`, moving the elements after it along.
