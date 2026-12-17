@@ -1201,6 +1201,7 @@ impl Checker<'_> {
                 );
             }
         }
+        self.check_own_lifetimes(&loans, &carriers, &constant, reachable);
         for (l, loan) in loans.iter().enumerate() {
             // A reference to a local mustn't outlive the function.
             if carriers[l].contains(&Local::RETURN)
@@ -2269,6 +2270,18 @@ impl Checker<'_> {
                 && let Some(f) = args.first().and_then(closure_root)
             {
                 called.push((f, *closure, generics.clone(), others(args, 0), false));
+                // Called right here, what it stores from one parameter into
+                // another (`|x: &mut Vec<_>, y| x.push(y)`) goes from that
+                // argument behind the other.
+                for (into, what) in (self.env_stores)(*closure, generics) {
+                    if let (Some(i), Some(j)) = (
+                        env_stores::param_index(&into),
+                        env_stores::param_index(&what),
+                    ) {
+                        let arg = |k: usize| roots(&mut args.get(k + 1).into_iter());
+                        arg_stores.push((arg(j), arg(i)));
+                    }
+                }
             }
             let args: &[Operand] = match &block.terminator {
                 Terminator::Call { args, .. }

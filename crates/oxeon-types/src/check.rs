@@ -486,6 +486,20 @@ pub struct ClosureInfo {
     /// Calling it changes what it captured (Rust's `FnMut`), so its variable
     /// must be `mut`. Known with the captures.
     pub changes: bool,
+    /// For each parameter: whether what it points to has lifetimes of the
+    /// closure's own, which only `'static` outlives (rustc's late-bound
+    /// regions): a reference written without a lifetime inside the
+    /// reference the parameter is (`|x: &mut Vec<&str>|`), in a closure no
+    /// `Fn` bound gives a signature (`let f = |..| ..;`).
+    pub own_lifetimes: Vec<bool>,
+    /// For each parameter: whether it is a reference written without a
+    /// lifetime (`|k: &Vec<&'static str>|`) in such a closure: its own
+    /// lifetime too, so its argument's borrow goes into no other parameter
+    /// (only what's behind it may, `x.extend(k.iter().copied())`).
+    pub own_ref: Vec<bool>,
+    /// For each parameter: whether its type was left out (`|x|`), so its
+    /// lifetimes are the caller's.
+    pub untyped: Vec<bool>,
 }
 
 /// A place a closure uses from outside it: a variable, or a part of one
@@ -1691,6 +1705,10 @@ struct FnCx<'t, 'a> {
     /// The signature a closure argument is expected to have, from the
     /// callee's `Fn` bound (so `|v| v + 1` gets its parameter types).
     expected_closure: Option<(Vec<Ty>, Ty)>,
+    /// The closure being checked is a `let`'s whole value, with no type
+    /// written for it (`let f = |x: &mut Vec<&str>| ..;`): nothing gives
+    /// it a signature but its own parameters.
+    closure_unexpected: bool,
     diagnostics: Vec<Diagnostic>,
     ret: Ty,
     /// The return type as written, for a label at it.

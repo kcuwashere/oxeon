@@ -401,6 +401,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             explicit_owner: None,
             vec_elements: None,
             expected_closure: None,
+            closure_unexpected: false,
             diagnostics: Vec::new(),
             ret: Ty::Unknown,
             ret_span: None,
@@ -710,7 +711,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     };
                     if let Some(init) = &l.init {
                         let first_call = self.bounded_calls.len();
+                        self.closure_unexpected =
+                            l.ty.is_none() && matches!(init.kind, ExprKind::Closure(_));
                         let t = self.expr_expecting(init, &declared);
+                        self.closure_unexpected = false;
                         // `let a: u8 = "text";`: the annotation says so.
                         self.cause =
                             l.ty.as_ref()
@@ -1059,6 +1063,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 // (Below, once everything else is known.)
                 captures: Vec::new(),
                 changes: false,
+                own_lifetimes: info.own_lifetimes.clone(),
+                own_ref: info.own_ref.clone(),
+                untyped: info.untyped.clone(),
             };
             out.closures.insert(*id, info);
         }
