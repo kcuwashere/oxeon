@@ -72,6 +72,9 @@ pub(crate) struct LoadedMod {
     pub system_captures: Mutex<HashMap<String, Result<crate::captures::Image, String>>>,
     /// What its resources own, kept by the host between calls.
     pub kept_bytes: crate::components::KeptBytes,
+    /// The `Arc`s its kept values hold (closure observers' captures,
+    /// `Local`s, closure systems' captures), shared between them.
+    pub arcs: std::sync::Arc<crate::captures::ArcShared>,
     /// Those of them that are components, resolved when the mod loaded,
     /// so commands are checked without the world.
     pub components: HashMap<String, Result<ComponentRef, String>>,
@@ -351,12 +354,14 @@ fn observed_entities(calls: &[HostCall]) -> Vec<crate::events::Room> {
                 entity,
                 captures,
                 relocs,
+                arcs,
                 ..
             } => Some(crate::events::Room {
                 key: *entity,
                 bytes: captures
                     .len()
-                    .saturating_add(relocs.len().saturating_mul(4)),
+                    .saturating_add(relocs.len().saturating_mul(4))
+                    .saturating_add(arcs.len().saturating_mul(8)),
             }),
             _ => None,
         })
@@ -730,6 +735,9 @@ fn keep_system_captures(world: &World, m: &LoadedMod, instance: &mut ModInstance
     // rest aren't copied either.
     let mut total = 0usize;
     let mut over = false;
+    // The `Arc`s they hold, shared between them (no other call of the
+    // mod runs yet).
+    let mut arcs = m.arcs.enter().ok();
     for info in m.systems.iter() {
         let Some(oxeon_compiler::SystemParam::Captures { size, heap, .. }) = info.params.first()
         else {
@@ -775,9 +783,18 @@ fn keep_system_captures(world: &World, m: &LoadedMod, instance: &mut ModInstance
                 );
             }
             let root = mem.read(at as u32, *size as usize)?;
-            crate::captures::save_within(heap, root, &mut mem, left, &|| {
-                crate::components::KeptBytes::too_much(cap)
-            })
+            let too_much = || crate::components::KeptBytes::too_much(cap);
+            match &mut arcs {
+                Some(arcs) if heap.holds_arc() => crate::captures::save_sharing(
+                    heap,
+                    root,
+                    &mut mem,
+                    left,
+                    &too_much,
+                    arcs.saving(),
+                ),
+                _ => crate::captures::save_within(heap, root, &mut mem, left, &too_much),
+            }
         })();
         match &image {
             Ok(image) if image.room() <= left => total += image.room(),
@@ -789,6 +806,33 @@ fn keep_system_captures(world: &World, m: &LoadedMod, instance: &mut ModInstance
             image => image,
         };
         kept.insert(info.name.clone(), image);
+    }
+    // The blocks they point to, within what's left of the cap.
+    if let Some(mut arcs) = arcs {
+        let mut mem = crate::heap::Live::new(instance, memory, &m.handles, &registry);
+        let too_much = || crate::components::KeptBytes::too_much(cap);
+        let left = cap.saturating_sub(total);
+        let read = arcs
+            .read_blocks(&mut mem, left, &too_much)
+            .and_then(|room| m.kept_bytes.set(&[(arcs.room_name(), room)], cap).map(drop));
+        match read {
+            Ok(()) => {
+                let new: Vec<&[(u32, u32)]> = kept
+                    .values()
+                    .filter_map(|i| i.as_ref().ok().map(|i| &i.arcs[..]))
+                    .collect();
+                arcs.commit(&new, &[]);
+                arcs.done();
+            }
+            // (Those holding one aren't kept.)
+            Err(e) => {
+                for image in kept.values_mut() {
+                    if image.as_ref().is_ok_and(|i| !i.arcs.is_empty()) {
+                        *image = Err(e.clone());
+                    }
+                }
+            }
+        }
     }
     *m.system_captures.lock().unwrap_or_else(|e| e.into_inner()) = kept;
 }
@@ -1238,10 +1282,12 @@ fn apply_each(
                 observer,
                 captures,
                 relocs,
+                arcs,
             } => {
                 let image = crate::captures::Image {
                     bytes: captures,
                     relocs,
+                    arcs,
                 };
                 // (Its room, reserved by `check_commands`: given back
                 // here, and taken for its observer if one is spawned.)
@@ -1297,6 +1343,7 @@ fn apply_each(
                             image,
                             m.observer_counts.clone(),
                             drop.clone().map(|d| (d, m.capture_drops.clone())),
+                            m.arcs.clone(),
                         ))
                     }
                     _ => None,
@@ -2166,6 +2213,7 @@ fn spawn(mut commands: Commands) {
             locals: Default::default(),
             system_captures: Default::default(),
             kept_bytes: Default::default(),
+            arcs: crate::captures::ArcShared::new(Default::default()),
             components,
             message_fns: HashMap::new(),
             message_types: HashMap::new(),

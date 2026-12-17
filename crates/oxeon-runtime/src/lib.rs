@@ -866,6 +866,9 @@ pub enum HostCall {
         /// copies what they point to with the closure value and puts it
         /// back in the module's memory elsewhere: none from the module.
         relocs: Vec<u32>,
+        /// Where `captures` holds `Arc`s the host keeps apart (left 0),
+        /// and the blocks they point to: none from the module.
+        arcs: Vec<(u32, u32)>,
     },
     /// `AssetServer::load`: loads the asset at `path` (the bytes the mod
     /// gave, not yet checked to be text) as the asset type with index `ty`

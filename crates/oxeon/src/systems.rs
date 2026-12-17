@@ -741,6 +741,15 @@ impl Drop for Locals {
                     .keys()
                     .map(|&p| crate::components::KeptBytes::local_name(*runner, p)),
             );
+            // Those without one go with the system, their `Arc`s too.
+            let in_call = set.in_call;
+            for (_, image) in set.values.drain() {
+                if in_call {
+                    m.arcs.let_go_lent(image);
+                } else {
+                    m.arcs.let_go(&image);
+                }
+            }
         }
     }
 }
@@ -815,6 +824,9 @@ struct Prepared {
     kept_at: Vec<(usize, usize, Entity)>,
     /// Where its `Local`s are in the call's data, and their parameter.
     locals_at: Vec<(usize, usize)>,
+    /// Its hold on the mod's `Arc`s, if its captures or `Local`s may
+    /// hold one: from placing them until they're saved back.
+    arcs: Option<crate::captures::ArcCall>,
     fuel: u64,
     budget: u64,
     limit: usize,
@@ -925,6 +937,7 @@ fn start_locals(
     instance: &mut oxeon_runtime::ModInstance,
     frame: u64,
     registry: &TypeRegistry,
+    mut arcs: Option<&mut crate::captures::ArcCall>,
 ) -> Result<(), Failed> {
     let host = |e: String| (CallFailure::from(e), Vec::new());
     let Some((_, runner)) = &locals.owner else {
@@ -984,19 +997,24 @@ fn start_locals(
         }
         let cap = crate::components::KeptBytes::cap(limit);
         let mut mem = Live::new(instance, limit, &m.handles, registry);
+        let too_much = || crate::components::KeptBytes::too_much(cap);
         let image = (|| {
             let root = mem.read(base as u32, *size)?;
-            crate::captures::save_within(heap, root, &mut mem, cap, &|| {
-                crate::components::KeptBytes::too_much(cap)
-            })
+            crate::captures::save_kept(heap, root, &mut mem, cap, &too_much, arcs.as_deref_mut())
         })()
         .map_err(host)?;
         let name = crate::components::KeptBytes::local_name(runner, index);
+        let mut rooms = vec![(name, image.room())];
+        // The `Arc`s it holds (an `Arc<T>`'s `Default`), kept with it.
+        if let Some(arcs) = arcs.as_deref_mut().filter(|_| !image.arcs.is_empty()) {
+            let room = arcs.read_blocks(&mut mem, cap, &too_much).map_err(host)?;
+            rooms.push((arcs.room_name(), room));
+        }
         // (Counted from here on: `Locals`' drop forgets it.)
-        let _ = m
-            .kept_bytes
-            .set(&[(name, image.room())], cap)
-            .map_err(host)?;
+        let _ = m.kept_bytes.set(&rooms, cap).map_err(host)?;
+        if let Some(arcs) = arcs.as_deref_mut() {
+            arcs.commit(&[&image.arcs], &[]);
+        }
         locals.lock().values.insert(index, image);
     }
     Ok(())
@@ -1058,7 +1076,26 @@ impl Call<'_, '_, '_, '_, '_> {
         let mut kept_at = Vec::new();
         // Its `Local`s, as placed: the first call starts them.
         let mut locals_at = Vec::new();
-        start_locals(m, params, &mut state.locals, instance, frame, registry)?;
+        // Its captures and `Local`s holding `Arc`s: the mod's other calls
+        // holding them wait until this one saved them back.
+        let holds_arcs = params.iter().any(|p| match p {
+            Param::Captures { heap, .. } | Param::Local { heap, .. } => heap.holds_arc(),
+            _ => false,
+        });
+        let mut arcs = if holds_arcs {
+            Some(m.arcs.enter().map_err(host)?)
+        } else {
+            None
+        };
+        start_locals(
+            m,
+            params,
+            &mut state.locals,
+            instance,
+            frame,
+            registry,
+            arcs.as_mut(),
+        )?;
         let (last_run, this_run) = (ticks.last_run(), ticks.this_run());
 
         for (index, param) in params.iter().enumerate() {
@@ -1155,7 +1192,11 @@ impl Call<'_, '_, '_, '_, '_> {
                         return Err(host("the captures are larger than the mod's memory".into()));
                     }
                     if let Some(image) = image {
-                        image.place(&mut buf, base).map_err(host)?;
+                        match &mut arcs {
+                            Some(arcs) => arcs.place(image, &mut buf, base),
+                            None => image.place(&mut buf, base),
+                        }
+                        .map_err(host)?;
                     }
                     captures_at = Some((at, index));
                     args.push(Value::I32((base + at) as i32));
@@ -1176,7 +1217,11 @@ impl Call<'_, '_, '_, '_, '_> {
                     if at + bytes > limit {
                         return Err(host("a `Local` is larger than the mod's memory".into()));
                     }
-                    image.place(&mut buf, base).map_err(host)?;
+                    match &mut arcs {
+                        Some(arcs) => arcs.place(image, &mut buf, base),
+                        None => image.place(&mut buf, base),
+                    }
+                    .map_err(host)?;
                     locals_at.push((at, index));
                     args.push(Value::I32((base + at) as i32));
                 }
@@ -1465,6 +1510,7 @@ impl Call<'_, '_, '_, '_, '_> {
             captures_at,
             kept_at,
             locals_at,
+            arcs,
             fuel,
             budget,
             limit,
@@ -1600,6 +1646,7 @@ impl Call<'_, '_, '_, '_, '_> {
             captures_at,
             kept_at,
             locals_at,
+            mut arcs,
             fuel,
             budget,
             limit,
@@ -1645,9 +1692,17 @@ impl Call<'_, '_, '_, '_, '_> {
         // What the closures it observes entities with capture, copied
         // whole while the call's memory is still there.
         let mut calls = calls;
-        if let Err(e) = crate::captures::save_observed(m, &mut calls, &mut mem) {
+        // (Held for those holding `Arc`s too, if its own values didn't.)
+        if arcs.is_none() && crate::captures::observes_arcs(m, &calls) {
+            match m.arcs.enter() {
+                Ok(call) => arcs = Some(call),
+                Err(e) => return Err((e.into(), calls)),
+            }
+        }
+        if let Err(e) = crate::captures::save_observed(m, &mut calls, &mut mem, arcs.as_mut()) {
             // Those it copied whole are dropped, as the commands keeping
-            // them won't apply.
+            // them won't apply (those holding `Arc`s, never kept, go).
+            crate::captures::forget_arcs(&mut calls);
             crate::captures::drop_unapplied(m, &mut calls);
             return Err((e.into(), calls));
         }
@@ -1671,7 +1726,12 @@ impl Call<'_, '_, '_, '_, '_> {
             let captures = match captures_at.map(|(at, p)| (at, &params[p])) {
                 Some((at, Param::Captures { size, heap })) => {
                     let root = mem.read((base + at) as u32, *size)?;
-                    Some(crate::captures::save(heap, root, &mut mem)?)
+                    Some(crate::captures::save_captures(
+                        heap,
+                        root,
+                        &mut mem,
+                        arcs.as_mut(),
+                    )?)
                 }
                 _ => None,
             };
@@ -1721,9 +1781,14 @@ impl Call<'_, '_, '_, '_, '_> {
                     unreachable!("a `Local`'s parameter")
                 };
                 let root = mem.read((base + at) as u32, *size)?;
-                let image = crate::captures::save_within(heap, root, &mut mem, cap, &|| {
-                    crate::components::KeptBytes::too_much(cap)
-                })?;
+                let image = crate::captures::save_kept(
+                    heap,
+                    root,
+                    &mut mem,
+                    cap,
+                    &|| crate::components::KeptBytes::too_much(cap),
+                    arcs.as_mut(),
+                )?;
                 if let Some((_, runner)) = &state.locals.owner {
                     rooms.push((
                         crate::components::KeptBytes::local_name(*runner, p),
@@ -1731,6 +1796,14 @@ impl Call<'_, '_, '_, '_, '_> {
                     ));
                 }
                 locals.push((p, image));
+            }
+            // The `Arc`s they hold, read once each, with the room they
+            // take, counted with the resources.
+            if let Some(arcs) = arcs.as_mut() {
+                let room = arcs.read_blocks(&mut mem, cap, &|| {
+                    crate::components::KeptBytes::too_much(cap)
+                })?;
+                rooms.push((arcs.room_name(), room));
             }
             // (Counted last, below, once every other check passed: a
             // call failing after this keeps the old copies.)
@@ -1925,6 +1998,32 @@ impl Call<'_, '_, '_, '_, '_> {
                         kept.in_call = false;
                     }
                     let mut set = state.locals.lock();
+                    // Its `Arc`s as it left them: those of the values kept
+                    // hold them (its `observe`s' too, whether or not they
+                    // apply: one that doesn't drops its closure).
+                    if let Some(mut arcs) = arcs.take() {
+                        let mut new: Vec<&[(u32, u32)]> = Vec::new();
+                        let mut dropped: Vec<&[(u32, u32)]> = Vec::new();
+                        if captures_at.is_some()
+                            && let Some(kept) = &state.captures
+                        {
+                            new.push(&kept.image.arcs);
+                        }
+                        for (_, image) in &locals {
+                            if set.gone {
+                                dropped.push(&image.arcs);
+                            } else {
+                                new.push(&image.arcs);
+                            }
+                        }
+                        for call in &calls {
+                            if let HostCall::Observe { arcs: held, .. } = call {
+                                new.push(held);
+                            }
+                        }
+                        arcs.commit(&new, &dropped);
+                        arcs.done();
+                    }
                     if set.gone {
                         // (A call that waited on the machine while its mod
                         // was unloaded, which dropped its `Local`s: what it
@@ -1947,6 +2046,7 @@ impl Call<'_, '_, '_, '_, '_> {
                     // fail as holding a handle the mod wasn't given, and its
                     // next call loads the path again. Rare, and no worse.)
                     m.handles.forget(&loads);
+                    crate::captures::forget_arcs(&mut calls);
                     crate::captures::drop_unapplied(m, &mut calls);
                     return Err((e.into(), calls));
                 }
@@ -2263,12 +2363,15 @@ impl Runner {
         if let Some(SystemParam::Captures { .. }) = system.params.first()
             && system.schedule.as_deref() != Some(ENTITY_OBSERVER)
         {
-            let given = m
-                .system_captures
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&system.name)
-                .cloned();
+            // (Taken if it holds `Arc`s: the `Local` holds them now, as
+            // the system holds the closure in Rust.)
+            let given = {
+                let mut all = m.system_captures.lock().unwrap_or_else(|e| e.into_inner());
+                match all.get(&system.name) {
+                    Some(Ok(image)) if !image.arcs.is_empty() => all.remove(&system.name),
+                    given => given.cloned(),
+                }
+            };
             let limit = m.runtime.config().max_memory_bytes;
             let cap = crate::components::KeptBytes::cap(limit);
             let kept = given
@@ -2455,6 +2558,11 @@ impl Runner {
                         ran
                     }
                     std::task::Poll::Pending => {
+                        // Holding the mod's `Arc`s, it keeps them until it
+                        // ends: the mod's other calls don't run meanwhile.
+                        if let Some(arcs) = &prepared.arcs {
+                            arcs.waits();
+                        }
                         *pending = Some(Pending {
                             call: suspended,
                             prepared,

@@ -3,7 +3,7 @@
 //! calls. Each call's heap is freed after it, so a closure value holding a
 //! `String`, `Vec` or `Box` would point at memory the next call reuses:
 //! the host copies the closure value out of the mod's memory with what
-//! its captures own ([`save`], following the compiler's [`HeapShape`]),
+//! its captures own ([`save_within`], following the compiler's [`HeapShape`]),
 //! as an [`Image`] laid out as it would be at address 0, and puts it back
 //! into the next call's data with its pointers moved there
 //! ([`Image::place`]). The host never follows a pointer but through
@@ -38,6 +38,10 @@ pub(crate) struct Image {
     pub bytes: Vec<u8>,
     /// Where `bytes` holds a pointer (a 32-bit offset in `bytes`).
     pub relocs: Vec<u32>,
+    /// Where `bytes` holds an `Arc`'s pointer (left 0), and the block of
+    /// the mod's [`ArcStore`] it points to: blocks aren't copied into the
+    /// image, as other kept values may hold clones of the same `Arc`.
+    pub arcs: Vec<(u32, u32)>,
 }
 
 impl Image {
@@ -45,15 +49,58 @@ impl Image {
     pub fn plain(bytes: Vec<u8>) -> Image {
         Image {
             bytes,
-            relocs: Vec::new(),
+            ..Image::default()
         }
     }
 
-    /// The room it takes, counted against [`MAX_CAPTURE_BYTES`].
+    /// The room it takes, counted against [`MAX_CAPTURE_BYTES`] (the
+    /// `Arc` blocks it points to are counted once, by the [`ArcStore`]).
     pub fn room(&self) -> usize {
         self.bytes
             .len()
             .saturating_add(self.relocs.len().saturating_mul(4))
+            .saturating_add(self.arcs.len().saturating_mul(8))
+    }
+
+    /// [`Self::place`], with the `Arc` blocks it points to placed after it
+    /// (once per call, however many values placed point to one, so they
+    /// share it as their clones do): their addresses in `placed`.
+    pub fn place_with(
+        &self,
+        buf: &mut Vec<u8>,
+        base: usize,
+        store: &ArcStore,
+        placed: &mut ArcPlaced,
+    ) -> Result<(), String> {
+        let at = buf.len();
+        self.place(buf, base)?;
+        let mut waiting: Vec<(usize, &[(u32, u32)])> = vec![(at, &self.arcs)];
+        while let Some((at, arcs)) = waiting.pop() {
+            for &(off, id) in arcs {
+                *placed.refs.entry(id).or_default() += 1;
+                let addr = match placed.at.get(&id) {
+                    Some(&addr) => addr,
+                    None => {
+                        let block = store
+                            .blocks
+                            .get(&id)
+                            .ok_or("the captures hold an `Arc` the host doesn't keep")?;
+                        buf.resize(buf.len().div_ceil(8) * 8, 0);
+                        let to = buf.len();
+                        block.image.place(buf, base)?;
+                        let addr = u32::try_from(base + to)
+                            .map_err(|_| "the captures are past the mod's memory")?;
+                        placed.at.insert(id, addr);
+                        placed.by_addr.insert(addr, id);
+                        waiting.push((to, &block.image.arcs));
+                        addr
+                    }
+                };
+                set_word(buf, at + off as usize, addr)?;
+            }
+        }
+        buf.resize(buf.len().div_ceil(8) * 8, 0);
+        Ok(())
     }
 
     /// Appends it to `buf` (whose length is `at`, 8-aligned), the mod's
@@ -71,6 +118,542 @@ impl Image {
                 .checked_add(to)
                 .ok_or("the captures are past the mod's memory")?;
             word.copy_from_slice(&v.to_le_bytes());
+        }
+        Ok(())
+    }
+}
+
+/// A mod's `Arc`s held by what the host keeps (closure observers'
+/// captures, `Local`s, closure systems' captures): one block per
+/// allocation, its `ArcInner` (counts at 0 and 4, then the value) as an
+/// [`Image`], shared by every kept value holding a clone, so a write
+/// through one is seen through the others and `Arc::strong_count` counts
+/// them all, as in Rust. A call places the blocks its values point to
+/// once ([`Image::place_with`]) and saves them back by address
+/// ([`ArcSave`]); [`ArcStore::commit`] keeps what a call that checked
+/// left. A block goes when no kept value points to it any more (its
+/// value dropped in the mod by the last one's drop, or let go with it).
+#[derive(Default)]
+pub(crate) struct ArcStore {
+    blocks: HashMap<u32, ArcBlock>,
+    next: u32,
+    /// The room the blocks take, counted once with the mod's kept values
+    /// (under [`ArcShared`]'s name in its `KeptBytes`).
+    room: usize,
+    /// Whether a call holds the store ([`ArcShared::enter`]).
+    busy: Busy,
+    /// Values the call holding the store had placed and that were let go
+    /// while it waited on the machine: let go when it ends without
+    /// keeping what it left (its own end decides otherwise).
+    lent: Vec<Image>,
+    /// How many `Arc`s to each block were let go while a call held the
+    /// store: taken off the strong count the call saves for the block.
+    released: HashMap<u32, u32>,
+}
+
+/// Who holds an [`ArcStore`].
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+enum Busy {
+    #[default]
+    Free,
+    /// A call that runs (bounded by the mod's limits on a call).
+    Held,
+    /// A call that waits on the machine across frames (an editor
+    /// plugin's): the mod's other calls don't run meanwhile.
+    Waiting,
+}
+
+struct ArcBlock {
+    image: Image,
+    /// What reads it again: `shape`'s node `inner` for the value.
+    shape: Arc<HeapShape>,
+    size: u32,
+    inner: Option<u32>,
+    /// How many `Arc` pointers kept values and other blocks hold to it.
+    holders: u32,
+}
+
+/// The blocks of an [`ArcStore`] a call placed: their addresses, and how
+/// many pointers to each the values placed hold.
+#[derive(Default)]
+pub(crate) struct ArcPlaced {
+    at: HashMap<u32, u32>,
+    by_addr: HashMap<u32, u32>,
+    refs: HashMap<u32, u32>,
+}
+
+/// A block an [`ArcSave`] has yet to read: its id, address, shape (and
+/// node of the value), and size.
+type WaitingBlock = (u32, u32, Arc<HeapShape>, u32, Option<u32>);
+
+/// The blocks a call's saved values point to, read from its memory by
+/// address (one per allocation): those it placed keep their number, the
+/// others are new.
+pub(crate) struct ArcSave {
+    found: HashMap<u32, u32>,
+    blocks: Vec<(u32, ArcBlock)>,
+    waiting: Vec<WaitingBlock>,
+    next: u32,
+    /// The room the blocks read so far take.
+    room: usize,
+}
+
+impl ArcStore {
+    /// What the names the blocks' room is counted under in the mod's
+    /// `KeptBytes` start with (one per [`ArcShared`]).
+    pub const ROOM_NAME: &'static str = "{arcs}";
+
+    /// Starts saving a call's values (after it ran with `placed`).
+    pub fn save(&self) -> ArcSave {
+        ArcSave {
+            found: HashMap::new(),
+            blocks: Vec::new(),
+            waiting: Vec::new(),
+            next: self.next,
+            room: 0,
+        }
+    }
+
+    /// Reads the blocks the call placed that no saved value reached but
+    /// that kept values it didn't place still point to (a value of the
+    /// call dropped its clone: the count changed), from where they were
+    /// placed. One no one else holds isn't read: its value may have
+    /// been dropped and its memory freed in the call.
+    pub fn save_left(
+        &self,
+        placed: &ArcPlaced,
+        save: &mut ArcSave,
+        mem: &mut dyn Memory,
+        room: usize,
+        too_much: &dyn Fn() -> String,
+    ) -> Result<(), String> {
+        save.drain(placed, mem, room, too_much)?;
+        let mut ids: Vec<_> = placed.at.iter().map(|(&id, &addr)| (id, addr)).collect();
+        ids.sort_unstable();
+        for (id, addr) in ids {
+            let Some(b) = self.blocks.get(&id) else {
+                continue;
+            };
+            let others = b
+                .holders
+                .saturating_sub(placed.refs.get(&id).copied().unwrap_or(0));
+            if others == 0 || save.found.contains_key(&addr) {
+                continue;
+            }
+            save.found.insert(addr, id);
+            save.waiting
+                .push((id, addr, b.shape.clone(), b.size, b.inner));
+            save.drain(placed, mem, room, too_much)?;
+        }
+        Ok(())
+    }
+
+    /// The room its blocks would take with those `save` read replacing
+    /// theirs (at most what [`Self::commit`] leaves: blocks no one holds
+    /// any more aren't taken off).
+    pub fn room_after(&self, save: &ArcSave) -> usize {
+        save.blocks.iter().fold(self.room, |room, (id, b)| {
+            room.saturating_sub(self.blocks.get(id).map_or(0, |b| b.image.room()))
+                .saturating_add(b.image.room())
+        })
+    }
+
+    /// Keeps what a call that checked left: the values it placed (their
+    /// `Arc`s no longer count) are replaced by those it saved and keeps
+    /// (`new`: their `Arc`s), and the blocks `save` read replace theirs;
+    /// blocks no one points to any more go. `dropped` are values the call
+    /// left that the host lets go without their `Drop` (their system went
+    /// while the call waited): each of their `Arc`s counts one fewer.
+    pub fn commit(
+        &mut self,
+        placed: &ArcPlaced,
+        save: ArcSave,
+        new: &[&[(u32, u32)]],
+        dropped: &[&[(u32, u32)]],
+    ) {
+        // Holders after: those of kept values the call didn't place, then
+        // the saved values' and saved blocks'.
+        let mut holders: HashMap<u32, u32> = HashMap::new();
+        for (&id, refs) in &placed.refs {
+            if let Some(b) = self.blocks.get(&id) {
+                holders.insert(id, b.holders.saturating_sub(*refs));
+            }
+        }
+        let count = |arcs: &[(u32, u32)], holders: &mut HashMap<u32, u32>| {
+            for &(_, id) in arcs {
+                *holders.entry(id).or_default() += 1;
+            }
+        };
+        for arcs in new {
+            count(arcs, &mut holders);
+        }
+        for (_, b) in &save.blocks {
+            count(&b.image.arcs, &mut holders);
+        }
+        // Blocks read with no holder go too, with what they hold.
+        let read: std::collections::HashSet<u32> = save.blocks.iter().map(|(id, _)| *id).collect();
+        for id in &read {
+            holders.entry(*id).or_default();
+        }
+        self.room = self.room_after(&save);
+        self.next = self.next.max(save.next);
+        for (id, mut b) in save.blocks {
+            // What was let go meanwhile isn't in the count the call saw.
+            if placed.at.contains_key(&id)
+                && let Some(&n) = self.released.get(&id)
+            {
+                strong_less(&mut b.image, n);
+            }
+            self.blocks.insert(id, b);
+        }
+        for (&id, &h) in &holders {
+            if let Some(b) = self.blocks.get_mut(&id) {
+                b.holders = h;
+            }
+        }
+        // Blocks placed but neither read again nor held go. (What they
+        // point to was placed with them, its holders counted above
+        // without them: the call dropped their values.)
+        let mut gone = Vec::new();
+        for (id, h) in holders {
+            if h > 0 {
+                continue;
+            }
+            if let Some(b) = self.blocks.remove(&id) {
+                self.room = self.room.saturating_sub(b.image.room());
+                if read.contains(&id) {
+                    self.unhold(&b.image.arcs, &mut gone);
+                }
+            }
+        }
+        for arcs in dropped {
+            for &(_, id) in *arcs {
+                if let Some(b) = self.blocks.get_mut(&id) {
+                    strong_less(&mut b.image, 1);
+                }
+            }
+        }
+        self.release(gone);
+    }
+
+    /// Lets go of `image`'s `Arc`s without running anything in the mod
+    /// (a kept value let go without its `Drop`, or with none): each
+    /// block's strong count goes down as the `Arc`'s drop would take it,
+    /// and a block no kept value points to any more goes with what it
+    /// holds.
+    pub fn let_go(&mut self, image: &Image) {
+        let mut gone = Vec::new();
+        self.unhold(&image.arcs, &mut gone);
+        self.release(gone);
+    }
+
+    /// Removes the blocks `gone` and, as their values go without their
+    /// `Drop`, lets go of what they hold.
+    fn release(&mut self, mut gone: Vec<u32>) {
+        while let Some(id) = gone.pop() {
+            if let Some(b) = self.blocks.remove(&id) {
+                self.room = self.room.saturating_sub(b.image.room());
+                self.unhold(&b.image.arcs, &mut gone);
+            }
+        }
+    }
+
+    fn unhold(&mut self, arcs: &[(u32, u32)], gone: &mut Vec<u32>) {
+        for &(_, id) in arcs {
+            if let Some(b) = self.blocks.get_mut(&id) {
+                strong_less(&mut b.image, 1);
+                b.holders = b.holders.saturating_sub(1);
+                if b.holders == 0 {
+                    gone.push(id);
+                }
+                if self.busy != Busy::Free {
+                    *self.released.entry(id).or_default() += 1;
+                }
+            }
+        }
+    }
+}
+
+/// Takes `n` off the strong count of an `ArcInner`'s image (at 0).
+fn strong_less(image: &mut Image, n: u32) {
+    if let Ok(count) = word(&image.bytes, 0) {
+        let _ = set_word(&mut image.bytes, 0, count.saturating_sub(n));
+    }
+}
+
+/// A mod's [`ArcStore`], shared by its calls (which may run at the same
+/// time, on different instances) and the values it keeps. A call whose
+/// values may hold an `Arc` holds the store from placing them to saving
+/// them back ([`ArcShared::enter`]): with copies placed in two instances
+/// at once, one's writes would be lost.
+pub(crate) struct ArcShared {
+    store: Mutex<ArcStore>,
+    free: std::sync::Condvar,
+    bytes: crate::components::KeptBytes,
+    /// What the blocks' room is counted under in `bytes`.
+    name: String,
+}
+
+impl ArcShared {
+    pub fn new(bytes: crate::components::KeptBytes) -> Arc<ArcShared> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Arc::new(ArcShared {
+            store: Mutex::default(),
+            free: std::sync::Condvar::new(),
+            bytes,
+            name: format!("{}{n}", ArcStore::ROOM_NAME),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ArcStore> {
+        lock(&self.store)
+    }
+
+    /// Holds the store for a call, waiting while another call that runs
+    /// holds it (bounded by that call's limits). `Err` ([`bridge::BUSY`])
+    /// if a call that waits on the machine holds it.
+    ///
+    /// Taken with an instance in hand, and never held while waiting for
+    /// anything else (an instance, another mod's store), so it can't
+    /// deadlock.
+    pub fn enter(self: &Arc<Self>) -> Result<ArcCall, String> {
+        let mut store = self.lock();
+        loop {
+            match store.busy {
+                Busy::Free => break,
+                Busy::Waiting => return Err(bridge::BUSY.to_owned()),
+                Busy::Held => store = self.free.wait(store).unwrap_or_else(|e| e.into_inner()),
+            }
+        }
+        Ok(self.held(&mut store))
+    }
+
+    /// [`Self::enter`] without waiting: `None` if a call holds it.
+    pub fn try_enter(self: &Arc<Self>) -> Option<ArcCall> {
+        let mut store = self.lock();
+        (store.busy == Busy::Free).then(|| self.held(&mut store))
+    }
+
+    fn held(self: &Arc<Self>, store: &mut ArcStore) -> ArcCall {
+        store.busy = Busy::Held;
+        store.lent.clear();
+        store.released.clear();
+        ArcCall {
+            shared: self.clone(),
+            placed: ArcPlaced::default(),
+            save: None,
+            done: false,
+        }
+    }
+
+    /// [`ArcStore::let_go`]: a kept value goes without its `Drop`.
+    pub fn let_go(&self, image: &Image) {
+        if image.arcs.is_empty() {
+            return;
+        }
+        let mut store = self.lock();
+        store.let_go(image);
+        self.recount(&store);
+    }
+
+    /// [`Self::let_go`] for a value a call waiting on the machine has
+    /// (`in_call`): that call's end decides ([`ArcStore::lent`]).
+    pub fn let_go_lent(&self, image: Image) {
+        if image.arcs.is_empty() {
+            return;
+        }
+        let mut store = self.lock();
+        if store.busy == Busy::Free {
+            store.let_go(&image);
+            self.recount(&store);
+        } else {
+            store.lent.push(image);
+        }
+    }
+
+    /// Lets go of every block (the mod went, its values with `Drop`
+    /// dropped): no longer counted with the mod's kept values.
+    pub fn clear(&self) {
+        let mut store = self.lock();
+        store.blocks.clear();
+        store.room = 0;
+        self.recount(&store);
+    }
+
+    fn recount(&self, store: &ArcStore) {
+        let _ = self
+            .bytes
+            .set(&[(self.name.clone(), store.room)], usize::MAX);
+    }
+}
+
+impl Drop for ArcShared {
+    fn drop(&mut self) {
+        self.bytes.forget([self.name.clone()]);
+    }
+}
+
+/// A call's hold on its mod's [`ArcStore`]: the blocks it placed, and
+/// those it saves. Dropped without [`ArcCall::commit`] (the call failed,
+/// or went), the store keeps what it had.
+pub(crate) struct ArcCall {
+    shared: Arc<ArcShared>,
+    placed: ArcPlaced,
+    save: Option<ArcSave>,
+    done: bool,
+}
+
+impl ArcCall {
+    /// [`Image::place_with`] the store's blocks.
+    pub fn place(&mut self, image: &Image, buf: &mut Vec<u8>, base: usize) -> Result<(), String> {
+        let store = self.shared.lock();
+        image.place_with(buf, base, &store, &mut self.placed)
+    }
+
+    /// The call waits on the machine across frames: the mod's other
+    /// calls don't wait for it ([`ArcShared::enter`] is `Err` meanwhile).
+    pub fn waits(&self) {
+        self.shared.lock().busy = Busy::Waiting;
+        self.shared.free.notify_all();
+    }
+
+    /// What [`save_sharing`] takes, saving the call's values.
+    pub fn saving(&mut self) -> (&mut ArcSave, &ArcPlaced) {
+        if self.save.is_none() {
+            self.save = Some(self.shared.lock().save());
+        }
+        (self.save.as_mut().expect("just made"), &self.placed)
+    }
+
+    /// Reads the blocks the saved values point to and those the call
+    /// placed that others still hold ([`ArcStore::save_left`]), within
+    /// `room` for all of them: the room the store's blocks take after.
+    pub fn read_blocks(
+        &mut self,
+        mem: &mut dyn Memory,
+        room: usize,
+        too_much: &dyn Fn() -> String,
+    ) -> Result<usize, String> {
+        let store = self.shared.lock();
+        let save = self.save.get_or_insert_with(|| store.save());
+        store.save_left(&self.placed, save, mem, room, too_much)?;
+        Ok(store.room_after(save))
+    }
+
+    /// The store's name for the room it counts in the mod's `KeptBytes`.
+    pub fn room_name(&self) -> String {
+        self.shared.name.clone()
+    }
+
+    /// [`ArcStore::commit`] what the call left (after
+    /// [`Self::read_blocks`]): `new` the `Arc`s of the values it saved
+    /// that are kept, `dropped` those of values it saved that go without
+    /// their `Drop`. It goes on holding the store, having placed nothing.
+    pub fn commit(&mut self, new: &[&[(u32, u32)]], dropped: &[&[(u32, u32)]]) {
+        let mut store = self.shared.lock();
+        let save = self.save.take().unwrap_or_else(|| store.save());
+        store.commit(&self.placed, save, new, dropped);
+        self.placed = ArcPlaced::default();
+    }
+
+    /// Lets the store go after the call's last [`Self::commit`]: what it
+    /// placed was kept as it left it, not as lent ([`ArcStore::lent`]).
+    pub fn done(mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for ArcCall {
+    fn drop(&mut self) {
+        let mut store = self.shared.lock();
+        let lent = std::mem::take(&mut store.lent);
+        store.busy = Busy::Free;
+        store.released.clear();
+        if !self.done {
+            for image in &lent {
+                store.let_go(image);
+            }
+        }
+        self.shared.recount(&store);
+        drop(store);
+        self.shared.free.notify_all();
+    }
+}
+
+impl ArcSave {
+    /// The block of the `Arc` pointing at `addr` (a new one read from
+    /// `mem` once, its value of `shape`'s node `inner`, waiting until
+    /// [`Self::drain`]).
+    fn block(
+        &mut self,
+        placed: &ArcPlaced,
+        addr: u32,
+        shape: &Arc<HeapShape>,
+        size: u32,
+        inner: Option<u32>,
+    ) -> Result<u32, String> {
+        if let Some(&id) = self.found.get(&addr) {
+            return Ok(id);
+        }
+        let id = match placed.by_addr.get(&addr) {
+            Some(&id) => id,
+            None => {
+                let id = self.next;
+                self.next = self
+                    .next
+                    .checked_add(1)
+                    .ok_or("the mod made too many `Arc`s")?;
+                id
+            }
+        };
+        self.found.insert(addr, id);
+        self.waiting.push((id, addr, shape.clone(), size, inner));
+        Ok(id)
+    }
+
+    /// Reads the blocks waiting, and those they point to, each within
+    /// what's left of `room` for all of them.
+    pub fn drain(
+        &mut self,
+        placed: &ArcPlaced,
+        mem: &mut dyn Memory,
+        room: usize,
+        too_much: &dyn Fn() -> String,
+    ) -> Result<(), String> {
+        while let Some((id, addr, shape, size, inner)) = self.waiting.pop() {
+            let left = room.saturating_sub(self.room);
+            if size as usize > left {
+                return Err(too_much());
+            }
+            let root = mem.read(addr, size as usize)?;
+            let image = match inner {
+                Some(node) => walk(
+                    &shape,
+                    Some(shape.clone()),
+                    node,
+                    root,
+                    mem,
+                    left,
+                    too_much,
+                    Some((self, placed)),
+                )?,
+                None => Image::plain(root),
+            };
+            self.room = self.room.saturating_add(image.room());
+            if self.room > room {
+                return Err(too_much());
+            }
+            self.blocks.push((
+                id,
+                ArcBlock {
+                    image,
+                    shape,
+                    size,
+                    inner,
+                    holders: 0,
+                },
+            ));
         }
         Ok(())
     }
@@ -109,22 +692,6 @@ fn append(bytes: &mut Vec<u8>, block: &[u8], align: u32) -> Result<usize, String
     Ok(at)
 }
 
-/// The closure value `root` (its bytes, read from the mod's memory), with
-/// what its captures own as `shape` says, as an [`Image`] of at most
-/// [`MAX_CAPTURE_BYTES`]. A `Vec`'s capacity becomes its length (an empty
-/// one is `Vec::new()`'s), so only what it holds is copied.
-///
-/// The shape comes from the module (its metadata, for one compiled ahead
-/// of time), so it's checked as it's followed: every read is within the
-/// value or the mod's memory, and the walk stops past a bound.
-pub(crate) fn save(
-    shape: &HeapShape,
-    root: Vec<u8>,
-    mem: &mut dyn Memory,
-) -> Result<Image, String> {
-    save_within(shape, root, mem, MAX_CAPTURE_BYTES, &too_much)
-}
-
 /// What each element of a `Vec` of empty values (`Vec<()>`) counts
 /// against a value's room, though it takes no bytes: the host's value for
 /// one (a reflected `()`, as the inspector and saving read it) takes about
@@ -156,9 +723,9 @@ thread_local! {
 }
 
 impl Work {
-    fn new(room: usize) -> Work {
+    fn new(room: usize, start: u32) -> Work {
         Work {
-            items: vec![(0, 0)],
+            items: vec![(start, 0)],
             bound: (room / 4).max(1),
         }
     }
@@ -183,14 +750,50 @@ impl Work {
     }
 }
 
-/// [`save`], into an [`Image`] taking at most `room` bytes (`too_much`
-/// says why one that would take more fails).
+/// The closure value `root` (its bytes, read from the mod's memory), with
+/// what its captures own as `shape` says, as an [`Image`] taking at most
+/// `room` bytes (`too_much` says why one that would take more fails).
+/// A `Vec`'s capacity becomes its length (an empty one is `Vec::new()`'s),
+/// so only what it holds is copied.
+///
+/// The shape comes from the module (its metadata, for one compiled ahead
+/// of time), so it's checked as it's followed: every read is within the
+/// value or the mod's memory, and the walk stops past a bound.
 pub(crate) fn save_within(
     shape: &HeapShape,
     root: Vec<u8>,
     mem: &mut dyn Memory,
     room: usize,
     too_much: &dyn Fn() -> String,
+) -> Result<Image, String> {
+    walk(shape, None, 0, root, mem, room, too_much, None)
+}
+
+/// [`save_within`], with the `Arc`s it holds read into `arcs`' blocks
+/// (by address: one per allocation), after the call that placed
+/// `placed`. The blocks wait for [`ArcSave::drain`].
+pub(crate) fn save_sharing(
+    shape: &HeapShape,
+    root: Vec<u8>,
+    mem: &mut dyn Memory,
+    room: usize,
+    too_much: &dyn Fn() -> String,
+    arcs: (&mut ArcSave, &ArcPlaced),
+) -> Result<Image, String> {
+    walk(shape, None, 0, root, mem, room, too_much, Some(arcs))
+}
+
+/// The walk of [`save_within`] from `shape`'s node `start`.
+#[allow(clippy::too_many_arguments)]
+fn walk(
+    shape: &HeapShape,
+    mut shared: Option<Arc<HeapShape>>,
+    start: u32,
+    root: Vec<u8>,
+    mem: &mut dyn Memory,
+    room: usize,
+    too_much: &dyn Fn() -> String,
+    mut arcs: Option<(&mut ArcSave, &ArcPlaced)>,
 ) -> Result<Image, String> {
     if root.len() > room {
         return Err(too_much());
@@ -205,7 +808,7 @@ pub(crate) fn save_within(
     // What the `Vec`s of empty values hold, counted as
     // [`EMPTY_ELEMENT_COST`] bytes each.
     let mut empty = 0usize;
-    let mut work = Work::new(room);
+    let mut work = Work::new(room, start);
     while let Some((node, at)) = work.pop() {
         steps = steps
             .checked_sub(1)
@@ -340,6 +943,16 @@ pub(crate) fn save_within(
                     }
                 }
             }
+            HeapNode::Arc { size, inner, .. } => {
+                let (save, placed) = arcs
+                    .as_mut()
+                    .ok_or("the captures hold an `Arc` where the host keeps none")?;
+                let ptr = word(&image.bytes, at)?;
+                let shape = shared.get_or_insert_with(|| Arc::new(shape.clone()));
+                let id = save.block(placed, ptr, shape, *size, *inner)?;
+                set_word(&mut image.bytes, at, 0)?;
+                image.arcs.push((at as u32, id));
+            }
             HeapNode::Box { size, align, inner } => {
                 let ptr = word(&image.bytes, at)?;
                 if *size == 0 {
@@ -361,6 +974,71 @@ pub(crate) fn save_within(
     Ok(image)
 }
 
+/// [`save_within`], or [`save_sharing`] with the `Arc`s `arcs` holds if
+/// `shape` may hold one.
+pub(crate) fn save_kept(
+    shape: &HeapShape,
+    root: Vec<u8>,
+    mem: &mut dyn Memory,
+    room: usize,
+    too_much: &dyn Fn() -> String,
+    arcs: Option<&mut ArcCall>,
+) -> Result<Image, String> {
+    match arcs {
+        Some(arcs) if shape.holds_arc() => {
+            save_sharing(shape, root, mem, room, too_much, arcs.saving())
+        }
+        _ => save_within(shape, root, mem, room, too_much),
+    }
+}
+
+/// [`save_kept`] for a closure observer's captures, within
+/// [`MAX_CAPTURE_BYTES`].
+pub(crate) fn save_captures(
+    shape: &HeapShape,
+    root: Vec<u8>,
+    mem: &mut dyn Memory,
+    arcs: Option<&mut ArcCall>,
+) -> Result<Image, String> {
+    save_kept(shape, root, mem, MAX_CAPTURE_BYTES, &too_much, arcs)
+}
+
+/// Whether one of `calls`' `observe`s keeps captures that may hold an
+/// `Arc` (its call then holds the mod's [`ArcStore`] to save them).
+pub(crate) fn observes_arcs(m: &LoadedMod, calls: &[HostCall]) -> bool {
+    calls.iter().any(|call| {
+        let HostCall::Observe { observer, .. } = call else {
+            return false;
+        };
+        bridge::entity_observer(m, *observer).is_ok_and(|(info, _)| {
+            matches!(
+                info.params.first(),
+                Some(oxeon_compiler::SystemParam::Captures { heap, .. }) if heap.holds_arc()
+            )
+        })
+    })
+}
+
+/// Empties the captures of `calls`' `observe`s that hold an `Arc`, their
+/// call failing: their `Arc`s were never kept, so they go without their
+/// `Drop` ([`drop_unapplied`] then leaves them alone).
+pub(crate) fn forget_arcs(calls: &mut [HostCall]) {
+    for call in calls {
+        if let HostCall::Observe {
+            captures,
+            relocs,
+            arcs,
+            ..
+        } = call
+            && !arcs.is_empty()
+        {
+            captures.clear();
+            relocs.clear();
+            arcs.clear();
+        }
+    }
+}
+
 /// Copies whole what the closures a call observes entities with capture
 /// (each `observe`'s closure value, read from the mod's memory as the call
 /// ended, holds pointers into it): each `observe`'s `captures` becomes its
@@ -374,6 +1052,7 @@ pub(crate) fn save_observed(
     m: &LoadedMod,
     calls: &mut [HostCall],
     mem: &mut dyn Memory,
+    mut arcs: Option<&mut ArcCall>,
 ) -> Result<(), String> {
     let mut result = Ok(());
     for call in calls {
@@ -381,6 +1060,7 @@ pub(crate) fn save_observed(
             observer,
             captures,
             relocs,
+            arcs: held,
             ..
         } = call
         else {
@@ -408,10 +1088,11 @@ pub(crate) fn save_observed(
             captures.clear();
             continue;
         }
-        match save(heap, std::mem::take(captures), mem) {
+        match save_captures(heap, std::mem::take(captures), mem, arcs.as_deref_mut()) {
             Ok(image) => {
                 *captures = image.bytes;
                 *relocs = image.relocs;
+                *held = image.arcs;
             }
             Err(e) => result = Err(e),
         }
@@ -425,19 +1106,19 @@ pub(crate) fn save_observed(
 /// command that fails. Only one copied whole (`save_observed`) is: one
 /// it emptied, or one with the wrong size, is left alone.
 pub(crate) fn drop_unkept(m: &LoadedMod, observer: u32, image: Image) {
-    let Ok((info, size)) = bridge::entity_observer(m, observer) else {
-        return;
-    };
-    let Some(oxeon_compiler::SystemParam::Captures {
-        drop: Some(export), ..
-    }) = info.params.first()
-    else {
-        return;
-    };
-    if image.bytes.len() < size {
-        return;
+    let export = bridge::entity_observer(m, observer)
+        .ok()
+        .and_then(|(info, size)| match info.params.first() {
+            Some(oxeon_compiler::SystemParam::Captures {
+                drop: Some(export), ..
+            }) if image.bytes.len() >= size => Some(export.clone()),
+            _ => None,
+        });
+    match export {
+        Some(export) => queue_drop(&m.observer_counts, &m.capture_drops, &m.arcs, export, image),
+        // (Its `Arc`s, kept since its call checked, go with it.)
+        None => m.arcs.let_go(&image),
     }
-    queue_drop(&m.observer_counts, &m.capture_drops, export.clone(), image);
 }
 
 /// [`drop_unkept`] for each `observe` in `calls` (taking its captures):
@@ -448,12 +1129,14 @@ pub(crate) fn drop_unapplied(m: &LoadedMod, calls: &mut [HostCall]) {
             observer,
             captures,
             relocs,
+            arcs,
             ..
         } = call
         {
             let image = Image {
                 bytes: std::mem::take(captures),
                 relocs: std::mem::take(relocs),
+                arcs: std::mem::take(arcs),
             };
             drop_unkept(m, *observer, image);
         }
@@ -464,12 +1147,19 @@ pub(crate) fn drop_unapplied(m: &LoadedMod, calls: &mut [HostCall]) {
 /// `counts` until the drop has run (so a mod can't pile up closure
 /// values to drop faster than its fuel drops them: its `observe`s are
 /// refused while they fill its room).
-fn queue_drop(counts: &SharedObserverCounts, queue: &DropQueue, export: String, image: Image) {
+fn queue_drop(
+    counts: &SharedObserverCounts,
+    queue: &DropQueue,
+    arcs: &Arc<ArcShared>,
+    export: String,
+    image: Image,
+) {
     let room = image.room();
     crate::events::hold_bytes(counts, room);
     lock(queue).push(PendingDrop {
         export,
         image,
+        arcs: arcs.clone(),
         held: Held::Observers {
             counts: counts.clone(),
             room,
@@ -485,6 +1175,9 @@ pub(crate) struct PendingDrop {
     /// The export that drops it (`{closure@id} drop`, `{local T} drop`).
     export: String,
     image: Image,
+    /// Its mod's `Arc`s: those `image` holds are let go with it unless
+    /// its drop ran.
+    arcs: Arc<ArcShared>,
     held: Held,
 }
 
@@ -505,6 +1198,7 @@ enum Held {
 
 impl Drop for PendingDrop {
     fn drop(&mut self) {
+        self.arcs.let_go(&self.image);
         match &self.held {
             Held::Observers { counts, room } => crate::events::give_bytes(counts, *room),
             Held::Kept { bytes, name } => bytes.forget([name.clone()]),
@@ -553,12 +1247,14 @@ pub(crate) fn queue_local_drops(
     // images it started from, so they're let go without their `Drop`
     // (the call's own changes go with it).
     if set.in_call {
-        m.kept_bytes.forget(
-            drops
-                .iter()
-                .filter(|(param, _)| set.values.remove(param).is_some())
-                .map(|(param, _)| crate::components::KeptBytes::local_name(runner, *param)),
-        );
+        let mut names = Vec::new();
+        for (param, _) in drops {
+            if let Some(image) = set.values.remove(param) {
+                m.arcs.let_go_lent(image);
+                names.push(crate::components::KeptBytes::local_name(runner, *param));
+            }
+        }
+        m.kept_bytes.forget(names);
         return;
     }
     for (param, export) in drops {
@@ -566,6 +1262,7 @@ pub(crate) fn queue_local_drops(
             lock(&m.capture_drops).push(PendingDrop {
                 export: export.clone(),
                 image,
+                arcs: m.arcs.clone(),
                 held: Held::Kept {
                     bytes: m.kept_bytes.clone(),
                     name: crate::components::KeptBytes::local_name(runner, *param),
@@ -609,6 +1306,8 @@ pub(crate) struct Kept {
     counts: SharedObserverCounts,
     /// What drops it, and where it's queued when the observer goes.
     drop: Option<(String, DropQueue)>,
+    /// Its mod's `Arc`s, which `image` may hold.
+    arcs: Arc<ArcShared>,
     /// A call of the observer waits on the machine (an editor plugin's):
     /// `image` is as it found it, not as it leaves it.
     pub in_call: bool,
@@ -619,6 +1318,7 @@ impl Kept {
         image: Image,
         counts: SharedObserverCounts,
         drop: Option<(String, DropQueue)>,
+        arcs: Arc<ArcShared>,
     ) -> Kept {
         Kept {
             slot: image.room(),
@@ -626,6 +1326,7 @@ impl Kept {
             extra: 0,
             counts,
             drop,
+            arcs,
             in_call: false,
         }
     }
@@ -652,15 +1353,11 @@ impl Drop for Kept {
         // (an `Option::take()`n value) would drop twice from the image it
         // started from, so it's let go without its `Drop`, as a system's
         // `Local`s are (`queue_local_drops`).
-        if let Some((export, queue)) = self.drop.take()
-            && !self.in_call
-        {
-            queue_drop(
-                &self.counts,
-                &queue,
-                export,
-                std::mem::take(&mut self.image),
-            );
+        let image = std::mem::take(&mut self.image);
+        match self.drop.take() {
+            _ if self.in_call => self.arcs.let_go_lent(image),
+            Some((export, queue)) => queue_drop(&self.counts, &queue, &self.arcs, export, image),
+            None => self.arcs.let_go(&image),
         }
         crate::events::give_bytes(&self.counts, self.extra);
     }
@@ -689,11 +1386,16 @@ pub(crate) fn run_drops(world: &mut World, m: &LoadedMod) {
         }
     };
     let pending = std::mem::take(&mut *lock(&m.capture_drops));
+    let registry = world
+        .get_resource::<bevy_ecs::reflect::AppTypeRegistry>()
+        .cloned()
+        .unwrap_or_default();
+    let registry = registry.read();
     let mut lines = Vec::new();
     let mut failed = Vec::new();
     let mut pending = pending.into_iter();
-    while let Some(p) = pending.next() {
-        let (result, calls) = run_drop(m, &mut instance, &p, frame);
+    while let Some(mut p) = pending.next() {
+        let (result, calls) = run_drop(m, &mut instance, &mut p, frame, &registry);
         lines.extend(calls.iter().filter_map(|c| match c {
             HostCall::Log { site, args } => bridge::log_line(m, *site, args),
             _ => None,
@@ -742,20 +1444,36 @@ pub(crate) fn let_go_drops(world: &mut World, m: &LoadedMod) {
     });
 }
 
-/// One drop: `Err(None)` if the frame's fuel is used up.
+/// One drop: `Err(None)` if the frame's fuel is used up (or a call of
+/// the mod waiting on the machine holds the `Arc`s it holds).
 fn run_drop(
     m: &LoadedMod,
     instance: &mut ModInstance,
-    p: &PendingDrop,
+    p: &mut PendingDrop,
     frame: u64,
+    registry: &bevy_reflect::TypeRegistry,
 ) -> (Result<(), Option<CallFailure>>, Vec<HostCall>) {
     let host = |e: String| (Err(Some(CallFailure::from(e))), Vec::new());
     let base = instance.global_i32("oxeon_data_base").unwrap_or(0) as usize;
-    if p.image.bytes.len() > m.runtime.config().max_memory_bytes {
+    let limit = m.runtime.config().max_memory_bytes;
+    if p.image.bytes.len() > limit {
         return host("the captures are larger than the mod's memory".into());
     }
+    // Its `Arc`s placed with it, and those others still hold saved back
+    // after (the drop's own no longer count).
+    let mut arcs = None;
+    if !p.image.arcs.is_empty() {
+        match m.arcs.try_enter() {
+            Some(call) => arcs = Some(call),
+            None => return (Err(None), Vec::new()),
+        }
+    }
     let mut buf = Vec::new();
-    if let Err(e) = p.image.place(&mut buf, base) {
+    let placed = match &mut arcs {
+        Some(call) => call.place(&p.image, &mut buf, base),
+        None => p.image.place(&mut buf, base),
+    };
+    if let Err(e) = placed {
         return host(e);
     }
     if let Err(e) = instance.write_memory(base, &buf) {
@@ -775,7 +1493,24 @@ fn run_drop(
     m.return_fuel(frame, instance.remaining_fuel().min(fuel));
     let calls = instance.take_host_calls();
     match result {
-        Ok(_) => (Ok(()), calls),
+        Ok(_) => {
+            if let Some(mut call) = arcs {
+                let cap = crate::components::KeptBytes::cap(limit);
+                let too_much = || crate::components::KeptBytes::too_much(cap);
+                let mut mem = crate::heap::Live::new(instance, limit, &m.handles, registry);
+                let kept = call
+                    .read_blocks(&mut mem, cap, &too_much)
+                    .and_then(|room| m.kept_bytes.set(&[(call.room_name(), room)], cap).map(drop));
+                if let Err(e) = kept {
+                    // (Its `Arc`s are let go with it.)
+                    return (Err(Some(CallFailure::from(e))), calls);
+                }
+                call.commit(&[], &[]);
+                call.done();
+                p.image.arcs.clear();
+            }
+            (Ok(()), calls)
+        }
         Err(e) => {
             let failure = bridge::failure(m, &e, &calls);
             (Err(Some(failure)), calls)
@@ -902,7 +1637,10 @@ pub(crate) fn layout_shape(layout: LayoutRef<'_>) -> HeapShape {
             HeapNode::Vec { elem: Some(e), .. } | HeapNode::Box { inner: Some(e), .. } => {
                 *e = swap(*e)
             }
-            HeapNode::Vec { .. } | HeapNode::Box { .. } | HeapNode::Table { .. } => {}
+            HeapNode::Vec { .. }
+            | HeapNode::Box { .. }
+            | HeapNode::Arc { .. }
+            | HeapNode::Table { .. } => {}
         }
     }
     HeapShape { nodes }
@@ -933,6 +1671,7 @@ mod tests {
             Image::plain(vec![0; half]),
             counts.clone(),
             Some(("{closure@0} drop".to_owned(), queue.clone())),
+            ArcShared::new(Default::default()),
         );
         // Grown by 100 bytes since.
         kept.resize(half + 100).unwrap();
@@ -974,7 +1713,7 @@ mod tests {
             bytes: Vec::new(),
             left: 0,
         };
-        let e = save(&shape, vec![0; 8], &mut mem).unwrap_err();
+        let e = save_captures(&shape, vec![0; 8], &mut mem, None).unwrap_err();
         assert!(e.contains("doesn't end"), "{e}");
         assert!(shape.check().is_err());
     }
@@ -1019,7 +1758,7 @@ mod tests {
             bytes: vec![1; cap],
             left: usize::MAX,
         };
-        let e = save(&shape, map_root(0, cap as u32), &mut mem).unwrap_err();
+        let e = save_captures(&shape, map_root(0, cap as u32), &mut mem, None).unwrap_err();
         assert!(e.contains("doesn't end"), "{e}");
     }
 
@@ -1073,8 +1812,193 @@ mod tests {
             bytes: vec![1; cap],
             left: usize::MAX,
         };
-        let e = save(&shape, map_root(0, cap as u32), &mut mem).unwrap_err();
+        let e = save_captures(&shape, map_root(0, cap as u32), &mut mem, None).unwrap_err();
         assert_eq!(e, too_much());
         assert_eq!(mem.left, usize::MAX, "nothing read");
+    }
+
+    fn arc_shape(inner: Option<u32>, size: u32) -> HeapShape {
+        let mut nodes = vec![HeapNode::Arc {
+            size,
+            align: 4,
+            inner,
+        }];
+        if inner.is_some() {
+            // The value after the counts: an `Option<Arc<..>>`-like
+            // pointer back to an `ArcInner` of the same shape.
+            nodes.push(HeapNode::Fields(vec![(8, 0)]));
+        }
+        HeapShape { nodes }
+    }
+
+    fn words(ws: &[u32]) -> Vec<u8> {
+        ws.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    /// Two kept values holding clones of one `Arc` share one block,
+    /// counted once; letting them go takes the strong count down as their
+    /// drops would, and the block goes with the last.
+    #[test]
+    fn clones_of_an_arc_share_one_block_until_the_last_goes() {
+        let shape = arc_shape(None, 12);
+        let mut store = ArcStore::default();
+        // `ArcInner` at 64: strong 2, weak 1, value 7.
+        let mut bytes = vec![0u8; 64];
+        bytes.extend(words(&[2, 1, 7]));
+        let mut mem = crate::heap::Bytes {
+            base: 0,
+            bytes,
+            left: usize::MAX,
+        };
+        let placed = ArcPlaced::default();
+        let mut save = store.save();
+        let a = save_sharing(
+            &shape,
+            words(&[64]),
+            &mut mem,
+            4096,
+            &too_much,
+            (&mut save, &placed),
+        )
+        .unwrap();
+        let b = save_sharing(
+            &shape,
+            words(&[64]),
+            &mut mem,
+            4096,
+            &too_much,
+            (&mut save, &placed),
+        )
+        .unwrap();
+        store
+            .save_left(&placed, &mut save, &mut mem, 4096, &too_much)
+            .unwrap();
+        assert_eq!(a.arcs, b.arcs);
+        assert_eq!(a.bytes, words(&[0]), "the pointer left 0");
+        store.commit(&placed, save, &[&a.arcs, &b.arcs], &[]);
+        assert_eq!(store.blocks.len(), 1);
+        assert_eq!(store.room, 12);
+        let id = a.arcs[0].1;
+        assert_eq!(store.blocks[&id].holders, 2);
+
+        // A call placing `a` drops its clone; `b` still holds the block,
+        // which is read again from where it was placed.
+        let mut placed = ArcPlaced::default();
+        let mut buf = Vec::new();
+        a.place_with(&mut buf, 0, &store, &mut placed).unwrap();
+        assert_eq!(word(&buf, 0).unwrap(), 8, "the block after the value");
+        assert_eq!(&buf[8..20], words(&[2, 1, 7]));
+        buf[8..12].copy_from_slice(&1u32.to_le_bytes());
+        let mut mem = crate::heap::Bytes {
+            base: 0,
+            bytes: buf,
+            left: usize::MAX,
+        };
+        let mut save = store.save();
+        store
+            .save_left(&placed, &mut save, &mut mem, 4096, &too_much)
+            .unwrap();
+        store.commit(&placed, save, &[], &[]);
+        assert_eq!(store.blocks[&id].holders, 1);
+        assert_eq!(word(&store.blocks[&id].image.bytes, 0).unwrap(), 1);
+
+        // `b` let go without its drop: the block goes.
+        store.let_go(&b);
+        assert!(store.blocks.is_empty());
+        assert_eq!(store.room, 0);
+    }
+
+    /// A crafted module's `Arc`s: one pointing at itself is read once
+    /// (blocks are found by address), one pointing past the memory is
+    /// refused, and more blocks than the room allows are refused once
+    /// they pass it, each read bounded.
+    #[test]
+    fn a_tampered_arc_graph_is_read_once_and_within_the_room() {
+        // An `ArcInner` at 16 whose value points back at it.
+        let shape = arc_shape(Some(1), 12);
+        let mut bytes = vec![0u8; 16];
+        bytes.extend(words(&[1, 1, 16]));
+        let mut mem = crate::heap::Bytes {
+            base: 0,
+            bytes,
+            left: usize::MAX,
+        };
+        let (store, placed) = (ArcStore::default(), ArcPlaced::default());
+        let mut save = store.save();
+        let image = save_sharing(
+            &shape,
+            words(&[16]),
+            &mut mem,
+            4096,
+            &too_much,
+            (&mut save, &placed),
+        )
+        .unwrap();
+        store
+            .save_left(&placed, &mut save, &mut mem, 4096, &too_much)
+            .unwrap();
+        assert_eq!(save.blocks.len(), 1);
+        assert_eq!(
+            save.blocks[0].1.image.arcs,
+            [(8, image.arcs[0].1)],
+            "itself"
+        );
+
+        // Past the memory.
+        let mut save = store.save();
+        save_sharing(
+            &shape,
+            words(&[u32::MAX - 4]),
+            &mut mem,
+            4096,
+            &too_much,
+            (&mut save, &placed),
+        )
+        .unwrap();
+        let e = store
+            .save_left(&placed, &mut save, &mut mem, 4096, &too_much)
+            .unwrap_err();
+        assert!(e.contains("past the mod's memory"), "{e}");
+
+        // 64 distinct `Arc`s of 8 bytes: the value's room (12 each) fits,
+        // the blocks' (8 each) don't.
+        let n = 64u32;
+        let shape = HeapShape {
+            nodes: vec![
+                HeapNode::Array {
+                    stride: 4,
+                    len: n,
+                    elem: 1,
+                },
+                HeapNode::Arc {
+                    size: 8,
+                    align: 4,
+                    inner: None,
+                },
+            ],
+        };
+        let mut mem = crate::heap::Bytes {
+            base: 0,
+            bytes: vec![1; 8 * n as usize],
+            left: usize::MAX,
+        };
+        let root = words(&(0..n).map(|i| 8 * i).collect::<Vec<_>>());
+        let room = 12 * n as usize;
+        let mut save = store.save();
+        let image = save_sharing(
+            &shape,
+            root,
+            &mut mem,
+            room,
+            &too_much,
+            (&mut save, &placed),
+        )
+        .unwrap();
+        assert_eq!(image.arcs.len(), n as usize);
+        let e = store
+            .save_left(&placed, &mut save, &mut mem, room / 2, &too_much)
+            .unwrap_err();
+        assert_eq!(e, too_much());
+        assert!(save.room <= room / 2, "{} read", save.room);
     }
 }
