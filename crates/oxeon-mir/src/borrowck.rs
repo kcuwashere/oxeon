@@ -1342,6 +1342,70 @@ impl Checker<'_> {
             }
         }
 
+        // A two-phase borrow is activated where its reference is used
+        // (the call): a borrow of the same place made after the
+        // reservation and still held there conflicts (`v.extend(&v)`,
+        // `s += &s`: E0502), as in rustc.
+        for (l, loan) in loans.iter().enumerate() {
+            if !loan.two_phase || !loan.mutable {
+                continue;
+            }
+            let mut locs: Vec<&Loc> = accesses
+                .iter()
+                .filter(|(loc, acc)| {
+                    **loc != loan.at
+                        && reaches(loan.at, **loc)
+                        && acc.iter().any(|a| a.place.local == loan.dest)
+                })
+                .map(|(loc, _)| loc)
+                .collect();
+            locs.sort();
+            'act: for act in locs {
+                // (A value read through a reference there, `v.push(v[0])`'s
+                // `*Index::index(&v, 0)`, was read before the call starts.)
+                let used: HashSet<Local> = accesses[act]
+                    .iter()
+                    .filter(|a| a.kind != AccessKind::Read || a.place.projection.is_empty())
+                    .map(|a| a.place.local)
+                    .chain(live[act].iter().copied())
+                    .collect();
+                for (m, other) in loans.iter().enumerate() {
+                    if m == l
+                        || other.at == loan.at
+                        || !reaches(loan.at, other.at)
+                        || !reaches(other.at, *act)
+                        || !overlaps(&loan.place, &other.place)
+                        || !carriers[m]
+                            .iter()
+                            .any(|c| *c != loan.dest && used.contains(c))
+                    {
+                        continue;
+                    }
+                    let what = self.describe(&loan.place);
+                    let (code, message) = if other.mutable {
+                        (
+                            "E0499",
+                            format!("cannot borrow `{what}` as mutable more than once at a time"),
+                        )
+                    } else {
+                        (
+                            "E0502",
+                            format!(
+                                "cannot borrow `{what}` as mutable because it is also borrowed as immutable"
+                            ),
+                        )
+                    };
+                    self.error(
+                        Diagnostic::error(message, loan.span)
+                            .with_code(code)
+                            .with_label(other.span, format!("`{what}` is also borrowed here"))
+                            .with_note("the mutable borrow starts at the call, after this borrow"),
+                    );
+                    break 'act;
+                }
+            }
+        }
+
         // A variable's borrow used after its scope ends (E0597).
         for (local, block, at, end) in &self.body.dead {
             let b = block.index();

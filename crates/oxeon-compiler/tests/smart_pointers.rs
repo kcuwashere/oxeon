@@ -699,3 +699,49 @@ fn wrong_generic_argument_counts_are_e0107() {
         ["E0107: missing generics for struct `P`"]
     );
 }
+
+/// A closure held in an `Rc`, an `Arc` or a `Box` is called through
+/// `Deref`, as rustc autoderefs a callee: `(u.f)()`, also behind a
+/// reference and inside a closure.
+#[test]
+fn calls_through_deref() {
+    let out = run(r#"use std::rc::Rc;
+use std::sync::Arc;
+struct U { f: Rc<dyn Fn() -> i32>, g: Box<dyn Fn(i32) -> i32>, h: Arc<dyn Fn(i32, i32) -> i32> }
+struct C<F: Fn(i32) -> i32> { f: Rc<F> }
+fn main() {
+    let u = U { f: Rc::new(|| 7), g: Box::new(|x| x + 1), h: Arc::new(|a, b| a * b) };
+    println!("{} {} {}", (u.f)(), (u.g)(2), (u.h)(3, 4));
+    let k = 10;
+    let c = C { f: Rc::new(move |x| x + k) };
+    println!("{}", (c.f)(5));
+    let r = &u;
+    println!("{}", (r.f)());
+    let p: Rc<fn(i32) -> i32> = Rc::new(|x| x * 2);
+    println!("{}", p(21));
+    let w = || (u.f)() + 1;
+    println!("{}", w());
+}
+"#);
+    assert_eq!(out, "7 3 12\n15\n7\n42\n8\n");
+}
+
+/// What calling through an `Rc` would change or move out of is refused,
+/// with rustc's codes.
+#[test]
+fn calls_through_deref_that_rustc_refuses() {
+    assert_eq!(
+        errors("use std::rc::Rc;\nfn main() { let f: Rc<dyn FnMut()> = Rc::new(|| {}); f(); }\n"),
+        ["E0596: cannot borrow data in an `Rc` as mutable"]
+    );
+    assert_eq!(
+        errors("use std::rc::Rc;\nfn main() { let f: Rc<dyn FnOnce()> = Rc::new(|| {}); f(); }\n"),
+        ["E0507: cannot move out of an `Rc`"]
+    );
+    let changes =
+        errors("use std::rc::Rc;\nfn main() { let mut n = 0; let f = Rc::new(|| n += 1); f(); }\n");
+    assert!(
+        changes.iter().any(|e| e.starts_with("E0596")),
+        "{changes:?}"
+    );
+}
