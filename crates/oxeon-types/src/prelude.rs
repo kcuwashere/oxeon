@@ -81,6 +81,12 @@ pub mod bevy_builtins {
     pub const VAL: &str = include_str!("../library/bevy/val.ox");
     /// Bevy UI's `UiRect`.
     pub const UI_RECT: &str = include_str!("../library/bevy/ui_rect.ox");
+    /// Bevy UI's `GridTrack`, and the lists it converts into.
+    pub const GRID_TRACK: &str = include_str!("../library/bevy/grid_track.ox");
+    /// Bevy UI's `RepeatedGridTrack`, and `GridTrackRepetition`'s conversions.
+    pub const REPEATED_GRID_TRACK: &str = include_str!("../library/bevy/repeated_grid_track.ox");
+    /// Bevy UI's `GridPlacement`.
+    pub const GRID_PLACEMENT: &str = include_str!("../library/bevy/grid_placement.ox");
     /// Bevy UI's `CornerRadius`.
     pub const CORNER_RADIUS: &str = include_str!("../library/bevy/corner_radius.ox");
     /// Bevy UI's `BorderRadius`.

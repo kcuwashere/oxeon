@@ -170,7 +170,9 @@ fn on_press(press: On<Activate>, mut buttons: Query<&mut Node, With<Button>>) {
 
 Bevy runs the observers of every press before the button's own, and so do mods. The plugin's `ui` feature (on by default) is what gives them; without it, the plugin doesn't depend on Bevy UI's widgets.
 
-Not yet: `Node`'s grid fields (`grid_template_columns`, `grid_row`, ...), `FontSource::List` (a list of fonts holds fonts, and what crosses between the game and a mod can't contain itself yet: mods don't see the variant, and a call reading a game's `TextFont` holding one fails, naming it), scrolling, and the other widgets (checkboxes, sliders, ...). Bevy 0.20's own `bevy_ui::Button` and `Interaction` are deprecated, and mods don't get them. A mod changing a node through `&mut Node` keeps the game's grid fields, but a mod inserting a whole `Node` (spawning one, or `insert` on an entity that has one) sets them to Bevy's defaults.
+A grid is built as in Bevy: `display: Display::Grid` with `grid_template_columns: vec![GridTrack::px(40.0), GridTrack::flex(1.0)]`, `grid_template_rows: RepeatedGridTrack::fr(3, 1.0)`, `grid_row: GridPlacement::span(2)`, and the rest of Bevy's constructors (`GridTrack::minmax`, `RepeatedGridTrack::repeat_many`, `GridPlacement::start_end`, ...). Their fields are private, as in Bevy; `GridPlacement::get_start` and the others read them, and a zero line or span panics with Bevy's message.
+
+Not yet: `FontSource::List` (a list of fonts holds fonts, and what crosses between the game and a mod can't contain itself yet: mods don't see the variant, and a call reading a game's `TextFont` holding one fails, naming it), scrolling, and the other widgets (checkboxes, sliders, ...). Bevy 0.20's own `bevy_ui::Button` and `Interaction` are deprecated, and mods don't get them.
 
 ## A mod's own components
 
