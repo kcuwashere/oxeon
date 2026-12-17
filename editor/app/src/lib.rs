@@ -166,6 +166,16 @@ impl EditorHost for Core {
         serde_json::to_vec(&response).unwrap_or_default()
     }
 
+    /// Whether events are being delivered: an observer's call that waits
+    /// on the machine is refused what makes events after its wait too.
+    fn delivering(&self) -> bool {
+        self.editor.delivering()
+    }
+
+    fn set_delivering(&mut self, delivering: bool) {
+        self.editor.set_delivering(delivering);
+    }
+
     /// The panels the plugin's calls made, in the world before the call's
     /// commands put its nodes under them.
     fn apply(world: &mut World) {

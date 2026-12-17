@@ -1935,6 +1935,11 @@ impl Editor {
         self.delivering = delivering;
     }
 
+    /// Whether the app is delivering events ([`Editor::set_delivering`]).
+    pub fn delivering(&self) -> bool {
+        self.delivering
+    }
+
     /// Refuses `what` (in backticks) to a plugin while events are delivered
     /// ([`Editor::set_delivering`]). Each call that writes checks it first,
     /// before it reads the game: a read failing first (`timed_out`, as a

@@ -90,7 +90,9 @@ pub(crate) fn add(app: &mut App) {
         .expose_host_event_to_mods::<EventsDropped>()
         .expose_host_event_to_mods::<ThemeChanged>()
         .expose_host_event_to_mods::<SelectionChanged>()
-        .add_systems(First, deliver);
+        // After observers' calls waiting on the machine are polled: one
+        // ending this frame hears this frame's events.
+        .add_systems(First, deliver.after(oxeon::resume_observers));
 }
 
 /// Triggers the events the core queued, oldest first, at most
