@@ -1,0 +1,2 @@
+- A type holding a closure is `Copy` or `Clone` when the closure is, as in Rust: `Some(c).clone()`, `#[derive(Clone)]` on a struct with a closure field, `[c; 3]` and `vec![c; 3]` of a closure, and `let p = o;` keeping `o` usable for an `Option` of a `Copy` closure. When it isn't, the error is E0277 naming the capture, as rustc's.
+- `let r: &Box<dyn Fn()> = &b;` is accepted, and `r()` calls the closure: the reference was turned into a `&dyn Fn()` and refused (E0308).

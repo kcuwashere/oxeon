@@ -2785,3 +2785,94 @@ fn main() {
         "6\n4\n4\n1\n2 q\n"
     );
 }
+
+/// A type holding a closure is `Copy`/`Clone` as its closure is:
+/// `Option<{closure}>`, a derived `Clone` over a closure field, `[c; n]` and
+/// `vec![c; n]` (rustc's output).
+#[test]
+fn types_holding_closures_are_copy_and_clone_by_their_captures() {
+    assert_eq!(
+        run(r#"#[derive(Clone)]
+struct W<F>(F);
+fn main() {
+    let s = String::from("q");
+    let c = move || s.clone();
+    let o = Some(c);
+    let p = o.clone();
+    println!("{:?} {:?}", o.map(|f| f()), p.map(|f| f()));
+    let t = String::from("ab");
+    let w = W(move || t.len());
+    let w2 = w.clone();
+    println!("{} {}", (w.0)(), (w2.0)());
+    let x = 3;
+    let k = move |a: i32| a + x;
+    let arr = [k; 3];
+    let v = vec![k; 2];
+    let ko = Some(k);
+    let kp = ko;
+    println!("{} {} {:?} {:?}", arr.iter().map(|f| f(1)).sum::<i32>(), v.len(), ko.map(|f| f(0)), kp.map(|f| f(1)));
+    let b: Box<dyn Fn() -> i32> = Box::new(move || x * 2);
+    let r: &Box<dyn Fn() -> i32> = &b;
+    println!("{}", r());
+}
+"#),
+        "Some(\"q\") Some(\"q\")\n2 2\n12 2 Some(3) Some(4)\n6\n"
+    );
+    // Closures made in another function (`impl Fn + Clone`/`Copy`) inside
+    // a wrapper: judged as a bare one is, not refused.
+    assert_eq!(
+        run(r#"#[derive(Clone)]
+struct W<F>(F);
+fn mk(x: i32) -> impl Fn() -> i32 + Clone { move || x }
+fn mk2() -> impl Fn() -> i32 + Copy { || 1 }
+fn main() {
+    let w = W(mk(1));
+    let w2 = w.clone();
+    let o = Some(mk(2)).clone();
+    let v = vec![W(mk2()); 2];
+    let a = [Some(mk2()); 2];
+    let p = Some(mk2());
+    let q = p;
+    println!("{} {} {:?} {} {} {:?} {:?}", (w.0)(), (w2.0)(), o.map(|f| f()), v.len(), a.len(), p.map(|f| f()), q.map(|f| f()));
+}
+"#),
+        "1 1 Some(2) 2 2 Some(1) Some(1)\n"
+    );
+    let e = |code: &str, msg: &str| vec![(code.to_string(), msg.to_string())];
+    assert_eq!(
+        errors(
+            "fn main() { let s = String::new(); let c = move || s.len(); let a = [c; 2]; println!(\"{}\", a.len()); }\n"
+        ),
+        e(
+            "E0277",
+            "the trait bound `String: Copy` is not satisfied in `{closure}`"
+        )
+    );
+    assert_eq!(
+        errors(
+            "fn main() { let mut n = 0; let c = || n += 1; let v = vec![c; 2]; println!(\"{}\", v.len()); }\n"
+        ),
+        e(
+            "E0277",
+            "the trait bound `&mut i32: Clone` is not satisfied in `{closure}`"
+        )
+    );
+    assert_eq!(
+        errors(
+            "fn main() { let mut n = 0; let c = || n += 1; let o = Some(c); let p = o.clone(); println!(\"{}\", p.is_some()); }\n"
+        ),
+        e(
+            "E0277",
+            "the trait bound `&mut i32: Clone` is not satisfied in `{closure}`"
+        )
+    );
+    assert_eq!(
+        errors(
+            "fn main() { let s = String::new(); let c = move || s.len(); let o = Some(c); let p = o; println!(\"{} {}\", o.is_some(), p.is_some()); }\n"
+        )
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect::<Vec<_>>(),
+        vec!["E0382".to_string()]
+    );
+}

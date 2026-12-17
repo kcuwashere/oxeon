@@ -235,6 +235,7 @@ impl FnCx<'_, '_> {
                 );
             }
         }
+        self.captures_known = true;
         for (ty, auto, span) in std::mem::take(&mut self.later_auto_traits) {
             self.report_auto_traits(&ty, auto, span);
         }

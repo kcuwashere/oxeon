@@ -384,6 +384,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             repeated_closures: Vec::new(),
             later_auto_traits: Vec::new(),
             later_closure_traits: Vec::new(),
+            captures_known: false,
             bounded_calls: Vec::new(),
             callee_path: false,
             string_methods: Vec::new(),
@@ -1088,34 +1089,6 @@ impl<'t, 'a> FnCx<'t, 'a> {
             let args = args.iter().map(|t| self.finalize(t)).collect();
             out.call_type_args.insert(*span, args);
         }
-        for (span, ty) in &self.copy_checks {
-            let ty = self.finalize(ty);
-            if !self.is_copy(&ty) {
-                self.diagnostics_for_copy(&ty, *span, out);
-            }
-        }
-        for (span, ty) in &self.vec_clone_checks {
-            let ty = self.finalize(ty);
-            // `Copy`, `#[derive(Clone)]`, or a `clone` method of its own
-            // (`String`, `Vec`, `Option`, ..).
-            let has_clone = |t: &Ty| match t {
-                Ty::Adt(d, _) => self.t.method(*d, "clone").is_some(),
-                _ => false,
-            };
-            if !self.is_copy(&ty) && !self.cloneable(&ty) && !has_clone(&ty) {
-                let name = ty.display(self.t.res);
-                let mut d = Diagnostic::error(
-                    format!("the trait bound `{name}: Clone` is not satisfied"),
-                    *span,
-                )
-                .with_code("E0277")
-                .with_note("`vec![value; n]` clones the value");
-                if let Ty::Adt(..) = ty {
-                    d = d.with_help("add `#[derive(Clone)]` to the type");
-                }
-                out.diagnostics.push(d);
-            }
-        }
         for (span, ty, init) in &self.resource_checks {
             let ty = self.finalize(ty);
             if let Some(mut problem) = self.t.resource_problem(&ty, *init) {
@@ -1319,30 +1292,6 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 );
             }
         }
-        for (span, ty) in std::mem::take(&mut self.clone_checks) {
-            let ty = self.finalize(&ty);
-            // `c.clone()` of a closure: `Clone` if what it captures is,
-            // known only once captures are.
-            if let Ty::Closure(..) = ty {
-                self.later_closure_traits.push((ty, false, span));
-                continue;
-            }
-            let span = &span;
-            if !self.cloneable(&ty) {
-                let mut d = Diagnostic::error(
-                    format!(
-                        "no method named `clone` found for `{}`",
-                        ty.display(self.t.res)
-                    ),
-                    *span,
-                )
-                .with_code("E0599");
-                if let Ty::Adt(..) = ty {
-                    d = d.with_help("add `#[derive(Clone)]` to the type");
-                }
-                out.diagnostics.push(d);
-            }
-        }
         out.clones.extend(self.clones.iter().copied());
         out.display_strings
             .extend(self.display_strings.iter().copied());
@@ -1394,6 +1343,68 @@ impl<'t, 'a> FnCx<'t, 'a> {
         out.slice_coercions
             .extend(self.slice_coercions.iter().copied());
         self.analyze_captures(code, out);
+        // `Copy`/`Clone` checks wait for captures: a closure (or a type
+        // holding one) is `Copy`/`Clone` when what it captures is; if not,
+        // E0277 naming the capture, as rustc does.
+        let mut later = Vec::new();
+        for (span, ty) in &self.copy_checks {
+            let ty = self.finalize(ty);
+            if self.holds_closure(&ty) {
+                later.push((ty, true, *span));
+            } else if !self.is_copy(&ty) {
+                self.diagnostics_for_copy(&ty, *span, out);
+            }
+        }
+        for (span, ty) in &self.vec_clone_checks {
+            let ty = self.finalize(ty);
+            // `Copy`, `#[derive(Clone)]`, or a `clone` method of its own
+            // (`String`, `Vec`, `Option`, ..).
+            let has_clone = |t: &Ty| match t {
+                Ty::Adt(d, _) => self.t.method(*d, "clone").is_some(),
+                _ => false,
+            };
+            if self.holds_closure(&ty) {
+                later.push((ty, false, *span));
+            } else if !self.is_copy(&ty) && !self.cloneable(&ty) && !has_clone(&ty) {
+                let name = ty.display(self.t.res);
+                let mut d = Diagnostic::error(
+                    format!("the trait bound `{name}: Clone` is not satisfied"),
+                    *span,
+                )
+                .with_code("E0277")
+                .with_note("`vec![value; n]` clones the value");
+                if let Ty::Adt(..) = ty {
+                    d = d.with_help("add `#[derive(Clone)]` to the type");
+                }
+                out.diagnostics.push(d);
+            }
+        }
+        for (span, ty) in std::mem::take(&mut self.clone_checks) {
+            let ty = self.finalize(&ty);
+            // `c.clone()` of a closure: `Clone` if what it captures is.
+            if self.holds_closure(&ty) {
+                later.push((ty, false, span));
+                continue;
+            }
+            let span = &span;
+            if !self.cloneable(&ty) {
+                let mut d = Diagnostic::error(
+                    format!(
+                        "no method named `clone` found for `{}`",
+                        ty.display(self.t.res)
+                    ),
+                    *span,
+                )
+                .with_code("E0599");
+                if let Ty::Adt(..) = ty {
+                    d = d.with_help("add `#[derive(Clone)]` to the type");
+                }
+                out.diagnostics.push(d);
+            }
+        }
+        for (ty, copy, span) in later {
+            self.report_closure_trait(&ty, copy, span);
+        }
         out.member_refs.extend(self.member_refs);
         out.diagnostics.extend(self.diagnostics);
     }
