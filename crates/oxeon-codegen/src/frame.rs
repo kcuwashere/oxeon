@@ -237,7 +237,8 @@ pub(crate) fn share(
     // What the cleanup reads stays where it is, but for what it drops
     // when a flag says it's there: that is alive wherever the flag may be
     // set (`held`, below). Drop elaboration makes each such drop a block
-    // the flag's switch goes to unless it's clear (0).
+    // the flag's switch goes to unless it's clear (0). (A flag is a
+    // `bool`: a switch on a variant's index, `0` for the first, isn't one.)
     let mut pinned = Bits::new(n);
     let mut guard_of: Vec<Option<usize>> = vec![None; body.blocks.len()];
     for &b in cleanup {
@@ -247,6 +248,7 @@ pub(crate) fn share(
             otherwise,
         } = &body.blocks[b].terminator
             && flag.projection.is_empty()
+            && body.locals[flag.local.index()].ty == Ty::Bool
             && matches!(targets.as_slice(), [(0, _)])
         {
             guard_of[otherwise.index()] = Some(flag.local.index());

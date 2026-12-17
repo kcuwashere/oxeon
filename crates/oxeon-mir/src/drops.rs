@@ -19,6 +19,11 @@
 //! those moved out of in part themselves): what's left of it is dropped
 //! field by field, in order, as in Rust. So does a box whose value is moved
 //! out (`*b`, `b.field`), with a flag for its block, which is still freed.
+//! So does an enum of several variants moved out of in one (`if let
+//! E::A(a, _) = e`), as rustc's downcast move paths: what's left in each
+//! variant is dropped only while the enum is in it (its discriminant
+//! checked), field by field in the variants moved out of, whole in the
+//! others.
 
 use oxeon_types::check::{IntTy, Ty, TypeckResults};
 use oxeon_types::fast::{HashMap, HashSet};
@@ -338,6 +343,20 @@ enum Left {
     /// The block of the box in this place, whose value went before: what
     /// it held, and the function that frees it.
     Block(Place, Ty, DefId),
+    /// What's left in a variant of the enum in this place (with this
+    /// index), there only while the enum is in that variant.
+    InVariant(Place, u32, Box<Left>),
+}
+
+impl Left {
+    /// Whether it's a box's block.
+    fn is_block(&self) -> bool {
+        match self {
+            Left::Value(_) => false,
+            Left::Block(..) => true,
+            Left::InVariant(_, _, inner) => inner.is_block(),
+        }
+    }
 }
 
 /// A part of a local that's moved out of in part (`p.a`, `p.b.c`, `*b`),
@@ -359,12 +378,12 @@ fn only_variant(adts: &AdtTable, variant: DefId) -> bool {
 }
 
 /// The fields (and `*` for what a box holds) that lead to `place` in its
-/// local, up to the first in one variant of several. `None` if it's behind a reference:
-/// the local doesn't own it.
+/// local, with `#i` for being in variant `i` of an enum of several (as
+/// rustc's downcast move paths). `None` if it's behind a reference: the
+/// local doesn't own it.
 fn owned_path(adts: &AdtTable, locals: &[LocalDecl], place: &Place) -> Option<Vec<String>> {
     let mut path = Vec::new();
     let mut ty = &locals[place.local.index()].ty;
-    let mut in_variant = false;
     for p in &place.projection {
         let name = match p {
             Projection::Deref => match ty {
@@ -379,13 +398,15 @@ fn owned_path(adts: &AdtTable, locals: &[LocalDecl], place: &Place) -> Option<Ve
                 name
             }
             Projection::Downcast(v) => {
-                in_variant |= !only_variant(adts, *v);
+                if !only_variant(adts, *v)
+                    && let Some((_, i)) = adts.variants.get(v)
+                {
+                    path.push(format!("#{i}"));
+                }
                 continue;
             }
         };
-        if !in_variant {
-            path.push(name.to_owned());
-        }
+        path.push(name.to_owned());
     }
     Some(path)
 }
@@ -408,7 +429,35 @@ fn split_parts(
                     place.projection.push(Projection::Downcast(*only));
                     *only
                 }
-                _ => *d,
+                // An enum of several variants: what's left in each, there
+                // only while it's in that variant (split where a move took
+                // something out of it, else the whole enum).
+                Some(variants) => {
+                    for (i, (v, _)) in variants.iter().enumerate() {
+                        let fields = dcx.adts.fields_in(*v, args).unwrap_or_default();
+                        if !fields.iter().any(|(_, t)| dcx.needs_drop(t, false)) {
+                            continue;
+                        }
+                        path.push(format!("#{i}"));
+                        let mut left = Vec::new();
+                        if moves
+                            .iter()
+                            .any(|m| m.len() > path.len() && m.starts_with(path))
+                        {
+                            let mut in_variant = place.clone();
+                            in_variant.projection.push(Projection::Downcast(*v));
+                            split_fields(cx, dcx, in_variant, fields, path, moves, &mut left);
+                        } else {
+                            left.push((path.clone(), Left::Value(place.clone())));
+                        }
+                        out.extend(left.into_iter().map(|(p, what)| {
+                            (p, Left::InVariant(place.clone(), i as u32, Box::new(what)))
+                        }));
+                        path.pop();
+                    }
+                    return true;
+                }
+                None => *d,
             };
             dcx.adts.fields_in(fields_of, args).unwrap_or_default()
         }
@@ -426,6 +475,25 @@ fn split_parts(
         Ty::Box(held) => vec![("*".to_owned(), (**held).clone())],
         _ => return false,
     };
+    split_fields(cx, dcx, place.clone(), fields, path, moves, out);
+    if let Ty::Box(held) = ty
+        && let Some(free) = cx.res.lang(LangItem::BoxFree)
+    {
+        out.push((path.clone(), Left::Block(place, *held, free)));
+    }
+    true
+}
+
+/// The parts [`split_parts`] lets go for these fields of `place`.
+fn split_fields(
+    cx: &Context,
+    dcx: &DropCx,
+    place: Place,
+    fields: Vec<(String, Ty)>,
+    path: &mut Vec<String>,
+    moves: &[Vec<String>],
+    out: &mut Vec<(Vec<String>, Left)>,
+) {
     for (name, ty) in fields {
         if !dcx.needs_drop(&ty, false) {
             continue;
@@ -447,12 +515,166 @@ fn split_parts(
         }
         path.pop();
     }
-    if let Ty::Box(held) = ty
-        && let Some(free) = cx.res.lang(LangItem::BoxFree)
-    {
-        out.push((path.clone(), Left::Block(place, *held, free)));
+}
+
+/// The variants the enums that parts are in ([`Left::InVariant`]) may be
+/// in where each block ends, from the switches on their discriminants (as
+/// rustc's switch edge effects): a drop there leaves out a part of a
+/// variant the enum can't be in, and doesn't check the variant it must be
+/// in (after `x?`, the `Err` part isn't there). Each enum's variants as
+/// bits; one whose local is borrowed `&mut` isn't followed.
+struct Known {
+    places: Vec<Place>,
+    /// For each of the body's blocks (as they were), the bits of each of
+    /// `places` where it ends; `None` where nothing reaches it.
+    ends: Vec<Option<Vec<u64>>>,
+}
+
+impl Known {
+    fn of(cx: &Context, body: &Body, parts: &HashMap<Local, Vec<Part>>) -> Known {
+        fn enum_places(what: &Left, out: &mut Vec<Place>) {
+            if let Left::InVariant(place, _, inner) = what {
+                if !out.contains(place) {
+                    out.push(place.clone());
+                }
+                enum_places(inner, out);
+            }
+        }
+        let mut places = Vec::new();
+        for part in parts.values().flatten() {
+            enum_places(&part.what, &mut places);
+        }
+        let borrowed: HashSet<Local> = body
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|Statement::Assign(_, rv)| match rv {
+                Rvalue::Ref(true, p) => Some(p.local),
+                _ => None,
+            })
+            .collect();
+        let mut full = Vec::new();
+        places.retain(|p| {
+            let n = match body.place_ty(p) {
+                Ty::Adt(d, _) => cx.adts.enums.get(&d).map_or(0, Vec::len),
+                _ => 0,
+            };
+            let keep = (1..=64).contains(&n) && !borrowed.contains(&p.local);
+            if keep {
+                full.push(if n == 64 { u64::MAX } else { (1u64 << n) - 1 });
+            }
+            keep
+        });
+        let blocks = body.blocks.len();
+        let mut ends = vec![None; blocks];
+        if places.is_empty() {
+            return Known { places, ends };
+        }
+        // A write of the enum, or of what holds it, makes it any variant.
+        let writes = |dest: &Place, k: usize| {
+            let p = &places[k];
+            dest.local == p.local
+                && dest.projection.len() <= p.projection.len()
+                && p.projection.starts_with(&dest.projection)
+        };
+        let mut start: Vec<Option<Vec<u64>>> = vec![None; blocks];
+        start[0] = Some(full.clone());
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for b in 0..blocks {
+                let Some(mut bits) = start[b].clone() else {
+                    continue;
+                };
+                let block = &body.blocks[b];
+                // The enum the last `d = discriminant(e)` read, if unchanged.
+                let mut read: Option<(Local, usize)> = None;
+                for Statement::Assign(dest, rv) in &block.statements {
+                    for k in 0..places.len() {
+                        if writes(dest, k) {
+                            bits[k] = full[k];
+                            read = read.filter(|&(_, r)| r != k);
+                        }
+                    }
+                    if read.is_some_and(|(d, _)| d == dest.local) {
+                        read = None;
+                    }
+                    if let Rvalue::Discriminant(p) = rv
+                        && dest.projection.is_empty()
+                        && let Some(k) = places.iter().position(|q| q == p)
+                    {
+                        read = Some((dest.local, k));
+                    }
+                }
+                if let Some(dest) = block.terminator.dest() {
+                    for k in 0..places.len() {
+                        if writes(dest, k) {
+                            bits[k] = full[k];
+                        }
+                    }
+                }
+                ends[b] = Some(bits.clone());
+                let mut edges: Vec<(BasicBlock, Vec<u64>)> = Vec::new();
+                match &block.terminator {
+                    Terminator::SwitchInt {
+                        discr: Operand::Copy(d),
+                        targets,
+                        otherwise,
+                    } if let Some((_, k)) =
+                        read.filter(|&(l, _)| d.projection.is_empty() && d.local == l) =>
+                    {
+                        let bit = |v: u128| if v < 64 { 1u64 << v } else { 0 };
+                        let mut rest = bits[k];
+                        for &(v, t) in targets {
+                            let mut on = bits.clone();
+                            on[k] &= bit(v);
+                            rest &= !bit(v);
+                            edges.push((t, on));
+                        }
+                        let mut on = bits.clone();
+                        on[k] = rest;
+                        edges.push((*otherwise, on));
+                    }
+                    t => {
+                        for s in t.successors() {
+                            edges.push((s, bits.clone()));
+                        }
+                    }
+                }
+                for (t, on) in edges {
+                    let slot = &mut start[t.index()];
+                    let merged = match slot {
+                        Some(old) => old.iter().zip(&on).map(|(a, b)| a | b).collect(),
+                        None => on,
+                    };
+                    if slot.as_ref() != Some(&merged) {
+                        *slot = Some(merged);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        Known { places, ends }
     }
-    true
+
+    /// `what`, to drop where block `block` ends: `None` if it can't be
+    /// there, without the checks of the variants its enums must be in.
+    fn at_end(&self, block: usize, what: Left) -> Option<Left> {
+        let Left::InVariant(place, v, inner) = what else {
+            return Some(what);
+        };
+        let bits = self
+            .places
+            .iter()
+            .position(|p| *p == place)
+            .and_then(|k| Some(self.ends.get(block)?.as_ref()?[k]));
+        let inner = self.at_end(block, *inner)?;
+        match bits {
+            Some(b) if b & (1u64 << v) == 0 => None,
+            Some(b) if b == 1u64 << v => Some(inner),
+            _ => Some(Left::InVariant(place, v, Box::new(inner))),
+        }
+    }
 }
 
 /// Turns a function's [`Terminator::Drop`]s into drop flags and calls of
@@ -586,7 +808,7 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
             .flatten()
             .filter(|p| {
                 p.path.iter().zip(&path).all(|(a, b)| a == b)
-                    && (matches!(p.what, Left::Value(_)) || p.path.len() >= path.len())
+                    && (!p.what.is_block() || p.path.len() >= path.len())
             })
             .collect()
     };
@@ -629,6 +851,7 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
             })
             .collect()
     };
+    let known = Known::of(cx, body, &parts);
     let span0 = body.blocks[0].terminator_span;
     // Where a panic unwinding through the function goes: a drop of each
     // flagged local, the last declared first, then on unwinding. Elaborated
@@ -685,7 +908,16 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
         // `drop_in_place(&mut place)`, or for a box emptied before,
         // `__box_free(address)`.
         // (`Err`: through the method table of the `dyn` in the box.)
+        // In a variant of an enum (of several), only while the enum is in
+        // it: each enum's variant checked first, the outermost first.
+        let mut what = what;
+        let mut variants = Vec::new();
+        while let Left::InVariant(place, i, inner) = what {
+            variants.push((place, i));
+            what = *inner;
+        }
         let (func, ty, arg_ty, arg) = match what {
+            Left::InVariant(..) => unreachable!("taken apart above"),
             Left::Value(place) => {
                 let ty = body.place_ty(&place);
                 let arg_ty = Ty::Ref(true, Box::new(ty.clone()));
@@ -747,7 +979,30 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
             },
             terminator_span: span,
         });
-        let dropping = BasicBlock(body.blocks.len() as u32 - 1);
+        let mut dropping = BasicBlock(body.blocks.len() as u32 - 1);
+        for (place, i) in variants.into_iter().rev() {
+            body.locals.push(LocalDecl {
+                ty: Ty::Int(IntTy::U32),
+                name: None,
+                mutable: true,
+                span: None,
+            });
+            let index = Local(body.locals.len() as u32 - 1);
+            body.blocks.push(BlockData {
+                statements: vec![Statement::Assign(
+                    Place::local(index),
+                    Rvalue::Discriminant(place),
+                )],
+                info: vec![info(span)],
+                terminator: Terminator::SwitchInt {
+                    discr: Operand::Copy(Place::local(index)),
+                    targets: vec![(i.into(), dropping)],
+                    otherwise: then,
+                },
+                terminator_span: span,
+            });
+            dropping = BasicBlock(body.blocks.len() as u32 - 1);
+        }
         match flag {
             Some(flag) => Terminator::SwitchInt {
                 discr: Operand::Copy(Place::local(flag)),
@@ -910,7 +1165,10 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
                 (Some(list), _) if place.projection.is_empty() => {
                     let mut then = target;
                     for part in list.iter().rev() {
-                        let (what, flag) = (part.what.clone(), Some(part.flag));
+                        let Some(what) = known.at_end(i, part.what.clone()) else {
+                            continue;
+                        };
+                        let flag = Some(part.flag);
                         let t = add_drop(body, what, flag, then, terminator_span, true);
                         body.blocks.push(BlockData {
                             statements: Vec::new(),
