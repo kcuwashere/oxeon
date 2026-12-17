@@ -1028,7 +1028,7 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
                 }
                 let l = layout(ty)?;
                 let me = self.reserve(ty);
-                let vouched = matches!(ty, Ty::Adt(d, _) if self.vouched(*d));
+                let vouched = self.vouched(ty);
                 self.vouched += u32::from(vouched);
                 let node = (|| -> std::result::Result<_, String> {
                     Ok(match &l.shape {
@@ -1086,22 +1086,24 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
         me
     }
 
-    /// Whether the mod says its struct `d` is `Send` (and `Sync`, for a
+    /// Whether the mod says its struct `ty` is `Send` (and `Sync`, for a
     /// closure) with an `unsafe impl`, as rustc then takes it to be
-    /// whatever it holds. Only impls without parameters: a generic one's
-    /// bounds (`unsafe impl<T: Send> Send for W<T>`) aren't weighed here.
-    fn vouched(&self, d: DefId) -> bool {
-        let res = self.res;
+    /// whatever it holds. Only impls without parameters, for exactly
+    /// `ty`: `unsafe impl Send for W<i32>` says nothing of `W<Cell<u8>>`,
+    /// and a generic one's bounds (`unsafe impl<T: Send> Send for W<T>`)
+    /// aren't weighed here.
+    fn vouched(&self, ty: &Ty) -> bool {
+        let Ty::Adt(d, _) = ty else {
+            return false;
+        };
+        let (d, res) = (*d, self.res);
         if !self.lcx.names.is_own(d, res) {
             return false;
         }
         let says = |item| {
             res.lang(item).is_some_and(|tr| {
                 self.types.trait_impls.iter().any(|i| {
-                    i.trait_ == tr
-                        && !i.negative
-                        && i.generics.is_empty()
-                        && matches!(&i.self_ty, Ty::Adt(s, _) if *s == d)
+                    i.trait_ == tr && !i.negative && i.generics.is_empty() && i.self_ty == *ty
                 })
             })
         };

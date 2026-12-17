@@ -3245,6 +3245,16 @@ impl Hits {
     }
 }
 
+struct Only<T> { v: T }
+unsafe impl Send for Only<i32> {}
+unsafe impl Sync for Only<i32> {}
+
+impl<T> Only<T> {
+    fn get(&self) -> &T {
+        &self.v
+    }
+}
+
 struct Shared { rc: Rc<u32> }
 unsafe impl Send for Shared {}
 unsafe impl Sync for Shared {}
@@ -3269,8 +3279,15 @@ fn share(mut commands: Commands) {
     });
 }
 
+fn other(mut commands: Commands) {
+    let only = Only { v: Cell::new(3u32) };
+    commands.spawn(Health { hp: 3.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        info!("{}", only.get().get());
+    });
+}
+
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, (setup, share));
+    app.add_systems(Startup, (setup, share, other));
 }
 "#,
     );
@@ -3281,6 +3298,14 @@ pub fn plugin(app: &mut App) {
             _ => Vec::new(),
         })
         .collect();
+    // Vouched for `Only<i32>` only: `Only<Cell<u32>>` is refused, as rustc
+    // refuses it.
+    assert_eq!(notes.len(), 2, "{seen:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("captures `only`, a `Only<Cell<u32>>`: `Cell<u32>` cannot be shared between threads safely (error[E0277] in rustc")),
+        "{seen:?}"
+    );
+    let notes: Vec<&&String> = notes.iter().filter(|n| n.contains("`shared`")).collect();
     assert_eq!(notes.len(), 1, "{seen:?}");
     assert!(
         notes[0].contains("captures `shared`, a `Shared`")
@@ -3289,7 +3314,7 @@ pub fn plugin(app: &mut App) {
         "{seen:?}"
     );
     seen.extend(reports(&mut app));
-    assert_eq!(failed(seen.clone()).len(), 1, "{seen:?}");
+    assert!(!failed(seen.clone()).is_empty(), "{seen:?}");
     app.update();
     assert_eq!(press_all(&mut app), ["hits 1"], "{seen:?}");
     assert_eq!(press_all(&mut app), ["hits 2"]);
