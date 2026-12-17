@@ -1996,7 +1996,9 @@ fn collect_layouts(
         vec: res.lang(oxeon_types::LangItem::Vec),
         handle: res.lang(oxeon_types::LangItem::Handle),
         done: HashMap::default(),
+        added: Vec::new(),
         refused: HashSet::default(),
+        laying_out: HashSet::default(),
     };
     let mut by_struct = Layouts::default();
     for def in structs {
@@ -2039,9 +2041,16 @@ struct HostLayouts<'a, 'b> {
     /// Each type laid out so far, by name, with every layout its fields
     /// use.
     done: HashMap<String, Layout>,
-    /// Types that can't cross, and those being laid out (so a type that
-    /// contained itself would be refused rather than loop).
+    /// `done`'s names in the order they were added, so those laid out
+    /// while a type that then can't cross was can be taken back.
+    added: Vec<String>,
+    /// Types that can't cross.
     refused: HashSet<Ty>,
+    /// Types being laid out. One reached again holds itself, which Rust
+    /// allows only through an owning indirection (a `Vec`'s elements, as
+    /// `FontSource::List`'s): its field names it (the host finds the
+    /// layout by name), so laying it out ends.
+    laying_out: HashSet<Ty>,
 }
 
 impl HostLayouts<'_, '_> {
@@ -2086,15 +2095,35 @@ impl HostLayouts<'_, '_> {
             return None;
         }
         let name = self.lcx.host_name(ty);
-        if self.done.contains_key(&name) {
+        if self.done.contains_key(&name) || self.laying_out.contains(ty) {
             return Some(name);
         }
-        if !self.refused.insert(ty.clone()) {
+        if self.refused.contains(ty) {
             return None;
         }
+        self.laying_out.insert(ty.clone());
+        let mark = self.added.len();
+        let layout = self.laid_out(ty, &name);
+        self.laying_out.remove(ty);
+        let Some(layout) = layout else {
+            // What was laid out meanwhile may name it: taken back, laid
+            // out again (and refused with it) if something else needs it.
+            for taken in self.added.drain(mark..) {
+                self.done.remove(&taken);
+            }
+            self.refused.insert(ty.clone());
+            return None;
+        };
+        self.added.push(name.clone());
+        self.done.insert(name.clone(), layout);
+        Some(name)
+    }
+
+    /// `ty`'s layout, named `name`.
+    fn laid_out(&mut self, ty: &Ty, name: &str) -> Option<Layout> {
         let laid_out = self.lcx.layout(ty).ok()?;
         let mut layout = Layout {
-            name: name.clone(),
+            name: name.to_owned(),
             size: laid_out.size,
             align: laid_out.align,
             ..Layout::default()
@@ -2112,9 +2141,7 @@ impl HostLayouts<'_, '_> {
             }
             _ => return None,
         }
-        self.refused.remove(ty);
-        self.done.insert(name.clone(), layout);
-        Some(name)
+        Some(layout)
     }
 
     fn fields(&mut self, slots: &[layout::FieldSlot]) -> Option<Vec<FieldLayout>> {

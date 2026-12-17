@@ -1819,7 +1819,8 @@ fn images_game(more: impl FnOnce(&mut App)) -> App {
 
 /// `ImageNode` (Bevy's constructors and default, whose image is Bevy UI's
 /// transparent one; a handle the mod loads) and `TextFont`'s font (a handle,
-/// a family, families, a generic family, a list of them; read and written):
+/// a family, families, a generic family; read and written; lists are
+/// [`font_lists_match_bevys`]):
 /// what a mod builds and changes is what Bevy builds from the same code
 /// compiled by rustc.
 #[test]
@@ -1879,38 +1880,87 @@ fn run_look(app: &mut App, systems: &str) -> String {
     format!("{seen:?}")
 }
 
-/// `FontSource::List` holds `FontSource`s, and the layouts the host walks
-/// can't contain themselves, so mods don't see it: naming it is an error
-/// (rustc's for a variant that isn't there), and a call a game's list
-/// would cross into fails, naming it, and changes nothing.
-#[test]
-fn a_font_list_doesnt_cross_yet() {
-    use bevy_text::{FontSource, GenericFontFamily, TextFont};
-    let mut app = images_game(|_| {});
-    let seen = run_look(
-        &mut app,
-        "fn look() { let _ = FontSource::List(Vec::new()); }",
-    );
-    assert!(seen.contains("E0599") && seen.contains("List"), "{seen}");
+/// `tests/mods/font_lists.ox`, compiled by rustc: the native side of
+/// [`font_lists_match_bevys`].
+#[path = "mods/font_lists.ox"]
+mod font_lists_mod;
 
-    let mut app = images_game(|_| {});
-    let list = FontSource::List(vec![FontSource::Generic(GenericFontFamily::Monospace)]);
-    app.world_mut()
-        .spawn((Text::new("list"), TextFont::from(list.clone())));
-    let seen = run_look(
-        &mut app,
-        "fn look(q: Query<&mut TextFont>, mut commands: Commands) {\n\
-             for _ in &q { commands.spawn(Text::new(\"seen\")); }\n\
-         }",
+/// `FontSource::List` holds `FontSource`s (lists among them): a mod reads
+/// the game's lists, nested ones too, changes one in place, wraps a font
+/// in a new list and spawns a text with lists nested three deep, holding
+/// a handle it loads; what it sees and builds is what Bevy does with the
+/// same code compiled by rustc.
+#[test]
+fn font_lists_match_bevys() {
+    let run = |native: bool| {
+        let mut app = images_game(|app| {
+            if native {
+                app.add_plugins(font_lists_mod::plugin);
+            }
+        });
+        if !native {
+            let reports = load(&mut app, include_str!("mods/font_lists.ox"));
+            assert!(loaded(&reports), "{reports:?}");
+        }
+        app.update();
+        app.update();
+        let failed = reports(&mut app);
+        assert!(failed.is_empty(), "{failed:?}");
+        images_and_fonts(app.world_mut())
+    };
+    let native = run(true);
+    assert_eq!(
+        native,
+        "generic font [SansSerif, Monospace] Rem(1.0) 400\n\
+         generic=[SansSerif, Monospace] list=[family Fira Sans, Monospace] \
+         nested=[[families Arial, serif], [], handle] \
+         wrap=families Noto Sans font default Rem(1.0) 400\n\
+         list font [family Changed, Monospace, default] Rem(1.0) 400\n\
+         made font [fonts/sans.ttf, [[family Deep]]] Rem(1.0) 400\n\
+         nested font [[families Arial, serif], [], fonts/bold.ttf] Px(14.0) 400\n\
+         wrap font [families Noto Sans, [Serif]] Rem(1.0) 400"
     );
-    assert!(
-        seen.contains("`FontSource` has no variant `List` in mods"),
-        "{seen}"
-    );
-    let mut texts = app.world_mut().query::<(&Text, &TextFont)>();
-    let texts: Vec<_> = texts.iter(app.world()).collect();
-    assert_eq!(texts.len(), 1);
-    assert_eq!(texts[0].1.font, list);
+    assert_eq!(run(false), native);
+}
+
+/// A font of the game's that nests lists deeper than values crossing to
+/// mods may ([`oxeon_compiler::layout::MAX_NESTING`] `Vec`s) fails the call
+/// that would read it, cleanly (no stack overflow), naming the type, and
+/// changes nothing; one as deep as allowed crosses.
+#[test]
+fn a_font_list_nested_too_deep_fails_the_call() {
+    use bevy_text::{FontSource, GenericFontFamily, TextFont};
+    let nested = |depth: usize| {
+        let mut font = FontSource::Generic(GenericFontFamily::Monospace);
+        for _ in 0..depth {
+            font = FontSource::List(vec![font]);
+        }
+        font
+    };
+    let look = "fn look(q: Query<&TextFont>, mut commands: Commands) {\n\
+                    for _ in &q { commands.spawn(Text::new(\"seen\")); }\n\
+                }";
+    let max = oxeon_compiler::layout::MAX_NESTING;
+    for (depth, ok) in [(max, true), (max + 1, false), (200, false)] {
+        let mut app = images_game(|_| {});
+        let deep = nested(depth);
+        app.world_mut()
+            .spawn((Text::new("deep"), TextFont::from(deep.clone())));
+        let seen = run_look(&mut app, look);
+        let mut texts = app.world_mut().query::<(&Text, &TextFont)>();
+        let texts: Vec<_> = texts.iter(app.world()).collect();
+        if ok {
+            assert!(!seen.contains("Failed"), "{seen}");
+            assert!(texts.len() > 1, "{seen}");
+        } else {
+            assert!(
+                seen.contains("nests `Vec`s more than 16 deep"),
+                "{depth}: {seen}"
+            );
+            assert_eq!(texts.len(), 1);
+            assert_eq!(texts[0].1.font, deep);
+        }
+    }
 }
 
 /// The handles every mod is given are only those the game's declarations
