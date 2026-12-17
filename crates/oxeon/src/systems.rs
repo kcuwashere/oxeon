@@ -843,6 +843,10 @@ struct Pending {
     ends: Option<std::time::Instant>,
     /// Marks the system's `Local`s as lent to it while it waits.
     _in_call: InCall,
+    /// How deep in mods' triggers it started: its end counts its triggers
+    /// there, and applies its commands one deeper, whichever frame it
+    /// ends in.
+    depth: u32,
 }
 
 /// A waiting call's hold on its system's `Local`s
@@ -2327,8 +2331,13 @@ impl Runner {
         } = self;
         let frame = given.frame;
         let registry = given.registry.read();
-        // How deep in mods' triggers it runs.
-        let depth = given.triggers.map_or(0, |t| t.depth);
+        // How deep in mods' triggers it runs: a waiting call's as it
+        // started (polled from `resume_observers` or its system's slot,
+        // outside any trigger).
+        let depth = match pending {
+            Some(p) => p.depth,
+            None => given.triggers.map_or(0, |t| t.depth),
+        };
         let mut call = Call {
             m,
             system,
@@ -2387,6 +2396,10 @@ impl Runner {
                 ..
             } = pending.take().expect("there");
             suspended.1 = None;
+            // (Its end decides what the captures are now.)
+            if let Some(kept) = call.state.captures.as_mut() {
+                kept.in_call = false;
+            }
             let ran = call.finish(prepared, result, &mut instance);
             m.resumed(Some(instance));
             return done(ran, commands);
@@ -2445,7 +2458,14 @@ impl Runner {
                             _writes: pending_writes.add(&m.path, writes.clone()),
                             ends: call_wait(m).map(|w| started_at + w),
                             _in_call: InCall::new(&call.state.locals.values),
+                            depth,
                         });
+                        // A closure observer's captures are lent to it
+                        // too: dropped before it ends, they're let go
+                        // (`Kept::in_call`).
+                        if let Some(kept) = call.state.captures.as_mut() {
+                            kept.in_call = true;
+                        }
                         return;
                     }
                 }
@@ -2632,7 +2652,14 @@ impl Observing {
 /// the observer's queries that polls it, run by [`resume_observers`].
 /// Each says whether its call still waits.
 #[derive(Resource, Default)]
-struct WaitingObservers(Vec<Box<dyn System<In = (), Out = bool>>>);
+struct WaitingObservers(Vec<WaitingObserver>);
+
+/// An observer's poll, and the observer (its call dropped if the poll
+/// can't run).
+struct WaitingObserver {
+    poll: Box<dyn System<In = (), Out = bool>>,
+    runner: std::sync::Weak<std::sync::Mutex<Runner>>,
+}
 
 /// Adds the poll of `runner`'s waiting call to [`WaitingObservers`]: a
 /// Bevy system with the observer's queries (`specs`), which polls the
@@ -2644,6 +2671,7 @@ fn resume_later(
     runner: std::sync::Weak<std::sync::Mutex<Runner>>,
     specs: Vec<QuerySpec>,
 ) {
+    let observer = runner.clone();
     let system = mod_system!(world, specs, | | given, commands => {
         let Some(runner) = runner.upgrade() else {
             return false;
@@ -2655,12 +2683,15 @@ fn resume_later(
         runner.call(given, &mut commands, None);
         runner.pending.is_some()
     });
-    let mut system: Box<dyn System<In = (), Out = bool>> = Box::new(system);
-    system.initialize(world);
+    let mut poll: Box<dyn System<In = (), Out = bool>> = Box::new(system);
+    poll.initialize(world);
     world
         .get_resource_or_init::<WaitingObservers>()
         .0
-        .push(system);
+        .push(WaitingObserver {
+            poll,
+            runner: observer,
+        });
 }
 
 /// Polls the calls of mods' observers that wait on the machine, once a
@@ -2675,8 +2706,18 @@ pub fn resume_observers(world: &mut World) {
     else {
         return;
     };
-    // (Kept on `Err`, which only a missing resource gives: tried again.)
-    waiting.retain_mut(|system| !matches!(system.run((), world), Ok(false)));
+    waiting.retain_mut(|w| match w.poll.run((), world) {
+        Ok(waits) => waits,
+        // Its poll can't run (only a missing resource does that): the
+        // call goes, as one past its bound does, and the plugin's
+        // suspension ends with it.
+        Err(_) => {
+            if let Some(runner) = w.runner.upgrade() {
+                runner.lock().unwrap_or_else(|e| e.into_inner()).pending = None;
+            }
+            false
+        }
+    });
     // Those that started waiting meanwhile (in commands applied here) after.
     let mut w = world.resource_mut::<WaitingObservers>();
     waiting.append(&mut w.0);

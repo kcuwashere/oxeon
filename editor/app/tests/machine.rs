@@ -1578,6 +1578,222 @@ pub fn plugin(app: &mut App) {
     }
 }
 
+/// Runs frames until the plugin's child wrote `dir/child` (at most 30
+/// s, none failing): its call waits on it. What the plugin logged.
+#[cfg(unix)]
+fn frames_until_waiting(app: &mut App, dir: &Path) -> Vec<String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut said = Vec::new();
+    while !dir.join("child").exists() {
+        let (reports, logs) = frames(app, 1);
+        assert!(
+            !reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+            "{reports:?} {said:?}"
+        );
+        said.extend(logs.into_iter().map(|(_, t)| t));
+        assert!(std::time::Instant::now() < deadline, "no wait: {said:?}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    said
+}
+
+/// Runs frames for half a second, each quick: what was logged, and
+/// what failed.
+#[cfg(unix)]
+fn frames_for_a_while(app: &mut App) -> Vec<String> {
+    let started = std::time::Instant::now();
+    let mut said = Vec::new();
+    while started.elapsed() < std::time::Duration::from_millis(500) {
+        let start = std::time::Instant::now();
+        let (reports, logs) = frames(app, 1);
+        assert!(
+            start.elapsed() < QUICK,
+            "a frame took {:?}",
+            start.elapsed()
+        );
+        said.extend(logs.into_iter().map(|(_, t)| t));
+        said.extend(reports.into_iter().filter_map(|r| match r {
+            ModReport::Failed(f) => Some(format!("failed: {}", f.error)),
+            _ => None,
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    said
+}
+
+/// A plugin whose entity's closure observer captures an `Option<Loud>`,
+/// takes and drops it, then waits on a child that never ends (and writes
+/// its pid to `child`). Its call dropped during the wait, what it logged
+/// goes with it.
+const CAPTURING_OBSERVER: &str = r#"use bevy::prelude::*;
+
+#[derive(Component)]
+struct Watched;
+
+#[derive(Component)]
+struct Ping;
+
+struct Loud { n: u32 }
+impl Drop for Loud {
+    fn drop(&mut self) { info!("dropped {}", self.n); }
+}
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn setup(mut commands: Commands) {
+    let mut held = Some(Loud { n: 1 });
+    let panel = editor::ui::panel("main", "Watching", "left").unwrap();
+    commands.spawn((Watched, ChildOf(panel.entity))).observe(move |_p: On<Insert<Ping>>| {
+        drop(held.take());
+        let script = "echo $$ > child; exec sleep 30";
+        match std::process::Command::new("sh").arg("-c").arg(script).status() {
+            Ok(status) => info!("waited: {}", status.success()),
+            Err(e) => info!("waited: {:?}", e.kind()),
+        }
+    });
+}
+
+fn ping(mut seen: ResMut<Seen>, q: Query<Entity, With<Watched>>, mut commands: Commands) {
+    seen.0 += 1;
+    if seen.0 == 3 {
+        for e in &q {
+            commands.entity(e).insert(Ping);
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Startup, setup);
+    app.add_systems(Update, ping);
+}
+"#;
+
+/// The plugin's `Watched` entity.
+#[cfg(unix)]
+fn watched(app: &mut App) -> bevy_ecs::entity::Entity {
+    let world = app.world_mut();
+    let id = world
+        .components()
+        .iter_registered()
+        .find(|(_, c)| format!("{:?}", c.name()) == "\"capturing::Watched\"")
+        .map(|(id, _)| id)
+        .expect("the plugin's `Watched`");
+    world
+        .query::<bevy_ecs::world::EntityRef>()
+        .iter(world)
+        .find(|e| e.contains_id(id))
+        .map(|e| e.id())
+        .expect("its entity")
+}
+
+/// A closure observer's call dropped while it waits (`end`): what the
+/// call took out of its captures and dropped isn't dropped again from the
+/// captures as the call found them (it was the call's, and dropped by
+/// it). What the plugin logged.
+#[cfg(unix)]
+fn observer_captures_dropped(name: &str, end: impl FnOnce(&mut App)) -> Vec<String> {
+    let root = folder(name);
+    let dir = waiter(&root, "capturing", "\"sh\"", CAPTURING_OBSERVER);
+    let mut app = started(with_waiter(&root, &dir));
+    let mut said = frames_until_waiting(&mut app, &dir);
+    end(&mut app);
+    said.extend(frames_for_a_while(&mut app));
+    said
+}
+
+/// Its entity despawned while a closure observer's call waits: Bevy drops
+/// the observer, and the call with it, and the value the call took from
+/// its captures and dropped is dropped once.
+#[cfg(target_os = "linux")]
+#[test]
+fn despawning_during_an_observers_wait_drops_its_captures_once() {
+    let said = observer_captures_dropped("observer-despawn-drop", |app| {
+        let e = watched(app);
+        app.world_mut().despawn(e);
+    });
+    assert!(said.is_empty(), "{said:?}");
+}
+
+/// The same with the plugin uninstalled during the wait.
+#[cfg(target_os = "linux")]
+#[test]
+fn uninstalling_during_an_observers_wait_drops_its_captures_once() {
+    let said = observer_captures_dropped("observer-uninstall-drop", |app| {
+        app.world_mut()
+            .resource_mut::<oxeon_editor_app::Core>()
+            .editor
+            .run_line(":uninstall capturing")
+            .unwrap();
+    });
+    assert!(said.is_empty(), "{said:?}");
+}
+
+/// An observer triggering what it observes, waiting on a child each time,
+/// is refused at the depth one that doesn't wait is: the depth its call
+/// started at is kept across its waits.
+#[cfg(unix)]
+#[test]
+fn an_observer_waiting_between_its_triggers_stops_at_the_depth_limit() {
+    let root = folder("observer-depth");
+    let dir = waiter(
+        &root,
+        "deep",
+        "\"sleep\"",
+        r#"use bevy::prelude::*;
+
+#[derive(Event)]
+struct Again {
+    n: u32,
+}
+
+fn start(mut done: Local<bool>, mut commands: Commands) {
+    if !*done {
+        *done = true;
+        commands.trigger(Again { n: 1 });
+    }
+}
+
+fn again(e: On<Again>, mut commands: Commands) {
+    let _ = std::process::Command::new("sleep").arg("0").status();
+    info!("level {}", e.n);
+    commands.trigger(Again { n: e.n + 1 });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, start);
+    app.add_observer(again);
+}
+"#,
+    );
+    let mut app = started(with_waiter(&root, &dir));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut said = Vec::new();
+    let failed = loop {
+        let (reports, logs) = frames(&mut app, 1);
+        said.extend(logs.into_iter().map(|(_, t)| t));
+        if let Some(f) = reports.into_iter().find_map(|r| match r {
+            ModReport::Failed(f) => Some(f),
+            _ => None,
+        }) {
+            break f;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never refused: {} levels",
+            said.len()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert!(failed.error.contains("nested 64 deep"), "{failed:?}");
+    assert_eq!(
+        said.last().map(String::as_str),
+        Some("level 64"),
+        "{said:?}"
+    );
+}
+
 /// A wait inside `catch_unwind` (its closure runs on a nested fiber)
 /// suspends the call as any other wait does: the frames go on, the
 /// closure goes on with the child's status, and a panic after the wait is
@@ -1648,6 +1864,66 @@ pub fn plugin(app: &mut App) {
     assert!(
         !w.reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
         "{all}"
+    );
+}
+
+/// A plugin uninstalled while a wait inside `catch_unwind` (on a nested
+/// fiber) is pending: the call is dropped whole, what it took from its
+/// `Local` and dropped isn't dropped again, and the frames go on.
+#[cfg(target_os = "linux")]
+#[test]
+fn uninstalling_during_a_wait_inside_catch_unwind_drops_nothing_twice() {
+    let root = folder("uninstall-catch-wait");
+    let dir = waiter(
+        &root,
+        "catching",
+        "\"sh\"",
+        r#"use bevy::prelude::*;
+
+#[derive(Default)]
+struct Loud { n: u32 }
+impl Drop for Loud {
+    fn drop(&mut self) { info!("dropped {}", self.n); }
+}
+
+fn wait(mut held: Local<Option<Loud>>, mut seen: Local<u32>) {
+    *seen += 1;
+    if *seen == 1 {
+        *held = Some(Loud { n: 1 });
+    }
+    if *seen == 3 {
+        drop(held.take());
+        info!("waiting");
+        let waited = std::panic::catch_unwind(|| {
+            let script = "echo $$ > child; exec sleep 30";
+            std::process::Command::new("sh").arg("-c").arg(script).status().is_ok()
+        });
+        info!("waited {}", waited.is_ok());
+    }
+}
+
+fn other(mut l: Local<Loud>) { l.n = 2; }
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, (wait, other));
+}
+"#,
+    );
+    let mut app = started(with_waiter(&root, &dir));
+    let mut said = frames_until_waiting(&mut app, &dir);
+    app.world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor
+        .run_line(":uninstall catching")
+        .unwrap();
+    said.extend(frames_for_a_while(&mut app));
+    // What the call logged went with it; the other system's `Local`,
+    // which the mod would drop in the instance the call held, is let go
+    // with the mod, and said so.
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("1 value with `Drop` was let go without dropping as the mod went"),
+        "{said:?}"
     );
 }
 

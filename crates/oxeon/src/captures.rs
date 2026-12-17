@@ -498,6 +498,9 @@ pub(crate) struct Kept {
     counts: SharedObserverCounts,
     /// What drops it, and where it's queued when the observer goes.
     drop: Option<(String, DropQueue)>,
+    /// A call of the observer waits on the machine (an editor plugin's):
+    /// `image` is as it found it, not as it leaves it.
+    pub in_call: bool,
 }
 
 impl Kept {
@@ -512,6 +515,7 @@ impl Kept {
             extra: 0,
             counts,
             drop,
+            in_call: false,
         }
     }
 
@@ -532,8 +536,14 @@ impl Kept {
 impl Drop for Kept {
     fn drop(&mut self) {
         // Counted again as queued first, so the mod's room never shows
-        // it free before its drop has run.
-        if let Some((export, queue)) = self.drop.take() {
+        // it free before its drop has run. Gone while a call has it (the
+        // call dropped with it): what the call may have dropped itself
+        // (an `Option::take()`n value) would drop twice from the image it
+        // started from, so it's let go without its `Drop`, as a system's
+        // `Local`s are (`queue_local_drops`).
+        if let Some((export, queue)) = self.drop.take()
+            && !self.in_call
+        {
             queue_drop(
                 &self.counts,
                 &queue,
