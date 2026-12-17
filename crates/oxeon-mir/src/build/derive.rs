@@ -424,6 +424,29 @@ impl Builder<'_> {
         self.rvalue_temp(i32_ty, Rvalue::Binary(BinaryOp::Sub, gt, lt))
     }
 
+    /// The types of what a closure value holds, in field order.
+    pub(super) fn closure_captures(&self, ty: &Ty) -> Option<Vec<Ty>> {
+        let Ty::Closure(id, args) = ty else {
+            return None;
+        };
+        let info = self.types.closures.get(id)?;
+        let map: HashMap<DefId, Ty> = info
+            .generics
+            .iter()
+            .copied()
+            .zip(args.iter().cloned())
+            .collect();
+        Some(
+            info.captures
+                .iter()
+                .map(|c| {
+                    self.types
+                        .normalize(&c.stored_ty().subst(&map).subst(&self.subst))
+                })
+                .collect(),
+        )
+    }
+
     /// Whether a value of `ty` owns nothing on the heap, so a copy of its
     /// bytes is a clone.
     pub(super) fn owns_nothing(&self, ty: &Ty, depth: usize) -> bool {
@@ -432,7 +455,10 @@ impl Builder<'_> {
         }
         match ty {
             t if Self::is_scalar(t) => true,
-            Ty::Ref(false, _) | Ty::Closure(..) => true,
+            Ty::Ref(false, _) => true,
+            Ty::Closure(..) => self
+                .closure_captures(ty)
+                .is_some_and(|cs| cs.iter().all(|t| self.owns_nothing(t, depth + 1))),
             Ty::Tuple(ts) => ts.iter().all(|t| self.owns_nothing(t, depth + 1)),
             Ty::Range(t) | Ty::Array(t, _) => self.owns_nothing(t, depth + 1),
             Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::Vec) => false,
@@ -578,6 +604,22 @@ impl Builder<'_> {
                     ops.push((name, self.clone_place(f, &t)?));
                 }
                 Ok(self.rvalue_temp(ty.clone(), Rvalue::Aggregate(kind, ops)))
+            }
+            // A closure: capture by capture (rustc's `Clone` for closures).
+            Ty::Closure(id, _) => {
+                let captures = self
+                    .closure_captures(ty)
+                    .ok_or("clones an untyped closure")?;
+                let mut ops = Vec::new();
+                for (i, t) in captures.into_iter().enumerate() {
+                    let name = i.to_string();
+                    let f = Self::field_place(&place, &name, t.clone());
+                    ops.push((name, self.clone_place(f, &t)?));
+                }
+                Ok(self.rvalue_temp(
+                    ty.clone(),
+                    Rvalue::Aggregate(AggregateKind::Closure(*id), ops),
+                ))
             }
             other => Err(format!(
                 "clones a value of type `{}`",

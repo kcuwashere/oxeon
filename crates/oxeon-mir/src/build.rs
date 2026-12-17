@@ -438,6 +438,12 @@ pub fn collect_consts<'a>(
 }
 
 /// The definition whose name is `ident` (at that position).
+/// `self: Box<Self>` (written with `Box`, as `std` names it).
+pub fn is_box_self(ty: &ast::Ty) -> bool {
+    matches!(&ty.kind, ast::TyKind::Path(p)
+        if p.segments.last().is_some_and(|s| s.ident.name == "Box"))
+}
+
 pub fn def_named(res: &Resolution, ident: &ast::Ident) -> Option<DefId> {
     res.def_named(&ident.name, ident.span)
 }
@@ -479,6 +485,7 @@ struct Builder<'a> {
     adts: &'a AdtTable,
     traits: &'a HashMap<DefId, Vec<DefId>>,
     self_refs: &'a HashMap<DefId, Option<bool>>,
+    box_selves: &'a HashSet<DefId>,
     impl_refs: &'a HashMap<DefId, usize>,
     locals: Vec<LocalDecl>,
     blocks: Vec<PartialBlock>,
@@ -553,6 +560,7 @@ impl<'a> Builder<'a> {
             adts: &cx.adts,
             traits: &cx.traits,
             self_refs: &cx.self_refs,
+            box_selves: &cx.box_selves,
             impl_refs: &cx.impl_refs,
             locals: vec![LocalDecl {
                 ty: ret,

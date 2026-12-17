@@ -1048,7 +1048,8 @@ impl Builder<'_> {
                 // on what's in it; so is a trait's method whose `Self` is a
                 // box here (`v.deref()` on a `&T`, `T = Box<N>`).
                 if (self.res.def(def).parent == self.res.lang(LangItem::Box)
-                    || self.trait_self_is_box(def, e.span))
+                    || self.trait_self_is_box(def, e.span)
+                    || self.box_selves.contains(&def))
                     && let Some(i) = layers.iter().rposition(|l| matches!(l, Ty::Box(_)))
                 {
                     target = layers[i].clone();
@@ -1155,7 +1156,12 @@ impl Builder<'_> {
                 }
                 // A method of a `dyn Trait`: through its method table (not
                 // one of `impl dyn Any`'s, which is called as any other).
-                if let Ty::Dyn(trait_def, _, _) = target
+                // (`self: Box<Self>`: the box is the receiver.)
+                let dyn_target = match &target {
+                    Ty::Box(inner) if self.box_selves.contains(&def) => &**inner,
+                    t => t,
+                };
+                if let Ty::Dyn(trait_def, _, _) = *dyn_target
                     && let Some(method) = self
                         .traits
                         .get(&trait_def)

@@ -174,6 +174,12 @@ pub enum LangItem {
     DropInPlace,
     BoxFree,
     DynBoxDrop,
+    /// What calls a `fn` pointer or a boxed `dyn Fn` as a `dyn Fn*` with
+    /// this many arguments (`once`: as a `dyn FnOnce`).
+    DynCall {
+        once: bool,
+        arity: u8,
+    },
     /// The method table's other slots: what drops a `dyn`'s value where
     /// it is (an `Rc<dyn Trait>`'s), and its size and alignment.
     DynDropInPlace,
@@ -279,6 +285,62 @@ impl LangItem {
         ("drop_in_place", LangItem::DropInPlace),
         ("box_free", LangItem::BoxFree),
         ("dyn_box_drop", LangItem::DynBoxDrop),
+        (
+            "dyn_call_mut_0",
+            LangItem::DynCall {
+                once: false,
+                arity: 0,
+            },
+        ),
+        (
+            "dyn_call_once_0",
+            LangItem::DynCall {
+                once: true,
+                arity: 0,
+            },
+        ),
+        (
+            "dyn_call_mut_1",
+            LangItem::DynCall {
+                once: false,
+                arity: 1,
+            },
+        ),
+        (
+            "dyn_call_once_1",
+            LangItem::DynCall {
+                once: true,
+                arity: 1,
+            },
+        ),
+        (
+            "dyn_call_mut_2",
+            LangItem::DynCall {
+                once: false,
+                arity: 2,
+            },
+        ),
+        (
+            "dyn_call_once_2",
+            LangItem::DynCall {
+                once: true,
+                arity: 2,
+            },
+        ),
+        (
+            "dyn_call_mut_3",
+            LangItem::DynCall {
+                once: false,
+                arity: 3,
+            },
+        ),
+        (
+            "dyn_call_once_3",
+            LangItem::DynCall {
+                once: true,
+                arity: 3,
+            },
+        ),
         ("dyn_drop_in_place", LangItem::DynDropInPlace),
         ("local_default", LangItem::LocalDefault),
         ("dyn_size_of", LangItem::DynSizeOf),

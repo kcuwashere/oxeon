@@ -383,6 +383,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             closure_pointers: Vec::new(),
             repeated_closures: Vec::new(),
             later_auto_traits: Vec::new(),
+            later_closure_traits: Vec::new(),
             bounded_calls: Vec::new(),
             callee_path: false,
             string_methods: Vec::new(),
@@ -1318,8 +1319,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 );
             }
         }
-        for (span, ty) in &self.clone_checks {
-            let ty = self.finalize(ty);
+        for (span, ty) in std::mem::take(&mut self.clone_checks) {
+            let ty = self.finalize(&ty);
+            // `c.clone()` of a closure: `Clone` if what it captures is,
+            // known only once captures are.
+            if let Ty::Closure(..) = ty {
+                self.later_closure_traits.push((ty, false, span));
+                continue;
+            }
+            let span = &span;
             if !self.cloneable(&ty) {
                 let mut d = Diagnostic::error(
                     format!(

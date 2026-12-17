@@ -160,6 +160,23 @@ impl<'a> Tables<'a> {
                 if last.ident.name == "Copy" {
                     self.copy_params.insert(def);
                 }
+                // Which functions' calls need it: all of them, or the
+                // methods whose `where` says it (`fn repeat(..) where T:
+                // Copy` in `impl<T> Vec<T>`).
+                if let name @ ("Copy" | "Clone") = last.ident.name.as_str() {
+                    let entry = self
+                        .copy_clone_bounds
+                        .entry((def, name == "Copy"))
+                        .or_insert_with(|| Some(Vec::new()));
+                    match method {
+                        Some(m) if !own.contains(&def) => {
+                            if let Some(ms) = entry {
+                                ms.push(m);
+                            }
+                        }
+                        _ => *entry = None,
+                    }
+                }
                 if let (
                     "Fn" | "FnMut" | "FnOnce",
                     Some(ast::GenericArgs::Parenthesized { inputs, output, .. }),
@@ -1263,10 +1280,26 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
         }
         for g in generics {
+            let ty = self.deep(&map[g]);
+            // `F: Copy`, `F: Clone` for a closure: by what it captures, once
+            // that's known.
+            // (Neither is a library trait: the bounds are recorded by name.)
+            if let Ty::Closure(..) = ty {
+                let applies = |copy: bool| {
+                    self.t
+                        .copy_clone_bounds
+                        .get(&(*g, copy))
+                        .is_some_and(|ms| ms.as_ref().is_none_or(|ms| ms.contains(&def)))
+                };
+                if applies(true) {
+                    self.later_closure_traits.push((ty.clone(), true, span));
+                } else if applies(false) {
+                    self.later_closure_traits.push((ty.clone(), false, span));
+                }
+            }
             let Some(mut traits) = self.t.trait_bounds.get(g).cloned() else {
                 continue;
             };
-            let ty = self.deep(&map[g]);
             // `F: Send`, `T: Sync`: checked for any type, closures too.
             let res = self.t.res;
             for tr in traits.iter().filter(|tr| res.is_auto_trait(**tr)) {
@@ -1410,6 +1443,67 @@ impl<'t, 'a> FnCx<'t, 'a> {
         } else {
             self.report_auto_traits(ty, auto, span);
         }
+    }
+
+    /// A closure that must be `Copy` (or `Clone`): E0277 for the first
+    /// capture that isn't, as rustc reports it.
+    pub(super) fn report_closure_trait(&mut self, ty: &Ty, copy: bool, span: Span) {
+        let Some((culprit, var)) = self.closure_trait_culprit(ty, copy, 0) else {
+            return;
+        };
+        let res = self.t.res;
+        let trait_name = if copy { "Copy" } else { "Clone" };
+        let mut d = Diagnostic::error(
+            format!(
+                "the trait bound `{}: {trait_name}` is not satisfied in `{}`",
+                self.finalize(&culprit).display(res),
+                ty.display(res)
+            ),
+            span,
+        )
+        .with_code("E0277");
+        if let Some(v) = var {
+            d = d.with_note(format!(
+                "required because `{}` is used within this closure",
+                res.def(v).name
+            ));
+        }
+        self.diagnostics.push(d);
+    }
+
+    /// The type a closure captures that isn't `Copy` (`Clone`), and the
+    /// variable it captures it through.
+    fn closure_trait_culprit(
+        &self,
+        ty: &Ty,
+        copy: bool,
+        depth: u32,
+    ) -> Option<(Ty, Option<DefId>)> {
+        let Ty::Closure(id, args) = self.deep(ty) else {
+            let ok = if copy {
+                self.is_copy(ty)
+            } else {
+                self.is_copy(ty)
+                    || self.cloneable(ty)
+                    || matches!(ty, Ty::Adt(d, _) if self.t.method(*d, "clone").is_some())
+            };
+            return (!ok).then(|| (ty.clone(), None));
+        };
+        if depth > 8 {
+            return None;
+        }
+        let info = self.closures.get(&id)?;
+        let map: HashMap<DefId, Ty> = info
+            .generics
+            .iter()
+            .copied()
+            .zip(args.iter().cloned())
+            .collect();
+        info.captures.iter().find_map(|c| {
+            let t = self.deep(&c.stored_ty().subst(&map));
+            self.closure_trait_culprit(&t, copy, depth + 1)
+                .map(|(culprit, var)| (culprit, var.or(Some(c.def))))
+        })
     }
 
     /// [`Self::check_auto_traits`], once closures' captures are known.

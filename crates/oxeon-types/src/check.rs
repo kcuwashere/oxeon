@@ -1038,6 +1038,7 @@ pub struct CheckedLibrary {
     discriminants: HashMap<DefId, i128>,
     trait_impls: Vec<TraitImpl>,
     copy_params: HashSet<DefId>,
+    copy_clone_bounds: HashMap<(DefId, bool), Option<Vec<DefId>>>,
     /// Generic parameters bounded by `FnOnce` (not `Fn` or `FnMut`): a
     /// call moves the value, so a closure that calls one captures it by
     /// value.
@@ -1109,6 +1110,7 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         discriminants: tables.discriminants.clone(),
         trait_impls: tables.trait_impls.clone(),
         copy_params: tables.copy_params.clone(),
+        copy_clone_bounds: tables.copy_clone_bounds.clone(),
         fn_once_params: tables.fn_once_params.clone(),
         fn_mut_params: tables.fn_mut_params.clone(),
         bound_args: tables.bound_args.clone(),
@@ -1183,6 +1185,8 @@ impl Tables<'_> {
             .extend(lib.discriminants.iter().map(|(k, v)| (*k, *v)));
         self.trait_impls.extend(lib.trait_impls.iter().cloned());
         self.copy_params.extend(lib.copy_params.iter().cloned());
+        self.copy_clone_bounds
+            .extend(lib.copy_clone_bounds.iter().map(|(k, v)| (*k, v.clone())));
         self.fn_once_params
             .extend(lib.fn_once_params.iter().cloned());
         self.fn_mut_params.extend(lib.fn_mut_params.iter().cloned());
@@ -1438,6 +1442,9 @@ struct Tables<'a> {
     trait_impls: Vec<TraitImpl>,
     /// See [`TypeckResults::copy_params`].
     copy_params: HashSet<DefId>,
+    /// `T: Copy` (`true`) and `T: Clone` bounds: for every call (`None`),
+    /// or only those of the methods whose `where` clause says it.
+    copy_clone_bounds: HashMap<(DefId, bool), Option<Vec<DefId>>>,
     /// See `Tables::fn_once_params`.
     fn_once_params: HashSet<DefId>,
     /// Generic parameters bounded by `FnMut`: a call changes the value.
@@ -1625,6 +1632,9 @@ struct FnCx<'t, 'a> {
     /// Types with a closure in them that must be `Send` or `Sync`: checked
     /// once what it captures is known.
     later_auto_traits: Vec<(Ty, AutoTraits, Span)>,
+    /// Closures that must be `Copy` (`true`) or `Clone` (`F: Copy`,
+    /// `c.clone()`): checked once what they capture is known.
+    later_closure_traits: Vec<(Ty, bool, Span)>,
     /// Calls with bounded type arguments, for [`FnCx::infer_from_impls`]
     /// again once the whole function is checked, and E0282 if they're
     /// unknown.

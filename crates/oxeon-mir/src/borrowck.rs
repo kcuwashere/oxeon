@@ -317,11 +317,12 @@ impl Checker<'_> {
                     dest = Some(d);
                 }
                 Terminator::CallDyn { args, dest: d, .. }
-                    if args
-                        .first()
-                        .is_some_and(|f| matches!(self.body.operand_ty(f), Ty::Dyn(..))) =>
+                    if args.first().is_some_and(|f| {
+                        matches!(self.body.operand_ty(f), Ty::Dyn(..) | Ty::Box(_))
+                    }) =>
                 {
-                    // As does a call of a `Box<dyn FnOnce()>`.
+                    // As does a call of a `Box<dyn FnOnce()>`, and a
+                    // `self: Box<Self>` method's on a `Box<dyn Trait>`.
                     for a in args {
                         self.operand_access(a, span, &mut acc);
                     }
