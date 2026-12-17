@@ -19,6 +19,11 @@ pub const PARAM: &str = "(param)";
 /// passes it point to hold, not their borrow.
 pub const PARAM_TARGET: &str = "(behind a param)";
 
+/// An `into` that is the closure's result (`|| &a`): what it returns,
+/// which the call it's passed to may store where it stores
+/// (`m.entry(k).or_insert_with(|| &a)`).
+pub const RETURN: &str = "(return)";
+
 /// For the closure `id` (with these generic arguments): the pairs of
 /// capture fields `(into, from)` such that its body may store what `from`
 /// holds (or a parameter, [`PARAM`]) through the reference `into`. Worked
@@ -222,6 +227,14 @@ impl Checker<'_> {
                 if self.stores_through(&ty) && self.may_hold_reference(inner))
         };
         let mut stores: Vec<(String, String)> = Vec::new();
+        // What the closure returns, from its captures.
+        if self.may_hold_reference(self.body.local_ty(Local(0))) {
+            for w in from.get(&Local(0)).into_iter().flatten() {
+                if w != PARAM && w != PARAM_TARGET {
+                    stores.push((RETURN.to_string(), w.clone()));
+                }
+            }
+        }
         let mut add = |into: HashSet<String>, what: HashSet<String>| {
             for i in &into {
                 for w in &what {

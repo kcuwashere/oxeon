@@ -540,6 +540,37 @@ fn main() { let mut o = vec![]; let mut c = Ctx { out: &mut o }; let mut s = Str
 impl<'a, 'b> Ctx<'a, 'b> { fn emit(&mut self, s: &'b str) { self.out.push(s); } }
 fn main() { let mut o = vec![]; let mut s = String::from("a"); let mut c = Ctx { out: &mut o }; c.emit(&s); s.push('b'); c.emit("x"); println!("{:?}", o.len()); }"#,
     ),
+    (
+        "a_closure_stores_into_its_parameter_given_by_the_call",
+        "E0505",
+        "a",
+        r#"fn call<'a, F: FnOnce(&mut Vec<&'a String>)>(f: F, v: &mut Vec<&'a String>) { f(v) }
+fn main() { let mut v: Vec<&String> = vec![]; let a = String::from("a"); call(|v| v.push(&a), &mut v); drop(a); println!("{}", v.len()); }"#,
+    ),
+    (
+        "for_each_stores_into_each_element",
+        "E0505",
+        "a",
+        r#"fn main() { let mut vs: Vec<Vec<&String>> = vec![vec![], vec![]]; let a = String::from("a"); vs.iter_mut().for_each(|x| x.push(&a)); drop(a); println!("{}", vs.len()); }"#,
+    ),
+    (
+        "or_insert_with_returns_a_borrow",
+        "E0505",
+        "a",
+        r#"fn main() { let mut m: HashMap<&str, &str> = HashMap::new(); let a = String::from("a"); m.entry("y").or_insert_with(|| &a); drop(a); println!("{}", m.len()); }"#,
+    ),
+    (
+        "get_or_insert_with_returns_a_borrow",
+        "E0505",
+        "a",
+        r#"fn main() { let mut o: Option<&String> = None; let a = String::from("a"); o.get_or_insert_with(|| &a); drop(a); println!("{}", o.is_some()); }"#,
+    ),
+    (
+        "a_value_read_through_an_element_keeps_its_own_borrow",
+        "E0505",
+        "s",
+        r#"fn main() { let s = String::from("s"); let mut out: Vec<&String> = vec![]; let words = vec![&s]; let w = words.iter().next().unwrap(); out.push(*w); drop(s); println!("{:?}", out); }"#,
+    ),
 ];
 
 #[test]
@@ -1222,6 +1253,36 @@ fn main() { let mut s = Items { items: vec!["a"] }; println!("{}", s.f()); }"#,
         r#"fn main() { let mut out: Vec<&str> = vec![]; let mut words = vec![String::from("a")]; for w in &words { out.push(w); } let n: Vec<usize> = words.iter().map(|w| w.len()).collect(); words.push(String::new()); println!("{:?}", n); }"#,
     ),
     (
+        "a_closure_stores_owned_values_into_its_parameter",
+        r#"fn call<F: FnOnce(&mut Vec<String>)>(f: F, v: &mut Vec<String>) { f(v) }
+fn main() { let mut v: Vec<String> = vec![]; let a = String::from("a"); call(|v| v.push(a.clone()), &mut v); drop(a); println!("{}", v.len()); }"#,
+    ),
+    (
+        "a_closure_given_a_mut_returns_an_owned_value",
+        r#"fn call<F: FnOnce(&mut Vec<usize>) -> usize>(f: F, v: &mut Vec<usize>) -> usize { f(v) }
+fn main() { let mut v: Vec<usize> = vec![]; let a = String::from("a"); let n = call(|v| { v.push(a.len()); v.len() }, &mut v); drop(a); println!("{} {:?}", n, v); }"#,
+    ),
+    (
+        "or_insert_with_returns_owned_values",
+        r#"fn main() { let mut m: HashMap<&str, usize> = HashMap::new(); let a = String::from("abc"); m.entry("y").or_insert_with(|| a.len()); drop(a); let mut n: HashMap<&str, &str> = HashMap::new(); let b = String::from("b"); n.entry("y").or_insert_with(|| { let _ = b.len(); "lit" }); drop(b); println!("{} {:?}", m["y"], n); }"#,
+    ),
+    (
+        "or_insert_with_returns_a_borrow_of_another_value",
+        r#"fn main() { let b = String::from("b"); let mut m: HashMap<&str, &String> = HashMap::new(); let a = String::from("a"); m.entry("y").or_insert_with(|| &b); drop(a); let mut vs: Vec<Vec<&String>> = vec![vec![]]; vs.iter_mut().for_each(|x| x.push(&b)); println!("{} {}", m["y"], vs[0].len()); }"#,
+    ),
+    (
+        "get_or_insert_with_clones",
+        r#"fn main() { let mut o: Option<String> = None; let s = String::from("s"); o.get_or_insert_with(|| s.clone()); drop(s); println!("{:?}", o); }"#,
+    ),
+    (
+        "retain_and_a_kept_map_closure_capture_a_borrow",
+        r#"fn main() { let mut v: Vec<&str> = vec!["a", "bbbb"]; let a = String::from("abc"); v.retain(|x| x.len() < a.len()); drop(a); let mut w: Vec<usize> = vec![1, 2]; let b = String::from("xy"); let lens: Vec<usize> = w.iter_mut().map(|x| { *x += 1; b.len() }).collect(); drop(b); println!("{:?} {:?} {:?}", v, w, lens); }"#,
+    ),
+    (
+        "a_value_read_through_an_element_doesnt_hold_its_borrow",
+        r#"fn main() { let mut out: Vec<&str> = vec![]; let mut words = vec!["a", "b"]; let w = words.iter().next().unwrap(); out.push(*w); words.push("c"); println!("{:?} {:?}", out, words); }"#,
+    ),
+    (
         "for_each_storing_cleared_before_the_change",
         r#"fn main() { let mut out: Vec<&str> = vec![]; let mut words = vec![String::from("a")]; words.iter().for_each(|w| out.push(w.as_str())); println!("{:?}", out); out.clear(); words.push(String::new()); }"#,
     ),
@@ -1344,4 +1405,17 @@ fn closures_storing_their_parameters_run() {
     assert_eq!(run(iter), "[\"a\", \"b\"]\n[\"a\", \"b\", \"\"]\n");
     let copied = r#"fn main() { let mut out: Vec<&str> = vec![]; let mut words = vec!["a", "b"]; words.iter().for_each(|w| out.push(*w)); words.push("c"); println!("{:?} {:?}", out, words); }"#;
     assert_eq!(run(copied), "[\"a\", \"b\"] [\"a\", \"b\", \"c\"]\n");
+}
+
+/// Closures passed with `&mut` arguments, `or_insert_with` and values read
+/// through an element run as in Rust (rustc's output).
+#[test]
+fn closures_passed_with_mut_arguments_run() {
+    let owned = r#"fn call<F: FnOnce(&mut Vec<usize>) -> usize>(f: F, v: &mut Vec<usize>) -> usize { f(v) }
+fn main() { let mut v: Vec<usize> = vec![]; let a = String::from("a"); let n = call(|v| { v.push(a.len()); v.len() }, &mut v); drop(a); let mut o: Option<String> = None; let s = String::from("s"); o.get_or_insert_with(|| s.clone()); drop(s); println!("{} {:?} {:?}", n, v, o); }"#;
+    assert_eq!(run(owned), "1 [1] Some(\"s\")\n");
+    let entry = r#"fn main() { let b = String::from("b"); let mut m: HashMap<&str, &String> = HashMap::new(); let a = String::from("a"); m.entry("y").or_insert_with(|| &b); drop(a); let mut vs: Vec<Vec<&String>> = vec![vec![]]; vs.iter_mut().for_each(|x| x.push(&b)); println!("{} {}", m["y"], vs[0].len()); }"#;
+    assert_eq!(run(entry), "b 1\n");
+    let read = r#"fn main() { let mut out: Vec<&str> = vec![]; let mut words = vec!["a", "b"]; let w = words.iter().next().unwrap(); out.push(*w); words.push("c"); println!("{:?} {:?}", out, words); }"#;
+    assert_eq!(run(read), "[\"a\"] [\"a\", \"b\", \"c\"]\n");
 }

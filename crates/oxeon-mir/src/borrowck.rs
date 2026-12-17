@@ -1597,6 +1597,11 @@ impl Checker<'_> {
         // The same for calls, whose results hold only what their types can
         // (see `may_point_into`).
         let mut calls: Vec<(Local, Vec<Local>)> = Vec::new();
+        // A value read from behind a reference not known to point at a
+        // local (`*w` for `w = words.iter().next().unwrap()`): it holds
+        // only the reference's loans its type can (the type read), not its
+        // borrow of what it points into.
+        let mut reads: Vec<(Local, Vec<Local>, Ty)> = Vec::new();
         // Stores through a reference not known to point at a local: into
         // the places of the loans it holds (only those that are cells, when
         // it is known).
@@ -1607,6 +1612,11 @@ impl Checker<'_> {
         // Stores from behind a closure's parameters, by the values holding
         // them and the arguments of the call the closure was passed to.
         let mut behind_params: Vec<(Vec<Local>, Vec<Local>)> = Vec::new();
+        // Stores a closure passed to a call makes into its parameters or
+        // returns to the call (`call(|v| v.push(&a), &mut v)`,
+        // `m.entry(k).or_insert_with(|| &a)`): what's stored, and the
+        // call's other arguments it may go behind (once `calls` is known).
+        let mut arg_stores: Vec<(Vec<Local>, Vec<Local>)> = Vec::new();
         // References made once, by `&x` of a local, or by reborrowing one
         // (`&*r`, as a deref coercion does): the local each points into.
         let mut pointee: HashMap<Local, Local> = HashMap::default();
@@ -1827,12 +1837,35 @@ impl Checker<'_> {
             })
             .collect()
         };
+        let behind = |op: &Operand| -> Option<(Local, Ty)> {
+            match op {
+                Operand::Copy(p)
+                    if p.projection.first() == Some(&Projection::Deref)
+                        && !pointee.contains_key(&p.local)
+                        && matches!(self.body.local_ty(p.local), Ty::Ref(..)) =>
+                {
+                    Some((p.local, self.body.place_ty(p)))
+                }
+                _ => None,
+            }
+        };
         for (b, block) in self.body.blocks.iter().enumerate() {
             if !reachable[b] {
                 continue;
             }
             for (Statement::Assign(dest, rvalue), info) in block.statements.iter().zip(&block.info)
             {
+                if let Rvalue::Use(op) = rvalue
+                    && let Some((r, ty)) = behind(op)
+                {
+                    if dest.projection.first() == Some(&Projection::Deref)
+                        && let Some(p) = pointee.get(&dest.local).copied()
+                    {
+                        reads.push((p, vec![r], ty.clone()));
+                    }
+                    reads.push((dest.local, vec![r], ty));
+                    continue;
+                }
                 let from: Vec<Local> = match rvalue {
                     // A view of elements: what its fields hold.
                     Rvalue::Ref(_, place) if info.kind == StatementKind::View => vec![place.local],
@@ -2055,23 +2088,37 @@ impl Checker<'_> {
                             }
                         }
                     }
-                    let from: Vec<Local> = args
+                    let stored: Vec<&Operand> = args
                         .iter()
                         .enumerate()
                         .filter(|(j, _)| {
                             *j != i && stores.get(*j).copied().unwrap_or(true) && storable(*j)
                         })
-                        .flat_map(|(_, a)| roots(&mut std::iter::once(a)))
+                        .map(|(_, a)| a)
                         .collect();
+                    let from: Vec<Local> = roots(&mut stored.iter().copied());
                     if from.is_empty() {
                         continue;
                     }
+                    // (A value read from behind a reference, `out.push(*w)`,
+                    // brings only what its type can hold.)
+                    let read: Vec<(Local, Ty)> = stored.iter().filter_map(|a| behind(a)).collect();
+                    let plain: Vec<Local> =
+                        roots(&mut stored.iter().copied().filter(|a| behind(a).is_none()));
+                    let mut into = |h: Local, flows: &mut Vec<(Local, Vec<Local>)>| {
+                        if !plain.is_empty() {
+                            flows.push((h, plain.clone()));
+                        }
+                        for (w, ty) in &read {
+                            reads.push((h, vec![*w], ty.clone()));
+                        }
+                    };
                     // `*r` outlives what's stored into it: so do the
                     // references `r` was made from and those it points
                     // through (`p` and `pp` for `&mut **ppp`), which hold it
                     // as long as they're used (`&mut T` is invariant in `T`).
                     for h in outlived_by_store(r, field) {
-                        flows.push((h, from.clone()));
+                        into(h, &mut flows);
                     }
                     if held {
                         continue;
@@ -2080,7 +2127,7 @@ impl Checker<'_> {
                         // (And into a cell the reference's loans borrow:
                         // `c.borrow_mut().push(&x)` stores into `c`.)
                         Some(target) => {
-                            flows.push((target, from.clone()));
+                            into(target, &mut flows);
                             blind.push((r, from, true));
                         }
                         // A reference made by a call: into what its loans
@@ -2098,7 +2145,10 @@ impl Checker<'_> {
             // from any of the call's other arguments; what it reads from
             // behind them (`|x: &&str| out.push(*x)`), from what those
             // arguments point to (`behind_params`, once `calls` is known).
-            let mut called: Vec<(Local, u32, Vec<Ty>, Vec<Local>)> = Vec::new();
+            // (With whether the closure is passed to the call and not kept
+            // in its result.)
+            type Called = (Local, u32, Vec<Ty>, Vec<Local>, bool);
+            let mut called: Vec<Called> = Vec::new();
             let others = |args: &[Operand], i: usize| -> Vec<Local> {
                 roots(
                     &mut args
@@ -2120,7 +2170,7 @@ impl Checker<'_> {
             } = &block.terminator
                 && let Some(f) = args.first().and_then(closure_root)
             {
-                called.push((f, *closure, generics.clone(), others(args, 0)));
+                called.push((f, *closure, generics.clone(), others(args, 0), false));
             }
             let args: &[Operand] = match &block.terminator {
                 Terminator::Call { args, .. }
@@ -2141,10 +2191,16 @@ impl Checker<'_> {
                 if let Ty::Closure(id, generics) = ty
                     && let Some(f) = closure_root(a)
                 {
-                    called.push((f, id, generics, others(args, i)));
+                    // (`it.map(|x| &a)` keeps the closure: what it returns
+                    // goes to the adapter's consumer.)
+                    let kept = block
+                        .terminator
+                        .dest()
+                        .is_some_and(|d| mentions_closure(&self.body.place_ty(d), id));
+                    called.push((f, id, generics, others(args, i), !kept));
                 }
             }
-            for (f, closure, generics, params) in called {
+            for (f, closure, generics, params, passed) in called {
                 let captured = |name: &str| -> Vec<Local> {
                     fields_of
                         .get(&f)
@@ -2174,7 +2230,17 @@ impl Checker<'_> {
                     } else {
                         captured(&what)
                     };
-                    if from.is_empty() || captured(&into).is_empty() {
+                    if from.is_empty() {
+                        continue;
+                    }
+                    // Into a parameter: into what the call's other
+                    // arguments may give it, conservatively (and what it
+                    // returns, where the call may store it).
+                    if into == env_stores::PARAM || (into == env_stores::RETURN && passed) {
+                        arg_stores.push((from, params.clone()));
+                        continue;
+                    }
+                    if captured(&into).is_empty() {
                         continue;
                     }
                     for h in outlived_by_store(f, Some(&into)) {
@@ -2244,6 +2310,31 @@ impl Checker<'_> {
                 }
             }
         }
+        // Stores into a call's arguments by a closure passed to it: through
+        // each `&mut` argument, or the `&mut` references an argument was
+        // made from by calls (`m.entry(k)` for `or_insert_with`'s `Entry`).
+        for (from, args) in arg_stores {
+            let mut seen: Vec<Local> = Vec::new();
+            let mut todo = args;
+            while let Some(x) = todo.pop() {
+                if seen.contains(&x) || !self.may_hold_reference(self.body.local_ty(x)) {
+                    continue;
+                }
+                seen.push(x);
+                if opens(x) {
+                    for h in outlived_by_store(x, None) {
+                        flows.push((h, from.clone()));
+                    }
+                } else if !matches!(self.body.local_ty(x), Ty::Ref(..)) {
+                    todo.extend(
+                        calls
+                            .iter()
+                            .filter(|(d, _)| *d == x)
+                            .flat_map(|(_, f)| f.iter().copied()),
+                    );
+                }
+            }
+        }
         // What the values a closure's parameters may be given point to: the
         // locals the call's other arguments were borrowed or made from
         // (`words` for `words.iter()`), not their borrows.
@@ -2282,6 +2373,7 @@ impl Checker<'_> {
         // reference (`describe(&sq)` returning `i32` holds nothing).
         flows.retain(|(dest, _)| self.may_hold_reference(self.body.local_ty(*dest)));
         calls.retain(|(dest, _)| self.may_hold_reference(self.body.local_ty(*dest)));
+        reads.retain(|(dest, _, _)| self.may_hold_reference(self.body.local_ty(*dest)));
         // Whether each call's result may hold each loan.
         let targets: Vec<Ty> = loans.iter().map(|l| self.body.place_ty(&l.place)).collect();
         let holds: Vec<Vec<bool>> = calls
@@ -2290,6 +2382,10 @@ impl Checker<'_> {
                 let ty = self.body.local_ty(*dest);
                 targets.iter().map(|t| self.may_point_into(ty, t)).collect()
             })
+            .collect();
+        let read_holds: Vec<Vec<bool>> = reads
+            .iter()
+            .map(|(_, _, ty)| targets.iter().map(|t| self.may_point_into(ty, t)).collect())
             .collect();
         let mut changed = true;
         while changed {
@@ -2300,9 +2396,14 @@ impl Checker<'_> {
                     .zip(&holds)
                     .filter(|(_, holds)| holds[l])
                     .map(|(flow, _)| flow);
-                for (dest, from) in flows.iter().chain(typed) {
-                    if !set.contains(dest) && from.iter().any(|f| set.contains(f)) {
-                        set.insert(*dest);
+                let read = reads
+                    .iter()
+                    .zip(&read_holds)
+                    .filter(|(_, holds)| holds[l])
+                    .map(|((dest, from, _), _)| (*dest, from));
+                for (dest, from) in flows.iter().chain(typed).map(|(d, f)| (*d, f)).chain(read) {
+                    if !set.contains(&dest) && from.iter().any(|f| set.contains(f)) {
+                        set.insert(dest);
                         changed = true;
                     }
                 }
@@ -2843,6 +2944,21 @@ fn mentions_reference(ty: &Ty) -> bool {
         Ty::Ref(..) => true,
         Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().any(mentions_reference),
         Ty::Array(t, _) | Ty::Slice(t) | Ty::Box(t) => mentions_reference(t),
+        _ => false,
+    }
+}
+
+/// Whether a value of type `ty` may contain the closure `id` (`Map<I, F>`
+/// keeps the `F` it's given).
+fn mentions_closure(ty: &Ty, id: u32) -> bool {
+    match ty {
+        Ty::Closure(c, ts) => *c == id || ts.iter().any(|t| mentions_closure(t, id)),
+        Ty::Tuple(ts) | Ty::Adt(_, ts) | Ty::Dyn(_, ts, _) => {
+            ts.iter().any(|t| mentions_closure(t, id))
+        }
+        Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
+            mentions_closure(t, id)
+        }
         _ => false,
     }
 }
