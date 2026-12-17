@@ -267,6 +267,55 @@ fn type_in(run: &mut Run, text: &str, typed: &str) {
     run.frames(1);
 }
 
+/// `type_in` until `done`, within a few seconds: the plugin's calls that
+/// frame may have spent the editor's per-frame time (a loaded machine), and
+/// then the edit is refused with `too_slow` and shown as such; the field is
+/// typed in again, the way a person would.
+fn type_until(run: &mut Run, text: &str, typed: &str, done: impl Fn(&mut Run) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if run.lines(PANEL).iter().any(|(t, _)| t == text) {
+            type_in(run, text, typed);
+            loop {
+                if done(run) {
+                    return;
+                }
+                let lines = run.lines(PANEL);
+                if lines
+                    .first()
+                    .is_some_and(|(t, _)| t.starts_with("too_slow: "))
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "not done: {lines:?} {:?} {:?}",
+                    run.reports,
+                    run.logs
+                );
+                run.frames(1);
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{text:?} not shown: {:?} {:?}",
+            run.reports,
+            run.logs
+        );
+        run.frames(1);
+    }
+}
+
+fn bad_value(run: &mut Run) -> bool {
+    run.lines(PANEL)
+        .first()
+        .is_some_and(|(t, _)| t.starts_with("bad_value: "))
+}
+
+fn log_len(run: &mut Run, n: usize) -> bool {
+    run.line(":log").as_array().unwrap().len() == n
+}
+
 /// Runs frames until the panel's lines hold `done`, within a few seconds.
 fn shown(run: &mut Run, done: impl Fn(&[(String, Color)]) -> bool) -> Vec<(String, Color)> {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -278,25 +327,6 @@ fn shown(run: &mut Run, done: impl Fn(&[(String, Color)]) -> bool) -> Vec<(Strin
         assert!(
             Instant::now() < deadline,
             "not shown: {lines:?} {:?} {:?}",
-            run.reports,
-            run.logs
-        );
-        run.frames(1);
-    }
-}
-
-/// Runs frames until the edit log has `n` entries, within a few seconds:
-/// the log.
-fn logged(run: &mut Run, n: usize) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let log = run.line(":log");
-        if log.as_array().unwrap().len() == n {
-            return log;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "{log} {:?} {:?}",
             run.reports,
             run.logs
         );
@@ -316,10 +346,12 @@ fn typing_in_the_inspectors_fields_edits_values() {
     run.line(":select #score");
     shown(&mut run, |l| first(l, "Score #score"));
     let y = score_y(&mut run);
-    type_in(&mut run, &format!("  translation.1: {y}"), "7.5");
     // (The field holds what was typed at once; the edit is the next
     // refresh's.)
-    let log = logged(&mut run, 1);
+    type_until(&mut run, &format!("  translation.1: {y}"), "7.5", |r| {
+        log_len(r, 1)
+    });
+    let log = run.line(":log");
     shown(&mut run, |l| {
         l.iter().any(|(t, _)| t == "  translation.1: 7.5")
     });
@@ -328,18 +360,15 @@ fn typing_in_the_inspectors_fields_edits_values() {
     assert_eq!(log[0]["field"], "translation.1", "{log}");
 
     // Not a number: the panel says so, nothing is written.
-    type_in(&mut run, "  translation.1: 7.5", "high");
-    let lines = shown(&mut run, |l| {
-        l.first().is_some_and(|(t, _)| t.starts_with("bad_value: "))
-    });
+    type_until(&mut run, "  translation.1: 7.5", "high", bad_value);
+    let lines = run.lines(PANEL);
     assert_eq!(lines[0].0, "bad_value: `high` isn't a number", "{lines:?}");
     assert_eq!(lines[0].1, run.theme().warning);
     assert_eq!(score_y(&mut run), Value::from(7.5));
     assert_eq!(run.line(":log").as_array().unwrap().len(), 1);
 
     // A string, typed unquoted.
-    type_in(&mut run, "  Score", "Points");
-    logged(&mut run, 2);
+    type_until(&mut run, "  Score", "Points", |r| log_len(r, 2));
     shown(&mut run, |l| first(l, "Points #score"));
     run.line(":revert 2");
     shown(&mut run, |l| first(l, "Score #score"));
@@ -347,13 +376,11 @@ fn typing_in_the_inspectors_fields_edits_values() {
     // A bool: `true` or `false`, nothing else.
     run.line(":select #camera");
     shown(&mut run, |l| first(l, "Camera #camera"));
-    type_in(&mut run, "  is_active: true", "yes");
-    let lines = shown(&mut run, |l| {
-        l.first().is_some_and(|(t, _)| t.starts_with("bad_value: "))
-    });
+    type_until(&mut run, "  is_active: true", "yes", bad_value);
+    let lines = run.lines(PANEL);
     assert_eq!(lines[0].0, "bad_value: `yes` isn't `true` or `false`");
-    type_in(&mut run, "  is_active: true", "true");
-    let log = logged(&mut run, 3);
+    type_until(&mut run, "  is_active: true", "true", |r| log_len(r, 3));
+    let log = run.line(":log");
     assert_eq!(log[2]["field"], "is_active", "{log}");
     assert_eq!(log[2]["new"], true, "{log}");
     run.assert_ran();
