@@ -468,6 +468,30 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         let ret = output.as_ref().map_or(Ty::Unit, |t| self.lower(t));
                         self.call_with(&params, ret, args, e.span)
                     }
+                    // `(u.f)()` on an `Rc<dyn Fn()>` or an `Rc<F>`: its `Deref`
+                    // target, called through a shared reference (rustc's
+                    // autoderef of the callee).
+                    t if let Some(steps) = self.callee_through_deref(&t) => {
+                        let (base, target) = (steps[0].clone(), steps[1].clone());
+                        self.callee_derefs.push((func.span, steps));
+                        match target {
+                            Ty::Closure(id, cargs) => {
+                                let (params, ret) = self
+                                    .closure_signature(id, &cargs)
+                                    .unwrap_or((Vec::new(), Ty::Unknown));
+                                self.call_with(&params, ret, args, e.span)
+                            }
+                            Ty::FnPtr(params, ret) => self.call_with(&params, *ret, args, e.span),
+                            target => {
+                                if let Ty::Dyn(tr, ..) = &target {
+                                    self.dyn_call_through_deref(*tr, &base, func.span);
+                                }
+                                let (params, ret) =
+                                    self.dyn_fn_signature(&target).expect("checked");
+                                self.call_with(&params, ret, args, e.span)
+                            }
+                        }
+                    }
                     // `let b = 5; b();`: calling what isn't a function (E0618).
                     t if self.not_a_function(&t) => {
                         let shown = self.describe(&self.finalize(&t));
@@ -1864,6 +1888,49 @@ impl<'t, 'a> FnCx<'t, 'a> {
 
     /// A value that can't be called: a number, `bool`, `char`, text, a
     /// tuple, an array, a struct or enum value.
+    /// A `dyn FnMut` or `dyn FnOnce` called through `base`'s `Deref`: it
+    /// needs `DerefMut` or a move out, which rustc refuses (E0596, E0507).
+    fn dyn_call_through_deref(&mut self, tr: DefId, base: &Ty, span: Span) {
+        let Ty::Adt(adt, _) = base else { return };
+        let wrapper = self.t.res.def(*adt).name.clone();
+        let shown = self.describe(&self.finalize(base));
+        let d = match self.t.res.def(tr).name.as_str() {
+            "FnMut" => Diagnostic::error(
+                format!("cannot borrow data in an `{wrapper}` as mutable"),
+                span,
+            )
+            .with_code("E0596")
+            .with_help(format!(
+                "trait `DerefMut` is required to modify through a dereference, \
+                 but it is not implemented for `{shown}`"
+            )),
+            "FnOnce" => Diagnostic::error(format!("cannot move out of an `{wrapper}`"), span)
+                .with_code("E0507"),
+            _ => return,
+        };
+        self.diagnostics.push(d);
+    }
+
+    /// For a callee that isn't callable but dereferences through `Deref`
+    /// (behind references and boxes) to a closure, a `fn` pointer or a
+    /// `dyn Fn*`: the type dereferenced, then its target.
+    fn callee_through_deref(&self, t: &Ty) -> Option<Vec<Ty>> {
+        let mut base = self.shallow(t);
+        while let Ty::Ref(_, inner) | Ty::Box(inner) = base {
+            base = self.shallow(&inner);
+        }
+        if !matches!(base, Ty::Adt(..)) {
+            return None;
+        }
+        let target = self.shallow(&self.deref_target(&base)?);
+        let callable = match &target {
+            Ty::Closure(..) | Ty::FnPtr(..) => true,
+            Ty::Dyn(..) => self.dyn_fn_signature(&target).is_some(),
+            _ => false,
+        };
+        callable.then(|| vec![base, target])
+    }
+
     fn not_a_function(&self, t: &Ty) -> bool {
         match t {
             Ty::Int(_)

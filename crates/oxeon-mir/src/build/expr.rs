@@ -510,9 +510,15 @@ impl Builder<'_> {
             },
             ExprKind::Assign { lhs, rhs } => {
                 let v = self.expr(rhs)?;
-                // Read first (`v[1] = v[0]`): indexing the left side borrows
-                // what the right side may be read through.
-                let v = if indexes(lhs) { self.read_now(v) } else { v };
+                // Read first (`v[1] = v[0]`, `*v.last_mut().unwrap() = v[0]`):
+                // Rust evaluates the right side before the place, and
+                // indexing or a call on the left side borrows what the right
+                // side may be read through.
+                let v = if borrows_on_the_way(lhs) {
+                    self.read_now(v)
+                } else {
+                    v
+                };
                 let place = self.place_for_write(lhs)?;
                 self.assign_as(place, Rvalue::Use(v), StatementKind::User);
                 Ok(Operand::unit())
@@ -521,8 +527,9 @@ impl Builder<'_> {
             ExprKind::AssignOp { lhs, rhs, .. }
                 if self.types.operator_methods.contains_key(&e.span) =>
             {
+                // The place first, then the right side, as rustc does for
+                // an overloaded operator.
                 let def = self.types.operator_methods[&e.span];
-                let v = self.expr(rhs)?;
                 let place = self.place_for_write(lhs)?;
                 let target = Ty::Ref(true, Box::new(self.ty(lhs)?));
                 let r = self.temp(target);
@@ -531,6 +538,7 @@ impl Builder<'_> {
                     Rvalue::Ref(true, place),
                     StatementKind::TwoPhaseBorrow,
                 );
+                let v = self.expr(rhs)?;
                 self.call(
                     def,
                     vec![Operand::Copy(Place::local(r)), v],
@@ -598,6 +606,66 @@ impl Builder<'_> {
             // its method table, with a reference to it as `self`. A `Box<dyn
             // FnOnce>` is moved into the call: the closure's body drops what
             // it captured, then only the box's block is left to free.
+            // `(u.f)()` on an `Rc<dyn Fn()>` or an `Rc<F>`: the callee's
+            // `Deref` target, through a shared reference.
+            ExprKind::Call { func, args } if self.types.callee_derefs.contains_key(&func.span) => {
+                let steps: Vec<Ty> = self.types.callee_derefs[&func.span]
+                    .iter()
+                    .map(|t| self.types.normalize(&t.subst(&self.subst)))
+                    .collect();
+                let mut place = self.place_or_temp(func)?;
+                let mut t = self.ty(func)?;
+                while let Ty::Ref(_, inner) | Ty::Box(inner) = t {
+                    place.projection.push(Projection::Deref);
+                    t = *inner;
+                }
+                let place = self.deref_through(place, &steps, false)?;
+                let target = steps.last().cloned().ok_or("calls through no `Deref`")?;
+                let mut operands = Vec::new();
+                let callee = match &target {
+                    Ty::Dyn(..) => {
+                        let r = self.temp(Ty::Ref(false, Box::new(target.clone())));
+                        self.assign(Place::local(r), Rvalue::Ref(false, place));
+                        Operand::Copy(Place::local(r))
+                    }
+                    _ => Operand::Copy(place),
+                };
+                if !matches!(target, Ty::FnPtr(..)) {
+                    operands.push(callee.clone());
+                }
+                for a in args {
+                    operands.push(self.expr(a)?);
+                }
+                let dest = self.temp(ty);
+                let next = self.new_block();
+                let dest_place = Place::local(dest);
+                let call = match target {
+                    Ty::Dyn(trait_def, ..) => Terminator::CallDyn {
+                        trait_def,
+                        method: 0,
+                        args: operands,
+                        dest: dest_place,
+                        target: next,
+                    },
+                    Ty::Closure(closure, generics) => Terminator::CallClosure {
+                        closure,
+                        generics,
+                        args: operands,
+                        dest: dest_place,
+                        target: next,
+                    },
+                    Ty::FnPtr(..) => Terminator::CallPointer {
+                        func: callee,
+                        args: operands,
+                        dest: dest_place,
+                        target: next,
+                    },
+                    _ => return Err("calls through `Deref` what isn't a function".to_owned()),
+                };
+                self.terminate(call);
+                self.current = next;
+                Ok(Operand::Copy(Place::local(dest)))
+            }
             ExprKind::Call { func, args }
                 if self.types.dyn_fn_calls.contains(&e.span)
                     || behind_pointers(&self.ty(func)?, |t| matches!(t, Ty::Dyn(..))) =>
@@ -2553,15 +2621,16 @@ impl Builder<'_> {
     }
 }
 
-/// Whether a place expression indexes (`v[i]`, `s.v[i].x`).
-fn indexes(e: &ast::Expr) -> bool {
+/// Whether evaluating a place expression may borrow: it indexes (`v[i]`,
+/// `s.v[i].x`) or calls (`*v.last_mut().unwrap()`).
+fn borrows_on_the_way(e: &ast::Expr) -> bool {
     match &e.kind {
-        ExprKind::Index { .. } => true,
-        ExprKind::Paren(inner) | ExprKind::Field { expr: inner, .. } => indexes(inner),
+        ExprKind::Index { .. } | ExprKind::Call { .. } | ExprKind::MethodCall { .. } => true,
+        ExprKind::Paren(inner) | ExprKind::Field { expr: inner, .. } => borrows_on_the_way(inner),
         ExprKind::Unary {
             op: UnaryOp::Deref,
             expr,
-        } => indexes(expr),
+        } => borrows_on_the_way(expr),
         _ => false,
     }
 }

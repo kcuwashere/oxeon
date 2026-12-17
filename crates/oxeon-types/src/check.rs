@@ -728,6 +728,10 @@ pub struct TypeckResults {
     /// method name's: the types from the outermost to what the last step
     /// gives (`[Rc<String>, String]`).
     pub overloaded_derefs: HashMap<Span, Vec<Ty>>,
+    /// Callees called through `Deref` (`(u.f)()` on an `Rc<dyn Fn()>`), by
+    /// the callee's span: the type behind its references and boxes, then
+    /// its `Deref` target, which is called.
+    pub callee_derefs: HashMap<Span, Vec<Ty>>,
     /// `write!(w, ..)` into an `io::Write`, by `w`'s span: its type (behind
     /// references), whose `write_all` takes the text's bytes.
     pub io_writes: HashMap<Span, Ty>,
@@ -1547,6 +1551,7 @@ struct FnCx<'t, 'a> {
     eq_methods: Vec<(Span, DefId)>,
     dyn_fn_calls: Vec<Span>,
     overloaded_derefs: Vec<(Span, Vec<Ty>)>,
+    callee_derefs: Vec<(Span, Vec<Ty>)>,
     io_writes: Vec<(Span, Ty)>,
     /// It makes text in the module (`format!`, `print!`, `write!`), in a
     /// `String`, whose methods code generation calls.
