@@ -298,6 +298,133 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    /// Writes `&Query` local `local`'s own locals ([`super::lend_queries`])
+    /// from the lent query `rvalue` names: another's locals (`&*q`, `copy
+    /// q`, `&q`) or a `&Query` in memory, checked against `local`'s type.
+    pub(super) fn copy_query(&mut self, local: usize, rvalue: &Rvalue) -> Result<()> {
+        let Repr::Query {
+            rows, count, query, ..
+        } = self.reprs[local].clone()
+        else {
+            unreachable!("an owned query has a query's repr")
+        };
+        let src = match rvalue {
+            Rvalue::Ref(_, p) | Rvalue::Use(Operand::Copy(p)) => p,
+            _ => return Err("assigns a lent query it can't follow (an internal error)".to_owned()),
+        };
+        let unlaid = || {
+            format!(
+                "lends a query whose rows aren't laid out as `{}`'s (an internal error)",
+                self.body.locals[local].ty.display(self.lcx.res)
+            )
+        };
+        if (src.projection.is_empty() || src.projection == [Projection::Deref])
+            && let Repr::Query {
+                rows: r,
+                count: c,
+                query: q,
+            } = &self.reprs[src.local.index()]
+        {
+            if !crate::candidates::same_rows(q, &query) {
+                return Err(unlaid());
+            }
+            let (r, c) = (*r, *c);
+            for (from, to) in [(r, rows), (c, count)] {
+                self.emit(I::LocalGet(from));
+                self.emit(I::LocalSet(to));
+            }
+            return Ok(());
+        }
+        let Some(stored) = super::stored_query(self.body, rvalue) else {
+            return Err("assigns a lent query it can't follow (an internal error)".to_owned());
+        };
+        match crate::candidates::lent_query(self.lcx, &stored) {
+            Some(Ok(source)) if crate::candidates::same_rows(&source, &query) => {}
+            Some(Err(e)) => return Err(e),
+            _ => return Err(unlaid()),
+        }
+        self.load_query(local, rvalue)
+    }
+
+    /// The lent query `rvalue` borrows (`&*q`, `&q`) into `place`, a
+    /// `&Query` in memory (a function's result, a field), if it does.
+    pub(super) fn lent_source(&self, place: &Place, rvalue: &Rvalue) -> Option<Operand> {
+        let Rvalue::Ref(_, p) = rvalue else {
+            return None;
+        };
+        if !(p.projection.is_empty() || p.projection == [Projection::Deref])
+            || !matches!(self.reprs[p.local.index()], Repr::Query { .. })
+            || crate::candidates::lent_query(self.lcx, &self.body.place_ty(place)).is_none()
+        {
+            return None;
+        }
+        Some(Operand::Copy(Place {
+            local: p.local,
+            projection: Vec::new(),
+        }))
+    }
+
+    /// Stores the lent query `op` into `place` in memory, checked against
+    /// `place`'s type as well as `op`'s.
+    pub(super) fn store_query_at(&mut self, place: &Place, op: &Operand) -> Result<()> {
+        let Operand::Copy(p) = op else {
+            unreachable!("a lent query is a place")
+        };
+        let Repr::Query { query, .. } = &self.reprs[p.local.index()] else {
+            unreachable!("a lent query has a query's repr")
+        };
+        let ty = self.body.place_ty(place);
+        match crate::candidates::lent_query(self.lcx, &ty) {
+            Some(Ok(lent)) if crate::candidates::same_rows(query, &lent) => {}
+            Some(Err(e)) => return Err(e),
+            _ => {
+                return Err(format!(
+                    "lends a query whose rows aren't laid out as `{}`'s (an internal error)",
+                    ty.display(self.lcx.res)
+                ));
+            }
+        }
+        let Access::Memory { base, offset, .. } = self.access(place)? else {
+            return Err("stores a lent query where it can't address".to_owned());
+        };
+        self.store_query(op, base, offset)
+    }
+
+    /// Pushes the address a call writes its result in memory to: `dest`'s,
+    /// or for a lent query's own locals a frame slot, returned, which
+    /// [`Self::load_result`] loads them from after the call.
+    pub(super) fn push_result_address(&mut self, dest: &Place) -> Result<Option<u32>> {
+        if dest.projection.is_empty()
+            && matches!(self.reprs[dest.local.index()], Repr::Query { .. })
+        {
+            let slot = self.alloc_bytes(8, 4);
+            self.push_address(self.fp, slot);
+            return Ok(Some(slot));
+        }
+        let Access::Memory { base, offset, .. } = self.access(dest)? else {
+            return Err("returns a struct into a place it can't address".to_owned());
+        };
+        self.push_address(base, offset);
+        Ok(None)
+    }
+
+    /// Loads a lent query a call returned into `dest`'s own locals, from
+    /// the slot [`Self::push_result_address`] gave. (The callee checked
+    /// its rows against its result's type, which is `dest`'s.)
+    pub(super) fn load_result(&mut self, dest: &Place, slot: Option<u32>) {
+        let Some(slot) = slot else {
+            return;
+        };
+        let Repr::Query { rows, count, .. } = self.reprs[dest.local.index()] else {
+            unreachable!("a query result has a query's repr")
+        };
+        for (w, at) in [(rows, 0), (count, 4)] {
+            self.emit(I::LocalGet(self.fp));
+            self.load(POINTER, slot + at);
+            self.emit(I::LocalSet(w));
+        }
+    }
+
     /// Stores a lent query's rows and count (a `&Query` operand, or the
     /// system's own query a `move` closure takes) at `offset` from `dst`:
     /// a closure capturing it.
