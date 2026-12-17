@@ -751,8 +751,19 @@ impl Checker<'_> {
         let erased = self.erase_free_params(ty);
         if self.may_hold_reference(&erased) {
             for (l, t) in flow.targets.iter().enumerate() {
-                if self.may_point_into(&erased, t) {
-                    m |= 1 << l;
+                // A reference variable's loan (`rr = &mut r` for `r: &mut
+                // i32`) is kept by what's reborrowed through it (`&mut
+                // **rr`, a `&mut i32`): rustc makes the reborrow's lifetime
+                // outlive it. So a value that may point where the reference
+                // points may hold it too.
+                let mut t = t;
+                loop {
+                    if self.may_point_into(&erased, t) {
+                        m |= 1 << l;
+                        break;
+                    }
+                    let Ty::Ref(_, inner) = t else { break };
+                    t = inner;
                 }
             }
         }

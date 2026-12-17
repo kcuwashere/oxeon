@@ -375,6 +375,25 @@ fn main() { let mut w = vec![Acc(1), Acc(2)]; w[0] += w.len() as i32; println!("
         "x",
         r#"fn main() { let mut x = 5; let a = std::convert::identity(&mut x); let y = x; *a = 1; println!("{}", y); }"#,
     ),
+    (
+        "a_mut_reference_receiver_borrowed_again_in_its_arguments",
+        "E0499",
+        "*r",
+        r#"fn f(r: &mut Vec<i32>) { r.push({ r.push(1); 2 }); }"#,
+    ),
+    (
+        "a_mut_reference_argument_borrowed_again_in_a_later_one",
+        "E0499",
+        "*r",
+        r#"fn g(r: &mut Vec<i32>, x: i32) { r.push(x); }
+fn f(r: &mut Vec<i32>) { g(r, { r.push(2); 0 }); }"#,
+    ),
+    (
+        "a_use_beside_a_reborrow_through_a_mut_mut",
+        "E0503",
+        "*r",
+        r#"fn main() { let mut x = 1; let mut r = &mut x; let mut c: Vec<&mut i32> = Vec::new(); let rr = &mut r; c.push(&mut **rr); *r += 1; println!("{}", c.len()); }"#,
+    ),
 ];
 
 #[test]
@@ -392,9 +411,22 @@ fn what_rustc_refuses_is_refused() {
 /// What rustc accepts: (what it shows, program, what it prints).
 const ACCEPTED: &[(&str, &str, &str)] = &[
     (
+        "a_mut_reference_argument_read_in_a_later_one",
+        r#"fn g(a: &mut Vec<i32>, n: i32) { a.push(n) }
+fn main() { let mut v = vec![1]; let r = &mut v; g(r, r.len() as i32); g(r, r[0]); let w = &mut v; g(w, w.iter().sum()); println!("{:?}", v); }"#,
+        "[1, 1, 1, 3]\n",
+    ),
+    (
         "two_phase_receivers_of_vec_s_own_methods_and_of_slices",
         r#"fn main() { let mut b = Box::new(vec![1, 2]); b.push(b.len()); let mut v = vec![1usize]; let r = &mut v; r.push(r.len()); let mut w = vec![3, 1, 2]; let s = w.as_mut_slice(); s.swap(0, s.len() - 1); let n = w.len(); w.swap(0, n - 1); w.truncate(w.len() - 1); w.insert(w.len(), 7); w.extend(0..w.len()); println!("{:?} {:?} {:?}", b, v, w); }"#,
         "[1, 2, 2] [1, 1] [3, 1, 7, 0, 1, 2]\n",
+    ),
+    (
+        "mut_reference_receivers_and_arguments_reborrowed",
+        r#"fn g(r: &mut Vec<usize>, x: usize) { r.push(x); }
+fn f(r: &mut Vec<usize>) { r.push(r.len()); g(r, 7); r.push({ let n = r.len(); n * 2 }); }
+fn main() { let mut v = vec![0]; f(&mut v); let mut x = 1; let mut r = &mut x; let mut c: Vec<&mut i32> = Vec::new(); { let rr = &mut r; c.push(&mut **rr); } *c[0] += 1; *r += 1; println!("{:?} {}", v, x); }"#,
+        "[0, 1, 7, 6] 3\n",
     ),
     (
         "a_whole_value_moved_out",
