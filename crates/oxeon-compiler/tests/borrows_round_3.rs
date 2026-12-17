@@ -92,6 +92,48 @@ const REFUSED: &[(&str, &str, &str, &str)] = &[
         r#"fn main() { let mut v = vec![1]; v.extend(&v); println!("{:?}", v); }"#,
     ),
     (
+        "a_slice_method_s_receiver_through_vec_s_deref_mut",
+        "E0502",
+        "v",
+        r#"fn main() { let mut v = vec![1, 2]; v.swap(0, v.len() - 1); println!("{:?}", v); }"#,
+    ),
+    (
+        "a_slice_method_s_receiver_through_a_reference_and_deref_mut",
+        "E0502",
+        "*r",
+        r#"fn main() { let mut v = vec![1, 2]; let r = &mut v; r.swap(0, r.len() - 1); println!("{:?}", v); }"#,
+    ),
+    (
+        "a_slice_method_s_receiver_through_a_box_and_deref_mut",
+        "E0502",
+        "*b",
+        r#"fn main() { let mut b = Box::new(vec![1, 2]); b.swap(0, b.len() - 1); println!("{:?}", b); }"#,
+    ),
+    (
+        "a_slice_method_s_receiver_unsized_from_an_array",
+        "E0502",
+        "a",
+        r#"fn main() { let mut a = [1, 2, 3]; a.swap(0, a.len() - 1); println!("{:?}", a); }"#,
+    ),
+    (
+        "a_slice_method_splitting_at_the_receiver_s_length",
+        "E0502",
+        "v",
+        r#"fn main() { let mut v = vec![1, 2]; let (a, b) = v.split_at_mut(v.len() / 2); a[0] = b[0]; println!("{:?}", v); }"#,
+    ),
+    (
+        "a_method_on_a_call_made_slice_reading_its_owner",
+        "E0502",
+        "v",
+        r#"fn main() { let mut v = vec![1, 2]; v.as_mut_slice().swap(0, v.len() - 1); println!("{:?}", v); }"#,
+    ),
+    (
+        "a_mut_from_a_call_made_slice_live_across_a_read_of_its_owner",
+        "E0502",
+        "v",
+        r#"fn main() { let mut v = vec![1, 2]; let s = v.as_mut_slice(); let f = s.first_mut().unwrap(); println!("{}", v.len()); *f = 1; }"#,
+    ),
+    (
         "a_str_argument_borrowing_the_receiver",
         "E0502",
         "s",
@@ -349,6 +391,11 @@ fn what_rustc_refuses_is_refused() {
 
 /// What rustc accepts: (what it shows, program, what it prints).
 const ACCEPTED: &[(&str, &str, &str)] = &[
+    (
+        "two_phase_receivers_of_vec_s_own_methods_and_of_slices",
+        r#"fn main() { let mut b = Box::new(vec![1, 2]); b.push(b.len()); let mut v = vec![1usize]; let r = &mut v; r.push(r.len()); let mut w = vec![3, 1, 2]; let s = w.as_mut_slice(); s.swap(0, s.len() - 1); let n = w.len(); w.swap(0, n - 1); w.truncate(w.len() - 1); w.insert(w.len(), 7); println!("{:?} {:?} {:?}", b, v, w); }"#,
+        "[1, 2, 2] [1, 1] [3, 1, 7]\n",
+    ),
     (
         "a_whole_value_moved_out",
         r#"fn main() { let mut v = vec![1]; let t = (H(&v), String::from("a")); drop(t); v.push(1); println!("{}", v.len()); }"#,

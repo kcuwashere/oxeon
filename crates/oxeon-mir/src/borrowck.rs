@@ -1702,6 +1702,10 @@ impl Checker<'_> {
         let mut fields_of: HashMap<Local, Vec<(String, Local)>> = HashMap::default();
         let mut copies: Vec<(Local, Local)> = Vec::new();
         let mut assigned: HashMap<Local, usize> = HashMap::default();
+        // `Vec` views of what a reference points to (a slice's elements,
+        // `{ ptr: r, len, cap: 0 }`): a method's `&mut view` holds the
+        // reference's loans (`v.as_mut_slice().swap(..)`, `a.swap(..)`).
+        let mut views: HashSet<Local> = HashSet::default();
         for block in &self.body.blocks {
             for Statement::Assign(dest, rvalue) in &block.statements {
                 if let Rvalue::Aggregate(_, fields) = rvalue
@@ -1752,6 +1756,14 @@ impl Checker<'_> {
                     && matches!(self.body.local_ty(ptr.local), Ty::Ref(..))
                 {
                     reborrows.push((dest.local, ptr.local));
+                }
+                if let Rvalue::Aggregate(_, fields) = rvalue
+                    && dest.projection.is_empty()
+                    && let Some((_, Operand::Copy(ptr))) =
+                        fields.iter().find(|(name, _)| name == "ptr")
+                    && matches!(self.body.local_ty(ptr.local), Ty::Ref(..))
+                {
+                    views.insert(dest.local);
                 }
                 // A copy of a reference (`let r = &t;` copies the borrow's
                 // temporary) points where it does.
@@ -1977,7 +1989,8 @@ impl Checker<'_> {
                     // for `c: Vec<&i32>`) holds them as long as it's used:
                     // its type names their lifetime.
                     Rvalue::Ref(_, place)
-                        if self.may_hold_reference(&self.body.place_ty(place)) =>
+                        if self.may_hold_reference(&self.body.place_ty(place))
+                            || (place.projection.is_empty() && views.contains(&place.local)) =>
                     {
                         vec![place.local]
                     }
@@ -2446,7 +2459,10 @@ impl Checker<'_> {
         }
         // A loan can only be held by a value whose type can contain a
         // reference (`describe(&sq)` returning `i32` holds nothing).
-        flows.retain(|(dest, _)| self.may_hold_reference(self.body.local_ty(*dest)));
+        // (Or a `Vec` view, which holds its reference's.)
+        flows.retain(|(dest, _)| {
+            self.may_hold_reference(self.body.local_ty(*dest)) || views.contains(dest)
+        });
         calls.retain(|(dest, _)| self.may_hold_reference(self.body.local_ty(*dest)));
         reads.retain(|(dest, _, _)| self.may_hold_reference(self.body.local_ty(*dest)));
         // Whether each call's result may hold each loan.

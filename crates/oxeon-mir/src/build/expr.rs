@@ -1167,14 +1167,11 @@ impl Builder<'_> {
                     for _ in &layers {
                         place.projection.push(Projection::Deref);
                     }
+                    // (Not two-phase: rustc's unsizing autoref isn't, so
+                    // `a.swap(0, a.len() - 1)` is E0502.)
                     let arr = Ty::Ref(m, Box::new(target.clone()));
-                    let kind = if m {
-                        StatementKind::TwoPhaseBorrow
-                    } else {
-                        StatementKind::Temp
-                    };
                     let r = self.temp(arr);
-                    self.assign_as(Place::local(r), Rvalue::Ref(m, place), kind);
+                    self.assign(Place::local(r), Rvalue::Ref(m, place));
                     let len = Self::int_const(Ty::Int(IntTy::Usize), n as u128);
                     target = Ty::Slice(Box::new(elem.clone()));
                     self.slice_value(Operand::Copy(Place::local(r)), len, elem, m)
@@ -1196,10 +1193,16 @@ impl Builder<'_> {
                         None => Operand::Copy(place),
                     }
                 } else {
+                    // A slice's `&mut self` method on a `Vec` (`v.swap(..)`)
+                    // is reached in Rust through `DerefMut::deref_mut`, a
+                    // call: its receiver isn't a two-phase borrow, so
+                    // `v.swap(0, v.len() - 1)` is E0502, as in rustc.
+                    let through_deref_mut =
+                        by_ref == Some(true) && self.slice_method_on_vec(def, &target);
                     match (layers.as_slice(), by_ref) {
                         // `x.f()` with `&self` on a `&T`: the reference itself.
                         // (With `self`, the value is read from behind it, below.)
-                        ([Ty::Ref(..)], Some(_)) => self.expr(receiver)?,
+                        ([Ty::Ref(..)], Some(_)) if !through_deref_mut => self.expr(receiver)?,
                         ([], None) => self.expr(receiver)?,
                         (_, by_ref) => {
                             let mut place = self.receiver_place(receiver, by_ref == Some(true))?;
@@ -1209,7 +1212,7 @@ impl Builder<'_> {
                             match by_ref {
                                 Some(m) => {
                                     let r = self.temp(Ty::Ref(m, Box::new(target.clone())));
-                                    let kind = if m {
+                                    let kind = if m && !through_deref_mut {
                                         StatementKind::TwoPhaseBorrow
                                     } else {
                                         StatementKind::Temp
@@ -2037,6 +2040,57 @@ impl Builder<'_> {
             ty = *inner;
         }
         matches!(ty, Ty::Box(_))
+    }
+
+    /// Whether `method`, called on a `target`, is one of `Vec`'s methods
+    /// that Rust defines on `[T]` (`swap`, `split_at_mut`): the library
+    /// has them on `Vec`, which a slice is a view of. `Vec`'s own `&mut
+    /// self` methods in Rust are listed; the library's helpers (`__..`)
+    /// count as its own.
+    fn slice_method_on_vec(&self, method: DefId, target: &Ty) -> bool {
+        const VEC_OWN: &[&str] = &[
+            "reserve",
+            "reserve_exact",
+            "try_reserve",
+            "try_reserve_exact",
+            "shrink_to_fit",
+            "shrink_to",
+            "truncate",
+            "as_mut_slice",
+            "as_mut_ptr",
+            "set_len",
+            "swap_remove",
+            "insert",
+            "remove",
+            "retain",
+            "retain_mut",
+            "dedup_by_key",
+            "dedup_by",
+            "dedup",
+            "push",
+            "push_within_capacity",
+            "pop",
+            "pop_if",
+            "append",
+            "drain",
+            "clear",
+            "split_off",
+            "resize_with",
+            "resize",
+            "spare_capacity_mut",
+            "extend_from_slice",
+            "extend_from_within",
+            "splice",
+            "extract_if",
+            "peek_mut",
+        ];
+        let vec = self.res.lang(LangItem::Vec);
+        let def = self.res.def(method);
+        vec.is_some()
+            && def.parent == vec
+            && matches!(target, Ty::Adt(id, _) if Some(*id) == vec)
+            && !def.name.starts_with("__")
+            && !VEC_OWN.contains(&def.name.as_str())
     }
 
     fn trait_self_refs(&self, method: DefId, call: oxeon_diagnostics::Span) -> usize {
