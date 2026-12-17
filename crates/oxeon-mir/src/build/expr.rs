@@ -304,7 +304,8 @@ impl Builder<'_> {
 
     /// A call's argument; a `&mut` variable followed by more arguments
     /// (`g(r, { r.push(2); 0 })`) is reborrowed (`&mut *r`) before they
-    /// are evaluated, as rustc does, so a borrow of `*r` in them is E0499.
+    /// are evaluated, as rustc does, so a mutable borrow of `*r` in them is
+    /// E0499 (a read is fine: the reborrow is two-phase).
     pub(super) fn mut_ref_arg(&mut self, a: &ast::Expr, later: bool) -> Result<Operand> {
         if !later || !Self::is_place_path(a) {
             return self.expr(a);
@@ -316,7 +317,13 @@ impl Builder<'_> {
         let place = self.place_or_temp(a).map(|mut p| {
             p.projection.push(Projection::Deref);
             let r = self.temp(Ty::Ref(true, inner));
-            self.assign(Place::local(r), Rvalue::Ref(true, p));
+            // Two-phase, as the receiver's: later arguments may read `*r`
+            // (`g(r, r.len())`), not borrow it mutably.
+            self.assign_as(
+                Place::local(r),
+                Rvalue::Ref(true, p),
+                StatementKind::TwoPhaseBorrow,
+            );
             Operand::Copy(Place::local(r))
         });
         self.span = saved;

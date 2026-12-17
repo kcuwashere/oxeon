@@ -411,6 +411,12 @@ fn what_rustc_refuses_is_refused() {
 /// What rustc accepts: (what it shows, program, what it prints).
 const ACCEPTED: &[(&str, &str, &str)] = &[
     (
+        "a_mut_reference_argument_read_in_a_later_one",
+        r#"fn g(a: &mut Vec<i32>, n: i32) { a.push(n) }
+fn main() { let mut v = vec![1]; let r = &mut v; g(r, r.len() as i32); g(r, r[0]); let w = &mut v; g(w, w.iter().sum()); println!("{:?}", v); }"#,
+        "[1, 1, 1, 3]\n",
+    ),
+    (
         "two_phase_receivers_of_vec_s_own_methods_and_of_slices",
         r#"fn main() { let mut b = Box::new(vec![1, 2]); b.push(b.len()); let mut v = vec![1usize]; let r = &mut v; r.push(r.len()); let mut w = vec![3, 1, 2]; let s = w.as_mut_slice(); s.swap(0, s.len() - 1); let n = w.len(); w.swap(0, n - 1); w.truncate(w.len() - 1); w.insert(w.len(), 7); w.extend(0..w.len()); println!("{:?} {:?} {:?}", b, v, w); }"#,
         "[1, 2, 2] [1, 1] [3, 1, 7, 0, 1, 2]\n",
