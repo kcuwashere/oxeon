@@ -1546,7 +1546,13 @@ fn field_value(
 ) -> Result<Box<dyn PartialReflect>, String> {
     let info = || info.ok_or_else(|| format!("`{}.{name}` has no type information", owner.name()));
     match bytes {
-        FieldView::Scalar(s, b) => crate::values::read(s, b),
+        FieldView::Scalar(s, b) => match info().ok().map(TypeInfo::type_path) {
+            Some(path) if crate::bindings::non_zero(path).is_some() => {
+                crate::values::read_non_zero(s, b, path)
+                    .map_err(|e| format!("`{}.{name}`: {e}", owner.name()))
+            }
+            _ => crate::values::read(s, b),
+        },
         FieldView::Struct(inner) if is_entity(info()?) => entity(inner)
             .map(|e| Box::new(e) as Box<dyn PartialReflect>)
             .map_err(|e| format!("`{}.{name}`: {e}", owner.name())),
@@ -1887,7 +1893,14 @@ pub(crate) fn check_values(info: &'static TypeInfo, value: View<'_, '_>) -> Resu
                 .map(|_| ())
                 .ok_or_else(|| "invalid char".to_owned())
         }
-        FieldView::Scalar(..) => Ok(()),
+        FieldView::Scalar(s, b) => match nested.map(TypeInfo::type_path) {
+            Some(path) if crate::bindings::non_zero(path).is_some() => {
+                crate::values::read_non_zero(s, b, path)
+                    .map(|_| ())
+                    .map_err(|e| format!("`{}.{}`: {e}", layout.name(), f.name()))
+            }
+            _ => Ok(()),
+        },
         // (What they hold is checked when it's read.)
         FieldView::String(_) | FieldView::Vec(..) | FieldView::Handle(..) => Ok(()),
     };

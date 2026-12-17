@@ -235,7 +235,7 @@ fn a_mod_cant_change_child_of_in_place() {
 }
 
 /// Bevy UI's types are declared with Bevy's derives, `Default`s from
-/// Bevy's values, and `Node`'s grid fields left out.
+/// Bevy's values, and the grid's fields private, as in Bevy.
 #[test]
 fn ui_types_are_declared() {
     let app = game();
@@ -254,7 +254,14 @@ fn ui_types_are_declared() {
     ] {
         assert!(text.contains(needle), "no `{needle}` in:\n{text}");
     }
-    assert!(!text.contains("grid_row"), "{text}");
+    for needle in [
+        "pub grid_row: GridPlacement,",
+        "pub grid_template_columns: Vec<RepeatedGridTrack>,",
+        "pub struct GridPlacement {\n    start: Option<i16>,\n    span: Option<u16>,\n    end: Option<i16>,\n}",
+        "pub struct RepeatedGridTrack {\n    repetition: GridTrackRepetition,\n    tracks: Vec<GridTrack>,\n}",
+    ] {
+        assert!(text.contains(needle), "no `{needle}` in:\n{text}");
+    }
 }
 
 /// A game's component holding an entity.
@@ -429,9 +436,8 @@ fn a_child_of_cycle_through_the_world_is_refused() {
     assert_eq!(world.get::<ChildOf>(b).map(|c| c.parent()), Some(c));
 }
 
-/// `Node`'s grid fields aren't declared to mods, but a game's grid survives
-/// a mod changing the node through `&mut Node`: only what the mod sees is
-/// written back.
+/// A game's grid survives a mod changing another field of the node
+/// through `&mut Node`.
 #[test]
 fn a_games_grid_fields_survive_a_mods_write() {
     use bevy_ui::{Display, GridPlacement, GridTrack, RepeatedGridTrack};
@@ -471,8 +477,8 @@ fn a_games_grid_fields_survive_a_mods_write() {
     );
 }
 
-/// A mod inserting a whole `Node` sets the grid fields it can't see to
-/// Bevy's defaults (documented in the components page).
+/// A mod inserting a whole `Node` with `..default()` sets its grid fields
+/// to Bevy's defaults, as Bevy's `Node::default()` does.
 #[test]
 fn a_mods_whole_node_resets_the_grid_fields() {
     use bevy_ui::{Display, GridPlacement};
@@ -2144,4 +2150,183 @@ fn owned_captures_match_bevys() {
         "Bevy's own run"
     );
     assert_eq!(run(false), native);
+}
+
+const GRID: &str = r#"
+use bevy::prelude::*;
+
+#[derive(Component)]
+struct Mine;
+
+fn setup(mut commands: Commands) {
+    commands.spawn((
+        Mine,
+        Node {
+            display: Display::Grid,
+            grid_template_columns: vec![GridTrack::px(40.0), GridTrack::flex(1.0), GridTrack::auto()],
+            grid_template_rows: RepeatedGridTrack::fr(3, 2.0),
+            grid_auto_rows: GridTrack::min_content(),
+            grid_auto_columns: vec![GridTrack::minmax(MinTrackSizingFunction::Px(10.0), MaxTrackSizingFunction::Fraction(1.0))],
+            grid_row: GridPlacement::start_span(2, 3),
+            grid_column: GridPlacement::end(-1),
+            grid_auto_flow: GridAutoFlow::ColumnDense,
+            ..default()
+        },
+    ));
+    commands.spawn((
+        Mine,
+        Node {
+            grid_template_columns: vec![
+                RepeatedGridTrack::repeat_many(GridTrackRepetition::AutoFill, vec![GridTrack::percent(10.0), GridTrack::fit_content_px(30.0)]),
+                RepeatedGridTrack::px(2, 5.0),
+                GridTrack::max_content(),
+            ],
+            grid_row: GridPlacement::span(2).set_start(-2),
+            ..default()
+        },
+    ));
+}
+
+fn read(nodes: Query<&Node, Without<Mine>>) {
+    for node in &nodes {
+        info!("columns {:?}", node.grid_template_columns);
+        info!("rows {:?}", node.grid_template_rows);
+        info!("auto {:?} {:?}", node.grid_auto_rows, node.grid_auto_columns);
+        info!("place {:?} {:?} {:?} {:?} {:?}", node.grid_row, node.grid_column, node.grid_row.get_start(), node.grid_row.get_span(), node.grid_column.get_end());
+        info!("default {:?}", Node::default().grid_row == GridPlacement::DEFAULT);
+    }
+}
+
+fn shift(mut nodes: Query<&mut Node, Without<Mine>>) {
+    for mut node in &mut nodes {
+        node.grid_row = node.grid_row.set_span(4);
+        if node.grid_template_rows.len() == 1 {
+            node.grid_template_rows.push(RepeatedGridTrack::auto(2));
+        }
+        node.grid_auto_columns.clear();
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup).add_systems(Update, (read, shift).chain());
+}
+"#;
+
+/// A mod builds grid `Node`s with Bevy's constructors, and they're Bevy's
+/// values; it reads a game's grid as Bevy's `Debug` shows it, and changes
+/// it through `&mut Node`.
+#[test]
+fn grids_match_bevys() {
+    use bevy_ui::{
+        Display, GridAutoFlow, GridPlacement, GridTrack, GridTrackRepetition,
+        MaxTrackSizingFunction, MinTrackSizingFunction, RepeatedGridTrack,
+    };
+    let mut app = game();
+    let games = Node {
+        display: Display::Grid,
+        grid_template_columns: vec![RepeatedGridTrack::flex(3, 1.0), GridTrack::vw(5.0)],
+        grid_template_rows: RepeatedGridTrack::px(2, 20.0),
+        grid_auto_rows: vec![],
+        grid_auto_columns: vec![GridTrack::fit_content_percent(50.0)],
+        grid_row: GridPlacement::start_end(1, -1),
+        grid_column: GridPlacement::start(2),
+        ..Default::default()
+    };
+    let e = app.world_mut().spawn(games.clone()).id();
+    let reports = load(&mut app, GRID);
+    assert!(loaded(&reports), "{reports:?}");
+    // (Its first read is before its first write.)
+    let mut seen = logs(&mut app);
+    app.update();
+    seen.extend(logs(&mut app));
+    for line in [
+        format!("columns {:?}", games.grid_template_columns),
+        format!("rows {:?}", games.grid_template_rows),
+        format!(
+            "auto {:?} {:?}",
+            games.grid_auto_rows, games.grid_auto_columns
+        ),
+        format!(
+            "place {:?} {:?} {:?} {:?} {:?}",
+            games.grid_row,
+            games.grid_column,
+            games.grid_row.get_start(),
+            games.grid_row.get_span(),
+            games.grid_column.get_end()
+        ),
+        "default true".to_owned(),
+    ] {
+        assert!(seen.contains(&line), "no `{line}` in {seen:?}");
+    }
+
+    let world = app.world_mut();
+    let mine: Vec<Node> = world
+        .query::<(Entity, &Node)>()
+        .iter(world)
+        .filter(|(x, _)| *x != e)
+        .map(|(_, n)| n.clone())
+        .collect();
+    assert_eq!(mine.len(), 2, "{mine:?}");
+    let first = Node {
+        display: Display::Grid,
+        grid_template_columns: vec![GridTrack::px(40.0), GridTrack::flex(1.0), GridTrack::auto()],
+        grid_template_rows: RepeatedGridTrack::fr(3, 2.0),
+        grid_auto_rows: GridTrack::min_content(),
+        grid_auto_columns: vec![GridTrack::minmax(
+            MinTrackSizingFunction::Px(10.0),
+            MaxTrackSizingFunction::Fraction(1.0),
+        )],
+        grid_row: GridPlacement::start_span(2, 3),
+        grid_column: GridPlacement::end(-1),
+        grid_auto_flow: GridAutoFlow::ColumnDense,
+        ..Default::default()
+    };
+    let second = Node {
+        grid_template_columns: vec![
+            RepeatedGridTrack::repeat_many(
+                GridTrackRepetition::AutoFill,
+                vec![GridTrack::percent(10.0), GridTrack::fit_content_px(30.0)],
+            ),
+            RepeatedGridTrack::px(2, 5.0),
+            GridTrack::max_content(),
+        ],
+        grid_row: GridPlacement::span(2).set_start(-2),
+        ..Default::default()
+    };
+    assert!(mine.contains(&first), "{mine:#?}");
+    assert!(mine.contains(&second), "{mine:#?}");
+
+    // The mod's write through `&mut Node`.
+    let node = app.world().get::<Node>(e).expect("the node").clone();
+    let mut rows = games.grid_template_rows.clone();
+    rows.push(RepeatedGridTrack::auto(2));
+    assert_eq!(
+        node,
+        Node {
+            grid_row: games.grid_row.set_span(4),
+            grid_template_rows: rows,
+            grid_auto_columns: vec![],
+            ..games
+        }
+    );
+}
+
+/// A zero grid line or span panics, as Bevy's constructors do.
+#[test]
+fn a_zero_grid_placement_panics() {
+    let mut app = game();
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableMod));
+    let mut seen = load(
+        &mut app,
+        "use bevy::prelude::*;\n\
+         fn place(mut commands: Commands) { commands.spawn(Node { grid_row: GridPlacement::span(0), ..default() }); }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, place); }\n",
+    );
+    app.update();
+    seen.extend(reports(&mut app));
+    let seen = format!("{seen:?}");
+    assert!(
+        seen.contains("Invalid span value of 0.: InvalidZeroSpan"),
+        "{seen}"
+    );
 }

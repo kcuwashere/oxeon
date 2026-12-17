@@ -483,10 +483,20 @@ fn field_ty(
     if type_path == "bevy_ecs::entity::Entity" {
         return Ok("Entity".to_owned());
     }
-    // `Vec<T>`, of a type that crosses.
+    // (`NonZero` integers cross as their integer, a zero refused.)
+    if let Some(int) = non_zero(type_path) {
+        return Ok(int.to_owned());
+    }
+    // `Vec<T>`, of a type that crosses (and `SmallVec`, Bevy's grid
+    // tracks', as a `Vec`).
     if let Some(TypeInfo::List(list)) = info
-        && list.type_path_table().module_path() == Some("alloc::vec")
-        && list.type_path_table().ident() == Some("Vec")
+        && matches!(
+            (
+                list.type_path_table().module_path(),
+                list.type_path_table().ident()
+            ),
+            (Some("alloc::vec"), Some("Vec")) | (Some("smallvec"), Some("SmallVec"))
+        )
     {
         let item = list.item_ty();
         let inner = field_ty(item.path(), list.item_info(), declared, nested)?;
@@ -693,20 +703,9 @@ const BUILTINS: &[Builtin] = {
             lib::TEXT_COLOR,
         ),
         b("bevy_camera::components::Camera2d", "Clone, Default", ""),
-        // Bevy UI: `Node` (its grid fields hidden: they hold `SmallVec`s
-        // and `NonZero`s, which can't cross yet), `Text`, the colors, and
-        // the types their fields use.
-        Builtin {
-            hidden: &[
-                "grid_template_rows",
-                "grid_template_columns",
-                "grid_auto_rows",
-                "grid_auto_columns",
-                "grid_row",
-                "grid_column",
-            ],
-            ..ui("bevy_ui::ui_node::Node", "Clone, Debug, PartialEq", "")
-        },
+        // Bevy UI: `Node`, `Text`, the colors, and the types their fields
+        // use.
+        ui("bevy_ui::ui_node::Node", "Clone, Debug, PartialEq", ""),
         ui("bevy_ui::ui_node::Display", EQ, ""),
         ui("bevy_ui::ui_node::BoxSizing", EQ, ""),
         ui("bevy_ui::ui_node::PositionType", EQ, ""),
@@ -724,6 +723,27 @@ const BUILTINS: &[Builtin] = {
         ui("bevy_ui::ui_node::FlexDirection", EQ, ""),
         ui("bevy_ui::ui_node::FlexWrap", EQ, ""),
         ui("bevy_ui::ui_node::GridAutoFlow", EQ, ""),
+        // (The grid's types keep their fields private, as Bevy does: mods
+        // build them with Bevy's constructors.)
+        Builtin {
+            private: true,
+            ..ui("bevy_ui::ui_node::GridTrack", UI, lib::GRID_TRACK)
+        },
+        Builtin {
+            private: true,
+            ..ui(
+                "bevy_ui::ui_node::RepeatedGridTrack",
+                "Clone, Debug, PartialEq",
+                lib::REPEATED_GRID_TRACK,
+            )
+        },
+        Builtin {
+            private: true,
+            ..ui("bevy_ui::ui_node::GridPlacement", EQ, lib::GRID_PLACEMENT)
+        },
+        ui("bevy_ui::ui_node::GridTrackRepetition", EQ, ""),
+        ui("bevy_ui::ui_node::MinTrackSizingFunction", UI, ""),
+        ui("bevy_ui::ui_node::MaxTrackSizingFunction", UI, ""),
         ui("bevy_ui::ui_node::BorderRadius", UI, lib::BORDER_RADIUS),
         // (`PartialEq` by hand, as Bevy's: zero lengths are equal.)
         ui("bevy_ui::geometry::Val", "Clone, Copy, Debug", lib::VAL),
@@ -980,7 +1000,7 @@ fn expression(v: &dyn PartialReflect, cx: &mut Written<'_>) -> Result<String, St
     if info.type_path_table().module_path() == Some("bevy_asset::handle") {
         return Err(format!("`{}` isn't registered", info.type_path()));
     }
-    if PRIMITIVES.contains(&info.type_path()) {
+    if PRIMITIVES.contains(&info.type_path()) || non_zero(info.type_path()).is_some() {
         return Ok(format!("{v:?}"));
     }
     let name = info.type_path_table().short_path();
@@ -1056,6 +1076,21 @@ fn float(x: f64, ty: &str, debug: String) -> String {
     } else {
         debug
     }
+}
+
+/// The integer type a `core::num::NonZero` integer crosses as.
+pub(crate) fn non_zero(type_path: &str) -> Option<&'static str> {
+    Some(match type_path {
+        "core::num::NonZeroU8" => "u8",
+        "core::num::NonZeroI8" => "i8",
+        "core::num::NonZeroU16" => "u16",
+        "core::num::NonZeroI16" => "i16",
+        "core::num::NonZeroU32" => "u32",
+        "core::num::NonZeroI32" => "i32",
+        "core::num::NonZeroU64" => "u64",
+        "core::num::NonZeroI64" => "i64",
+        _ => return None,
+    })
 }
 
 fn builtin(type_path: &str) -> Option<&'static Builtin> {
