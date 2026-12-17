@@ -2078,6 +2078,120 @@ pub fn plugin(app: &mut App) {
     );
 }
 
+/// Runs frames until the plugin's call fails (at most 30 s): each frame's
+/// time, the reports and what was logged.
+fn frames_until_failed(app: &mut App) -> Waited {
+    let (mut reports, mut logs, mut frames) = (Vec::new(), Vec::new(), Vec::new());
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(30) {
+        let start = std::time::Instant::now();
+        let (r, l) = self::frames(app, 1);
+        frames.push(start.elapsed());
+        let failed = r.iter().any(|r| matches!(r, ModReport::Failed(_)));
+        reports.extend(r);
+        logs.extend(l);
+        if failed {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Waited {
+        frames,
+        reports,
+        logs,
+    }
+}
+
+/// What a plugin's call that failed after its panic hook waited a second
+/// shows: it failed as a panic with its text (not as `TimedOut`), after
+/// the wait, and no frame was held meanwhile.
+fn assert_failed_after_the_hook(w: &Waited, started: std::time::Instant) {
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    let failure = w
+        .reports
+        .iter()
+        .find_map(|r| match r {
+            ModReport::Failed(f) => Some(f),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no failure: {all}"));
+    assert_eq!(failure.kind, oxeon::ModFailureKind::Panic, "{all}");
+    assert!(failure.error.contains("to the hook"), "{all}");
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(1),
+        "{all}"
+    );
+    let slowest = w.frames.iter().max().copied().unwrap_or_default();
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
+}
+
+/// A panic not caught after its hook waited on a child: the hook's wait
+/// suspends the call off the frame, and the call then fails as the panic
+/// it is, with its text, not as a wait past the call's time limit.
+#[cfg(unix)]
+#[test]
+fn a_panic_after_its_hooks_wait_fails_the_call_as_a_panic() {
+    let root = folder("hook-wait-uncaught");
+    let dir = waiter(
+        &root,
+        "unhooked",
+        "\"sleep\"",
+        r#"use bevy::prelude::*;
+
+fn child(mut seen: Local<u32>) {
+    *seen += 1;
+    if *seen == 3 {
+        std::panic::set_hook(Box::new(|_| {
+            let ok = std::process::Command::new("sleep").arg("1").status().is_ok();
+            info!("hook: {}", ok);
+        }));
+        panic!("to the hook");
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, child);
+}
+"#,
+    );
+    let mut app = started(with_waiter(&root, &dir));
+    let started = std::time::Instant::now();
+    let w = frames_until_failed(&mut app);
+    assert_failed_after_the_hook(&w, started);
+}
+
+/// An observer's panic hook waiting on a child: the observer's call is
+/// suspended as a system's is, and fails as a panic once the hook returns.
+#[cfg(unix)]
+#[test]
+fn an_observers_panic_hook_wait_doesnt_hold_the_frame() {
+    let root = folder("observer-hook-wait");
+    let dir = waiter(
+        &root,
+        "observing-hook",
+        "\"sleep\"",
+        r#"use bevy::prelude::*;
+
+fn heard(_e: On<editor::ThemeChanged>) {
+    std::panic::set_hook(Box::new(|_| {
+        let ok = std::process::Command::new("sleep").arg("1").status().is_ok();
+        info!("hook: {}", ok);
+    }));
+    panic!("to the hook");
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(heard);
+}
+"#,
+    );
+    let mut app = started(with_waiter(&root, &dir));
+    frames(&mut app, 2);
+    retheme(&mut app, "mine.slow");
+    let started = std::time::Instant::now();
+    let w = frames_until_failed(&mut app);
+    assert_failed_after_the_hook(&w, started);
+}
 /// A plugin uninstalled while its panic hook waits on the machine: the
 /// call is dropped whole, the child killed at once (not at the wait's
 /// bound, 5 s), and the frames go on.
