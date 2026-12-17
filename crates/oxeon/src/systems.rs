@@ -168,7 +168,7 @@ enum Param {
 }
 
 /// The access one of a system's queries needs.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct QuerySpec {
     reads: Vec<ComponentId>,
     writes: Vec<ComponentId>,
@@ -822,6 +822,10 @@ struct Prepared {
     /// not have changed since.
     frame: u64,
     started: Tick,
+    /// Whether the editor delivered its events when it started (an
+    /// observer of them): each later poll is answered as then
+    /// ([`crate::editor::EditorHost::delivering`]).
+    delivering: Option<bool>,
 }
 
 /// A call waiting on the machine between frames, and what its end
@@ -1449,6 +1453,7 @@ impl Call<'_, '_, '_, '_, '_> {
             instance.set_methods(Some(methods::calls(m.methods.clone(), snapshots, limit)));
         }
         Ok(Prepared {
+            delivering: None,
             base,
             buf,
             args,
@@ -1467,7 +1472,7 @@ impl Call<'_, '_, '_, '_, '_> {
     /// Lends the editor's core (for a plugin that makes its calls) to `f`,
     /// as the plugin: `f` gets it, or `None` (its calls then get
     /// `unavailable`), and gives it back.
-    fn lend_editor(&mut self, f: &mut dyn FnMut(Lent) -> Lent) {
+    fn lend_editor(&mut self, delivering: &mut Option<bool>, f: &mut dyn FnMut(Lent) -> Lent) {
         let (m, frame) = (self.m, self.frame);
         let queries = &mut *self.queries;
         match self
@@ -1481,6 +1486,7 @@ impl Call<'_, '_, '_, '_, '_> {
                     name: &m.path,
                     used: &m.editor_frame,
                     frame,
+                    delivering,
                 },
                 f,
             ),
@@ -1498,7 +1504,7 @@ impl Call<'_, '_, '_, '_, '_> {
     ) -> Result<Vec<Value>, oxeon_runtime::RuntimeError> {
         let name = &self.system.name;
         let mut result = None;
-        self.lend_editor(&mut |lent| match lent {
+        self.lend_editor(&mut None, &mut |lent| match lent {
             // A plugin's calls to the editor, made as the plugin, while
             // this call runs.
             Some(editor) => {
@@ -1516,11 +1522,13 @@ impl Call<'_, '_, '_, '_, '_> {
     }
 
     /// Polls a call waiting on the machine once, with the editor's core
-    /// lent to it through its door for the poll.
+    /// lent to it through its door for the poll, as it was when the call
+    /// started (`delivering`).
     fn poll(
         &mut self,
         future: &mut CallFuture,
         door: &oxeon_runtime::EditorDoor,
+        delivering: &mut Option<bool>,
     ) -> std::task::Poll<(
         oxeon_runtime::ModInstance,
         Result<Vec<Value>, oxeon_runtime::RuntimeError>,
@@ -1528,7 +1536,7 @@ impl Call<'_, '_, '_, '_, '_> {
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         let mut out = std::task::Poll::Pending;
         let lock = || door.lock().unwrap_or_else(|e| e.into_inner());
-        self.lend_editor(&mut |lent| {
+        self.lend_editor(delivering, &mut |lent| {
             *lock() = lent;
             out = future.as_mut().poll(&mut cx);
             lock().take()
@@ -2361,9 +2369,16 @@ impl Runner {
                 };
                 return done(Err((e, Vec::new())), commands);
             }
-            // (An observer's call never waits across frames.)
-            let future = p.call.future();
-            let std::task::Poll::Ready((mut instance, result)) = call.poll(future, &p.door) else {
+            // (An observer's is polled by `resume_observers`, each frame.)
+            let Pending {
+                call: suspended,
+                prepared,
+                door,
+                ..
+            } = p;
+            let std::task::Poll::Ready((mut instance, result)) =
+                call.poll(suspended.future(), door, &mut prepared.delivering)
+            else {
                 return;
             };
             let Pending {
@@ -2392,20 +2407,18 @@ impl Runner {
             Ok(instance) => instance,
             Err(e) => return done(Err((e.into(), Vec::new())), commands),
         };
-        let prepared = match call.prepare(&mut instance) {
+        let mut prepared = match call.prepare(&mut instance) {
             Ok(prepared) => prepared,
             Err(e) => {
                 m.give_back(instance);
                 return done(Err(e), commands);
             }
         };
-        // An observer runs once, when its event comes: its call runs to
-        // its end (its waits hold the frame).
+        // An observer's call suspends as a system's does: its event is
+        // in the call's data, and `resume_observers` polls it each frame
+        // (`Observing`).
         let door = instance.editor_door();
-        let started = match event {
-            None => into_call(instance, &system.name, &prepared.args),
-            Some(_) => Err(instance),
-        };
+        let started = into_call(instance, &system.name, &prepared.args);
         let ran = match started {
             Err(mut instance) => {
                 let result = call.call_now(&mut instance, &prepared);
@@ -2417,7 +2430,7 @@ impl Runner {
                 let started_at = std::time::Instant::now();
                 m.suspended();
                 let mut suspended = Suspended(m.clone(), Some(std::sync::Mutex::new(future)));
-                match call.poll(suspended.future(), &door) {
+                match call.poll(suspended.future(), &door, &mut prepared.delivering) {
                     std::task::Poll::Ready((mut instance, result)) => {
                         suspended.1 = None;
                         let ran = call.finish(prepared, result, &mut instance);
@@ -2581,6 +2594,95 @@ pub(crate) enum Fired<'a> {
     Own(&'a crate::messages::Sent),
 }
 
+/// A mod's observer: its `Runner`, shared with what polls its call
+/// while it waits on the machine (an editor plugin's), and its queries'
+/// access, to build that.
+struct Observing {
+    runner: Arc<std::sync::Mutex<Runner>>,
+    specs: Vec<QuerySpec>,
+}
+
+impl Observing {
+    fn new(runner: Runner, specs: &[QuerySpec]) -> Observing {
+        Observing {
+            runner: Arc::new(std::sync::Mutex::new(runner)),
+            specs: specs.to_vec(),
+        }
+    }
+
+    /// One call, for an event. A call that waits on the machine goes on
+    /// in the frames after (`resume_observers`): Bevy's trigger returns
+    /// now. Meanwhile the observer's events are missed, and counted, as
+    /// the plugin's other observers' are.
+    fn call(&self, given: Given, commands: &mut Commands, fired: Fired) {
+        let mut runner = self.runner.lock().unwrap_or_else(|e| e.into_inner());
+        if runner.pending.is_some() {
+            runner.m.missed_event();
+            return;
+        }
+        runner.call(given, commands, Some(fired));
+        if runner.pending.is_some() {
+            let (runner, specs) = (Arc::downgrade(&self.runner), self.specs.clone());
+            commands.queue(move |world: &mut World| resume_later(world, runner, specs));
+        }
+    }
+}
+
+/// Observers' calls waiting on the machine: for each, a Bevy system with
+/// the observer's queries that polls it, run by [`resume_observers`].
+/// Each says whether its call still waits.
+#[derive(Resource, Default)]
+struct WaitingObservers(Vec<Box<dyn System<In = (), Out = bool>>>);
+
+/// Adds the poll of `runner`'s waiting call to [`WaitingObservers`]: a
+/// Bevy system with the observer's queries (`specs`), which polls the
+/// call as a system's own is polled, and ends when the call does, or when
+/// the observer is gone (unloaded, reloaded, despawned: its call dropped
+/// with it, its wait ended).
+fn resume_later(
+    world: &mut World,
+    runner: std::sync::Weak<std::sync::Mutex<Runner>>,
+    specs: Vec<QuerySpec>,
+) {
+    let system = mod_system!(world, specs, | | given, commands => {
+        let Some(runner) = runner.upgrade() else {
+            return false;
+        };
+        let mut runner = runner.lock().unwrap_or_else(|e| e.into_inner());
+        if runner.pending.is_none() {
+            return false;
+        }
+        runner.call(given, &mut commands, None);
+        runner.pending.is_some()
+    });
+    let mut system: Box<dyn System<In = (), Out = bool>> = Box::new(system);
+    system.initialize(world);
+    world
+        .get_resource_or_init::<WaitingObservers>()
+        .0
+        .push(system);
+}
+
+/// Polls the calls of mods' observers that wait on the machine, once a
+/// frame (in `First`, after mods load, so an unloaded mod's are gone):
+/// one that ends then applies its changes and commands here, so the
+/// frame's systems see them, as they see what an observer did before
+/// them.
+pub fn resume_observers(world: &mut World) {
+    let Some(mut waiting) = world
+        .get_resource_mut::<WaitingObservers>()
+        .map(|mut w| std::mem::take(&mut w.0))
+    else {
+        return;
+    };
+    // (Kept on `Err`, which only a missing resource gives: tried again.)
+    waiting.retain_mut(|system| !matches!(system.run((), world), Ok(false)));
+    // Those that started waiting meanwhile (in commands applied here) after.
+    let mut w = world.resource_mut::<WaitingObservers>();
+    waiting.append(&mut w.0);
+    w.0 = waiting;
+}
+
 /// The mod's observer `system` (added with `app.add_observer`) as a Bevy
 /// observer of the game's event `E`, for `world`. It runs when Bevy runs
 /// observers for a triggered `E`, as a Rust observer would: what it
@@ -2594,8 +2696,9 @@ pub(crate) fn observer<E: Event + Reflect>(
 ) -> Observer {
     let (mut runner, specs) = Runner::new(world, bindings, m, system);
     runner.state.captures = captures;
+    let observing = Observing::new(runner, &specs);
     let system = mod_system!(world, specs, |on: On<E>| given, commands => {
-        runner.call(given, &mut commands, Some(Fired::Event(on.event().as_partial_reflect())))
+        observing.call(given, &mut commands, Fired::Event(on.event().as_partial_reflect()))
     });
     Observer::new(system)
 }
@@ -2613,9 +2716,10 @@ pub(crate) fn own_observer(
 ) -> Observer {
     let (mut runner, specs) = Runner::new(world, bindings, m, system);
     runner.state.captures = captures;
+    let observing = Observing::new(runner, &specs);
     let system = mod_system!(world, specs, |on: On<ModEvent>| given, commands => {
         if on.event().key == key {
-            runner.call(given, &mut commands, Some(Fired::Own(&on.event().value)));
+            observing.call(given, &mut commands, Fired::Own(&on.event().value));
         }
     });
     Observer::new(system)
@@ -2633,8 +2737,9 @@ pub(crate) fn lifecycle_observer<P: EventPattern<Event: EntityEvent>>(
 ) -> Observer {
     let (mut runner, specs) = Runner::new(world, bindings, m, system);
     runner.state.captures = captures;
+    let observing = Observing::new(runner, &specs);
     let system = mod_system!(world, specs, |on: On<P>| given, commands => {
-        runner.call(given, &mut commands, Some(Fired::Lifecycle(on.event().event_target())))
+        observing.call(given, &mut commands, Fired::Lifecycle(on.event().event_target()))
     });
     Observer::new(system)
 }

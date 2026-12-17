@@ -467,6 +467,7 @@ impl Runtime {
             if plugin {
                 linker.allow_shadowing(true);
                 crate::process::add_async_to_linker(&mut linker).map_err(instantiate)?;
+                add_async_catch(&mut linker).map_err(instantiate)?;
                 crate::net::add_async_to_linker(&mut linker).map_err(instantiate)?;
                 #[cfg(feature = "tls")]
                 crate::tls::add_async_to_linker(&mut linker).map_err(instantiate)?;
@@ -1683,6 +1684,105 @@ pub(crate) fn charge(caller: &mut Caller<'_, HostState>, bytes: usize) -> wasmti
     Ok(())
 }
 
+/// A closure called back through the module's `oxeon_call` (its table
+/// slot and environment).
+type ClosureCall = wasmtime::TypedFunc<(u32, u32), ()>;
+
+/// `oxeon.catch`'s start: the closure's call (`oxeon_call`), and where
+/// the call's host calls and saved log arguments were.
+fn catch_start(
+    caller: &mut Caller<'_, HostState>,
+) -> wasmtime::Result<(ClosureCall, usize, usize)> {
+    let call = caller
+        .get_export("oxeon_call")
+        .and_then(|e| e.into_func())
+        .ok_or_else(|| wasmtime::Error::msg("the mod has no `oxeon_call`"))?
+        .typed::<(u32, u32), ()>(&*caller)?;
+    let state = caller.data();
+    Ok((call, state.calls.len(), state.saved_log_args.len()))
+}
+
+/// Whether `e`, the failure of the closure `oxeon.catch` called, is
+/// caught (`crate::catchable`).
+fn caught(caller: &mut Caller<'_, HostState>, e: &wasmtime::Error, start: usize) -> bool {
+    let fuel_left = caller
+        .get_export(FUEL_GLOBAL)
+        .and_then(|g| g.into_global())
+        .and_then(|g| g.get(&mut *caller).i64());
+    let unwinding = caller
+        .get_export(crate::UNWINDING_GLOBAL)
+        .and_then(|g| g.into_global())
+        .and_then(|g| g.get(&mut *caller).i32())
+        == Some(1);
+    let trap = e.downcast_ref::<Trap>();
+    crate::catchable(
+        trap.is_some_and(panic_trap),
+        trap == Some(&Trap::OutOfFuel) || fuel_left.is_some_and(|f| f < 0),
+        unwinding,
+        &caller.data().calls[start..],
+    )
+}
+
+/// What runs the drops still to run in a caught closure's frames (a
+/// trap's: a panic ran them already), if the module has it.
+fn unwind_export(
+    caller: &mut Caller<'_, HostState>,
+) -> wasmtime::Result<Option<wasmtime::TypedFunc<(), ()>>> {
+    caller
+        .get_export(crate::UNWIND_EXPORT)
+        .and_then(|e| e.into_func())
+        .map(|unwind| unwind.typed::<(), ()>(&*caller))
+        .transpose()
+}
+
+/// `oxeon.catch` caught `e`: what the closure logged and called is kept
+/// as the panic's (`crate::Caught`), for `catch_unwind` to give back.
+fn catch_end(caller: &mut Caller<'_, HostState>, e: &wasmtime::Error, start: usize, saved: usize) {
+    let trap = e.downcast_ref::<Trap>();
+    let state = caller.data_mut();
+    state.log_args.clear();
+    state.saved_log_args.truncate(saved);
+    let raw = match trap {
+        Some(trap) => trap.to_string(),
+        None => e.root_cause().to_string(),
+    };
+    state.caught = Some(crate::Caught::take(
+        &mut state.calls,
+        start,
+        &mut state.log_sink,
+        &raw,
+    ));
+}
+
+/// An editor plugin's `oxeon.catch` (`catch_unwind`), in place of the
+/// blocking one: the closure runs on a nested fiber that's awaited, so a
+/// wait on the machine in it suspends the plugin's whole call, off the
+/// frame, as a wait outside it does.
+#[cfg(feature = "wasi")]
+fn add_async_catch(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
+    linker.func_wrap_async(
+        "oxeon",
+        "catch",
+        |mut caller: Caller<'_, HostState>, (slot, env): (u32, u32)| {
+            Box::new(async move {
+                let (call, start, saved) = catch_start(&mut caller)?;
+                let Err(e) = call.call_async(&mut caller, (slot, env)).await else {
+                    return Ok(1u32);
+                };
+                if !caught(&mut caller, &e, start) {
+                    return Err(e);
+                }
+                if let Some(unwind) = unwind_export(&mut caller)? {
+                    unwind.call_async(&mut caller, ()).await?;
+                }
+                catch_end(&mut caller, &e, start, saved);
+                Ok(0)
+            })
+        },
+    )?;
+    Ok(())
+}
+
 /// Puts `bytes` on the calling mod's heap (growing its memory if needed),
 /// as `format!`'s text goes: returns their address.
 /// Calls back into the module from a host function: on an editor plugin's
@@ -2108,58 +2208,17 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
         "oxeon",
         "catch",
         |mut caller: Caller<'_, HostState>, slot: u32, env: u32| -> wasmtime::Result<u32> {
-            let call = caller
-                .get_export("oxeon_call")
-                .and_then(|e| e.into_func())
-                .ok_or_else(|| wasmtime::Error::msg("the mod has no `oxeon_call`"))?
-                .typed::<(u32, u32), ()>(&caller)?;
-            let (start, saved) = {
-                let state = caller.data();
-                (state.calls.len(), state.saved_log_args.len())
-            };
+            let (call, start, saved) = catch_start(&mut caller)?;
             let Err(e) = call_back(&mut caller, &call, (slot, env)) else {
                 return Ok(1);
             };
-            let fuel_left = caller
-                .get_export(FUEL_GLOBAL)
-                .and_then(|g| g.into_global())
-                .and_then(|g| g.get(&mut caller).i64());
-            let unwinding = caller
-                .get_export(crate::UNWINDING_GLOBAL)
-                .and_then(|g| g.into_global())
-                .and_then(|g| g.get(&mut caller).i32())
-                == Some(1);
-            let trap = e.downcast_ref::<Trap>();
-            if !crate::catchable(
-                trap.is_some_and(panic_trap),
-                trap == Some(&Trap::OutOfFuel) || fuel_left.is_some_and(|f| f < 0),
-                unwinding,
-                &caller.data().calls[start..],
-            ) {
+            if !caught(&mut caller, &e, start) {
                 return Err(e);
             }
-            // The drops in the closure's frames that are still to run (a
-            // trap's: a panic ran them already).
-            if let Some(unwind) = caller
-                .get_export(crate::UNWIND_EXPORT)
-                .and_then(|e| e.into_func())
-            {
-                let unwind = unwind.typed::<(), ()>(&caller)?;
+            if let Some(unwind) = unwind_export(&mut caller)? {
                 call_back(&mut caller, &unwind, ())?;
             }
-            let state = caller.data_mut();
-            state.log_args.clear();
-            state.saved_log_args.truncate(saved);
-            let raw = match trap {
-                Some(trap) => trap.to_string(),
-                None => e.root_cause().to_string(),
-            };
-            state.caught = Some(crate::Caught::take(
-                &mut state.calls,
-                start,
-                &mut state.log_sink,
-                &raw,
-            ));
+            catch_end(&mut caller, &e, start, saved);
             Ok(0)
         },
     )?;

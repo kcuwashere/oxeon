@@ -82,7 +82,7 @@ pub use methods::IntoModMethod;
 /// Diagnostics, as [`ModReport::CompileFailed`] carries them.
 pub use oxeon_diagnostics as diagnostics;
 pub use reach::{HiddenFromMods, OwnedByMod};
-pub use systems::ModSystems;
+pub use systems::{ModSystems, resume_observers};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -229,6 +229,7 @@ impl Plugin for OxeonPlugin {
                     apply_mod_sources,
                     compile_mods,
                     install_mods,
+                    resume_observers,
                 )
                     .chain(),
             );

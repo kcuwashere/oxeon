@@ -52,6 +52,21 @@ pub trait EditorHost: Resource<Mutability = Mutable> + Default {
     fn unloaded(world: &mut World, plugin: &str) {
         let _ = (world, plugin);
     }
+
+    /// Whether the host is delivering its own events to plugins'
+    /// observers now (the editor refuses their calls that would make
+    /// more). A call that waits on the machine across frames keeps what
+    /// it was when the call started ([`EditorHost::set_delivering`] for
+    /// each later poll), so an observer's call is answered as one after
+    /// its wait as before it.
+    fn delivering(&self) -> bool {
+        false
+    }
+
+    /// Sets what [`EditorHost::delivering`] says.
+    fn set_delivering(&mut self, delivering: bool) {
+        let _ = delivering;
+    }
 }
 
 /// Answers plugins' editor calls with the resource `R`. The runtime must
@@ -106,6 +121,11 @@ pub(crate) struct Plugin<'a> {
     pub name: &'a str,
     pub used: &'a Mutex<FrameUse>,
     pub frame: u64,
+    /// Whether the host delivered its events when the call started
+    /// ([`EditorHost::delivering`]): `None` until its first lend, which
+    /// records it; later lends (polls of a call waiting on the machine)
+    /// give it back to the host for their length.
+    pub delivering: &'a mut Option<bool>,
 }
 
 /// What stands in for the resource while it's lent (an `R`), kept by the
@@ -176,20 +196,24 @@ fn run_with<R: EditorHost>(
             ..FrameUse::default()
         };
     }
-    let lent = Lent {
+    let mut lent = Lent {
         host: std::mem::replace(&mut *host, stand_in),
         plugin: plugin.name.to_owned(),
         used,
     };
+    let now = lent.host.delivering();
+    let started = *plugin.delivering.get_or_insert(now);
+    lent.host.set_delivering(started);
     // Given back also when the call traps; a panic of the host's ends the
     // app (Bevy's systems don't catch them). (The plugin's systems that
     // make calls run one at a time, as each takes `R`: nothing else
     // changes `used` meanwhile.)
     let back = f(Some(Box::new(lent)));
     let back: Option<Box<dyn Any>> = back.map(|b| b as Box<dyn Any>);
-    let Some(Ok(lent)) = back.map(|b| b.downcast::<Lent<R>>()) else {
+    let Some(Ok(mut lent)) = back.map(|b| b.downcast::<Lent<R>>()) else {
         unreachable!("what was lent is given back")
     };
+    lent.host.set_delivering(now);
     *plugin.used.lock().expect("not poisoned") = lent.used;
     *spare = Some(Box::new(std::mem::replace(&mut *host, lent.host)));
 }

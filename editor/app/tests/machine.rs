@@ -1340,14 +1340,34 @@ pub fn plugin(app: &mut App) {
     );
 }
 
-/// An observer's call runs to its end on the frame (it runs once, when its
-/// event comes): its wait isn't suspended, and still ends with the call's
-/// time limit (250 ms), the call failing as one running too long does
-/// (`TimedOut`), so it holds the frame no longer than that. rustc's build
-/// waits the 10 s; the editor's limit has no rustc counterpart.
+/// Changes the editor's theme (to a copy of the current one named
+/// `name`), so plugins' observers of `editor::ThemeChanged` run in the
+/// next frame.
+fn retheme(app: &mut App, name: &str) {
+    let editor = &mut app
+        .world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor;
+    let theme = editor
+        .call_json(serde_json::json!({ "call": "theme.get" }))
+        .unwrap();
+    editor
+        .call_json(
+            serde_json::json!({ "call": "theme.define", "name": name, "tokens": theme["tokens"] }),
+        )
+        .unwrap();
+    editor.run_line(&format!(":theme {name}")).unwrap();
+}
+
+/// An observer's wait for a child suspends its call as a system's does:
+/// Bevy's trigger returns at once, the editor's frames go on, and the
+/// observer ends on a later frame with the child's status, as rustc's
+/// build goes on with it (`child: true`). It's still an observer of the
+/// editor's events after the wait: what it can't do from one (change the
+/// theme, `in_event`) stays refused.
 #[cfg(unix)]
 #[test]
-fn an_observers_wait_still_ends_with_its_call() {
+fn an_observers_child_wait_doesnt_hold_the_frame() {
     let root = folder("observer-wait");
     let dir = waiter(
         &root,
@@ -1356,7 +1376,160 @@ fn an_observers_wait_still_ends_with_its_call() {
         r#"use bevy::prelude::*;
 
 fn heard(_e: On<editor::ThemeChanged>) {
-    match std::process::Command::new("sleep").arg("10").status() {
+    match std::process::Command::new("sleep").arg("2").status() {
+        Ok(status) => info!("child: {}", status.success()),
+        Err(e) => info!("child: {:?}", e.kind()),
+    }
+    match editor::theme::set("core.default") {
+        Ok(_) => info!("set"),
+        Err(e) => info!("{}", e.code),
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_observer(heard);
+}
+"#,
+    );
+    let mut app = started(with_waiter(&root, &dir));
+    frames(&mut app, 2);
+    retheme(&mut app, "mine.slow");
+    let started = std::time::Instant::now();
+    let w = wait_between(&mut app, "", "in_event", std::time::Duration::from_secs(30));
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    let texts: Vec<&str> = w.logs.iter().map(|(_, t)| t.as_str()).collect();
+    assert_eq!(texts, ["child: true", "in_event"], "{all}");
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(2),
+        "{all}"
+    );
+    assert!(w.frames.len() >= 5, "{:?} {all}", w.frames);
+    let slowest = w.frames.iter().max().copied().unwrap_or_default();
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
+    assert!(
+        !w.reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{all}"
+    );
+}
+
+/// A plugin whose observer waits a second, then writes its `Counter`; its
+/// system shows the counter each frame.
+const COUNTING_OBSERVER: &str = r#"use bevy::prelude::*;
+
+#[derive(Resource, Default)]
+struct Counter(u32);
+
+fn heard(_e: On<editor::ThemeChanged>, mut counter: ResMut<Counter>) {
+    let ok = std::process::Command::new("sleep").arg("1").status().is_ok();
+    counter.0 = 7;
+    info!("bumped: {}", ok);
+}
+
+fn show(counter: Res<Counter>) {
+    info!("counter: {}", counter.0);
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Counter>();
+    app.add_systems(Update, show);
+    app.add_observer(heard);
+}
+"#;
+
+/// An observer's write-back lands when its call ends, on a later frame
+/// than its event's: the plugin's systems see it from then on (and didn't
+/// run meanwhile).
+#[cfg(unix)]
+#[test]
+fn an_observers_write_back_lands_on_a_later_frame() {
+    let root = folder("observer-write");
+    let dir = waiter(&root, "observer_writer", "\"sleep\"", COUNTING_OBSERVER);
+    let mut app = started(with_waiter(&root, &dir));
+    frames(&mut app, 2);
+    retheme(&mut app, "mine.write");
+    let w = wait_between(
+        &mut app,
+        "",
+        "counter: 7",
+        std::time::Duration::from_secs(30),
+    );
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    let texts: Vec<&str> = w.logs.iter().map(|(_, t)| t.as_str()).collect();
+    let bumped = texts
+        .iter()
+        .position(|t| *t == "bumped: true")
+        .unwrap_or_else(|| panic!("{all}"));
+    // Nothing of the plugin's ran from its event (in `First`) until the
+    // call ended.
+    assert!(texts[..bumped].is_empty(), "{all}");
+    assert_eq!(texts.last(), Some(&"counter: 7"), "{all}");
+    assert!(w.frames.len() >= 5, "{:?} {all}", w.frames);
+    let slowest = w.frames.iter().max().copied().unwrap_or_default();
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
+}
+
+/// An observer's write-back over data the game changed while its call
+/// waited is refused as a system's is: the call fails and changes nothing.
+#[cfg(unix)]
+#[test]
+fn an_observers_write_back_over_changed_data_changes_nothing() {
+    let root = folder("observer-stale");
+    let dir = waiter(&root, "observer_stale", "\"sleep\"", COUNTING_OBSERVER);
+    let mut app = started(with_waiter(&root, &dir));
+    frames(&mut app, 2);
+    retheme(&mut app, "mine.stale");
+    // The observer's frame: its call starts, and waits.
+    let start = std::time::Instant::now();
+    let (reports, logs) = frames(&mut app, 1);
+    assert!(start.elapsed() < QUICK, "{reports:?} {logs:?}");
+    // The game changes the counter while the call waits.
+    let world = app.world_mut();
+    let id = world
+        .components()
+        .iter_registered()
+        .find(|(_, c)| format!("{:?}", c.name()).contains("Counter"))
+        .map(|(id, _)| id)
+        .expect("the plugin's `Counter`");
+    let entity = world
+        .query::<bevy_ecs::world::EntityRef>()
+        .iter(world)
+        .find(|e| e.contains_id(id))
+        .map(|e| e.id())
+        .expect("its resource");
+    world
+        .entity_mut(entity)
+        .get_mut_by_id(id)
+        .expect("there")
+        .set_changed();
+    let w = wait_between(&mut app, "", "counter:", std::time::Duration::from_secs(30));
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    assert!(
+        w.reports.iter().any(|r| matches!(r, ModReport::Failed(f) if f.error.contains(
+            "`Counter` changed while the call waited on the machine: the call's change to it is refused, and the call changes nothing"
+        ))),
+        "{all}"
+    );
+    assert!(w.logs.iter().any(|(_, t)| t == "bumped: true"), "{all}");
+    assert!(w.logs.iter().any(|(_, t)| t == "counter: 0"), "{all}");
+    assert!(!w.logs.iter().any(|(_, t)| t == "counter: 7"), "{all}");
+}
+
+/// A plugin uninstalled while its observer's call waits on the machine:
+/// the call is dropped with the observer, and the child it waits for
+/// killed at once (not at the wait's bound, 5 s).
+#[cfg(target_os = "linux")]
+#[test]
+fn uninstalling_during_an_observers_wait_ends_the_child() {
+    let root = folder("uninstall-observer");
+    let dir = waiter(
+        &root,
+        "observer_leaving",
+        "\"sh\"",
+        r#"use bevy::prelude::*;
+
+fn heard(_e: On<editor::ThemeChanged>) {
+    let script = "echo $$ > child; exec sleep 30";
+    match std::process::Command::new("sh").arg("-c").arg(script).status() {
         Ok(status) => info!("child: {}", status.success()),
         Err(e) => info!("child: {:?}", e.kind()),
     }
@@ -1369,32 +1542,112 @@ pub fn plugin(app: &mut App) {
     );
     let mut app = started(with_waiter(&root, &dir));
     frames(&mut app, 2);
-    let editor = &mut app
-        .world_mut()
+    retheme(&mut app, "mine.leaving");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let pid: u32 = loop {
+        frames(&mut app, 1);
+        if let Ok(text) = std::fs::read_to_string(dir.join("child"))
+            && let Ok(pid) = text.trim().parse()
+        {
+            break pid;
+        }
+        assert!(std::time::Instant::now() < deadline, "no child");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let runs = |pid: u32| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            !stat
+                .rsplit_once(") ")
+                .is_some_and(|(_, s)| s.starts_with('Z'))
+        })
+    };
+    assert!(runs(pid));
+    app.world_mut()
         .resource_mut::<oxeon_editor_app::Core>()
-        .editor;
-    let theme = editor
-        .call_json(serde_json::json!({ "call": "theme.get" }))
+        .editor
+        .run_line(":uninstall observer_leaving")
         .unwrap();
-    editor
-        .call_json(
-            serde_json::json!({ "call": "theme.define", "name": "mine.slow", "tokens": theme["tokens"] }),
-        )
-        .unwrap();
-    editor.run_line(":theme mine.slow").unwrap();
-    let start = std::time::Instant::now();
-    let (reports, logs) = frames(&mut app, 1);
-    let took = start.elapsed();
-    assert!(
-        took < std::time::Duration::from_secs(2),
-        "{took:?}: {reports:?} {logs:?}"
+    let uninstalled = std::time::Instant::now();
+    while runs(pid) {
+        frames(&mut app, 1);
+        assert!(
+            uninstalled.elapsed() < std::time::Duration::from_secs(3),
+            "{pid} still runs"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// A wait inside `catch_unwind` (its closure runs on a nested fiber)
+/// suspends the call as any other wait does: the frames go on, the
+/// closure goes on with the child's status, and a panic after the wait is
+/// caught, as in rustc's build (`child: true`, `caught`).
+#[cfg(unix)]
+#[test]
+fn a_wait_inside_catch_unwind_doesnt_hold_the_frame() {
+    let root = folder("catch-wait");
+    let dir = waiter(
+        &root,
+        "catcher",
+        "\"sleep\"",
+        r#"use bevy::prelude::*;
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn count(mut seen: ResMut<Seen>) {
+    seen.0 += 1;
+    info!("count {}", seen.0);
+}
+
+fn child(seen: Res<Seen>) {
+    if seen.0 == 3 {
+        let waited = std::panic::catch_unwind(|| {
+            std::process::Command::new("sleep").arg("1").status().map(|s| s.success())
+        });
+        match waited {
+            Ok(Ok(ok)) => info!("child: {}", ok),
+            Ok(Err(e)) => info!("child: {:?}", e.kind()),
+            Err(_) => info!("panicked"),
+        }
+        let caught = std::panic::catch_unwind(|| {
+            let ok = std::process::Command::new("sleep").arg("1").status().is_ok();
+            if ok {
+                panic!("after the wait");
+            }
+        });
+        info!("{}", if caught.is_err() { "caught" } else { "not caught" });
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Update, (count, child.after(count)));
+}
+"#,
     );
+    let mut app = started(with_waiter(&root, &dir));
+    let started = std::time::Instant::now();
+    let w = wait_between(
+        &mut app,
+        "count 3",
+        "caught",
+        std::time::Duration::from_secs(30),
+    );
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    let texts: Vec<&str> = w.logs.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(texts.contains(&"child: true"), "{all}");
+    assert!(texts.contains(&"caught"), "{all}");
     assert!(
-        reports.iter().any(|r| matches!(
-            r,
-            ModReport::Failed(f) if f.kind == oxeon::ModFailureKind::TimedOut
-        )),
-        "{reports:?} {logs:?}"
+        started.elapsed() >= std::time::Duration::from_secs(2),
+        "{all}"
+    );
+    assert!(w.frames.len() >= 5, "{:?} {all}", w.frames);
+    let slowest = w.frames.iter().max().copied().unwrap_or_default();
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
+    assert!(
+        !w.reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{all}"
     );
 }
 
@@ -1656,18 +1909,19 @@ fn uninstalling_during_a_read_frees_the_plugin() {
     }
 }
 
-/// An observer's read (an observer's call is never suspended: no later
-/// frame runs it) ends with its call's time limit (250 ms), the call
-/// failing as `TimedOut`, so it holds the frame no longer than that.
-/// rustc's build waits for the bytes; the editor's limit has no rustc
-/// counterpart.
+/// An observer's read from a connection that sends nothing for a second
+/// suspends its call as a system's does: the frames go on, and the
+/// observer ends on a later frame with what came, as rustc's build reads
+/// it (`read: 0`, the peer closing).
 #[test]
-fn an_observers_read_ends_with_its_call() {
+fn an_observers_read_doesnt_hold_the_frame() {
     let root = folder("net-observer");
     let (port, accepted) = listener();
     std::thread::spawn(move || {
-        let kept: Vec<_> = accepted.iter().collect();
-        drop(kept);
+        for stream in accepted.iter() {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            drop(stream);
+        }
     });
     let mut app = started(with_netter(
         &root,
@@ -1695,32 +1949,16 @@ pub fn plugin(app: &mut App) {
 "#,
     ));
     frames(&mut app, 2);
-    let editor = &mut app
-        .world_mut()
-        .resource_mut::<oxeon_editor_app::Core>()
-        .editor;
-    let theme = editor
-        .call_json(serde_json::json!({ "call": "theme.get" }))
-        .unwrap();
-    editor
-        .call_json(
-            serde_json::json!({ "call": "theme.define", "name": "mine.net", "tokens": theme["tokens"] }),
-        )
-        .unwrap();
-    editor.run_line(":theme mine.net").unwrap();
-    let start = std::time::Instant::now();
-    let (reports, logs) = frames(&mut app, 1);
-    let took = start.elapsed();
+    retheme(&mut app, "mine.net");
+    let w = wait_between(&mut app, "", "read:", std::time::Duration::from_secs(30));
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    assert!(w.logs.iter().any(|(_, t)| t == "read: 0"), "{all}");
+    assert!(w.frames.len() >= 5, "{:?} {all}", w.frames);
+    let slowest = w.frames.iter().max().copied().unwrap_or_default();
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
     assert!(
-        took < std::time::Duration::from_secs(2),
-        "{took:?}: {reports:?} {logs:?}"
-    );
-    assert!(
-        reports.iter().any(|r| matches!(
-            r,
-            ModReport::Failed(f) if f.kind == oxeon::ModFailureKind::TimedOut
-        )),
-        "{reports:?} {logs:?}"
+        !w.reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{all}"
     );
 }
 
@@ -2057,13 +2295,13 @@ fn uninstalling_during_a_blocked_open_frees_the_plugin() {
     assert!(logs.is_empty(), "{logs:?}");
 }
 
-/// An observer's file operation (it runs once, when its event comes, so
-/// it can't wait for a later frame) ends with the call's time limit
-/// (250 ms), the call failing as one running too long does. rustc's build
-/// waits for a writer; the limit has no rustc counterpart.
+/// An observer's file operation (an open of a FIFO no one writes to)
+/// suspends its call as a system's does: the frames go on, and opened
+/// for writing frames later, the observer goes on, as rustc's build does
+/// (`pipe: opened`).
 #[cfg(unix)]
 #[test]
-fn an_observers_file_op_ends_with_its_call() {
+fn an_observers_file_op_doesnt_hold_the_frame() {
     let root = folder("fifo-observer");
     let (editor, dir) = with_filer(
         &root,
@@ -2071,8 +2309,8 @@ fn an_observers_file_op_ends_with_its_call() {
         r#"use bevy::prelude::*;
 
 fn heard(_e: On<editor::ThemeChanged>) {
-    match std::fs::read_to_string("data/pipe") {
-        Ok(text) => info!("pipe: {}", text),
+    match std::fs::File::open("data/pipe") {
+        Ok(_) => info!("pipe: opened"),
         Err(e) => info!("pipe: {:?}", e.kind()),
     }
 }
@@ -2084,34 +2322,25 @@ pub fn plugin(app: &mut App) {
     );
     let mut app = started(editor);
     frames(&mut app, 2);
-    let editor = &mut app
-        .world_mut()
-        .resource_mut::<oxeon_editor_app::Core>()
-        .editor;
-    let theme = editor
-        .call_json(serde_json::json!({ "call": "theme.get" }))
-        .unwrap();
-    editor
-        .call_json(
-            serde_json::json!({ "call": "theme.define", "name": "mine.fifo", "tokens": theme["tokens"] }),
-        )
-        .unwrap();
-    editor.run_line(":theme mine.fifo").unwrap();
-    let start = std::time::Instant::now();
-    let (reports, logs) = frames(&mut app, 1);
-    let took = start.elapsed();
+    retheme(&mut app, "mine.fifo");
+    let mut logs = Vec::new();
+    for _ in 0..20 {
+        let start = std::time::Instant::now();
+        let (r, l) = frames(&mut app, 1);
+        assert!(start.elapsed() < QUICK, "{:?} {r:?}", start.elapsed());
+        logs.extend(l);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(logs.is_empty(), "{logs:?}");
+    let writer = write_fifo(&dir);
+    let w = wait_between(&mut app, "", "pipe:", std::time::Duration::from_secs(30));
+    writer.join().unwrap();
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    assert!(w.logs.iter().any(|(_, t)| t == "pipe: opened"), "{all}");
     assert!(
-        took < std::time::Duration::from_secs(2),
-        "{took:?}: {reports:?} {logs:?}"
+        !w.reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{all}"
     );
-    assert!(
-        reports.iter().any(|r| matches!(
-            r,
-            ModReport::Failed(f) if f.kind == oxeon::ModFailureKind::TimedOut
-        )),
-        "{reports:?} {logs:?}"
-    );
-    write_fifo(&dir).join().unwrap();
 }
 
 /// The test certificates (`crates/oxeon-cli/tests/tls`): `localhost.pem`,
