@@ -1114,12 +1114,35 @@ fn a_lent_query_s_rows_stay_in_the_system() {
         "q: Query<&Text>, mut keep: Local<Option<&'static Text>>) {{ *keep = first(&q); }}{first}"
     ));
     assert!(
+        !ok && seen.contains("error[E0597]: `q` does not live long enough"),
+        "{seen}"
+    );
+    let (ok, seen) =
+        refused("q: Query<&Text>, mut keep: Local<Option<&'static Text>>) { *keep = None; }");
+    assert!(
         !ok && seen.contains("Loaded")
             && seen.contains(
                 "`look` isn't compiled to WebAssembly yet: it takes `Local<Option<&Text>>`: a `Local` holds"
             ),
         "{seen}"
     );
+}
+
+/// A system spawns components made from its own values (a clone, a
+/// `format!`), and passes an entity from a borrowed query's rows beside
+/// a `&mut` query: nothing of its own is stored where it outlives it.
+#[test]
+fn values_made_from_locals_are_spawned() {
+    let (ok, seen) = refused(
+        "mut commands: Commands, q: Query<(Entity, &Tag)>, mut t: Query<&mut Text>) { \
+         let local = String::from(\"a\"); commands.spawn(Tag::new(local.clone())); \
+         commands.spawn(Tag::new(format!(\"{}-{}\", local, 1))); \
+         for (e, _) in &q { touch(&mut t, e); } }\n\
+         #[derive(Component)] struct Tag(String);\n\
+         impl Tag { fn new(s: String) -> Tag { Tag(s) } }\n\
+         fn touch(t: &mut Query<&mut Text>, e: Entity) { if let Ok(mut x) = t.get_mut(e) { x.0.push('!'); } }\n",
+    );
+    assert!(ok, "{seen}");
 }
 
 /// `Option<&T>` items aren't compiled in a mod's queries yet: a system

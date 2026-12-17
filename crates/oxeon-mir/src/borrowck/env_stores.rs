@@ -467,6 +467,127 @@ impl Checker<'_> {
         }
     }
 
+    /// The parameter a loan of one of this body's own values reaches,
+    /// where its type has a lifetime the caller chose (`x` in `fn g(x: &mut
+    /// Vec<&i32>) { let s = 5; x.push(&s); }`, or `x = &mut l`): that
+    /// lifetime outlives the call, so the loan would dangle once it returns
+    /// (rustc's E0597). Only a parameter whose type can hold a reference
+    /// carries one (`out` in `out.extend(v.iter().copied())`, a `&mut
+    /// Vec<i32>`, holds no borrow of `v`), and only one whose references
+    /// can point into what the local owns ([`Self::may_point_into`]): the
+    /// `&'a i32`s copied out of a local `l: Vec<&'a i32>` into a `&mut
+    /// Vec<&'a i32>` (`x.extend(l.iter().copied())`) borrow what `l` points
+    /// to, not `l`, as rustc's regions say. What's behind a reference
+    /// parameter is what it holds, unless the parameter itself is assigned
+    /// (`x = &mut l`). A query holds none: what it reads is the world's
+    /// (`exclaim(&mut texts, e)` with an `e` from a borrowed query's rows).
+    pub(super) fn escapes_into_param(
+        &self,
+        loan: &Loan,
+        carriers: &HashSet<Local>,
+        constant: &[bool],
+    ) -> Option<Local> {
+        let own = loan.place.local;
+        if loan.place.projection.contains(&Projection::Deref)
+            || constant[own.index()]
+            || own == Local::RETURN
+            || Some(own) == self.body.env
+        {
+            return None;
+        }
+        let target = self.body.place_ty(&loan.place);
+        self.body.args().find(|&p| {
+            let ty = self.body.local_ty(p);
+            let holder = match ty {
+                Ty::Ref(_, inner) if !self.assigned_whole(p) => inner,
+                _ => ty,
+            };
+            p != own
+                && Some(p) != self.body.env
+                && carriers.contains(&p)
+                && self.may_hold_reference(ty)
+                && !matches!(holder, Ty::Query(..))
+                && self.may_point_into(holder, &target)
+        })
+    }
+
+    /// Whether `local` is assigned anew in the body, not only through
+    /// (`x = &mut l`, not `*x = ..` or `x.push(..)`), from something
+    /// other than another parameter (`x = y`, `x = &mut *y`).
+    fn assigned_whole(&self, local: Local) -> bool {
+        let whole = |d: &Place| d.local == local && d.projection.is_empty();
+        let param = |p: &Place| self.body.args().any(|a| a == p.local);
+        self.body.blocks.iter().any(|b| {
+            b.terminator.dest().is_some_and(whole)
+                || b.statements.iter().any(|Statement::Assign(dest, rvalue)| {
+                    whole(dest)
+                        && !matches!(rvalue,
+                            Rvalue::Use(Operand::Copy(p)) | Rvalue::Ref(_, p) if param(p))
+                })
+        })
+    }
+
+    /// A loan of a local (or a temporary) that reaches a parameter
+    /// ([`Self::escapes_into_param`]) doesn't live long enough.
+    pub(super) fn check_stores_into_params(
+        &mut self,
+        loans: &[Loan],
+        carriers: &[HashSet<Local>],
+        constant: &[bool],
+    ) {
+        for (l, loan) in loans.iter().enumerate() {
+            let Some(param) = self.escapes_into_param(loan, &carriers[l], constant) else {
+                continue;
+            };
+            let own = loan.place.local;
+            let decl = &self.body.locals[param.index()];
+            let name = decl.name.clone().unwrap_or_default();
+            let lifetime = decl.span.map(|s| {
+                (
+                    s,
+                    format!("`{name}`'s type has a lifetime its caller chose, `'1`"),
+                )
+            });
+            let end = self
+                .body
+                .dead
+                .iter()
+                .find(|(local, ..)| *local == own)
+                .map(|(.., end)| *end);
+            let mut d = if self.body.locals[own.index()].name.is_none() {
+                Diagnostic::error("temporary value dropped while borrowed", loan.span)
+                    .with_code("E0716")
+                    .with_label(
+                        loan.span,
+                        format!("creates a temporary value which is freed while still in use, but stored in `{name}`, which requires that borrow lasts for `'1`"),
+                    )
+            } else {
+                let what = self.describe(&loan.place);
+                let mut d = Diagnostic::error(
+                    format!("`{what}` does not live long enough"),
+                    loan.span,
+                )
+                .with_code("E0597")
+                .with_label(
+                    loan.span,
+                    format!(
+                        "stored in `{name}`, which requires that `{what}` is borrowed for `'1`"
+                    ),
+                );
+                if let Some(end) = end {
+                    d = d.with_label(end, format!("`{what}` dropped here while still borrowed"));
+                }
+                d
+            };
+            if let Some((span, label)) = lifetime {
+                d = d.with_label(span, label);
+            }
+            self.error(d.with_note(
+                "what a parameter holds outlives the function: store an owned value instead",
+            ));
+        }
+    }
+
     /// The locals the reference in `l` was made from (`r` for `l = &r`).
     fn borrowed_from(&self, l: Local) -> Vec<Local> {
         self.body
