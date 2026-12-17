@@ -778,14 +778,19 @@ struct HeapShapes<'r, 'l> {
     /// library's own are `String`'s, `Vec`'s, which only free memory).
     drops: bool,
     nodes: Vec<Option<crate::HeapNode>>,
-    /// Each type's node, `None` for plain data.
-    seen: HashMap<Ty, Option<u32>>,
+    /// Each type's node, `None` for plain data; apart inside a struct
+    /// the mod vouches for ([`Self::vouched`]), where what isn't `Send`
+    /// or `Sync` isn't refused for it.
+    seen: HashMap<(Ty, bool), Option<u32>>,
     /// What the value must be, as Rust's Bevy asks: `Send + Sync` for a
     /// closure it runs (`true`), `Send` for a `Local<T>`.
     sync: bool,
     /// Why rustc refuses the value, when it does (a type that isn't
     /// `Send`, or `Sync` for a closure): the whole refusal.
     refused: Option<String>,
+    /// How many structs the walk is inside that the mod says are `Send`
+    /// (and `Sync`, for a closure) with an `unsafe impl`.
+    vouched: u32,
 }
 
 impl<'r, 'l> HeapShapes<'r, 'l> {
@@ -799,6 +804,7 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
             seen: HashMap::default(),
             sync: false,
             refused: None,
+            vouched: 0,
         }
     }
 
@@ -856,9 +862,6 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
     /// The node of values of `ty`, `None` for plain data; `Err` (a
     /// sentence's end, saying why) for what can't be kept.
     fn node(&mut self, ty: &Ty) -> std::result::Result<Option<u32>, String> {
-        if let Some(n) = self.seen.get(ty) {
-            return Ok(*n);
-        }
         let (res, lcx) = (self.res, self.lcx);
         let lang = |item| res.lang(item);
         // `std::rc::Weak`: `Rc`'s neighbour (`std::sync::Weak` is `Arc`'s).
@@ -868,6 +871,43 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
                     res.def(rc).parent.is_some() && res.def(rc).parent == res.def(d).parent
                 })
         };
+        // What isn't `Send` (or `Sync`, for a closure) is refused as
+        // rustc does, unless inside a struct the mod vouches for; an `Rc`
+        // there is refused all the same, for its sharing.
+        if let Ty::Adt(d, _) = ty {
+            let rc = Some(*d) == lang(oxeon_types::LangItem::Rc) || is_rc_weak(*d);
+            let cell = self.sync
+                && [oxeon_types::LangItem::Cell, oxeon_types::LangItem::RefCell]
+                    .iter()
+                    .any(|l| lang(*l) == Some(*d));
+            if (rc || cell) && self.vouched == 0 {
+                let (how, bound) = match self.sync {
+                    true if !rc => (
+                        "shared",
+                        "a closure Bevy runs as a system or observer must be `Send + Sync`",
+                    ),
+                    true => (
+                        "sent",
+                        "a closure Bevy runs as a system or observer must be `Send + Sync`",
+                    ),
+                    false => ("sent", "`Local<T>` needs `T: Send`"),
+                };
+                self.refused = Some(format!(
+                    "`{}` cannot be {how} between threads safely (error[E0277] in rustc: {bound})",
+                    ty.display(res)
+                ));
+                return Err(String::new());
+            }
+            if rc {
+                return Err(format!(
+                    " (an `{}` shares its value with its clones, which the host doesn't keep with it: each call would see a copy of its own)",
+                    res.def(*d).name
+                ));
+            }
+        }
+        if let Some(n) = self.seen.get(&(ty.clone(), self.vouched > 0)) {
+            return Ok(*n);
+        }
         let layout = |ty: &Ty| lcx.layout(ty).map_err(|e| format!(": it {e}"));
         let found = match ty {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => None,
@@ -961,31 +1001,6 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
                 )
             }
             Ty::Adt(d, _)
-                if Some(*d) == lang(oxeon_types::LangItem::Rc)
-                    || is_rc_weak(*d)
-                    || (self.sync
-                        && [oxeon_types::LangItem::Cell, oxeon_types::LangItem::RefCell]
-                            .iter()
-                            .any(|l| lang(*l) == Some(*d))) =>
-            {
-                let (how, bound) = match self.sync {
-                    true if Some(*d) != lang(oxeon_types::LangItem::Rc) && !is_rc_weak(*d) => (
-                        "shared",
-                        "a closure Bevy runs as a system or observer must be `Send + Sync`",
-                    ),
-                    true => (
-                        "sent",
-                        "a closure Bevy runs as a system or observer must be `Send + Sync`",
-                    ),
-                    false => ("sent", "`Local<T>` needs `T: Send`"),
-                };
-                self.refused = Some(format!(
-                    "`{}` cannot be {how} between threads safely (error[E0277] in rustc: {bound})",
-                    ty.display(res)
-                ));
-                return Err(String::new());
-            }
-            Ty::Adt(d, _)
                 if !(lcx.names.is_own(*d, res)
                     || KEPT_BY_FIELDS.iter().any(|l| lang(*l) == Some(*d))) =>
             {
@@ -1013,31 +1028,36 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
                 }
                 let l = layout(ty)?;
                 let me = self.reserve(ty);
-                let node = match &l.shape {
-                    crate::layout::Shape::Struct(fields) => {
-                        let fields = self.fields(fields)?;
-                        (!fields.is_empty()).then_some(crate::HeapNode::Fields(fields))
-                    }
-                    crate::layout::Shape::Enum(variants) => {
-                        let mut vs = Vec::new();
-                        for (_, fields) in variants {
-                            vs.push(self.fields(fields)?);
+                let vouched = self.vouched(ty);
+                self.vouched += u32::from(vouched);
+                let node = (|| -> std::result::Result<_, String> {
+                    Ok(match &l.shape {
+                        crate::layout::Shape::Struct(fields) => {
+                            let fields = self.fields(fields)?;
+                            (!fields.is_empty()).then_some(crate::HeapNode::Fields(fields))
                         }
-                        vs.iter()
-                            .any(|v| !v.is_empty())
-                            .then_some(crate::HeapNode::Enum(vs))
-                    }
-                    crate::layout::Shape::Array { elem, stride, len } => {
-                        let len = u32::try_from(*len).map_err(|_| ": an array too long")?;
-                        self.node(elem)?.map(|elem| crate::HeapNode::Array {
-                            stride: *stride,
-                            len,
-                            elem,
-                        })
-                    }
-                    crate::layout::Shape::Scalar => None,
-                };
-                self.fill(ty, me, node)
+                        crate::layout::Shape::Enum(variants) => {
+                            let mut vs = Vec::new();
+                            for (_, fields) in variants {
+                                vs.push(self.fields(fields)?);
+                            }
+                            vs.iter()
+                                .any(|v| !v.is_empty())
+                                .then_some(crate::HeapNode::Enum(vs))
+                        }
+                        crate::layout::Shape::Array { elem, stride, len } => {
+                            let len = u32::try_from(*len).map_err(|_| ": an array too long")?;
+                            self.node(elem)?.map(|elem| crate::HeapNode::Array {
+                                stride: *stride,
+                                len,
+                                elem,
+                            })
+                        }
+                        crate::layout::Shape::Scalar => None,
+                    })
+                })();
+                self.vouched -= u32::from(vouched);
+                self.fill(ty, me, node?)
             }
             _ => return Err(String::new()),
         };
@@ -1062,8 +1082,32 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
     fn reserve(&mut self, ty: &Ty) -> u32 {
         self.nodes.push(None);
         let me = self.nodes.len() as u32 - 1;
-        self.seen.insert(ty.clone(), Some(me));
+        self.seen.insert((ty.clone(), self.vouched > 0), Some(me));
         me
+    }
+
+    /// Whether the mod says its struct `ty` is `Send` (and `Sync`, for a
+    /// closure) with an `unsafe impl`, as rustc then takes it to be
+    /// whatever it holds. Only impls without parameters, for exactly
+    /// `ty`: `unsafe impl Send for W<i32>` says nothing of `W<Cell<u8>>`,
+    /// and a generic one's bounds (`unsafe impl<T: Send> Send for W<T>`)
+    /// aren't weighed here.
+    fn vouched(&self, ty: &Ty) -> bool {
+        let Ty::Adt(d, _) = ty else {
+            return false;
+        };
+        let (d, res) = (*d, self.res);
+        if !self.lcx.names.is_own(d, res) {
+            return false;
+        }
+        let says = |item| {
+            res.lang(item).is_some_and(|tr| {
+                self.types.trait_impls.iter().any(|i| {
+                    i.trait_ == tr && !i.negative && i.generics.is_empty() && i.self_ty == *ty
+                })
+            })
+        };
+        says(oxeon_types::LangItem::Send) && (!self.sync || says(oxeon_types::LangItem::Sync))
     }
 
     /// Fills in `me` (reserved for `ty`); plain data needs none, so then
@@ -1077,7 +1121,7 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
             }
             None => {
                 self.nodes[me as usize] = Some(crate::HeapNode::Fields(Vec::new()));
-                self.seen.insert(ty.clone(), None);
+                self.seen.insert((ty.clone(), self.vouched > 0), None);
                 None
             }
         }

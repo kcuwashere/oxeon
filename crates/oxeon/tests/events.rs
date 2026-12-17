@@ -3217,6 +3217,109 @@ pub fn plugin(app: &mut App) {
     assert_eq!(healths(&mut app), 0, "nothing of the call applied");
 }
 
+/// The mod's own struct with `unsafe impl Send` and `Sync` is both, as in
+/// rustc, whatever it holds: one wrapping a `Cell` is kept, its count
+/// going on between events. One wrapping an `Rc` is refused for the
+/// `Rc`'s sharing (the host would keep a copy apart from its clones), not
+/// with an error[E0277] rustc wouldn't give. (The closures call methods,
+/// so they capture the whole structs: one naming `hits.n` captures only
+/// the `Cell`, and rustc refuses it.)
+#[test]
+fn a_struct_the_mod_says_is_send_and_sync_is_kept_or_refused_for_sharing() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    let mut seen = load(
+        &mut app,
+        r#"
+use std::cell::Cell;
+use std::rc::Rc;
+
+struct Hits { n: Cell<u32> }
+unsafe impl Send for Hits {}
+unsafe impl Sync for Hits {}
+
+impl Hits {
+    fn bump(&self) -> u32 {
+        self.n.set(self.n.get() + 1);
+        self.n.get()
+    }
+}
+
+struct Only<T> { v: T }
+unsafe impl Send for Only<i32> {}
+unsafe impl Sync for Only<i32> {}
+
+impl<T> Only<T> {
+    fn get(&self) -> &T {
+        &self.v
+    }
+}
+
+struct Shared { rc: Rc<u32> }
+unsafe impl Send for Shared {}
+unsafe impl Sync for Shared {}
+
+impl Shared {
+    fn get(&self) -> u32 {
+        *self.rc
+    }
+}
+
+fn setup(mut commands: Commands) {
+    let hits = Hits { n: Cell::new(0) };
+    commands.spawn(Health { hp: 1.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        info!("hits {}", hits.bump());
+    });
+}
+
+fn share(mut commands: Commands) {
+    let shared = Shared { rc: Rc::new(2) };
+    commands.spawn(Health { hp: 2.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        info!("{}", shared.get());
+    });
+}
+
+fn other(mut commands: Commands) {
+    let only = Only { v: Cell::new(3u32) };
+    commands.spawn(Health { hp: 3.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        info!("{}", only.get().get());
+    });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, (setup, share, other));
+}
+"#,
+    );
+    let notes: Vec<&String> = seen
+        .iter()
+        .flat_map(|r| match r {
+            ModReport::Loaded { notes, .. } => notes.iter().collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    // Vouched for `Only<i32>` only: `Only<Cell<u32>>` is refused, as rustc
+    // refuses it.
+    assert_eq!(notes.len(), 2, "{seen:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("captures `only`, a `Only<Cell<u32>>`: `Cell<u32>` cannot be shared between threads safely (error[E0277] in rustc")),
+        "{seen:?}"
+    );
+    let notes: Vec<&&String> = notes.iter().filter(|n| n.contains("`shared`")).collect();
+    assert_eq!(notes.len(), 1, "{seen:?}");
+    assert!(
+        notes[0].contains("captures `shared`, a `Shared`")
+            && notes[0].contains("(an `Rc` shares its value with its clones")
+            && !notes[0].contains("E0277"),
+        "{seen:?}"
+    );
+    seen.extend(reports(&mut app));
+    assert!(!failed(seen.clone()).is_empty(), "{seen:?}");
+    app.update();
+    assert_eq!(press_all(&mut app), ["hits 1"], "{seen:?}");
+    assert_eq!(press_all(&mut app), ["hits 2"]);
+}
+
 /// Observes a new entity for each `Tally` asked for, with a closure
 /// owning a 4 KiB `Vec` and a `String` it says when dropped (`fill` up
 /// to 1000, `more` past it, 1000 less).

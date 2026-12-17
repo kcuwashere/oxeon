@@ -135,6 +135,54 @@ pub(crate) fn save(
 /// (reflection, loading a save) count it alike.
 pub(crate) const EMPTY_ELEMENT_COST: usize = crate::bridge::ELEMENT_COST;
 
+/// The values [`save_within`]'s walk has yet to follow: a node and where
+/// its value is in the image, 8 bytes each. A walk of a shape that passes
+/// [`HeapShape::check`] has at most one waiting per 4 bytes of the image
+/// (each holds a pointer or a field around one, and those waiting don't
+/// overlap), so at most `room / 4`: past that the shape is a tampered
+/// one, refused. The queue grows only up to that bound, so the host's
+/// working memory for it stays within twice the room, however the shape
+/// and the mod's memory are made.
+struct Work {
+    items: Vec<(u32, u32)>,
+    bound: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The most values a walk on this thread has had waiting since the
+    /// test set it to 0.
+    static MOST_WAITING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Work {
+    fn new(room: usize) -> Work {
+        Work {
+            items: vec![(0, 0)],
+            bound: (room / 4).max(1),
+        }
+    }
+
+    fn pop(&mut self) -> Option<(u32, usize)> {
+        self.items.pop().map(|(n, at)| (n, at as usize))
+    }
+
+    fn push(&mut self, node: u32, at: usize) -> Result<(), String> {
+        let at = u32::try_from(at).map_err(|_| "the captures' shape is past their value")?;
+        let len = self.items.len();
+        if len >= self.bound {
+            return Err("the captures' shape doesn't end".to_owned());
+        }
+        if len == self.items.capacity() {
+            self.items.reserve_exact(len.max(4).min(self.bound - len));
+        }
+        self.items.push((node, at));
+        #[cfg(test)]
+        MOST_WAITING.with(|m| m.set(m.get().max(self.items.len())));
+        Ok(())
+    }
+}
+
 /// [`save`], into an [`Image`] taking at most `room` bytes (`too_much`
 /// says why one that would take more fails).
 pub(crate) fn save_within(
@@ -157,16 +205,11 @@ pub(crate) fn save_within(
     // What the `Vec`s of empty values hold, counted as
     // [`EMPTY_ELEMENT_COST`] bytes each.
     let mut empty = 0usize;
-    let mut work = vec![(0u32, 0usize)];
+    let mut work = Work::new(room);
     while let Some((node, at)) = work.pop() {
         steps = steps
             .checked_sub(1)
             .ok_or("the captures' shape doesn't end")?;
-        // Each value waiting holds a pointer (4 bytes at least) or a
-        // field around one, so the captures' room bounds this too.
-        if work.len() > room {
-            return Err("the captures' shape doesn't end".to_owned());
-        }
         let node = shape
             .nodes
             .get(node as usize)
@@ -174,7 +217,7 @@ pub(crate) fn save_within(
         match node {
             HeapNode::Fields(fields) => {
                 for &(offset, n) in fields.iter().rev() {
-                    work.push((n, at + offset as usize));
+                    work.push(n, at + offset as usize)?;
                 }
             }
             HeapNode::Array { stride, len, elem } => {
@@ -186,7 +229,7 @@ pub(crate) fn save_within(
                     .ok_or("the captures' shape is past their value")?;
                 let _ = end;
                 for i in (0..len).rev() {
-                    work.push((*elem, at + i * stride));
+                    work.push(*elem, at + i * stride)?;
                 }
             }
             HeapNode::Enum(variants) => {
@@ -195,7 +238,7 @@ pub(crate) fn save_within(
                     .get(tag as usize)
                     .ok_or("the captures hold an enum of a variant it doesn't have")?;
                 for &(offset, n) in fields.iter().rev() {
-                    work.push((n, at + offset as usize));
+                    work.push(n, at + offset as usize)?;
                 }
             }
             HeapNode::Vec { size, align, elem } => {
@@ -223,9 +266,14 @@ pub(crate) fn save_within(
                 set_word(&mut image.bytes, at, to as u32)?;
                 set_word(&mut image.bytes, at + 8, len)?;
                 image.relocs.push(at as u32);
+                // Too big is said before the values waiting pass their
+                // bound, which only a tampered shape reaches in the room.
+                if image.room().saturating_add(empty) > room {
+                    return Err(too_much());
+                }
                 if let Some(elem) = elem {
                     for i in (0..len as usize).rev() {
-                        work.push((*elem, to + i * *size as usize));
+                        work.push(*elem, to + i * *size as usize)?;
                     }
                 }
             }
@@ -276,18 +324,18 @@ pub(crate) fn save_within(
                     set_word(&mut image.bytes, *at, *to as u32)?;
                     image.relocs.push(*at as u32);
                 }
+                // Too big is said before the values waiting pass their
+                // bound, which only a tampered shape reaches in the room.
+                if image.room().saturating_add(empty) > room {
+                    return Err(too_much());
+                }
                 for i in (0..cap as usize).rev() {
                     if flags[i] != 1 {
                         continue;
                     }
                     for (_, s, _, to) in slots.iter().rev() {
                         if let Some(elem) = s.elem {
-                            // Bounded here, not only at the next step: a
-                            // map adds up to two per slot.
-                            if work.len() >= room {
-                                return Err("the captures' shape doesn't end".to_owned());
-                            }
-                            work.push((elem, to + i * s.size as usize));
+                            work.push(elem, to + i * s.size as usize)?;
                         }
                     }
                 }
@@ -302,7 +350,7 @@ pub(crate) fn save_within(
                 set_word(&mut image.bytes, at, to as u32)?;
                 image.relocs.push(at as u32);
                 if let Some(inner) = inner {
-                    work.push((*inner, to));
+                    work.push(*inner, to)?;
                 }
             }
         }
@@ -973,6 +1021,44 @@ mod tests {
         };
         let e = save(&shape, map_root(0, cap as u32), &mut mem).unwrap_err();
         assert!(e.contains("doesn't end"), "{e}");
+    }
+
+    /// A tampered module's shapes whose walks would queue a value per
+    /// byte (a map of empty slots naming a node, a `Vec` of bytes each
+    /// naming one): the walk stops once a value per 4 bytes of the room
+    /// waits, so the host's queue stays within twice the room.
+    #[test]
+    fn a_tampered_shape_queues_no_more_than_the_room_allows() {
+        let room = 4096;
+        let bytes = 3000;
+        let vec_shape = HeapShape {
+            nodes: vec![
+                HeapNode::Vec {
+                    size: 1,
+                    align: 1,
+                    elem: Some(1),
+                },
+                HeapNode::Fields(Vec::new()),
+            ],
+        };
+        let mut vec_root = vec![0u8; 12];
+        vec_root[4..8].copy_from_slice(&u32::to_le_bytes(bytes as u32));
+        vec_root[8..12].copy_from_slice(&u32::to_le_bytes(bytes as u32));
+        for (shape, root) in [
+            (map_shape(Some(1)), map_root(0, bytes as u32)),
+            (vec_shape, vec_root),
+        ] {
+            let mut mem = crate::heap::Bytes {
+                base: 0,
+                bytes: vec![1; bytes],
+                left: usize::MAX,
+            };
+            MOST_WAITING.with(|m| m.set(0));
+            let e = save_within(&shape, root, &mut mem, room, &too_much).unwrap_err();
+            assert!(e.contains("doesn't end"), "{e}");
+            let most = MOST_WAITING.with(|m| m.get());
+            assert!(most <= room / 4, "{most} values waited");
+        }
     }
 
     /// A `HashMap<(), ()>` claiming more slots than the room: refused
