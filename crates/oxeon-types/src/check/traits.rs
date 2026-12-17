@@ -1448,7 +1448,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// A closure that must be `Copy` (or `Clone`): E0277 for the first
     /// capture that isn't, as rustc reports it.
     pub(super) fn report_closure_trait(&mut self, ty: &Ty, copy: bool, span: Span) {
-        let Some((culprit, var)) = self.closure_trait_culprit(ty, copy, 0) else {
+        let Some((culprit, var, closure)) = self.closure_trait_culprit(ty, copy, 0) else {
             return;
         };
         let res = self.t.res;
@@ -1457,7 +1457,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             format!(
                 "the trait bound `{}: {trait_name}` is not satisfied in `{}`",
                 self.finalize(&culprit).display(res),
-                ty.display(res)
+                closure.as_ref().unwrap_or(ty).display(res)
             ),
             span,
         )
@@ -1471,6 +1471,26 @@ impl<'t, 'a> FnCx<'t, 'a> {
         self.diagnostics.push(d);
     }
 
+    /// Whether `ty` has a closure in it.
+    pub(super) fn holds_closure(&self, ty: &Ty) -> bool {
+        let mut found = false;
+        self.walk_ty(&self.deep(ty), &mut |t| {
+            found |= matches!(t, Ty::Closure(..))
+        });
+        found
+    }
+
+    /// Whether a closure is `Copy` (`Clone`): known once its captures are,
+    /// when each captured value (or reference) is.
+    fn closure_is(&self, ty: &Ty, copy: bool) -> bool {
+        let Ty::Closure(id, _) = ty else {
+            return false;
+        };
+        self.captures_known
+            && self.closures.contains_key(id)
+            && self.closure_trait_culprit(ty, copy, 0).is_none()
+    }
+
     /// The type a closure captures that isn't `Copy` (`Clone`), and the
     /// variable it captures it through.
     fn closure_trait_culprit(
@@ -1478,7 +1498,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         ty: &Ty,
         copy: bool,
         depth: u32,
-    ) -> Option<(Ty, Option<DefId>)> {
+    ) -> Option<(Ty, Option<DefId>, Option<Ty>)> {
         let Ty::Closure(id, args) = self.deep(ty) else {
             let ok = if copy {
                 self.is_copy(ty)
@@ -1487,7 +1507,29 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     || self.cloneable(ty)
                     || matches!(ty, Ty::Adt(d, _) if self.t.method(*d, "clone").is_some())
             };
-            return (!ok).then(|| (ty.clone(), None));
+            if ok {
+                return None;
+            }
+            // `Option<{closure}>`, `W<{closure}>`, `[{closure}; 2]`: the
+            // closure inside it that isn't, and what it captures (rustc
+            // names that).
+            let inner: Vec<Ty> = match self.deep(ty) {
+                Ty::Adt(_, args) | Ty::Tuple(args) => args,
+                Ty::Array(t, _) => vec![*t],
+                _ => Vec::new(),
+            };
+            if depth <= 8 {
+                for t in inner {
+                    let mut holds_closure = false;
+                    self.walk_ty(&t, &mut |t| holds_closure |= matches!(t, Ty::Closure(..)));
+                    if holds_closure
+                        && let Some(found) = self.closure_trait_culprit(&t, copy, depth + 1)
+                    {
+                        return Some(found);
+                    }
+                }
+            }
+            return Some((ty.clone(), None, None));
         };
         if depth > 8 {
             return None;
@@ -1502,7 +1544,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
         info.captures.iter().find_map(|c| {
             let t = self.deep(&c.stored_ty().subst(&map));
             self.closure_trait_culprit(&t, copy, depth + 1)
-                .map(|(culprit, var)| (culprit, var.or(Some(c.def))))
+                // (The outermost closure is the one named.)
+                .map(|(culprit, var, _)| {
+                    (
+                        culprit,
+                        var.or(Some(c.def)),
+                        Some(Ty::Closure(id, args.clone())),
+                    )
+                })
         })
     }
 
@@ -1763,6 +1812,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
             Ty::Param(_) | Ty::Unknown | Ty::Infer(_) | Ty::FnDef(..) | Ty::FnPtr(..) => true,
             Ty::Ref(mutable, _) => !mutable,
+            Ty::Closure(..) => self.closure_is(ty, false),
             Ty::Tuple(ts) => ts.iter().all(|t| self.cloneable(t)),
             Ty::Range(t) | Ty::Array(t, _) => self.cloneable(t),
             Ty::Adt(d, args) => {
@@ -1791,7 +1841,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             Ty::Param(p) => self.t.copy_params.contains(p),
             Ty::Str | Ty::Slice(_) | Ty::Query(..) | Ty::Dyn(..) | Ty::Box(_) => false,
-            Ty::Closure(..) => false,
+            Ty::Closure(..) => self.closure_is(ty, true),
             // Known once the type is: `vec![x; n]` of an `I::Item`.
             Ty::Assoc(..) => match self.t.normalize(ty) {
                 Ty::Assoc(..) => false,

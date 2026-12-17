@@ -207,7 +207,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
             let mut derefs = 0;
             // `&Box<T>` where `&T` is expected, too: a box is laid out like
             // a reference, so it's the same deref.
+            // (Not past what's expected: `&b` for a `&Box<dyn Fn()>` stays
+            // the box.)
             while let Ty::Ref(m1, ai) = &a
+                && self.deep(ai) != self.deep(ei)
                 && let Some((m3, inner)) = match self.shallow(ai) {
                     Ty::Ref(m3, inner) => Some((m3, inner)),
                     Ty::Box(inner) => Some((*m1, inner)),
