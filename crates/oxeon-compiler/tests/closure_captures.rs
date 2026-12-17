@@ -2598,34 +2598,102 @@ fn p() -> P {
     }
 }
 
-/// Not supported yet: refused, not run with the wrong `self` (a `dyn FnOnce`
-/// is the only `dyn` a call moves out of its box).
+/// A `self: Box<Self>` method of a `dyn` trait: the box is moved into the
+/// call, and the method gets it (not a copy of what's in it).
 #[test]
-fn a_boxed_self_method_of_a_dyn_trait_isnt_compiled() {
-    for (sig, body, call) in [
+fn a_boxed_self_method_of_a_dyn_trait_runs() {
+    for (sig, body, call, want) in [
         (
             "fn go(self: Box<Self>)",
             "println!(\"go {}\", self.0);",
             "b.go();",
+            "go 4\n",
         ),
         (
             "fn go(self: Box<Self>) -> i32",
             "self.0",
             "println!(\"{}\", b.go());",
+            "4\n",
         ),
     ] {
         let src = format!(
             "trait T {{ {sig}; }} struct A(i32); impl T for A {{ {sig} {{ {body} }} }} \
              fn main() {{ let b: Box<dyn T> = Box::new(A(4)); {call} }}"
         );
-        let compiled = oxeon_compiler::compile(&src).unwrap();
-        assert!(
-            compiled
-                .warnings
-                .iter()
-                .any(|w| w.message.contains("`main` isn't compiled")),
-            "{src}: {:#?}",
-            compiled.warnings
-        );
+        assert_eq!(run(&src), want, "{src}");
     }
+}
+
+/// A closure is `Copy` and `Clone` when what it captures is: copied,
+/// cloned capture by capture, and checked against `F: Copy`/`F: Clone`.
+#[test]
+fn closures_are_copy_and_clone_by_their_captures() {
+    assert_eq!(
+        run(
+            r#"fn twice<F: Copy + Fn(i32) -> i32>(f: F) -> i32 { let g = f; f(1) + g(2) }
+fn cl<F: Clone + Fn() -> String>(f: F) -> String { let g = f.clone(); g() + &f() }
+fn main() {
+    let n = 5;
+    let f = move |x: i32| x + n;
+    let g = f.clone();
+    let h = f;
+    println!("{} {} {}", f(1), g(2), h(3));
+    println!("{}", twice(f));
+    let r = &n;
+    let k = move |x: i32| x * *r;
+    println!("{}", twice(k));
+    let s = String::from("s");
+    let c = move || s.clone();
+    let c2 = c.clone();
+    println!("{} {}", c(), c2());
+    println!("{}", cl(c));
+    let t = String::from("t");
+    let byref = || t.len() as i32;
+    let b2 = byref;
+    println!("{} {}", byref(), b2());
+}
+"#
+        ),
+        "6 7 8\n13\n15\ns s\nss\n1 1\n"
+    );
+    assert_eq!(
+        errors(
+            r#"fn twice<F: Copy + Fn(i32) -> i32>(f: F) -> i32 { let g = f; f(1) + g(2) }
+fn main() {
+    let n = 5;
+    println!("{}", twice(move |x| x + n));
+    let s = String::from("s");
+    println!("{}", twice(move |x| x + s.len() as i32));
+}
+"#
+        ),
+        vec![(
+            "E0277".to_string(),
+            "the trait bound `String: Copy` is not satisfied in `{closure}`".to_string()
+        )]
+    );
+    assert_eq!(
+        errors(
+            r#"fn cl<F: Clone + FnMut()>(f: F) { let _g = f.clone(); }
+fn main() {
+    let mut n = 5;
+    cl(|| n += 1);
+}
+"#
+        ),
+        vec![(
+            "E0277".to_string(),
+            "the trait bound `&mut i32: Clone` is not satisfied in `{closure}`".to_string()
+        )]
+    );
+    assert_eq!(
+        errors(
+            r#"fn main() { let mut n = 1; let mut c = || n += 1; let mut d = c.clone(); d(); c(); }
+"#
+        ),
+        vec![(
+            "E0277".to_string(),
+            "the trait bound `&mut i32: Clone` is not satisfied in `{closure}`".to_string()
+        )]
+    );
 }

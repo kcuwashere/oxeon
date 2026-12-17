@@ -31,7 +31,7 @@ pub use build::{
     fn_param,
 };
 
-use oxeon_types::fast::HashMap;
+use oxeon_types::fast::{HashMap, HashSet};
 
 use oxeon_syntax::ast;
 use oxeon_types::{Resolution, TypeckResults};
@@ -60,6 +60,9 @@ pub struct Context<'a> {
     /// `&mut self`, `None` by value. From the syntax, so trait method
     /// declarations (which have no checked body) are included.
     pub self_refs: HashMap<DefId, Option<bool>>,
+    /// The methods that take `self: Box<Self>`: their receiver is the box,
+    /// not what's in it.
+    pub box_selves: HashSet<DefId>,
     /// The methods of impls on references (`impl Q for &i32`): how many
     /// references their `Self` is (here 1). Those impls belong with the
     /// type behind the references, but their `Self` isn't that type.
@@ -99,6 +102,7 @@ impl<'a> Context<'a> {
             library: None,
             traits: collect_traits(&file.items, res),
             self_refs: collect_self_refs(&file.items, res),
+            box_selves: collect_box_selves(&file.items, res),
             impl_refs: collect_impl_refs(&file.items, res),
             consumes: Default::default(),
             moves_out: Default::default(),
@@ -137,6 +141,7 @@ impl<'a> Context<'a> {
             library: Some(library),
             traits: collect_traits(&file.items, res),
             self_refs: collect_self_refs(&file.items, res),
+            box_selves: collect_box_selves(&file.items, res),
             impl_refs: collect_impl_refs(&file.items, res),
             consumes: Default::default(),
             moves_out: Default::default(),
@@ -347,15 +352,36 @@ fn in_bodies<T>(
 }
 
 fn collect_self_refs(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Option<bool>> {
-    fn add(f: &ast::FnItem, res: &Resolution, out: &mut HashMap<DefId, Option<bool>>) {
-        if let (Some(sp), Some(def)) = (&f.sig.self_param, build::def_named(res, &f.sig.name)) {
-            let by_ref = match &sp.kind {
-                ast::SelfKind::Ref(_, m) => Some(*m == ast::Mutability::Mut),
-                ast::SelfKind::Value(_) | ast::SelfKind::Explicit(..) => None,
-            };
-            out.insert(def, by_ref);
+    collect_self_kinds(items, res, &|kind| {
+        Some(match kind {
+            ast::SelfKind::Ref(_, m) => Some(*m == ast::Mutability::Mut),
+            ast::SelfKind::Value(_) | ast::SelfKind::Explicit(..) => None,
+        })
+    })
+}
+
+fn collect_box_selves(items: &[ast::Item], res: &Resolution) -> HashSet<DefId> {
+    collect_self_kinds(items, res, &|kind| match kind {
+        ast::SelfKind::Explicit(_, ty) if build::is_box_self(ty) => Some(()),
+        _ => None,
+    })
+    .into_keys()
+    .collect()
+}
+
+/// Each method's `pick(how it takes self)`, where that's `Some`.
+fn collect_self_kinds<V>(
+    items: &[ast::Item],
+    res: &Resolution,
+    pick: &dyn Fn(&ast::SelfKind) -> Option<V>,
+) -> HashMap<DefId, V> {
+    let add = |f: &ast::FnItem, out: &mut HashMap<DefId, V>| {
+        if let (Some(sp), Some(def)) = (&f.sig.self_param, build::def_named(res, &f.sig.name))
+            && let Some(v) = pick(&sp.kind)
+        {
+            out.insert(def, v);
         }
-    }
+    };
     let mut out = HashMap::default();
     for item in items {
         let assoc = match &item.kind {
@@ -363,7 +389,7 @@ fn collect_self_refs(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Op
             ast::ItemKind::Trait(t) => &t.items,
             ast::ItemKind::Mod(m) => {
                 if let Some(items) = &m.items {
-                    out.extend(collect_self_refs(items, res));
+                    out.extend(collect_self_kinds(items, res, pick));
                 }
                 continue;
             }
@@ -371,12 +397,12 @@ fn collect_self_refs(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Op
         };
         for a in assoc {
             if let ast::AssocItemKind::Fn(f) = &a.kind {
-                add(f, res, &mut out);
+                add(f, &mut out);
             }
         }
     }
     let mut nested = Vec::new();
-    in_bodies(items, &|i| collect_self_refs(i, res), &mut nested);
+    in_bodies(items, &|i| collect_self_kinds(i, res, pick), &mut nested);
     out.extend(nested.into_iter().flatten());
     out
 }

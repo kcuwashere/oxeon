@@ -63,6 +63,74 @@ pub fn __dyn_size_of<T>(_ptr: usize) -> usize {
 pub fn __dyn_align_of<T>(_ptr: usize) -> usize {
     __align_of::<T>()
 }
+/// What calls a `fn` pointer, a `Box<dyn Fn>` or a `&dyn Fn` (`F`) as a
+/// `dyn Fn` or `dyn FnMut` (`dyn_call_mut_N`, N arguments), or as a `dyn
+/// FnOnce` (`dyn_call_once_N`, which moves it out): a method table's one
+/// method for such an `F`. It takes the value's address, as every slot does.
+#[lang = "dyn_call_mut_0"]
+pub fn __dyn_call_mut_0<F, R>(ptr: usize) -> R
+where
+    F: FnMut() -> R,
+{
+    let f = __mut::<F>(ptr);
+    f()
+}
+#[lang = "dyn_call_once_0"]
+pub fn __dyn_call_once_0<F, R>(ptr: usize) -> R
+where
+    F: FnOnce() -> R,
+{
+    let f = __read::<F>(ptr);
+    f()
+}
+#[lang = "dyn_call_mut_1"]
+pub fn __dyn_call_mut_1<F, A0, R>(ptr: usize, a: A0) -> R
+where
+    F: FnMut(A0) -> R,
+{
+    let f = __mut::<F>(ptr);
+    f(a)
+}
+#[lang = "dyn_call_once_1"]
+pub fn __dyn_call_once_1<F, A0, R>(ptr: usize, a: A0) -> R
+where
+    F: FnOnce(A0) -> R,
+{
+    let f = __read::<F>(ptr);
+    f(a)
+}
+#[lang = "dyn_call_mut_2"]
+pub fn __dyn_call_mut_2<F, A0, A1, R>(ptr: usize, a: A0, b: A1) -> R
+where
+    F: FnMut(A0, A1) -> R,
+{
+    let f = __mut::<F>(ptr);
+    f(a, b)
+}
+#[lang = "dyn_call_once_2"]
+pub fn __dyn_call_once_2<F, A0, A1, R>(ptr: usize, a: A0, b: A1) -> R
+where
+    F: FnOnce(A0, A1) -> R,
+{
+    let f = __read::<F>(ptr);
+    f(a, b)
+}
+#[lang = "dyn_call_mut_3"]
+pub fn __dyn_call_mut_3<F, A0, A1, A2, R>(ptr: usize, a: A0, b: A1, c: A2) -> R
+where
+    F: FnMut(A0, A1, A2) -> R,
+{
+    let f = __mut::<F>(ptr);
+    f(a, b, c)
+}
+#[lang = "dyn_call_once_3"]
+pub fn __dyn_call_once_3<F, A0, A1, A2, R>(ptr: usize, a: A0, b: A1, c: A2) -> R
+where
+    F: FnOnce(A0, A1, A2) -> R,
+{
+    let f = __read::<F>(ptr);
+    f(a, b, c)
+}
 /// The pointers whose pointee can become unsized, Rust's
 /// `CoerceUnsized`: an `Rc<T>` (or `Rc<RefCell<T>>`) can become an
 /// `Rc<dyn Trait>` (`Rc<RefCell<dyn Trait>>`), as references and boxes can.

@@ -220,7 +220,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
             ExprKind::Assign { lhs, rhs } => {
                 let l = self.expr(lhs);
                 self.map_index_write(lhs);
-                let r = self.expr(rhs);
+                // `a = Some(Box::new(|x| ..))` with `a: Option<Box<dyn
+                // FnMut(i32)>>`: the place's type is expected, as a `let`'s.
+                let r = self.expr_expecting(rhs, &l);
                 self.coerce(&r, &l, rhs.span);
                 Ty::Unit
             }

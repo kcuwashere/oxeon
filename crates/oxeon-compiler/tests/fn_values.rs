@@ -408,3 +408,86 @@ fn main() {
         vec!["mismatched types: expected `i32`, found `&str`".to_string()]
     );
 }
+
+/// The type an assignment's place has is expected of its value, as a
+/// `let`'s: `a = Some(Box::new(|x| ..))` with `a: Option<Box<dyn FnMut(i32)>>`.
+#[test]
+fn assignment_expects_the_places_type() {
+    assert_eq!(
+        run(r#"fn main() {
+    let mut a: Option<Box<dyn FnMut(i32)>> = None;
+    a = Some(Box::new(|x| println!("a {}", x)));
+    if let Some(f) = a.as_mut() { f(1); }
+    let mut v: Vec<Box<dyn Fn() -> i32>> = Vec::new();
+    v.push(Box::new(|| 1));
+    let mut b: Box<dyn Fn() -> i32> = Box::new(|| 2);
+    b = Box::new(|| 3);
+    println!("{} {}", v[0](), b());
+    let mut r: Result<Box<dyn Fn() -> i32>, ()> = Err(());
+    r = Ok(Box::new(|| 5));
+    if let Ok(f) = r { println!("{}", f()); }
+}
+"#),
+        "a 1\n1 3\n5\n"
+    );
+    assert_eq!(
+        run(
+            r#"fn mk(n: i32) -> Option<Box<dyn Fn(i32) -> i32>> { if n > 0 { return Some(Box::new(move |x| x + n)); } Some(Box::new(|x| x)) }
+struct W { cb: Option<Box<dyn FnMut(i32)>> }
+impl W { fn set(&mut self) { self.cb = Some(Box::new(|x| println!("cb {}", x))); } }
+fn main() {
+    println!("{} {}", mk(2).unwrap()(1), mk(0).unwrap()(1));
+    let mut w = W { cb: None }; w.set(); if let Some(c) = &mut w.cb { c(9); }
+    let mut v: Vec<Option<Box<dyn Fn() -> i32>>> = vec![None];
+    v[0] = Some(Box::new(|| 4));
+    println!("{}", v[0].as_ref().unwrap()());
+}
+"#
+        ),
+        "3 1\ncb 9\n4\n"
+    );
+}
+
+/// `fn` pointers, and `Box<dyn Fn>`s, as a `dyn Fn`, `dyn FnMut` or `dyn
+/// FnOnce`.
+#[test]
+fn fn_pointers_and_boxed_fns_as_dyn() {
+    assert_eq!(
+        run(r#"struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn add(a: i32, b: i32) -> i32 { a + b }
+fn run(f: Box<dyn FnOnce(i32) -> i32>) -> i32 { f(5) }
+fn main() {
+    let p: fn(i32, i32) -> i32 = add;
+    let g: &dyn Fn(i32, i32) -> i32 = &p;
+    println!("{}", g(1, 2));
+    let mut v: Vec<Box<dyn Fn(i32, i32) -> i32>> = vec![Box::new(p), Box::new(|a, b| a * b)];
+    v.push(Box::new(add as fn(i32, i32) -> i32));
+    for f in &v { println!("{}", f(3, 4)); }
+    let d = D("inner");
+    let inner: Box<dyn Fn(i32) -> i32> = Box::new(move |x| { let _ = &d; x + 1 });
+    println!("{}", run(Box::new(inner)));
+    println!("after run");
+    let d2 = D("unused");
+    let inner2: Box<dyn Fn(i32) -> i32> = Box::new(move |x| { let _ = &d2; x });
+    let o: Box<dyn FnOnce(i32) -> i32> = Box::new(inner2);
+    drop(o);
+    println!("after drop");
+    let mut n = 0;
+    { let mut m: Box<dyn FnMut() -> i32> = Box::new(move || { n += 1; n }); let r: &mut dyn FnMut() -> i32 = &mut m; r(); r(); }
+    println!("n {}", n);
+    let s = String::from("hi");
+    let fo: Box<dyn FnOnce() -> String> = Box::new(move || s);
+    let fo2: Box<dyn FnOnce() -> String> = Box::new(fo);
+    println!("{}", fo2());
+}
+"#),
+        "3\n7\n12\n7\ndrop inner\n6\nafter run\ndrop unused\nafter drop\nn 0\nhi\n"
+    );
+    assert_eq!(
+        run(r#"fn f() { println!("f"); }
+fn main() { let g: &dyn Fn() = &f; g(); let p: fn() = f; let h: &dyn Fn() = &p; h(); let bp: Box<dyn FnMut()> = Box::new(p); let mut bp = bp; bp(); }
+"#),
+        "f\nf\nf\n"
+    );
+}

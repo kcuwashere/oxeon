@@ -238,6 +238,9 @@ impl FnCx<'_, '_> {
         for (ty, auto, span) in std::mem::take(&mut self.later_auto_traits) {
             self.report_auto_traits(&ty, auto, span);
         }
+        for (ty, copy, span) in std::mem::take(&mut self.later_closure_traits) {
+            self.report_closure_trait(&ty, copy, span);
+        }
     }
 }
 

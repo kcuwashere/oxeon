@@ -398,12 +398,29 @@ impl Instances<'_> {
                 {
                     self.fn_as_dyn(*def, args)?
                 }
-                _ => {
-                    return Err(format!(
-                        "uses `{}` as a `dyn {trait_name}`",
-                        ty.display(self.res)
-                    ));
-                }
+                // A `fn` pointer, a `Box<dyn Fn>`, a `&dyn Fn`: through
+                // the library's `__dyn_call_*`, which calls it.
+                other => match dyn_fn_signature(other) {
+                    Some((params, ret)) if params.len() <= 3 => {
+                        let item = oxeon_types::LangItem::DynCall {
+                            once: trait_name == "FnOnce",
+                            arity: params.len() as u8,
+                        };
+                        let f = self.res.lang(item).ok_or_else(|| {
+                            format!("needs the `{}` lang item, which is missing", item.name())
+                        })?;
+                        let mut args = vec![other.clone()];
+                        args.extend(params);
+                        args.push(ret);
+                        self.callee(f, &args, None)?
+                    }
+                    _ => {
+                        return Err(format!(
+                            "uses `{}` as a `dyn {trait_name}`",
+                            ty.display(self.res)
+                        ));
+                    }
+                },
             };
             let header = self.dyn_header(ty)?;
             let free = match trait_name.as_str() {
@@ -456,7 +473,7 @@ impl Instances<'_> {
                 continue;
             }
             // Object safety: called through a pointer, a method must take
-            // `self` by reference. Look at the method that runs (the type's,
+            // `self` by reference (or in a box). Look at the method that runs (the type's,
             // or the trait's default): a declaration has no typed `self`.
             let (runs, _) = self.resolve_trait_method(m, std::slice::from_ref(ty));
             // Its `self` parameter: the one inside its signature.
@@ -481,7 +498,8 @@ impl Instances<'_> {
                     && decl.start <= d.name_span.start
                     && d.name_span.end <= decl.end
             });
-            if !matches!(self_param, Some(Ty::Ref(..))) || generic {
+            // (`self: Box<Self>` is a pointer too: the box's block.)
+            if !matches!(self_param, Some(Ty::Ref(..) | Ty::Box(_))) || generic {
                 slots.push(u32::MAX);
                 continue;
             }
@@ -996,5 +1014,23 @@ pub(crate) fn scalar_name(s: Scalar) -> &'static str {
         Scalar::I32 { .. } | Scalar::I64 { .. } => "an integer",
         Scalar::F32 => "f32",
         Scalar::F64 => "f64",
+    }
+}
+
+/// The parameters and result of a `fn` pointer, or of the `dyn Fn*` behind
+/// a box or a reference: what calls it as a `dyn Fn*` takes.
+fn dyn_fn_signature(ty: &Ty) -> Option<(Vec<Ty>, Ty)> {
+    match ty {
+        Ty::FnPtr(params, ret) => Some((params.clone(), (**ret).clone())),
+        Ty::Box(inner) | Ty::Ref(_, inner) => match &**inner {
+            Ty::Dyn(_, args, _) => {
+                let Some(Ty::Tuple(params)) = args.first() else {
+                    return None;
+                };
+                Some((params.clone(), args.get(1).cloned().unwrap_or(Ty::Unit)))
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }

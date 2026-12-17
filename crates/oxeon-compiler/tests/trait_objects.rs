@@ -364,3 +364,38 @@ fn main() { let p = P { a: 1, b: 2 }; let q = p; println!("{} {}", p.a, q.b); }
 "#;
     assert_eq!(run(src), "1 2\n");
 }
+
+/// `self: Box<Self>` methods: called on a `Box<dyn Trait>` through its
+/// method table, and on a `Box<T>` with the box as the receiver.
+#[test]
+fn box_self_methods() {
+    assert_eq!(
+        run(
+            r#"trait T { fn go(self: Box<Self>) -> i32; fn name(&self) -> String; }
+struct A(i32);
+struct D(String);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+impl T for A { fn go(self: Box<Self>) -> i32 { self.0 * 2 } fn name(&self) -> String { format!("A{}", self.0) } }
+impl T for D { fn go(self: Box<Self>) -> i32 { println!("go {}", self.0); 7 } fn name(&self) -> String { self.0.clone() } }
+fn run(v: Vec<Box<dyn T>>) -> i32 { let mut t = 0; for b in v { println!("{}", b.name()); t += b.go(); } t }
+fn main() {
+    let b: Box<dyn T> = Box::new(A(4)); println!("{}", b.go());
+    let d: Box<dyn T> = Box::new(D("x".into())); println!("{}", d.go());
+    println!("{}", run(vec![Box::new(A(1)), Box::new(D("y".into())), Box::new(A(5))]));
+    println!("end");
+}
+"#
+        ),
+        "8\ngo x\ndrop x\n7\nA1\ny\ngo y\ndrop y\nA5\n19\nend\n"
+    );
+    assert_eq!(
+        run(r#"trait T { fn go(self: Box<Self>) -> i32; }
+impl T for i32 { fn go(self: Box<Self>) -> i32 { *self + 1 } }
+struct D(String);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+impl T for D { fn go(self: Box<Self>) -> i32 { let s = *self; println!("go {}", s.0); 7 } }
+fn main() { let b = Box::new(41); println!("{}", b.go()); let d = Box::new(D("a".into())); println!("{}", d.go()); println!("end"); }
+"#),
+        "42\ngo a\ndrop a\n7\nend\n"
+    );
+}

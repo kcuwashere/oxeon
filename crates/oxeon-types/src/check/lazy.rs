@@ -328,6 +328,14 @@ pub(super) fn check_used_prelude(
             queue.extend(by_def.get(&def).copied());
         }
     }
+    // What calls a `fn` pointer or a boxed `dyn Fn` as a `dyn Fn*`.
+    for arity in 0..=3 {
+        for once in [false, true] {
+            if let Some(def) = res.lang(LangItem::DynCall { once, arity }) {
+                queue.extend(by_def.get(&def).copied());
+            }
+        }
+    }
     // The resolver's references, by where they start: what each body names.
     let mut refs: Vec<(u32, DefId)> = res
         .references

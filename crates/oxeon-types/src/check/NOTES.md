@@ -28,6 +28,10 @@ Facts only; add a line when a PR learns something a later agent would need.
 - Needs a checker rule the library can't say (const-generic lengths): see `array.rs`, `ord.rs` (the checker picks the callee via `call_overrides`).
 - A slice method the library defines on `Vec` must also be listed in `expr.rs`'s `allowed` (and `changes` if it changes elements) for arrays and slices to reach it (`chunks_mut`).
 
+## Closures' `Copy`/`Clone`
+- `Copy` and `Clone` aren't library traits: bounds are recorded by name (`copy_params`, `clone_params`). A closure's `F: Copy`/`F: Clone` and `c.clone()` wait in `later_closure_traits` until captures are known (`report_closure_trait`); the MIR clones a closure capture by capture (`clone_place`, `closure_captures` in `oxeon-mir/src/build/derive.rs`).
+- A `fn` pointer or a `Box<dyn Fn>`/`&dyn Fn` as a `dyn Fn*`: its method table's slot is the library's `__dyn_call_{mut,once}_N` (`core/types.ox`, up to 3 arguments), picked in `oxeon-codegen`'s `vtable`.
+
 ## Traps
 - A silent wrong result (not an error) usually means inference defaulted a literal to `i32`: check `infer_impl`.
 - Test expected output comes from `rustc`, not from what Oxeon prints.
