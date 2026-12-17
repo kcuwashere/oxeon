@@ -1508,3 +1508,162 @@ Named { name: "n!!", a: 1, b: 2 }
 "#
     );
 }
+
+/// What's left of an enum moved out of in one variant (`if let`, a `match`
+/// arm, a function's parameter) is dropped where the enum is, as in Rust:
+/// the variant's other fields, or the whole value when it's in another.
+#[test]
+fn what_is_left_of_an_enum_moved_out_of_in_part_is_dropped() {
+    assert_eq!(
+        run(r#"
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+enum E { A(D, D), B(D) }
+fn main() {
+    let e = E::A(D("x"), D("y"));
+    if let E::A(a, _) = e { println!("took {}", a.0); }
+    println!("end");
+}
+"#),
+        "took x\ndrop x\nend\ndrop y\n"
+    );
+    assert_eq!(
+        run(r#"
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+enum E { A(D, D), B(D), C }
+fn f(e: E) {
+    match e {
+        E::A(a, _) => println!("A took {}", a.0),
+        E::B(_) => println!("B nothing"),
+        E::C => println!("C"),
+    }
+    println!("f end");
+}
+fn main() {
+    f(E::A(D("a1"), D("a2")));
+    f(E::B(D("b1")));
+    f(E::C);
+    println!("end");
+}
+"#),
+        "A took a1\ndrop a1\nf end\ndrop a2\nB nothing\nf end\ndrop b1\nC\nf end\nend\n"
+    );
+}
+
+/// The same for an enum in a struct's field and in a box.
+#[test]
+fn an_enum_in_a_field_or_a_box_moved_out_of_in_part_drops_the_rest() {
+    assert_eq!(
+        run(r#"
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+enum E { A(D, D), B(D) }
+struct S { first: D, e: E, last: D }
+fn main() {
+    let s = S { first: D("first"), e: E::A(D("x"), D("y")), last: D("last") };
+    if let E::A(_, b) = s.e { println!("took {}", b.0); }
+    println!("mid");
+    let t = S { first: D("f2"), e: E::B(D("z")), last: D("l2") };
+    if let E::A(_, b) = t.e { println!("took {}", b.0); }
+    println!("end");
+}
+"#),
+        "took y\ndrop y\nmid\nend\ndrop f2\ndrop z\ndrop l2\ndrop first\ndrop x\ndrop last\n"
+    );
+    assert_eq!(
+        run(r#"
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+enum E { A(D, D), B(D) }
+fn main() {
+    let b: Box<E> = Box::new(E::A(D("x"), D("y")));
+    if let E::A(a, _) = *b { println!("took {}", a.0); }
+    println!("mid");
+    let c: Box<E> = Box::new(E::B(D("z")));
+    match *c { E::A(a, _) => println!("took {}", a.0), E::B(ref d) => println!("saw {}", d.0) }
+    println!("end");
+}
+"#),
+        "took x\ndrop x\nmid\nsaw z\nend\ndrop z\ndrop y\n"
+    );
+}
+
+/// The same for an enum in an enum's variant, `let`-`else`, `Option` and
+/// `Result`, and an enum assigned again after a move out of it (what was
+/// left is dropped first).
+#[test]
+fn nested_and_reassigned_enums_moved_out_of_in_part_drop_the_rest() {
+    assert_eq!(
+        run(r#"
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+enum Inner { X(D, D), Y }
+enum E { A(Inner, D), B(D) }
+fn pick(n: u32) -> E { if n == 0 { E::A(Inner::X(D("ix"), D("iy")), D("a1")) } else if n == 1 { E::A(Inner::Y, D("a2")) } else { E::B(D("b")) } }
+fn main() {
+    for n in 0..3 {
+        let e = pick(n);
+        match e {
+            E::A(Inner::X(p, _), _) => println!("took {}", p.0),
+            E::A(_, q) => println!("took q {}", q.0),
+            E::B(_) => println!("B"),
+        }
+        println!("loop {}", n);
+    }
+    let e = E::A(Inner::X(D("m"), D("n")), D("o"));
+    let E::A(Inner::X(_, n), _) = e else { panic!() };
+    println!("got {}", n.0);
+    println!("end");
+}
+"#),
+        "took ix\ndrop ix\nloop 0\ndrop iy\ndrop a1\ntook q a2\ndrop a2\nloop 1\nB\nloop 2\ndrop b\ngot n\nend\ndrop n\ndrop m\ndrop o\n"
+    );
+    assert_eq!(
+        run(r#"
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+enum E { A(D, D), B { x: D, y: D } }
+fn main() {
+    let mut e = E::B { x: D("bx"), y: D("by") };
+    if let E::B { y, .. } = e { println!("took {}", y.0); }
+    e = E::A(D("p"), D("q"));
+    if let E::A(_, q) = e { println!("took {}", q.0); }
+    println!("end");
+    let o: Option<(D, D)> = Some((D("o1"), D("o2")));
+    if let Some((a, _)) = o { println!("took {}", a.0); }
+    let r: Result<D, (D, D)> = Err((D("r1"), D("r2")));
+    match r { Ok(v) => println!("ok {}", v.0), Err((_, b)) => println!("err {}", b.0) }
+    println!("end2");
+}
+"#),
+        "took by\ndrop by\ndrop bx\ntook q\ndrop q\nend\ntook o1\ndrop o1\nerr r2\ndrop r2\nend2\ndrop r1\ndrop o2\ndrop p\n"
+    );
+}
+
+/// Parts of an enum of several variants left after moves in a loop, the
+/// enum assigned again each turn, and dropped by a panic's unwinding.
+#[test]
+fn an_enum_moved_out_of_in_part_in_a_loop_drops_the_rest_when_unwinding() {
+    assert_eq!(
+        run(r#"
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+enum E { A(D, D), B(D) }
+fn g(n: u32) -> E { if n > 0 { E::A(D("x"), D("y")) } else { E::B(D("b")) } }
+fn main() {
+    let mut e = g(1);
+    let mut kept = Vec::new();
+    for i in 0..2 {
+        if let E::A(a, _) = e { kept.push(a); }
+        e = g(i);
+    }
+    println!("kept {}", kept.len());
+    if let E::A(_, y) = e { drop(y); }
+    let v: Vec<u32> = Vec::new();
+    println!("{}", v[3]);
+}
+"#),
+        "drop y\ndrop b\nkept 1\ndrop y\ndrop x\ndrop x\npanicked at 16:21: index out of bounds: the len is 0 but the index is 3"
+    );
+}
