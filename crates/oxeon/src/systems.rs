@@ -1696,6 +1696,14 @@ impl Call<'_, '_, '_, '_, '_> {
         if arcs.is_none() && crate::captures::observes_arcs(m, &calls) {
             match m.arcs.enter() {
                 Ok(call) => arcs = Some(call),
+                // The call has run by now (an editor call it made took
+                // effect): a failure, not a skip, so it isn't hidden.
+                Err(e) if e == bridge::BUSY => {
+                    return Err((
+                        "its work was dropped: another call of the mod waiting on the machine holds the `Arc`s its observers capture".into(),
+                        calls,
+                    ));
+                }
                 Err(e) => return Err((e.into(), calls)),
             }
         }
