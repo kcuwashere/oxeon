@@ -108,12 +108,31 @@ enum Repr {
 /// ([`crate::candidates::lent_query`]). The rows must be laid out as a
 /// lent query's of that type, which `system_param` sees to for the
 /// queries a system lends.
+///
+/// Each such local is given its query by one assignment, which emits no
+/// code (or loads it, [`Emitter::load_query`]): a function assigning one
+/// again (`cur = b`, in a branch or not, or to a lent parameter) isn't
+/// compiled yet, rather than keep the first query. The result (local 0)
+/// is never one: a function returning a lent query isn't compiled
+/// (`instances.rs` `compile_fn_body`), so a lent query is only ever read
+/// from memory `store_query` wrote.
 fn lend_queries(e: &mut Emitter, body: &Body, lcx: &LayoutCx) -> Result<()> {
+    // The assignments giving a local its query, by block and statement.
+    let mut giving = HashSet::<(usize, usize)>::default();
+    let statements = || {
+        body.blocks.iter().enumerate().flat_map(|(b, block)| {
+            block
+                .statements
+                .iter()
+                .enumerate()
+                .map(move |(k, s)| ((b, k), s))
+        })
+    };
     loop {
         let mut changed = false;
-        for Statement::Assign(dest, rvalue) in body.blocks.iter().flat_map(|b| &b.statements) {
+        for (at, Statement::Assign(dest, rvalue)) in statements() {
             let d = dest.local.index();
-            if !dest.projection.is_empty() || matches!(e.reprs[d], Repr::Query { .. }) {
+            if d == 0 || !dest.projection.is_empty() || matches!(e.reprs[d], Repr::Query { .. }) {
                 continue;
             }
             let src = match rvalue {
@@ -141,6 +160,7 @@ fn lend_queries(e: &mut Emitter, body: &Body, lcx: &LayoutCx) -> Result<()> {
                 let count = e.new_local(POINTER);
                 e.reprs[d] = Repr::Query { rows, count, query };
                 e.loaded_queries.insert(d);
+                giving.insert(at);
                 changed = true;
                 continue;
             }
@@ -158,12 +178,26 @@ fn lend_queries(e: &mut Emitter, body: &Body, lcx: &LayoutCx) -> Result<()> {
                 );
             }
             e.reprs[d] = e.reprs[src.local.index()].clone();
+            giving.insert(at);
             changed = true;
         }
         if !changed {
-            return Ok(());
+            break;
         }
     }
+    for (at, Statement::Assign(dest, _)) in statements() {
+        if dest.projection.is_empty()
+            && matches!(e.reprs[dest.local.index()], Repr::Query { .. })
+            && !giving.contains(&at)
+        {
+            return Err(
+                "assigns a lent query (`&Query`) to a variable a second time, which isn't \
+                 supported yet"
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The type of the `&Query` in memory that `rvalue` reborrows or copies

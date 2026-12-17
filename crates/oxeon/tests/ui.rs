@@ -860,6 +860,75 @@ fn a_query_moved_into_a_closure_is_not_compiled_yet() {
     );
 }
 
+/// A function returning a lent query (`-> &Query`, `Option<&Query>`, a
+/// generic `T` that is one, as `Option::unwrap`'s) isn't compiled yet: its
+/// result would be the caller's memory, never written. The mod is told
+/// so (of its own function; of the library's, through the system calling
+/// it), the system is refused, and the rest of the mod loads.
+#[test]
+fn returning_a_lent_query_is_not_compiled_yet() {
+    let sum = "\nfn sum(q: &Query<&Text>) -> usize { let mut n = 0; for _ in q { n += 1; } n }";
+    for (body, note) in [
+        (
+            format!(
+                "q: Query<&Text>) {{ let p = pick(&q); let k = move || sum(p); info!(\"{{}}\", k()); }}\n\
+                 fn pick<'a>(q: &'a Query<&'a Text>) -> &'a Query<&'a Text> {{ q }}{sum}"
+            ),
+            "`pick` isn't compiled to WebAssembly yet: it returns a lent query (`&Query`)",
+        ),
+        (
+            format!(
+                "q: Query<&Text>) {{ if let Some(p) = some(&q) {{ info!(\"{{}}\", sum(p)); }} }}\n\
+                 fn some<'a>(q: &'a Query<&'a Text>) -> Option<&'a Query<&'a Text>> {{ Some(q) }}{sum}"
+            ),
+            "`some` isn't compiled to WebAssembly yet: it returns a lent query (`&Query`)",
+        ),
+        (
+            format!(
+                "q: Query<&Text>) {{ let o = Some(&q); info!(\"{{}}\", sum(o.unwrap())); }}{sum}"
+            ),
+            "`look` isn't compiled to WebAssembly yet: it calls `unwrap`, which isn't compiled yet",
+        ),
+    ] {
+        let (ok, seen) = refused(&body);
+        assert!(
+            !ok && seen.contains("Loaded")
+                && seen.contains(note)
+                && seen.contains("`look` isn't compiled to WebAssembly yet"),
+            "{body}: {seen}"
+        );
+    }
+}
+
+/// A lent query's variable assigned a second time (`cur = b`, in a
+/// branch or not) isn't compiled yet, rather than keeping the first
+/// query's rows: the function is refused with a note.
+#[test]
+fn reassigning_a_lent_query_is_not_compiled_yet() {
+    let sum = "\nfn sum(q: &Query<&Text>) -> usize { let mut n = 0; for _ in q { n += 1; } n }";
+    for body in [
+        "q: Query<&Text>, r: Query<&Text>) { info!(\"{}\", two(&q, &r)); }\n\
+         fn two(a: &Query<&Text>, b: &Query<&Text>) -> usize { let mut cur = a; cur = b; sum(cur) }",
+        "q: Query<&Text>, r: Query<&Text>) { info!(\"{}\", two(&q, Some(&r))); }\n\
+         fn two(a: &Query<&Text>, o: Option<&Query<&Text>>) -> usize { \
+         let mut cur = a; if let Some(b) = o { cur = b; } sum(cur) }",
+        "q: Query<&Text>, r: Query<&Text>) { info!(\"{}\", two(&q, &r, E == E)); }\n\
+         fn two(a: &Query<&Text>, b: &Query<&Text>, f: bool) -> usize { \
+         let cur = if f { a } else { b }; sum(cur) }",
+        "q: Query<&Text>, r: Query<&Text>) { info!(\"{}\", two(&q, &r)); }\n\
+         fn two(mut a: &Query<&Text>, b: &Query<&Text>) -> usize { a = b; sum(a) }",
+    ] {
+        let body = format!("{body}{sum}");
+        let (ok, seen) = refused(&body);
+        assert!(
+            !ok && seen.contains("Loaded")
+                && seen
+                    .contains("`two` isn't compiled to WebAssembly yet: it assigns a lent query"),
+            "{body}: {seen}"
+        );
+    }
+}
+
 /// A lent query's type is the system query's, filters and the items'
 /// order included: where they differ it's rustc's E0308, with rustc's
 /// message (from a Bevy program checked with cargo), at the `&q`.
