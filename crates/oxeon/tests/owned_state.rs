@@ -2635,7 +2635,7 @@ fn resources_and_components_owning_memory_are_saved_and_loaded() {
     let mut first = game();
     load(&mut first, BOOK).unwrap();
     run(&mut first, 2);
-    let saved = save_mods(first.world_mut());
+    let saved = save_mods(first.world_mut()).unwrap();
     let json = serde_json::to_string(&saved).unwrap();
     assert!(
         json.contains("\"Dune\"") && json.contains("\"bold\""),
@@ -2667,9 +2667,10 @@ fn resources_and_components_owning_memory_are_saved_and_loaded() {
         )
     );
     // Saved again, the same (but for the entity's id in this world).
-    let again: SavedMods =
-        serde_json::from_str(&serde_json::to_string(&save_mods(second.world_mut())).unwrap())
-            .unwrap();
+    let again: SavedMods = serde_json::from_str(
+        &serde_json::to_string(&save_mods(second.world_mut()).unwrap()).unwrap(),
+    )
+    .unwrap();
     assert_eq!(again.resources, saved.resources);
     assert_eq!(again.entities.len(), 1);
     assert_eq!(again.entities[0].components, saved.entities[0].components);
@@ -2686,7 +2687,7 @@ fn reflected_edits_of_values_owning_memory_reach_the_mod() {
     let entity = tagged(&mut app);
 
     // Read as their real types.
-    let value = tag.reflect(app.world(), entity).expect("the tag");
+    let value = tag.reflect(app.world(), entity).unwrap().expect("the tag");
     let bevy_reflect::ReflectRef::Struct(s) = value.reflect_ref() else {
         panic!("{value:?}")
     };
@@ -2730,7 +2731,7 @@ fn reflected_edits_of_values_owning_memory_reach_the_mod() {
             r#"tag villain ["brave", "sly", "grim"]"#.to_owned()
         )
     );
-    let value = book.reflect_resource(app.world()).unwrap();
+    let value = book.reflect_resource(app.world()).unwrap().unwrap();
     let bevy_reflect::ReflectRef::Struct(s) = value.reflect_ref() else {
         panic!("{value:?}")
     };
@@ -2894,6 +2895,7 @@ fn empty_values_chars_and_owning_elements_round_trip() {
     assert!(counted > 0);
     let value = shelf_type
         .reflect_resource(first.world())
+        .unwrap()
         .expect("the shelf");
     let bevy_reflect::ReflectRef::Struct(s) = value.reflect_ref() else {
         panic!("{value:?}")
@@ -2915,7 +2917,7 @@ fn empty_values_chars_and_owning_elements_round_trip() {
 
     // Saved, through JSON (where a `char` and a one-letter `String` look
     // alike), and loaded into another session.
-    let json = serde_json::to_string(&save_mods(first.world_mut())).unwrap();
+    let json = serde_json::to_string(&save_mods(first.world_mut()).unwrap()).unwrap();
     let mut second = game();
     load(&mut second, &empty_shelf()).unwrap();
     run(&mut second, 1);
@@ -3061,7 +3063,7 @@ fn a_stale_mod_type_after_unload_is_an_error() {
     let mut patch = DynamicStruct::default();
     patch.insert("name", "villain".to_owned());
     assert!(tag.apply(app.world_mut(), entity, &patch).is_err());
-    assert!(book.reflect_resource(app.world()).is_none());
+    assert!(book.reflect_resource(app.world()).unwrap().is_none());
 }
 
 /// Unloads the mod `owned.ox` and runs the frame it goes in: what it
@@ -3515,4 +3517,102 @@ pub fn plugin(app: &mut App) {
     gone.retain(|l| l.starts_with("drop"));
     gone.sort();
     assert_eq!(gone, ["drop observer.name", "drop system.name+++"]);
+}
+
+/// A resource of a type holding itself through a `Vec` (a tree, as Bevy's
+/// `FontSource` and its `List`) keeps what it owns across frames, nested
+/// lists included.
+#[test]
+fn a_resource_holding_itself_through_a_vec_keeps_it() {
+    let mut app = game();
+    load(
+        &mut app,
+        r#"
+#[derive(Clone, Debug)]
+struct Node { name: String, kids: Vec<Node> }
+
+#[derive(Resource)]
+struct Tree { root: Node }
+
+fn grow(mut t: ResMut<Tree>) {
+    let n = t.root.kids.len();
+    let leaf = Node { name: format!("k{n}"), kids: Vec::new() };
+    match t.root.kids.last_mut() {
+        Some(last) => last.kids.push(leaf.clone()),
+        None => {}
+    }
+    t.root.kids.push(leaf);
+    println!("{:?}", t.root);
+}
+
+pub fn plugin(app: &mut App) {
+    app.insert_resource(Tree { root: Node { name: String::from("r"), kids: Vec::new() } });
+    app.add_systems(Update, grow);
+}
+"#,
+    )
+    .unwrap();
+    // (The frame it loaded in ran its system too.)
+    let said = run(&mut app, 2);
+    assert_eq!(
+        said,
+        [
+            "Node { name: \"r\", kids: [Node { name: \"k0\", kids: [] }] }",
+            "Node { name: \"r\", kids: [Node { name: \"k0\", kids: [Node { name: \"k1\", kids: [] }] }, Node { name: \"k1\", kids: [] }] }",
+            "Node { name: \"r\", kids: [Node { name: \"k0\", kids: [Node { name: \"k1\", kids: [] }] }, Node { name: \"k1\", kids: [Node { name: \"k2\", kids: [] }] }, Node { name: \"k2\", kids: [] }] }",
+        ],
+        "{:?}",
+        reports(&mut app)
+    );
+}
+
+/// A kept value nesting deeper than the host walks (a 20-deep tree) works
+/// in the mod, as in Rust, but saving or reflecting it fails whole: nothing
+/// of it is left out silently.
+#[test]
+fn a_kept_value_too_deep_for_the_host_fails_to_save_whole() {
+    let mut app = game();
+    load(
+        &mut app,
+        r#"
+#[derive(Clone, Debug)]
+struct Node { kids: Vec<Node> }
+
+fn depth(n: &Node) -> usize {
+    match n.kids.first() {
+        Some(k) => 1 + depth(k),
+        None => 0,
+    }
+}
+
+#[derive(Resource)]
+struct Tree { root: Node }
+
+fn grow(mut t: ResMut<Tree>) {
+    if depth(&t.root) < 20 {
+        for _ in 0..20 {
+            let old = t.root.clone();
+            t.root = Node { kids: vec![old] };
+        }
+    }
+    println!("depth {}", depth(&t.root));
+}
+
+pub fn plugin(app: &mut App) {
+    app.insert_resource(Tree { root: Node { kids: Vec::new() } });
+    app.add_systems(Update, grow);
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut app, 2), ["depth 20"; 3], "{:?}", reports(&mut app));
+    let err = oxeon::save::save_mods(app.world_mut()).unwrap_err();
+    assert!(err.contains("`Tree`"), "{err}");
+    assert!(err.contains("nests `Vec`s more than 16 deep"), "{err}");
+    let err = mod_type(&app, "Tree")
+        .reflect_resource(app.world())
+        .unwrap_err();
+    assert!(err.contains("nests `Vec`s more than 16 deep"), "{err}");
+    // The mod goes on using it.
+    assert_eq!(run(&mut app, 1), ["depth 20"], "{:?}", reports(&mut app));
 }

@@ -12,7 +12,7 @@
 //! past it.
 //!
 //! ```ignore
-//! let saved = oxeon::save::save_mods(world);
+//! let saved = oxeon::save::save_mods(world)?;
 //! let text = serde_json::to_string(&saved)?;
 //! // later, or in another session:
 //! let saved: SavedMods = serde_json::from_str(&text)?;
@@ -126,27 +126,62 @@ impl LoadReport {
 }
 
 impl ModType {
-    /// This component's value on `entity`, to save.
-    pub fn save(&self, world: &World, entity: Entity) -> Option<SavedValue> {
-        let id = self.component?;
-        let layouts = world.resource::<ModTypes>().layouts(&self.mod_path)?;
-        let layout = self.layout(layouts)?;
+    /// This component's value on `entity`, to save; `Ok(None)` if the
+    /// entity doesn't have it. `Err` for a value the host can't walk
+    /// whole ([`Elem::nests_too_deep`](oxeon_compiler::layout::Elem::nests_too_deep)):
+    /// nothing of it is left out silently.
+    pub fn save(&self, world: &World, entity: Entity) -> Result<Option<SavedValue>, String> {
+        let Some(id) = self.component else {
+            return Ok(None);
+        };
+        let Some(layout) = world
+            .resource::<ModTypes>()
+            .layouts(&self.mod_path)
+            .and_then(|l| self.layout(l))
+        else {
+            return Ok(None);
+        };
+        let saved = |bytes: &[u8]| match layout.view(bytes) {
+            Some(v) => to_saved(v, bytes)
+                .map(Some)
+                .map_err(|e| format!("`{}`: {e}", self.path)),
+            None => Ok(None),
+        };
         if let Some(image) = read_owned(world, entity, id) {
-            return Some(to_saved(layout.view(&image.bytes)?, &image.bytes));
+            return saved(&image.bytes);
         }
-        let bytes = read_bytes(world, entity, id, self.size)?;
-        Some(to_saved(layout.view(&bytes)?, &bytes))
+        match read_bytes(world, entity, id, self.size) {
+            Some(bytes) => saved(&bytes),
+            None => Ok(None),
+        }
     }
 
-    /// This resource's value, to save; `None` if the mod hasn't added it.
-    pub fn save_resource(&self, world: &World) -> Option<SavedValue> {
-        let r = mod_resource(world, &self.mod_path, &self.bevy_name())?;
-        let layout = self.layout(world.resource::<ModTypes>().layouts(&self.mod_path)?)?;
+    /// This resource's value, to save; `Ok(None)` if the mod hasn't added
+    /// it. `Err` as [`ModType::save`].
+    pub fn save_resource(&self, world: &World) -> Result<Option<SavedValue>, String> {
+        let Some(r) = mod_resource(world, &self.mod_path, &self.bevy_name()) else {
+            return Ok(None);
+        };
+        let Some(layout) = world
+            .resource::<ModTypes>()
+            .layouts(&self.mod_path)
+            .and_then(|l| self.layout(l))
+        else {
+            return Ok(None);
+        };
+        let saved = |bytes: &[u8]| match layout.view(bytes) {
+            Some(v) => to_saved(v, bytes)
+                .map(Some)
+                .map_err(|e| format!("`{}`: {e}", self.path)),
+            None => Ok(None),
+        };
         if let Some(image) = read_image(world, r.entity, r.id) {
-            return Some(to_saved(layout.view(&image.bytes)?, &image.bytes));
+            return saved(&image.bytes);
         }
-        let bytes = read_bytes(world, r.entity, r.id, r.size)?;
-        Some(to_saved(layout.view(&bytes)?, &bytes))
+        match read_bytes(world, r.entity, r.id, r.size) {
+            Some(bytes) => saved(&bytes),
+            None => Ok(None),
+        }
     }
 
     /// Sets this component on `entity` from saved data, adding it if the
@@ -256,7 +291,9 @@ impl ModType {
 }
 
 /// Saves every mod component of every entity, and every mod resource.
-pub fn save_mods(world: &mut World) -> SavedMods {
+/// `Err` if a value can't be saved whole (it nests deeper than the host
+/// walks: [`ModType::save`]); nothing is saved then.
+pub fn save_mods(world: &mut World) -> Result<SavedMods, String> {
     let types: Vec<ModType> = world.resource::<ModTypes>().iter().cloned().collect();
     let mut saved = SavedMods::default();
     let entities: Vec<Entity> = world
@@ -273,7 +310,8 @@ pub fn save_mods(world: &mut World) -> SavedMods {
         // A dependency's type mods share is one component: saved once,
         // under the first mod declaring it.
         let mut seen = Vec::new();
-        let components = types
+        let mut components = Vec::new();
+        for t in types
             .iter()
             .filter(|t| t.kind == ModTypeKind::Component)
             .filter(|t| match t.component {
@@ -283,15 +321,16 @@ pub fn save_mods(world: &mut World) -> SavedMods {
                 }
                 _ => false,
             })
-            .filter_map(|t| {
-                Some(SavedComponent {
+        {
+            if let Some(value) = t.save(world, entity)? {
+                components.push(SavedComponent {
                     mod_path: t.mod_path.clone(),
                     path: t.path.clone(),
-                    value: t.save(world, entity)?,
+                    value,
                     layout: shared_layout(world, t),
-                })
-            })
-            .collect();
+                });
+            }
+        }
         saved.entities.push(SavedEntity {
             entity: entity.to_bits(),
             components,
@@ -305,7 +344,7 @@ pub fn save_mods(world: &mut World) -> SavedMods {
             continue;
         }
         seen.push(name);
-        if let Some(value) = t.save_resource(world) {
+        if let Some(value) = t.save_resource(world)? {
             saved.resources.push(SavedComponent {
                 mod_path: t.mod_path.clone(),
                 path: t.path.clone(),
@@ -314,7 +353,7 @@ pub fn save_mods(world: &mut World) -> SavedMods {
             });
         }
     }
-    saved
+    Ok(saved)
 }
 
 /// Loads saved mod data into `world`. Each saved entity goes to the entity
@@ -392,15 +431,18 @@ pub fn load_mods(
 
 /// A value, by field name (an enum by its variant's name, then field).
 /// What its `String`s and `Vec`s hold is in `heap`, by offset (the
-/// value's [`Image`](crate::captures::Image)).
-pub(crate) fn to_saved(value: View<'_, '_>, heap: &[u8]) -> SavedValue {
+/// value's [`Image`](crate::captures::Image)). `Err` for a non-empty
+/// `Vec` nesting deeper than the host walks
+/// ([`Elem::nests_too_deep`](oxeon_compiler::layout::Elem::nests_too_deep)),
+/// rather than leaving it out.
+pub(crate) fn to_saved(value: View<'_, '_>, heap: &[u8]) -> Result<SavedValue, String> {
     if value.layout().is_enum() {
         let mut variant = BTreeMap::new();
         // (A tag no variant has saves as no variant, which doesn't load.)
         if let Some((v, fields)) = value.variant_fields() {
-            variant.insert(v.name().to_owned(), fields_saved(fields, heap));
+            variant.insert(v.name().to_owned(), fields_saved(fields, heap)?);
         }
-        return SavedValue::Struct(variant);
+        return Ok(SavedValue::Struct(variant));
     }
     fields_saved(value.fields(), heap)
 }
@@ -408,32 +450,49 @@ pub(crate) fn to_saved(value: View<'_, '_>, heap: &[u8]) -> SavedValue {
 fn fields_saved<'a, 'b>(
     fields: impl Iterator<Item = (Field<'a>, FieldView<'a, 'b>)>,
     heap: &[u8],
-) -> SavedValue {
+) -> Result<SavedValue, String> {
     let mut saved = BTreeMap::new();
     for (f, bytes) in fields {
-        if let Some(value) = slot_saved(bytes, heap) {
+        if let Some(value) = slot_saved(bytes, heap)? {
             saved.insert(f.name().to_owned(), value);
         }
     }
-    SavedValue::Struct(saved)
+    Ok(SavedValue::Struct(saved))
 }
 
 /// A field's (or a `Vec`'s element's) value; `None` for a `String` or
 /// `Vec` `heap` doesn't hold (or a `String` that isn't UTF-8), left out
-/// as a value its type can't have.
-fn slot_saved(bytes: FieldView<'_, '_>, heap: &[u8]) -> Option<SavedValue> {
-    Some(match bytes {
-        FieldView::Struct(inner) | FieldView::Enum(inner) => to_saved(inner, heap),
+/// as a value its type can't have. `Err` as [`to_saved`].
+fn slot_saved(bytes: FieldView<'_, '_>, heap: &[u8]) -> Result<Option<SavedValue>, String> {
+    Ok(Some(match bytes {
+        FieldView::Struct(inner) | FieldView::Enum(inner) => to_saved(inner, heap)?,
         FieldView::Scalar(s, b) => scalar(s, b).unwrap_or(SavedValue::Int(0)),
         // A handle as the id the mod holds.
         FieldView::Handle(id, _) => SavedValue::UInt(id),
-        FieldView::String(parts) => SavedValue::Str(heap_str(heap, parts)?.to_owned()),
-        FieldView::Vec(parts, elem) => SavedValue::List(
-            heap_elems(heap, parts, elem.size())?
-                .map(|b| slot_saved(elem.view(b)?, heap))
-                .collect::<Option<_>>()?,
-        ),
-    })
+        FieldView::String(parts) => match heap_str(heap, parts) {
+            Some(s) => SavedValue::Str(s.to_owned()),
+            None => return Ok(None),
+        },
+        FieldView::Vec(parts, elem) => {
+            let Some(elems) = heap_elems(heap, parts, elem.size()) else {
+                return Ok(None);
+            };
+            let mut list = Vec::new();
+            for b in elems {
+                if elem.nests_too_deep() {
+                    return Err(elem.too_deep("the value"));
+                }
+                let Some(view) = elem.view(b) else {
+                    return Ok(None);
+                };
+                match slot_saved(view, heap)? {
+                    Some(v) => list.push(v),
+                    None => return Ok(None),
+                }
+            }
+            SavedValue::List(list)
+        }
+    }))
 }
 
 /// A scalar's bytes (exactly its size) as a saved value.
@@ -654,6 +713,10 @@ fn load_slot(
             let SavedValue::List(items) = v else {
                 return report.mismatched.push(path.to_owned());
             };
+            // (Saved data nesting deeper than a value may doesn't fit.)
+            if elem.nests_too_deep() && !items.is_empty() {
+                return report.mismatched.push(path.to_owned());
+            }
             // Each element starts as the one it replaces (its fields the
             // data lacks kept), or zero; one of the wrong type leaves the
             // whole `Vec` as it was, what its elements added given back.

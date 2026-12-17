@@ -1331,6 +1331,7 @@ pub enum FontSource {
     Handle(Handle<Font>),
     Family(String),
     Families(String),
+    List(Vec<FontSource>),
     Generic(GenericFontFamily),
 }
 impl FontSource {
@@ -1338,6 +1339,10 @@ impl FontSource {
     pub fn family<S: Into<String>>(family: S) -> FontSource { FontSource::Family(family.into()) }
     /// The first font found of a CSS font-family list (`"Arial, sans-serif"`).
     pub fn families<S: Into<String>>(source: S) -> FontSource { FontSource::Families(source.into()) }
+    /// An ordered list of font sources.
+    pub fn list<I: IntoIterator<Item = F>, F: Into<FontSource>>(list: I) -> FontSource {
+        FontSource::List(list.into_iter().map(|f| f.into()).collect())
+    }
 }
 
 impl Default for FontSource {
