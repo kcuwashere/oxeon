@@ -1518,16 +1518,35 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 Ty::Array(t, _) => vec![*t],
                 _ => Vec::new(),
             };
+            // A part holding a closure the checker didn't see made (one
+            // returned as `impl Fn() + Clone` from another function) isn't
+            // judged here, as a bare one isn't: the wrapper is refused only
+            // for a part that is known not to be `Copy` (`Clone`).
+            let mut any_closure = false;
+            let mut other_fails = false;
             if depth <= 8 {
                 for t in inner {
                     let mut holds_closure = false;
                     self.walk_ty(&t, &mut |t| holds_closure |= matches!(t, Ty::Closure(..)));
-                    if holds_closure
-                        && let Some(found) = self.closure_trait_culprit(&t, copy, depth + 1)
-                    {
+                    if !holds_closure {
+                        let part_ok = if copy {
+                            self.is_copy(&t)
+                        } else {
+                            self.is_copy(&t)
+                                || self.cloneable(&t)
+                                || matches!(self.deep(&t), Ty::Adt(d, _) if self.t.method(d, "clone").is_some())
+                        };
+                        other_fails |= !part_ok;
+                        continue;
+                    }
+                    any_closure = true;
+                    if let Some(found) = self.closure_trait_culprit(&t, copy, depth + 1) {
                         return Some(found);
                     }
                 }
+            }
+            if any_closure && !other_fails {
+                return None;
             }
             return Some((ty.clone(), None, None));
         };

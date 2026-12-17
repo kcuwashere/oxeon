@@ -2818,6 +2818,26 @@ fn main() {
 "#),
         "Some(\"q\") Some(\"q\")\n2 2\n12 2 Some(3) Some(4)\n6\n"
     );
+    // Closures made in another function (`impl Fn + Clone`/`Copy`) inside
+    // a wrapper: judged as a bare one is, not refused.
+    assert_eq!(
+        run(r#"#[derive(Clone)]
+struct W<F>(F);
+fn mk(x: i32) -> impl Fn() -> i32 + Clone { move || x }
+fn mk2() -> impl Fn() -> i32 + Copy { || 1 }
+fn main() {
+    let w = W(mk(1));
+    let w2 = w.clone();
+    let o = Some(mk(2)).clone();
+    let v = vec![W(mk2()); 2];
+    let a = [Some(mk2()); 2];
+    let p = Some(mk2());
+    let q = p;
+    println!("{} {} {:?} {} {} {:?} {:?}", (w.0)(), (w2.0)(), o.map(|f| f()), v.len(), a.len(), p.map(|f| f()), q.map(|f| f()));
+}
+"#),
+        "1 1 Some(2) 2 2 Some(1) Some(1)\n"
+    );
     let e = |code: &str, msg: &str| vec![(code.to_string(), msg.to_string())];
     assert_eq!(
         errors(
