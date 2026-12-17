@@ -1291,6 +1291,25 @@ impl GetFinder<'_> {
     }
 }
 
+/// Whether `e` names the variable `name` anywhere.
+fn mentions(e: &ast::Expr, name: &str) -> bool {
+    struct Mentions<'n>(&'n str, bool);
+    impl oxeon_syntax::visit::Visitor for Mentions<'_> {
+        fn visit_expr(&mut self, e: &ast::Expr) {
+            if let ast::ExprKind::Path(p) = &e.kind
+                && p.segments.len() == 1
+                && p.segments[0].ident.name == self.0
+            {
+                self.1 = true;
+            }
+            oxeon_syntax::visit::walk_expr(self, e);
+        }
+    }
+    let mut m = Mentions(name, false);
+    oxeon_syntax::visit::Visitor::visit_expr(&mut m, e);
+    m.1
+}
+
 fn unparen(e: &ast::Expr) -> &ast::Expr {
     match &e.kind {
         ast::ExprKind::Paren(inner) => unparen(inner),
@@ -1307,6 +1326,8 @@ impl oxeon_syntax::visit::Visitor for GetFinder<'_> {
                 self.1 = true;
             }
             ast::ExprKind::Ref { expr, .. } if self.names(expr) => self.1 = true,
+            // A closure naming it may capture it: lent, as `&q`.
+            ast::ExprKind::Closure(c) if mentions(&c.body, self.0) => self.1 = true,
             // `for x in &q`: the loop's own borrow, not a lend.
             ast::ExprKind::For {
                 pat, iter, body, ..

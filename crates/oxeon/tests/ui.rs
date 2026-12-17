@@ -775,29 +775,89 @@ fn get_mut_through_a_lent_query_is_rustcs() {
     assert!(ok, "{seen}");
 }
 
-/// A query lent other than to a function (captured by a closure, through
-/// a function pointer) isn't compiled yet: the mod is told so, and the
-/// rest of it loads.
+/// `tests/mods/lent.ox`, compiled by rustc: the native side of
+/// [`queries_lent_to_closures_and_pointers_match_bevys`].
+#[path = "mods/lent.ox"]
+mod lent_mod;
+
+/// Queries captured by closures (`Fn` with `get`, `FnMut` with
+/// `get_mut`), lent through a function pointer, a `&dyn Fn` and a
+/// `Box<dyn Fn>`: the texts a mod writes are those the same code
+/// compiled by rustc writes.
 #[test]
-fn a_query_lent_other_ways_is_not_compiled_yet() {
-    for (body, note) in [
+fn queries_lent_to_closures_and_pointers_match_bevys() {
+    let run = |native: bool| {
+        let mut app = game_with(|app| {
+            if native {
+                app.add_plugins(lent_mod::plugin);
+            }
+        });
+        if native {
+            app.update();
+        } else {
+            let reports = load(&mut app, include_str!("mods/lent.ox"));
+            assert!(loaded(&reports), "{reports:?}");
+        }
+        app.update();
+        tree(app.world_mut())
+    };
+    let native = run(true);
+    assert_eq!(
+        native,
+        "sum 7 count 3 boxed 70 summed 8 doubled 21 kids 3 atrue bb!true c7true[a bb! c7]\n"
+    );
+    assert_eq!(run(false), native);
+}
+
+/// A closure capturing a query borrows it as rustc's does: shared by
+/// `|..| q.get(..)` (E0502 with a `get_mut` while it lives), exclusively
+/// by `|..| q.get_mut(..)` (E0499 with another `get_mut`, E0502 with a
+/// `get`); a closure lent `&Query` can't `get_mut` through it (E0596).
+#[test]
+fn closures_borrow_queries_as_rustcs_do() {
+    for (body, code) in [
         (
-            "q: Query<&Text>) { let f = |e: Entity| q.get(e).is_ok(); info!(\"{}\", f(E)); }",
-            "`look` isn't compiled to WebAssembly yet",
+            "mut q: Query<&mut Text>) { let f = |e: Entity| q.get(e).is_ok(); \
+             let _ = q.get_mut(E); info!(\"{}\", f(E)); }",
+            "E0502",
         ),
         (
-            "q: Query<&Text>) { let h: fn(&Query<&Text>, Entity) -> bool = helper; \
-             info!(\"{}\", h(&q, E)); }\n\
-             fn helper(q: &Query<&Text>, e: Entity) -> bool { q.get(e).is_ok() }",
-            "lends a query through a function pointer or `dyn`, which isn't supported yet",
+            "mut q: Query<&mut Text>) { let mut f = |e: Entity| { let _ = q.get_mut(e); }; \
+             let _ = q.get_mut(E); f(E); }",
+            "E0499",
+        ),
+        (
+            "mut q: Query<&mut Text>) { let mut f = |e: Entity| { let _ = q.get_mut(e); }; \
+             let _ = q.get(E); f(E); }",
+            "E0502",
+        ),
+        (
+            "mut q: Query<&mut Text>) { let f = |q: &Query<&mut Text>| { let _ = q.get_mut(E); }; \
+             f(&q); }",
+            "E0596",
         ),
     ] {
         let (ok, seen) = refused(body);
         assert!(
-            !ok && seen.contains(note) && seen.contains("Loaded"),
+            !ok && seen.contains(&format!("error[{code}]: ")) && seen.contains("CompileFailed"),
             "{body}: {seen}"
         );
     }
+}
+
+/// A query moved into a closure (`move |..| q.get(..)`, the query itself
+/// in the closure's value) isn't compiled yet: the mod is told so, and
+/// the rest of it loads.
+#[test]
+fn a_query_moved_into_a_closure_is_not_compiled_yet() {
+    let (ok, seen) = refused(
+        "q: Query<&Text>) { let f = move |e: Entity| q.get(e).is_ok(); info!(\"{}\", f(E)); }",
+    );
+    assert!(
+        !ok && seen.contains("`look` isn't compiled to WebAssembly yet: it uses `Query<")
+            && seen.contains("Loaded"),
+        "{seen}"
+    );
 }
 
 /// A lent query's type is the system query's, filters and the items'

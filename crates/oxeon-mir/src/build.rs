@@ -270,6 +270,7 @@ pub fn build_closure(cx: &Context, id: u32, subst: &HashMap<DefId, Ty>) -> Resul
             }
         }
     }
+    b.capture_queries(env, &info.captures);
     for (arg, ty, pat) in patterns {
         b.bind_pat(pat, Place::local(arg), ty)?;
     }
@@ -521,6 +522,11 @@ struct Builder<'a> {
     /// In a closure body: the closure value, and what it captured.
     env: Option<Local>,
     captures: Vec<captures::Captured>,
+    /// In a closure body: the captured queries (`&Query`), each copied
+    /// into a local of its own at the start, as the place its variable
+    /// stands for (`*q`, or `q` for a captured `&Query`): a query is
+    /// used through a local ([`Builder::query_local`]).
+    query_captures: HashMap<DefId, Place>,
     /// The source of the statements being made.
     span: Span,
     /// The place being lowered is written to (for `v[i] = ..`).
@@ -578,6 +584,7 @@ impl<'a> Builder<'a> {
             loops: Vec::new(),
             inlining: HashSet::default(),
             env: None,
+            query_captures: HashMap::default(),
             captures: Vec::new(),
             span: Span::default(),
             writing: false,

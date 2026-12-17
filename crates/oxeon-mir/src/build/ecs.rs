@@ -460,7 +460,12 @@ impl Builder<'_> {
         match &e.kind {
             ExprKind::Paren(inner) => self.query_local(inner),
             ExprKind::Path(p) => {
-                let local = *self.vars.get(&self.path_def(p)?)?;
+                let def = self.path_def(p)?;
+                let local = match self.vars.get(&def) {
+                    Some(&local) => local,
+                    // A query a closure captured ([`Builder::capture_query`]).
+                    None => self.query_captures.get(&def)?.local,
+                };
                 self.query_items(local).is_some().then_some(local)
             }
             _ => None,

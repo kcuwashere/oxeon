@@ -966,6 +966,19 @@ impl PlaceUses<'_, '_, '_> {
         if takes {
             return self.take(place);
         }
+        // A query's `get`/`iter` take `&self`, `get_mut`/`iter_mut` `&mut
+        // self` (Bevy's): a closure using it is captured so.
+        let mut inner = place.ty();
+        while let Ty::Ref(_, t) = inner {
+            inner = t;
+        }
+        if let Ty::Query(..) = inner {
+            let mutable = matches!(method.name.as_str(), "get_mut" | "iter_mut");
+            return match place.ty() {
+                Ty::Ref(..) => self.reborrow(place, mutable),
+                _ => self.add(place, Use::borrow(mutable)),
+            };
+        }
         // Not known to only read it: changed, if it may be.
         let mutable = !reads
             && (self.cx.t.res.def(place.def).mutable || matches!(place.ty(), Ty::Ref(true, _)));

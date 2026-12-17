@@ -120,13 +120,34 @@ fn lend_queries(e: &mut Emitter, body: &Body, lcx: &LayoutCx) -> Result<()> {
                 Rvalue::Ref(_, p) | Rvalue::Use(Operand::Copy(p)) => p,
                 _ => continue,
             };
+            let Some(lent) = crate::candidates::lent_query(lcx, &body.locals[d].ty) else {
+                continue;
+            };
+            // A `&Query` in memory (a closure's capture, `&*env.0`): its
+            // rows and count loaded into locals of its own there
+            // ([`Emitter::load_query`]).
+            if let Some(stored) = stored_query(body, rvalue) {
+                let Some(source) = crate::candidates::lent_query(lcx, &stored) else {
+                    continue;
+                };
+                let query = lent?;
+                if !crate::candidates::same_rows(&source?, &query) {
+                    return Err(format!(
+                        "lends a query whose rows aren't laid out as `{}`'s (an internal error)",
+                        body.locals[d].ty.display(lcx.res)
+                    ));
+                }
+                let rows = e.new_local(POINTER);
+                let count = e.new_local(POINTER);
+                e.reprs[d] = Repr::Query { rows, count, query };
+                e.loaded_queries.insert(d);
+                changed = true;
+                continue;
+            }
             if !(src.projection.is_empty() || src.projection == [Projection::Deref]) {
                 continue;
             }
             let Repr::Query { query, .. } = &e.reprs[src.local.index()] else {
-                continue;
-            };
-            let Some(lent) = crate::candidates::lent_query(lcx, &body.locals[d].ty) else {
                 continue;
             };
             if !crate::candidates::same_rows(query, &lent?) {
@@ -142,6 +163,30 @@ fn lend_queries(e: &mut Emitter, body: &Body, lcx: &LayoutCx) -> Result<()> {
         if !changed {
             return Ok(());
         }
+    }
+}
+
+/// The type of the `&Query` in memory that `rvalue` reborrows or copies
+/// (`&*env.0`, `copy env.0`), if it does: not a lent query's own locals.
+fn stored_query(body: &Body, rvalue: &Rvalue) -> Option<Ty> {
+    let place = match rvalue {
+        Rvalue::Ref(_, p) if p.projection.last() == Some(&Projection::Deref) => {
+            let mut p = p.clone();
+            p.projection.pop();
+            p
+        }
+        Rvalue::Use(Operand::Copy(p)) => p.clone(),
+        _ => return None,
+    };
+    // (A bare local is one a lent query is copied to, given its
+    // source's locals, never one in memory.)
+    if place.projection.is_empty() {
+        return None;
+    }
+    let ty = body.place_ty(&place);
+    match &ty {
+        Ty::Ref(_, inner) if matches!(**inner, Ty::Query(..)) => Some(ty),
+        _ => None,
     }
 }
 
@@ -210,6 +255,9 @@ pub(crate) struct Emitter<'g, 'r> {
     /// Drop flags (in locals) the cleanup reads, and where in the frame
     /// each is copied when it's written.
     mirrors: Vec<(usize, u32)>,
+    /// `&Query` locals loaded from memory where they're assigned (a
+    /// closure's captured query, [`lend_queries`]).
+    loaded_queries: HashSet<usize>,
     /// Where the code registering the cleanup has its table slot.
     slot_at: Option<usize>,
     /// Locals a small copy reuses: its two addresses, and the `i64`s and
@@ -258,6 +306,7 @@ pub(crate) fn function<'r>(
         registering: Vec::new(),
         lines: Vec::new(),
         mirrors: Vec::new(),
+        loaded_queries: HashSet::default(),
         slot_at: None,
         copy_locals: CopyLocals::default(),
     };
@@ -591,6 +640,7 @@ fn cleanup_function<'r>(
         registering: Vec::new(),
         lines: Vec::new(),
         mirrors: Vec::new(),
+        loaded_queries: HashSet::default(),
         slot_at: None,
         copy_locals: CopyLocals::default(),
     };
@@ -1257,10 +1307,14 @@ impl Emitter<'_, '_> {
             if let Some(info) = block.info.get(k) {
                 self.mark(info.span);
             }
-            // A lent query ([`lend_queries`]) is its source's locals.
+            // A lent query ([`lend_queries`]) is its source's locals, or
+            // loaded from memory.
             if place.projection.is_empty()
                 && matches!(self.reprs[place.local.index()], Repr::Query { .. })
             {
+                if self.loaded_queries.contains(&place.local.index()) {
+                    self.load_query(place.local.index(), rvalue)?;
+                }
                 continue;
             }
             self.assign(place, rvalue)?;

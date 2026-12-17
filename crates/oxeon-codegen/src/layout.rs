@@ -198,7 +198,14 @@ impl<'a> LayoutCx<'a> {
             Ty::Unit | Ty::Never => Class::None,
             // `&dyn Trait`: the data pointer and the method table index.
             // `&str` and `&[T]`: the address and the length.
-            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Dyn(..) | Ty::Str | Ty::Slice(_)) => {
+            // `&Query`, stored (a closure's capture): the query's rows
+            // pointer and count, as it's passed (`ParamRepr::Query`).
+            Ty::Ref(_, inner)
+                if matches!(
+                    inner.as_ref(),
+                    Ty::Dyn(..) | Ty::Str | Ty::Slice(_) | Ty::Query(..)
+                ) =>
+            {
                 Class::Memory(self.layout(ty)?)
             }
             Ty::Ref(_, inner) => {
@@ -270,6 +277,18 @@ impl<'a> LayoutCx<'a> {
                 let fields = vec![
                     ("ptr".to_owned(), Ty::Int(oxeon_types::IntTy::Usize)),
                     ("len".to_owned(), Ty::Int(oxeon_types::IntTy::Usize)),
+                ];
+                let (fields, size, align) = self.struct_fields(&fields, 0)?;
+                Ok(TyLayout {
+                    size,
+                    align,
+                    shape: Shape::Struct(fields),
+                })
+            }
+            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Query(..)) => {
+                let fields = vec![
+                    ("rows".to_owned(), Ty::Int(oxeon_types::IntTy::U32)),
+                    ("count".to_owned(), Ty::Int(oxeon_types::IntTy::U32)),
                 ];
                 let (fields, size, align) = self.struct_fields(&fields, 0)?;
                 Ok(TyLayout {

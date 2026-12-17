@@ -834,8 +834,8 @@ fn space(prev: &Placed, next: &Placed) -> bool {
     if p == MacroBang {
         return n == OpenBrace;
     }
-    // `pub(crate)`.
-    if prev.kind == Some(T::Pub) && n == Open {
+    // `pub(crate)`, and a function pointer's `fn(u32) -> u32`.
+    if matches!(prev.kind, Some(T::Pub | T::Fn)) && n == Open {
         return false;
     }
     if matches!(
@@ -902,6 +902,15 @@ mod tests {
             "\n--- got:\n{once}--- expected:\n{expected}"
         );
         assert_eq!(fmt(&once), once, "not idempotent");
+    }
+
+    /// A function pointer's type has no space before its parameters.
+    #[test]
+    fn function_pointers() {
+        check(
+            "fn f() { let h: fn (u32) -> u32 = g; }\n",
+            "fn f() {\n    let h: fn(u32) -> u32 = g;\n}\n",
+        );
     }
 
     /// A lifetime before a slice or tuple type keeps its space
