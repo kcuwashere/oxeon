@@ -799,7 +799,7 @@ pub enum GridAutoFlow {
     ColumnDense,
 }
 /// The game's `GridTrackRepetition`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GridTrackRepetition {
     Count(u16),
     AutoFill,
@@ -1030,6 +1030,11 @@ impl From<GridTrack> for RepeatedGridTrack {
 impl From<RepeatedGridTrack> for Vec<RepeatedGridTrack> {
     /// A list of these tracks only.
     fn from(track: RepeatedGridTrack) -> Vec<RepeatedGridTrack> { vec![track] }
+}
+
+impl From<u16> for GridTrackRepetition {
+    /// This many times (Bevy's derived `From` for `Count`).
+    fn from(count: u16) -> GridTrackRepetition { GridTrackRepetition::Count(count) }
 }
 
 impl From<i32> for GridTrackRepetition {

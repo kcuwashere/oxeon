@@ -741,7 +741,7 @@ const BUILTINS: &[Builtin] = {
             private: true,
             ..ui("bevy_ui::ui_node::GridPlacement", EQ, lib::GRID_PLACEMENT)
         },
-        ui("bevy_ui::ui_node::GridTrackRepetition", EQ, ""),
+        ui("bevy_ui::ui_node::GridTrackRepetition", UI, ""),
         ui("bevy_ui::ui_node::MinTrackSizingFunction", UI, ""),
         ui("bevy_ui::ui_node::MaxTrackSizingFunction", UI, ""),
         ui("bevy_ui::ui_node::BorderRadius", UI, lib::BORDER_RADIUS),

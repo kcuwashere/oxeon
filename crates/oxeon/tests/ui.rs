@@ -2180,6 +2180,8 @@ fn setup(mut commands: Commands) {
                 RepeatedGridTrack::repeat_many(GridTrackRepetition::AutoFill, vec![GridTrack::percent(10.0), GridTrack::fit_content_px(30.0)]),
                 RepeatedGridTrack::px(2, 5.0),
                 GridTrack::max_content(),
+                RepeatedGridTrack::em(3u16, 1.5),
+                RepeatedGridTrack::repeat_many(GridTrackRepetition::AutoFit, vec![GridTrack::vmin(2.0), GridTrack::rem(1.0)]),
             ],
             grid_row: GridPlacement::span(2).set_start(-2),
             ..default()
@@ -2224,7 +2226,14 @@ fn grids_match_bevys() {
     let mut app = game();
     let games = Node {
         display: Display::Grid,
-        grid_template_columns: vec![RepeatedGridTrack::flex(3, 1.0), GridTrack::vw(5.0)],
+        grid_template_columns: vec![
+            RepeatedGridTrack::flex(3, 1.0),
+            GridTrack::vw(5.0),
+            RepeatedGridTrack::repeat_many(
+                GridTrackRepetition::AutoFit,
+                vec![GridTrack::vh(10.0), GridTrack::vmax(3.0)],
+            ),
+        ],
         grid_template_rows: RepeatedGridTrack::px(2, 20.0),
         grid_auto_rows: vec![],
         grid_auto_columns: vec![GridTrack::fit_content_percent(50.0)],
@@ -2289,6 +2298,11 @@ fn grids_match_bevys() {
             ),
             RepeatedGridTrack::px(2, 5.0),
             GridTrack::max_content(),
+            RepeatedGridTrack::em(3u16, 1.5),
+            RepeatedGridTrack::repeat_many(
+                GridTrackRepetition::AutoFit,
+                vec![GridTrack::vmin(2.0), GridTrack::rem(1.0)],
+            ),
         ],
         grid_row: GridPlacement::span(2).set_start(-2),
         ..Default::default()

@@ -91,6 +91,11 @@ impl From<RepeatedGridTrack> for Vec<RepeatedGridTrack> {
     fn from(track: RepeatedGridTrack) -> Vec<RepeatedGridTrack> { vec![track] }
 }
 
+impl From<u16> for GridTrackRepetition {
+    /// This many times (Bevy's derived `From` for `Count`).
+    fn from(count: u16) -> GridTrackRepetition { GridTrackRepetition::Count(count) }
+}
+
 impl From<i32> for GridTrackRepetition {
     /// This many times.
     fn from(count: i32) -> GridTrackRepetition { GridTrackRepetition::Count(count as u16) }
