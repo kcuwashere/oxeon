@@ -1430,6 +1430,8 @@ fn uninstall(world: &mut World, old: &Installed) {
     captures::drop_locals(&old.m);
     captures::run_drops(world, &old.m);
     captures::let_go_drops(world, &old.m);
+    // (What's left of its `Arc`s goes with it.)
+    old.m.arcs.clear();
     for label in &old.schedules {
         let _ = world.try_schedule_scope(*label, |world, schedule| {
             let _ = schedule.remove_systems_in_set(
@@ -1528,6 +1530,7 @@ fn install(
         .iter()
         .filter_map(|name| Some((name.clone(), *bindings.assets.get(name)?)))
         .collect();
+    let kept_bytes = components::KeptBytes::of_mod(world, &path);
     let m = Arc::new(LoadedMod {
         path: path.clone(),
         runtime,
@@ -1545,7 +1548,8 @@ fn install(
         capture_drops: Default::default(),
         locals: Default::default(),
         system_captures: Default::default(),
-        kept_bytes: components::KeptBytes::of_mod(world, &path),
+        kept_bytes: kept_bytes.clone(),
+        arcs: captures::ArcShared::new(kept_bytes),
         components: components_used,
         message_fns,
         message_types,

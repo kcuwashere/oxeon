@@ -1811,6 +1811,144 @@ pub fn plugin(app: &mut App) {
     );
 }
 
+static RUST_ARCS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// [`ARC_SYSTEMS`]' plugin, in Rust.
+mod rust_arc_systems {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn say(s: String) {
+        RUST_ARCS.lock().unwrap().push(s);
+    }
+
+    pub struct Loud(pub u32);
+
+    impl Drop for Loud {
+        fn drop(&mut self) {
+            say(format!("drop {}", self.0));
+        }
+    }
+
+    pub fn plugin(app: &mut App) {
+        let shared = Arc::new(Mutex::new(Vec::<u32>::new()));
+        let loud = Arc::new(Loud(3));
+        let (a, l) = (shared.clone(), loud.clone());
+        app.add_systems(
+            Update,
+            move |mut mine: Local<Option<Arc<Mutex<Vec<u32>>>>>| {
+                if mine.is_none() {
+                    *mine = Some(a.clone());
+                }
+                mine.as_ref().unwrap().lock().unwrap().push(1);
+                let n = a.lock().unwrap().len();
+                say(format!(
+                    "first {n} {} {}",
+                    Arc::strong_count(&a),
+                    Arc::strong_count(&l)
+                ));
+            },
+        );
+        app.add_systems(PostUpdate, move || {
+            shared.lock().unwrap().push(2);
+            let all = format!("{:?}", shared.lock().unwrap());
+            say(format!(
+                "second {all} {} {}",
+                Arc::strong_count(&shared),
+                Arc::strong_count(&loud)
+            ));
+        });
+        app.add_systems(bevy_app::Last, |count: Local<Arc<AtomicU32>>| {
+            say(format!("last {}", count.fetch_add(1, Ordering::SeqCst) + 1));
+        });
+    }
+}
+
+const ARC_SYSTEMS: &str = r#"
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+fn say(s: String) {
+    println!("{s}");
+}
+
+struct Loud(u32);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        say(format!("drop {}", self.0));
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    let shared = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let loud = Arc::new(Loud(3));
+    let (a, l) = (shared.clone(), loud.clone());
+    app.add_systems(Update, move |mut mine: Local<Option<Arc<Mutex<Vec<u32>>>>>| {
+        if mine.is_none() {
+            *mine = Some(a.clone());
+        }
+        mine.as_ref().unwrap().lock().unwrap().push(1);
+        let n = a.lock().unwrap().len();
+        say(format!("first {n} {} {}", Arc::strong_count(&a), Arc::strong_count(&l)));
+    });
+    app.add_systems(PostUpdate, move || {
+        shared.lock().unwrap().push(2);
+        let all = format!("{:?}", shared.lock().unwrap());
+        say(format!("second {all} {} {}", Arc::strong_count(&shared), Arc::strong_count(&loud)));
+    });
+    app.add_systems(Last, |count: Local<Arc<AtomicU32>>| {
+        say(format!("last {}", count.fetch_add(1, Ordering::SeqCst) + 1));
+    });
+}
+"#;
+
+/// Closure systems capturing clones of one `Arc`, and a `Local` holding
+/// another, share its value across frames as in Bevy, `Arc::strong_count`
+/// counting each; the value is dropped once, as the systems go. A
+/// `Local<Arc<T>>` starts from `Arc::default()`.
+#[test]
+fn closure_systems_and_locals_share_an_arc_as_in_bevy() {
+    let mut bevy = App::new();
+    rust_arc_systems::plugin(&mut bevy);
+    // (The frame the mod is unloaded in runs its systems too.)
+    for _ in 0..4 {
+        bevy.update();
+    }
+    drop(bevy);
+    let expected = std::mem::take(&mut *RUST_ARCS.lock().unwrap());
+    assert_eq!(expected.len(), 13, "{expected:?}");
+    let mut app = game();
+    load(&mut app, ARC_SYSTEMS).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 2));
+    said.extend(unload(&mut app));
+    assert_eq!(said, expected, "{:?}", reports(&mut app));
+}
+
+/// An `Arc<T>` is `Send` only when `T` is `Send + Sync`: rustc refuses
+/// one of a `Cell` in a `Local` (error[E0277]).
+#[test]
+fn a_local_arc_of_what_isnt_sync_is_refused_as_in_rust() {
+    let mut app = game();
+    app.world_mut().write_message(LoadModSource {
+        name: "owned.ox".to_owned(),
+        source: "use std::cell::Cell;\nuse std::sync::Arc;\nfn tick(l: Local<Arc<Cell<u32>>>) { l.set(l.get() + 1); }\npub fn plugin(app: &mut App) { app.add_systems(Update, tick); }".to_owned(),
+    });
+    let mut said = String::new();
+    for _ in 0..3 {
+        app.update();
+        for r in reports(&mut app) {
+            said.push_str(&format!("{r:?}\n"));
+        }
+    }
+    assert!(
+        said.contains("`Cell<u32>` cannot be shared between threads safely (error[E0277] in rustc"),
+        "{said}"
+    );
+}
+
 /// An `Rc` isn't `Send`: rustc refuses it in a `Local` and in a closure
 /// Bevy runs, as a `RefCell` (not `Sync`) in the closure (error[E0277]).
 #[test]
