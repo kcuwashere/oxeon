@@ -202,8 +202,13 @@ pub fn closure_moves_out(cx: &Context, id: u32, generics: &[Ty]) -> bool {
                 .zip(generics.iter().cloned())
                 .collect();
             crate::build_closure(cx, id, &subst).is_ok_and(|body| {
+                // A query that writes, held by value and moved on (into an
+                // inner `move` closure), counts too: Bevy's is `Copy` only
+                // when read-only (`is_copy` keeps every `Query` copyable
+                // for the reads lent queries make).
                 env_moves(cx, &body, &|t| {
-                    !crate::borrowck::is_copy(cx.res, cx.types, t)
+                    matches!(t, Ty::Query(items, _) if items.iter().any(|(m, _)| *m))
+                        || !crate::borrowck::is_copy(cx.res, cx.types, t)
                 })
             })
         });

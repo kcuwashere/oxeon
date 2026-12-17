@@ -205,19 +205,36 @@ impl FnCx<'_, '_> {
                 Code::Expr(e) => closures.visit_expr(e),
             }
             let moves = closures.moves;
-            for (id, changes) in std::mem::take(&mut self.repeated_closures) {
-                if let Some(what) = moves.get(&id) {
-                    let bound = if changes { "FnMut" } else { "Fn" };
+            for (id, changes, given) in std::mem::take(&mut self.repeated_closures) {
+                let Some(what) = moves.get(&id) else {
+                    continue;
+                };
+                let bound = if changes { "FnMut" } else { "Fn" };
+                // A closure given by a variable already has its kind:
+                // rustc's E0525, as for a closure moving a `String` out.
+                if let Some(given) = given {
+                    let closure = Span::new(id, id + 1);
                     self.diagnostics.push(
                         Diagnostic::error(
-                            format!("cannot move out of `{what}`, a captured variable in an `{bound}` closure"),
-                            Span::new(id, id + 1),
+                            format!("expected a closure that implements the `{bound}` trait, but this closure only implements `FnOnce`"),
+                            closure,
                         )
-                        .with_code("E0507")
-                        .with_note(format!("the function it's given to may call it more than once (its bound is `{bound}`)"))
-                        .with_help("borrow the value in the closure, or clone it"),
+                        .with_code("E0525")
+                        .with_label(closure, format!("this closure implements `FnOnce`, not `{bound}`"))
+                        .with_label(given, format!("the requirement to implement `{bound}` derives from here"))
+                        .with_note(format!("closure is `FnOnce` because it moves the variable `{what}` out of its environment")),
                     );
+                    continue;
                 }
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!("cannot move out of `{what}`, a captured variable in an `{bound}` closure"),
+                        Span::new(id, id + 1),
+                    )
+                    .with_code("E0507")
+                    .with_note(format!("the function it's given to may call it more than once (its bound is `{bound}`)"))
+                    .with_help("borrow the value in the closure, or clone it"),
+                );
             }
         }
         for (id, span) in std::mem::take(&mut self.closure_pointers) {
@@ -364,6 +381,11 @@ impl PlaceUses<'_, '_, '_> {
             }),
             Ty::Tuple(ts) => ts.iter().all(|t| self.copies(t)),
             Ty::Array(t, _) => self.copies(t),
+            // A query that writes moves (Bevy's is `Copy` only when
+            // read-only: two copies would both write its rows), so a
+            // closure moving one it holds on, into an inner `move`
+            // closure, is `FnOnce`.
+            Ty::Query(items, _) if items.iter().any(|(m, _)| *m) => false,
             t => self.cx.is_copy(t),
         }
     }

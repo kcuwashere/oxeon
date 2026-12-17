@@ -1669,8 +1669,9 @@ struct FnCx<'t, 'a> {
     closure_pointers: Vec<(u32, Span)>,
     /// Closures given to a parameter bounded by `Fn` or `FnMut` (`true`),
     /// which may call them more than once: they can't move out of what they
-    /// captured.
-    repeated_closures: Vec<(u32, bool)>,
+    /// captured. With the argument's span when it isn't the closure
+    /// expression itself (a variable holding one: rustc's E0525, not E0507).
+    repeated_closures: Vec<(u32, bool, Option<Span>)>,
     /// Types with a closure in them that must be `Send` or `Sync`: checked
     /// once what it captures is known.
     later_auto_traits: Vec<(Ty, AutoTraits, Span)>,

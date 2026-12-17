@@ -1,0 +1,2 @@
+- Mods: a `move` closure that moves a query it holds (one that writes) on into an inner `move` closure is `FnOnce`, as in Rust: calling it twice is E0382, so two inner closures can't both write the same rows.
+- A closure that moves out of its captures, given by a variable to a function whose bound is `Fn` or `FnMut`, is rustc's E0525 (it was E0507, which rustc gives only for a closure written in the call).

@@ -299,8 +299,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 && self.t.fn_bounds.contains_key(g)
                 && !self.t.fn_once_params.contains(g)
             {
+                let given = (!matches!(arg.kind, ExprKind::Closure(_))).then_some(arg.span);
                 self.repeated_closures
-                    .push((id, self.t.fn_mut_params.contains(g)));
+                    .push((id, self.t.fn_mut_params.contains(g), given));
             }
             // The closure's signature decides the bound's types (`U` in
             // `map<U, F: FnOnce(T) -> U>`).
