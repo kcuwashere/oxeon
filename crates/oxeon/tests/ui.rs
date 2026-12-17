@@ -775,26 +775,155 @@ fn get_mut_through_a_lent_query_is_rustcs() {
     assert!(ok, "{seen}");
 }
 
-/// A query lent other than to a function (captured by a closure, through
-/// a function pointer) isn't compiled yet: the mod is told so, and the
-/// rest of it loads.
+/// `tests/mods/lent.ox`, compiled by rustc: the native side of
+/// [`queries_lent_to_closures_and_pointers_match_bevys`].
+#[path = "mods/lent.ox"]
+mod lent_mod;
+
+/// Queries captured by closures (`Fn` with `get`, `FnMut` with
+/// `get_mut`), lent through a function pointer, a `&dyn Fn` and a
+/// `Box<dyn Fn>`: the texts a mod writes are those the same code
+/// compiled by rustc writes.
 #[test]
-fn a_query_lent_other_ways_is_not_compiled_yet() {
-    for (body, note) in [
+fn queries_lent_to_closures_and_pointers_match_bevys() {
+    let run = |native: bool| {
+        let mut app = game_with(|app| {
+            if native {
+                app.add_plugins(lent_mod::plugin);
+            }
+        });
+        if native {
+            app.update();
+        } else {
+            let reports = load(&mut app, include_str!("mods/lent.ox"));
+            assert!(loaded(&reports), "{reports:?}");
+        }
+        app.update();
+        tree(app.world_mut())
+    };
+    let native = run(true);
+    assert_eq!(
+        native,
+        "sum 7 count 3 boxed 70 summed 8 doubled 21 kids 3 atrue bb!true c7true[a bb! c7]\n"
+    );
+    assert_eq!(run(false), native);
+}
+
+/// A closure capturing a query borrows it as rustc's does: shared by
+/// `|..| q.get(..)` (E0502 with a `get_mut` while it lives), exclusively
+/// by `|..| q.get_mut(..)` (E0499 with another `get_mut`, E0502 with a
+/// `get`); a closure lent `&Query` can't `get_mut` through it (E0596).
+#[test]
+fn closures_borrow_queries_as_rustcs_do() {
+    for (body, code) in [
         (
-            "q: Query<&Text>) { let f = |e: Entity| q.get(e).is_ok(); info!(\"{}\", f(E)); }",
-            "`look` isn't compiled to WebAssembly yet",
+            "mut q: Query<&mut Text>) { let f = |e: Entity| q.get(e).is_ok(); \
+             let _ = q.get_mut(E); info!(\"{}\", f(E)); }",
+            "E0502",
         ),
         (
-            "q: Query<&Text>) { let h: fn(&Query<&Text>, Entity) -> bool = helper; \
-             info!(\"{}\", h(&q, E)); }\n\
-             fn helper(q: &Query<&Text>, e: Entity) -> bool { q.get(e).is_ok() }",
-            "lends a query through a function pointer or `dyn`, which isn't supported yet",
+            "mut q: Query<&mut Text>) { let mut f = |e: Entity| { let _ = q.get_mut(e); }; \
+             let _ = q.get_mut(E); f(E); }",
+            "E0499",
+        ),
+        (
+            "mut q: Query<&mut Text>) { let mut f = |e: Entity| { let _ = q.get_mut(e); }; \
+             let _ = q.get(E); f(E); }",
+            "E0502",
+        ),
+        (
+            "mut q: Query<&mut Text>) { let f = |q: &Query<&mut Text>| { let _ = q.get_mut(E); }; \
+             f(&q); }",
+            "E0596",
         ),
     ] {
         let (ok, seen) = refused(body);
         assert!(
-            !ok && seen.contains(note) && seen.contains("Loaded"),
+            !ok && seen.contains(&format!("error[{code}]: ")) && seen.contains("CompileFailed"),
+            "{body}: {seen}"
+        );
+    }
+}
+
+/// A query moved into a closure (`move |..| q.get(..)`, the query itself
+/// in the closure's value) isn't compiled yet: the mod is told so, and
+/// the rest of it loads.
+#[test]
+fn a_query_moved_into_a_closure_is_not_compiled_yet() {
+    let (ok, seen) = refused(
+        "q: Query<&Text>) { let f = move |e: Entity| q.get(e).is_ok(); info!(\"{}\", f(E)); }",
+    );
+    assert!(
+        !ok && seen.contains("`look` isn't compiled to WebAssembly yet: it uses `Query<")
+            && seen.contains("Loaded"),
+        "{seen}"
+    );
+}
+
+/// A function returning a lent query (`-> &Query`, `Option<&Query>`, a
+/// generic `T` that is one, as `Option::unwrap`'s) isn't compiled yet: its
+/// result would be the caller's memory, never written. The mod is told
+/// so (of its own function; of the library's, through the system calling
+/// it), the system is refused, and the rest of the mod loads.
+#[test]
+fn returning_a_lent_query_is_not_compiled_yet() {
+    let sum = "\nfn sum(q: &Query<&Text>) -> usize { let mut n = 0; for _ in q { n += 1; } n }";
+    for (body, note) in [
+        (
+            format!(
+                "q: Query<&Text>) {{ let p = pick(&q); let k = move || sum(p); info!(\"{{}}\", k()); }}\n\
+                 fn pick<'a>(q: &'a Query<&'a Text>) -> &'a Query<&'a Text> {{ q }}{sum}"
+            ),
+            "`pick` isn't compiled to WebAssembly yet: it returns a lent query (`&Query`)",
+        ),
+        (
+            format!(
+                "q: Query<&Text>) {{ if let Some(p) = some(&q) {{ info!(\"{{}}\", sum(p)); }} }}\n\
+                 fn some<'a>(q: &'a Query<&'a Text>) -> Option<&'a Query<&'a Text>> {{ Some(q) }}{sum}"
+            ),
+            "`some` isn't compiled to WebAssembly yet: it returns a lent query (`&Query`)",
+        ),
+        (
+            format!(
+                "q: Query<&Text>) {{ let o = Some(&q); info!(\"{{}}\", sum(o.unwrap())); }}{sum}"
+            ),
+            "`look` isn't compiled to WebAssembly yet: it calls `unwrap`, which isn't compiled yet",
+        ),
+    ] {
+        let (ok, seen) = refused(&body);
+        assert!(
+            !ok && seen.contains("Loaded")
+                && seen.contains(note)
+                && seen.contains("`look` isn't compiled to WebAssembly yet"),
+            "{body}: {seen}"
+        );
+    }
+}
+
+/// A lent query's variable assigned a second time (`cur = b`, in a
+/// branch or not) isn't compiled yet, rather than keeping the first
+/// query's rows: the function is refused with a note.
+#[test]
+fn reassigning_a_lent_query_is_not_compiled_yet() {
+    let sum = "\nfn sum(q: &Query<&Text>) -> usize { let mut n = 0; for _ in q { n += 1; } n }";
+    for body in [
+        "q: Query<&Text>, r: Query<&Text>) { info!(\"{}\", two(&q, &r)); }\n\
+         fn two(a: &Query<&Text>, b: &Query<&Text>) -> usize { let mut cur = a; cur = b; sum(cur) }",
+        "q: Query<&Text>, r: Query<&Text>) { info!(\"{}\", two(&q, Some(&r))); }\n\
+         fn two(a: &Query<&Text>, o: Option<&Query<&Text>>) -> usize { \
+         let mut cur = a; if let Some(b) = o { cur = b; } sum(cur) }",
+        "q: Query<&Text>, r: Query<&Text>) { info!(\"{}\", two(&q, &r, E == E)); }\n\
+         fn two(a: &Query<&Text>, b: &Query<&Text>, f: bool) -> usize { \
+         let cur = if f { a } else { b }; sum(cur) }",
+        "q: Query<&Text>, r: Query<&Text>) { info!(\"{}\", two(&q, &r)); }\n\
+         fn two(mut a: &Query<&Text>, b: &Query<&Text>) -> usize { a = b; sum(a) }",
+    ] {
+        let body = format!("{body}{sum}");
+        let (ok, seen) = refused(&body);
+        assert!(
+            !ok && seen.contains("Loaded")
+                && seen
+                    .contains("`two` isn't compiled to WebAssembly yet: it assigns a lent query"),
             "{body}: {seen}"
         );
     }

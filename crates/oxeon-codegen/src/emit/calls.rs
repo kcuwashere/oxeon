@@ -690,11 +690,12 @@ impl Emitter<'_, '_> {
         self.load(POINTER, fat_offset);
         params.push(ValType::I32);
         for a in &args[1..] {
+            // A lent query: its rows and count, as every function taking
+            // its type has them (`ParamRepr::Query`).
             if self.lent_query(a).is_some() {
-                return Err(
-                    "lends a query through a function pointer or `dyn`, which isn't supported yet"
-                        .to_owned(),
-                );
+                params.extend([ValType::I32, ValType::I32]);
+                self.argument(a)?;
+                continue;
             }
             params.push(match self.class(&self.body.operand_ty(a))? {
                 Class::Scalar(s) => s.val_type(),
@@ -829,11 +830,12 @@ impl Emitter<'_, '_> {
             params.push(ValType::I32);
         }
         for a in args {
+            // A lent query: its rows and count, as every function taking
+            // its type has them (`ParamRepr::Query`).
             if self.lent_query(a).is_some() {
-                return Err(
-                    "lends a query through a function pointer or `dyn`, which isn't supported yet"
-                        .to_owned(),
-                );
+                params.extend([ValType::I32, ValType::I32]);
+                self.argument(a)?;
+                continue;
             }
             params.push(match self.class(&self.body.operand_ty(a))? {
                 Class::Scalar(s) => s.val_type(),

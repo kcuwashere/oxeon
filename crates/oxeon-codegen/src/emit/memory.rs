@@ -335,6 +335,10 @@ impl Emitter<'_, '_> {
             }
             return Ok(());
         }
+        // A lent query: its rows and count (a closure capturing it).
+        if self.lent_query(op).is_some() {
+            return self.store_query(op, dst, offset);
+        }
         // Find the source first: it may need loads into locals.
         let Operand::Copy(place) = op else {
             return Err("uses a constant struct".to_owned());
