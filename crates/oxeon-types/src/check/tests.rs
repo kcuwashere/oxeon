@@ -627,3 +627,18 @@ fn missing_cases_are_errors() {
         assert_eq!(match_errors(body), vec![error.to_owned()], "{body}");
     }
 }
+
+/// A query as a query of other components isn't a coercion (E0605, as in
+/// rustc); it read the items as the other components' before.
+#[test]
+fn casting_a_query_to_another_is_refused() {
+    let f = fixture(
+        "struct A(u32);\n\
+         struct B(u64);\n\
+         fn s(q: Query<&A>) { let r = &q as &Query<(&B,)>; let same = &q as &Query<&A>; }",
+    );
+    assert_eq!(
+        f.errors(),
+        ["non-primitive cast: `&Query<'_, '_, &A>` as `&Query<'_, '_, &B>`"]
+    );
+}

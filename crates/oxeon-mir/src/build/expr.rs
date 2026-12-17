@@ -551,11 +551,15 @@ impl Builder<'_> {
                 self.assign_as(place, Rvalue::Use(combined), StatementKind::User);
                 Ok(Operand::unit())
             }
-            // `f as fn(..)`, `&p as &dyn Shape`, `rc as Rc<dyn Shape>`: the
-            // operand is already the pointer (the coercion is the operand's).
+            // `t as (u8, u8)` for a `t: (u8, u8)`: the value itself.
+            ExprKind::Cast { expr, .. } if self.ty(expr)? == ty => self.expr(expr),
+            // `f as fn(..)`, `&p as &dyn Shape`, `rc as Rc<dyn Shape>`,
+            // `&arr as &[i32]`: the operand is already the pointer (the
+            // coercion is the operand's; the checker allows a cast to a
+            // reference only as one).
             ExprKind::Cast { expr, .. }
-                if matches!(&ty, Ty::FnPtr(..))
-                    || matches!(&ty, Ty::Ref(_, inner) | Ty::Box(inner) if matches!(**inner, Ty::Dyn(..)))
+                if matches!(&ty, Ty::FnPtr(..) | Ty::Ref(..))
+                    || matches!(&ty, Ty::Box(inner) if matches!(**inner, Ty::Dyn(..)))
                     || (matches!(&ty, Ty::Adt(..))
                         && self.types.dyn_coercions.contains_key(&expr.span)) =>
             {

@@ -33,6 +33,9 @@ Facts only; add a line when a PR learns something a later agent would need.
 - `is_copy`/`cloneable` answer for a closure only once `FnCx::captures_known` (set in `analyze_captures`); before, a closure is neither. So `finish` runs `copy_checks` (`[v; n]`), `vec_clone_checks` and `clone_checks` after `analyze_captures`, and a type holding a closure that fails is reported by `report_closure_trait` (E0277 naming the capture, as rustc).
 - A `fn` pointer or a `Box<dyn Fn>`/`&dyn Fn` as a `dyn Fn*`: its method table's slot is the library's `__dyn_call_{mut,once}_N` (`core/types.ox`, up to 3 arguments), picked in `oxeon-codegen`'s `vtable`.
 
+## Casts (`expr.rs`, `cast`/`cast_check`)
+- `e as T` is rustc's `check_cast`: a coercion (tried with `coerce`; what it reports becomes E0605) or a primitive cast by `CastTy`. A side still a general variable, or literals in a non-pointer target (`(1, 2) as (u8, u8)`), waits for the end of the body (`later_casts`). The library's own casts are only checked as coercions (`Tables::library`, `library_span`, `own_len`): it writes `u32 as char`. MIR lowers a cast to a reference or to the same type as its operand.
+
 ## Traps
 - A silent wrong result (not an error) usually means inference defaulted a literal to `i32`: check `infer_impl`.
 - Test expected output comes from `rustc`, not from what Oxeon prints.

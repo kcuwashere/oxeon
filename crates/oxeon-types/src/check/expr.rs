@@ -257,10 +257,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 // `add as fn(i32, i32) -> i32`, `&p as &dyn Shape`,
                 // `Box::new(p) as Box<dyn Shape>`, `rc as Rc<dyn Shape>`: the
                 // coercion, written.
-                if matches!(target, Ty::FnPtr(..)) || self.is_dyn_pointer(&target) {
-                    self.coerce(&t, &target, expr.span);
+                // `65 as char`: the literal is a `u8`, as rustc types a
+                // literal cast to `char`.
+                let mut operand = &**expr;
+                while let ExprKind::Paren(inner) = &operand.kind {
+                    operand = inner;
                 }
-                self.enum_cast(&t, &target, e.span);
+                if matches!(operand.kind, ExprKind::Lit(_))
+                    && matches!(self.shallow(&t), Ty::Infer(v) if self.vars[v as usize].0 == VarKind::Int)
+                    && matches!(self.shallow(&target), Ty::Char)
+                {
+                    self.unify(&t, &Ty::Int(IntTy::U8));
+                }
+                // A coercion or one of Rust's primitive casts.
+                self.cast(&t, &target, expr.span, e.span);
                 target
             }
             ExprKind::Call { func, args } => {
@@ -2036,18 +2046,117 @@ impl FnCx<'_, '_> {
     }
 }
 
+/// What a type is to `as` (rustc's `CastTy`): the types a primitive cast
+/// converts between.
+#[derive(Clone, PartialEq)]
+enum CastTy {
+    /// An integer other than `u8` (or an integer literal's variable).
+    Int,
+    U8,
+    Bool,
+    Char,
+    /// An enum whose variants hold no data.
+    Enum,
+    Float,
+    /// `*const T` (`false`) or `*mut T`, and what it points to.
+    Ptr(bool, Ty),
+    /// A function pointer, or a function item (made one by the cast).
+    FnPtr,
+}
+
+impl CastTy {
+    /// An integer, `bool`, `char` or fieldless enum (rustc's `Int(_)`).
+    fn int_like(&self) -> bool {
+        matches!(
+            self,
+            CastTy::Int | CastTy::U8 | CastTy::Bool | CastTy::Char | CastTy::Enum
+        )
+    }
+}
+
 impl FnCx<'_, '_> {
-    /// `suit as usize`: only an enum whose variants have no fields, and
-    /// only to an integer, as in Rust.
-    fn enum_cast(&mut self, from: &Ty, to: &Ty, span: Span) {
-        let Ty::Adt(d, _) = self.deep(from) else {
-            return;
-        };
-        if self.t.res.def(d).kind != DefKind::Enum {
+    /// `e as T`, `from` the operand's type: a coercion or one of Rust's
+    /// primitive casts, as rustc's `check_cast` decides. A cast whose
+    /// operand or target is still to be inferred (`x as _`) is checked once
+    /// the function's body is ([`Self::check_later_casts`]), as rustc
+    /// defers it. `inner` is the operand's span, where a coercion is
+    /// recorded.
+    pub(super) fn cast(&mut self, from: &Ty, to: &Ty, inner: Span, span: Span) {
+        let general = |cx: &Self, t: &Ty| matches!(cx.shallow(t), Ty::Infer(v) if cx.vars[v as usize].0 == VarKind::General);
+        // (`(1, 2) as (u8, u8)` too: rustc compares the tuple once its
+        // literals are `i32`s.)
+        let literals = !Self::coercion_target(&self.deep(to))
+            && self.cast_ty(&self.deep(to)).is_none()
+            && self.has_literal_var(&self.deep(from));
+        if general(self, from) || general(self, to) || literals {
+            self.later_casts
+                .push((from.clone(), to.clone(), inner, span));
             return;
         }
-        let shown = |cx: &Self| (cx.t.res.def(d).name.clone(), to.display(cx.t.res));
-        let fields = self.t.res.defs.iter().enumerate().any(|(i, v)| {
+        self.cast_check(from, to, inner, span);
+    }
+
+    /// Whether an integer or float literal's type, still to be decided, is
+    /// part of `ty`.
+    fn has_literal_var(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Infer(v) => self.vars[*v as usize].0 != VarKind::General,
+            Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().any(|t| self.has_literal_var(t)),
+            Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
+                self.has_literal_var(t)
+            }
+            _ => false,
+        }
+    }
+
+    /// The casts [`Self::cast`] left for the end of the body: what isn't
+    /// known by then isn't refused, and neither is what would be a
+    /// coercion.
+    pub(super) fn check_later_casts(&mut self) {
+        for (from, to, inner, span) in std::mem::take(&mut self.later_casts) {
+            self.cast_check(&from, &to, inner, span);
+        }
+    }
+
+    /// Whether a coercion can make a `ty` of another type: a reference, a
+    /// `Box`, a `fn` pointer, or a struct (`Rc<dyn Trait>`).
+    fn coercion_target(ty: &Ty) -> bool {
+        matches!(ty, Ty::Ref(..) | Ty::Box(_) | Ty::FnPtr(..) | Ty::Adt(..))
+    }
+
+    fn cast_ty(&self, ty: &Ty) -> Option<CastTy> {
+        Some(match ty {
+            Ty::Int(IntTy::U8) => CastTy::U8,
+            Ty::Int(_) => CastTy::Int,
+            Ty::Float(_) => CastTy::Float,
+            Ty::Infer(v) => match self.vars[*v as usize].0 {
+                VarKind::Int => CastTy::Int,
+                VarKind::Float => CastTy::Float,
+                VarKind::General => return None,
+            },
+            Ty::Bool => CastTy::Bool,
+            Ty::Char => CastTy::Char,
+            Ty::FnPtr(..) | Ty::FnDef(..) => CastTy::FnPtr,
+            Ty::Adt(d, args) if args.len() == 1 && self.t.res.copy_whatever_args(*d) => {
+                let res = self.t.res;
+                if Some(*d) == res.lang(LangItem::MutPtr) {
+                    CastTy::Ptr(true, args[0].clone())
+                } else if Some(*d) == res.lang(LangItem::ConstPtr) {
+                    CastTy::Ptr(false, args[0].clone())
+                } else {
+                    return None;
+                }
+            }
+            Ty::Adt(d, _) if self.t.res.def(*d).kind == DefKind::Enum && !self.has_fields(*d) => {
+                CastTy::Enum
+            }
+            _ => return None,
+        })
+    }
+
+    /// Whether any of the enum `d`'s variants holds data.
+    fn has_fields(&self, d: DefId) -> bool {
+        self.t.res.defs.iter().enumerate().any(|(i, v)| {
             v.kind == DefKind::Variant
                 && v.parent == Some(d)
                 && self
@@ -2059,23 +2168,221 @@ impl FnCx<'_, '_> {
                         Fields::Named(fs) => !fs.is_empty(),
                         Fields::Tuple(fs) => !fs.is_empty(),
                     })
-        });
-        if fields {
-            let (from, to) = shown(self);
-            self.diagnostics.push(
-                Diagnostic::error(format!("non-primitive cast: `{from}` as `{to}`"), span)
-                    .with_code("E0605")
-                    .with_help(
-                        "only an enum whose variants have no fields can be cast to a number",
-                    ),
+        })
+    }
+
+    /// Whether a pointer to `ty` is wide (holds a length or a method table).
+    fn wide_pointee(&self, ty: &Ty) -> bool {
+        matches!(self.shallow(ty), Ty::Slice(_) | Ty::Str | Ty::Dyn(..))
+    }
+
+    /// Whether a pointer to the sized `a` becomes a pointer to the unsized
+    /// `b` by an unsizing (`[T; N]` to `[T]`, a `T: Trait` to `dyn Trait`),
+    /// as `&s as *const dyn Trait` and `*mut [T; N] as *mut [T]` are.
+    fn ptr_unsizes(&mut self, a: &Ty, b: &Ty, span: Span) -> bool {
+        let (a, b) = (self.deep(a), self.deep(b));
+        match (&a, &b) {
+            (Ty::Array(e, _), Ty::Slice(t)) => self.unify(e, t),
+            (a, Ty::Dyn(..)) if !self.wide_pointee(a) => {
+                // Its checks (E0277 for a type without the trait), but
+                // not the `&dyn` a coercion builds: the pointer stays raw.
+                let before = self.dyn_coercions.len();
+                self.dyn_coercion(a, &b, span);
+                self.dyn_coercions.truncate(before);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// [`Self::cast`]'s check. `inner`: the operand's span, where a
+    /// coercion is recorded.
+    fn cast_check(&mut self, from: &Ty, to: &Ty, inner: Span, span: Span) {
+        let (f, t) = (self.deep(from), self.deep(to));
+        let unknown = |t: &Ty| matches!(t, Ty::Unknown | Ty::Never | Ty::Assoc(..));
+        if unknown(&f) || unknown(&t) || f == t {
+            return;
+        }
+        let (fk, tk) = (self.cast_ty(&f), self.cast_ty(&t));
+        let shown = |cx: &Self| {
+            (
+                cx.finalize(&f).display(cx.t.res),
+                cx.finalize(&t).display(cx.t.res),
+            )
+        };
+        let non_primitive = |cx: &mut Self| {
+            let (fs, ts) = shown(cx);
+            cx.diagnostics.push(
+                Diagnostic::error(format!("non-primitive cast: `{fs}` as `{ts}`"), span)
+                    .with_code("E0605"),
             );
-        } else if !matches!(self.deep(to), Ty::Int(_) | Ty::Infer(_) | Ty::Unknown) {
-            let (from, to) = shown(self);
-            self.diagnostics.push(
-                Diagnostic::error(format!("casting `{from}` as `{to}` is invalid"), span)
-                    .with_code("E0606")
-                    .with_help("an enum casts to an integer type"),
+        };
+        let invalid = |cx: &mut Self| {
+            let (fs, ts) = shown(cx);
+            cx.diagnostics.push(
+                Diagnostic::error(format!("casting `{fs}` as `{ts}` is invalid"), span)
+                    .with_code("E0606"),
             );
+        };
+        // A target `as` doesn't convert to: only a coercion (`&mut T` as
+        // `&T`, `&[T; N]` as `&[T]`, `Box<T>` as `Box<dyn Trait>`, a
+        // function as a `fn` pointer).
+        if tk.is_none() || tk == Some(CastTy::FnPtr) {
+            // What no coercion makes (`(1, 2) as (u8, u8)`): the same type,
+            // its literals' types decided.
+            if !Self::coercion_target(&t) {
+                let (fl, tl) = (self.finalize(&f), self.finalize(&t));
+                if fl != tl && fl.is_known() && tl.is_known() {
+                    non_primitive(self);
+                }
+                return;
+            }
+            if matches!(t, Ty::FnPtr(..)) {
+                if matches!(f, Ty::FnDef(..) | Ty::Closure(..) | Ty::FnPtr(..)) {
+                    self.coerce(&f, &t, inner);
+                } else {
+                    non_primitive(self);
+                }
+                return;
+            }
+            if self.is_dyn_pointer(&t) {
+                self.coerce(&f, &t, inner);
+                return;
+            }
+            // Tried as a coercion: what it reports becomes E0605.
+            let before = self.diagnostics.len();
+            self.coerce(&f, &t, inner);
+            if self.diagnostics.len() > before {
+                self.diagnostics.truncate(before);
+                non_primitive(self);
+            }
+            return;
+        }
+        // The library's own casts go beyond Rust's (`u32 as char` in
+        // `char::from_u32`, after its checks).
+        let in_library = self.t.library
+            || span.start >= self.t.own_len
+            || self
+                .t
+                .library_span
+                .is_some_and(|l| l.start <= span.start && span.end <= l.end);
+        if in_library {
+            return;
+        }
+        let tk = tk.expect("a cast type");
+        // `&x as *const T` (a coercion), `&arr as *const T` for an array of
+        // `T`; nothing else from a reference.
+        if let Ty::Ref(m, pointee) = &f {
+            let ok = match &tk {
+                CastTy::Ptr(pm, target) => {
+                    (*m || !*pm)
+                        && (self.unify(pointee, target)
+                            || matches!(self.deep(pointee), Ty::Array(e, _) if self.unify(&e, target))
+                            || self.ptr_unsizes(pointee, target, inner))
+                }
+                _ => false,
+            };
+            if !ok {
+                invalid(self);
+                if matches!(tk, CastTy::Int | CastTy::U8 | CastTy::Float)
+                    && self
+                        .cast_ty(&self.deep(pointee))
+                        .is_some_and(|k| matches!(k, CastTy::Int | CastTy::U8 | CastTy::Float))
+                    && let Some(d) = self.diagnostics.last_mut()
+                {
+                    *d = d.clone().with_help("dereference the expression: `*`");
+                }
+            }
+            return;
+        }
+        let Some(fk) = fk else {
+            non_primitive(self);
+            if matches!(f, Ty::Adt(d, _) if self.t.res.def(d).kind == DefKind::Enum)
+                && let Some(d) = self.diagnostics.last_mut()
+            {
+                *d = d.clone().with_help(
+                    "only an enum whose variants have no fields can be cast to a number",
+                );
+            }
+            return;
+        };
+        use CastTy as K;
+        match (&fk, &tk) {
+            (K::Bool | K::Enum | K::Char, K::Float)
+            | (K::Bool | K::Enum | K::Char | K::Float, K::Ptr(..))
+            | (K::Ptr(..) | K::FnPtr, K::Float) => invalid(self),
+            (_, K::Bool) => {
+                let (fs, _) = shown(self);
+                self.diagnostics.push(
+                    Diagnostic::error(format!("cannot cast `{fs}` as `bool`"), span)
+                        .with_code("E0054")
+                        .with_help("compare with zero instead: `!= 0`"),
+                );
+            }
+            (K::U8, K::Char) => {}
+            (_, K::Char) => {
+                let (fs, _) = shown(self);
+                self.diagnostics.push(
+                    Diagnostic::error(format!("only `u8` can be cast as `char`, not `{fs}`"), span)
+                        .with_code("E0604"),
+                );
+            }
+            (K::Ptr(_, a), K::Ptr(_, b)) => {
+                let (a, b) = (self.deep(a), self.deep(b));
+                if self.wide_pointee(&a) && self.wide_pointee(&b) {
+                    // Both wide: the same kind of metadata (a length, or
+                    // the same trait's method table).
+                    let note = match (&a, &b) {
+                        (Ty::Dyn(x, ..), Ty::Dyn(y, ..)) => {
+                            (x != y).then_some("the trait objects may have different vtables")
+                        }
+                        (Ty::Slice(_) | Ty::Str, Ty::Dyn(..)) => {
+                            let at = self.finalize(&a).display(self.t.res);
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    format!("the size for values of type `{at}` cannot be known at compilation time"),
+                                    span,
+                                )
+                                .with_code("E0277"),
+                            );
+                            None
+                        }
+                        (Ty::Dyn(..), _) => Some("the pointers have different metadata"),
+                        _ => None,
+                    };
+                    if let Some(note) = note {
+                        invalid(self);
+                        if let Some(d) = self.diagnostics.last_mut() {
+                            *d = d.clone().with_note(note);
+                        }
+                    }
+                } else if !self.wide_pointee(&a)
+                    && self.wide_pointee(&b)
+                    && !self.ptr_unsizes(&a, &b, inner)
+                {
+                    let (fs, ts) = shown(self);
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            format!("cannot cast thin pointer `{fs}` to wide pointer `{ts}`"),
+                            span,
+                        )
+                        .with_code("E0607"),
+                    );
+                }
+            }
+            (K::Ptr(_, a), k) if k.int_like() => {
+                if self.wide_pointee(a) {
+                    invalid(self);
+                }
+            }
+            (K::FnPtr, k) if k.int_like() => {}
+            (K::Int | K::U8, K::Ptr(_, b)) | (K::FnPtr, K::Ptr(_, b)) => {
+                if self.wide_pointee(b) {
+                    invalid(self);
+                }
+            }
+            (k, K::Int | K::U8 | K::Float) if k.int_like() || *k == K::Float => {}
+            _ => invalid(self),
         }
     }
 }

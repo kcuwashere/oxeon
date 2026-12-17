@@ -886,6 +886,18 @@ pub fn check_with(file: &ast::SourceFile, res: &Resolution, own_len: Option<u32>
     collect.visit_file(file);
     tables.close_bounds();
     tables.own_len = own_len.unwrap_or(u32::MAX);
+    tables.library_span = file
+        .items
+        .iter()
+        .find(|item| {
+            item.attrs.iter().any(|a| {
+                a.path
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.ident.name == "oxeon_library")
+            })
+        })
+        .map(|item| item.span);
     check_bodies(file, &tables, own_len, None)
 }
 
@@ -1139,6 +1151,7 @@ impl CheckedLibrary {
         tables.adt_generics = self.adt_generics.clone();
         tables.adt_defaults = self.adt_defaults.clone();
         tables.add_library(self);
+        tables.library = true;
         tables
     }
 }
@@ -1344,6 +1357,12 @@ struct Tables<'a> {
     fn_bounds: HashMap<DefId, (Vec<ast::Ty>, Option<ast::Ty>)>,
     /// Where the program's own code ends: labels only point into it.
     own_len: u32,
+    /// Whether these are the library's own tables, for checking its
+    /// bodies once for every program ([`CheckedLibrary::tables`]).
+    library: bool,
+    /// Where the library's module (`#[oxeon_library]`) is in the file,
+    /// when it's checked with the program ([`check_with`]).
+    library_span: Option<Span>,
     /// The traits (defined in the file) each generic parameter is bounded by,
     /// with their supertraits ([`Tables::close_bounds`]).
     trait_bounds: HashMap<DefId, Vec<DefId>>,
@@ -1616,6 +1635,10 @@ struct FnCx<'t, 'a> {
     try_checks: Vec<(Span, Ty, Ty)>,
     /// `a.cmp(&b)`: the type must be comparable (`Ord` unless `partial`).
     cmp_checks: Vec<(Span, Ty, bool)>,
+    /// `e as T` with a side still to be inferred: the operand's type, the
+    /// target, the operand's span and the cast's, checked at the end of
+    /// the body.
+    later_casts: Vec<(Ty, Ty, Span, Span)>,
     array_methods: Vec<Span>,
     unsized_receivers: Vec<Span>,
     array_fns: Vec<(Span, ArrayFn)>,

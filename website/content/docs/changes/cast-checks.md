@@ -1,0 +1,1 @@
+- `as` follows Rust's rules: a cast is a coercion or a primitive cast, and anything else is an error with rustc's code: `&x as &u64` (E0605, it used to read past `x`), `r as u32` for a reference (E0606), `n as char` for a non-`u8` (E0604), `n as bool` (E0054), a thin pointer cast to a wide one (E0607). `&arr as &[i32]` and other casts that are coercions now compile.

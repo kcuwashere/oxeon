@@ -372,6 +372,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             try_into_checks: Vec::new(),
             try_checks: Vec::new(),
             cmp_checks: Vec::new(),
+            later_casts: Vec::new(),
             clones: Vec::new(),
             array_methods: Vec::new(),
             unsized_receivers: Vec::new(),
@@ -608,6 +609,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
         }
         self.retry_deferred(true);
+        self.check_later_casts();
         self.check_later_bounds();
         self.check_later_tries();
         self.settle_into_literals();
