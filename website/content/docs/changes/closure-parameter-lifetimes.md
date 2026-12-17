@@ -1,0 +1,1 @@
+- A closure whose parameter's type has a `&` inside a reference (`let f = |x: &mut Vec<&str>| x.push(&s);`) has lifetimes of its own, as in Rust: storing a capture's borrow there, or a borrow passed for a parameter whose type was left out, is refused (E0597), and a store from one parameter into another keeps the argument borrowed where the closure is called (E0506).

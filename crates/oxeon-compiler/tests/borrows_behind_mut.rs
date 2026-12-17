@@ -570,6 +570,53 @@ fn main() { let mut v: Vec<&String> = vec![]; let a = String::from("a"); call(|v
         "E0505",
         "s",
         r#"fn main() { let s = String::from("s"); let mut out: Vec<&String> = vec![]; let words = vec![&s]; let w = words.iter().next().unwrap(); out.push(*w); drop(s); println!("{:?}", out); }"#,
+    ), // A closure's parameter annotated with a reference inside a reference
+    // (`|x: &mut Vec<&str>|`), where no `Fn` bound gives its signature, has
+    // lifetimes of its own (rustc's late-bound regions): what the body
+    // stores there from outside must be borrowed for `'static`.
+    (
+        "a_closure_stores_a_capture_into_its_annotated_parameter",
+        "E0597",
+        "s",
+        r#"fn main() { let s = String::from("a b"); let mut out: Vec<&str> = Vec::new(); let f = |x: &mut Vec<&str>| { x.push(&s); }; f(&mut out); f(&mut out); println!("{:?}", out); }"#,
+    ),
+    (
+        "a_closure_extends_its_annotated_parameter_from_a_capture",
+        "E0597",
+        "t",
+        r#"fn main() { let mut s = String::from("a b"); let mut out: Vec<&str> = Vec::new(); let t = s.clone(); let f = |o: &mut Vec<&str>| { o.extend(t.split(' ')); }; f(&mut out); s.push('c'); println!("{:?} {}", out, s); }"#,
+    ),
+    (
+        "a_closure_stores_through_an_annotated_mut_reference",
+        "E0597",
+        "s",
+        r#"fn main() { let s = String::from("a"); let mut out: Vec<&str> = Vec::new(); let f = |r: &mut &str| { *r = &s; }; let mut t: &str = "x"; f(&mut t); out.push(t); println!("{:?}", out); }"#,
+    ),
+    (
+        "a_move_closure_stores_a_captured_reference_into_its_parameter",
+        "E0597",
+        "s",
+        r#"fn main() { let s = String::from("a"); let r: &str = &s; let mut out: Vec<&str> = Vec::new(); let f = move |o: &mut Vec<&str>| o.push(r); f(&mut out); println!("{:?}", out); }"#,
+    ),
+    (
+        "a_closure_stores_its_other_parameter_into_an_annotated_one",
+        "E0597",
+        "n",
+        r#"fn main() { let mut n = 1; let mut out: Vec<&i32> = Vec::new(); let f = |x: &mut Vec<&i32>, y| { x.push(y); }; f(&mut out, &n); n = 2; println!("{:?}", out); }"#,
+    ),
+    (
+        "a_closure_stores_its_other_parameter_used_before_the_change",
+        "E0597",
+        "n",
+        r#"fn main() { let mut n = 1; let mut out: Vec<&i32> = Vec::new(); let f = |x: &mut Vec<&i32>, y| { x.push(y); }; f(&mut out, &n); println!("{:?}", out); n = 2; println!("{}", n); }"#,
+    ),
+    // Without a lifetime of its own (`Vec<_>`): a store from one parameter
+    // into another, where the closure is called.
+    (
+        "a_closure_stores_one_parameter_into_another",
+        "E0506",
+        "n",
+        r#"fn main() { let mut n = 1; let mut out: Vec<&i32> = Vec::new(); let f = |x: &mut Vec<_>, y| { x.push(y); }; f(&mut out, &n); n = 2; println!("{:?} {}", out, n); }"#,
     ),
 ];
 
@@ -1311,6 +1358,66 @@ fn what_rustc_accepts_is_accepted() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Closures with reference parameters that rustc accepts: given their
+/// signature by a call's `Fn` bound, storing `'static` or owned values,
+/// storing into captures, or with inferred (`_`) lifetimes.
+#[test]
+fn closures_with_reference_parameters() {
+    let src = r#"fn call<'a, F: FnOnce(&mut Vec<&'a str>)>(f: F, v: &mut Vec<&'a str>) { f(v) }
+fn main() {
+    let s = String::from("s");
+    let t = String::from("a b");
+    let mut n = 1;
+    let mut out: Vec<&str> = Vec::new();
+    let lit = |o: &mut Vec<&str>| o.push("lit");
+    lit(&mut out);
+    let owned = |o: &mut Vec<String>| o.push(t.clone());
+    let mut strings = Vec::new();
+    owned(&mut strings);
+    call(|o: &mut Vec<&str>| o.push(&s), &mut out);
+    call(|o| o.extend(t.split(' ')), &mut out);
+    let mut nums: Vec<&i32> = Vec::new();
+    let g = |x: &mut Vec<_>, y| x.push(y);
+    g(&mut nums, &n);
+    println!("{:?} {:?} {:?}", out, strings, nums);
+    n = 2;
+    let v = vec![3, 1, 2];
+    let mut refs: Vec<&i32> = Vec::new();
+    v.iter().for_each(|x| refs.push(x));
+    let mut w = v.clone();
+    w.sort_by(|a, b| b.cmp(a));
+    w.retain(|x| *x > 1);
+    let doubled: Vec<i32> = v.iter().map(|x| x * 2).collect();
+    let mut kept: Vec<&i32> = Vec::new();
+    let keep = |x: &i32| if *x > 1 { kept.len() } else { 0 };
+    let k = keep(&n);
+    let mut store = || kept.push(&v[0]);
+    store();
+    let mut vs: Vec<Vec<&String>> = vec![vec![]];
+    vs.iter_mut().for_each(|x: &mut Vec<&String>| x.push(&s));
+    let first = |o: &Vec<&str>| o.len();
+    println!("{:?} {:?} {:?} {:?} {} {:?} {} {:?} {}", refs, w, doubled, kept, k, vs, n, first(&out), lit_len(&out));
+}
+fn lit_len(o: &Vec<&str>) -> usize { o.len() }"#;
+    assert_eq!(
+        run(src),
+        "[\"lit\", \"s\", \"a\", \"b\"] [\"a b\"] [1]\n[3, 1, 2] [3, 2] [6, 2, 4] [3] 0 [[\"s\"]] 2 4 4\n"
+    );
+    // What it stores from a `'static` capture or from behind its own
+    // parameter needs nothing more.
+    let src = r#"fn main() {
+    let lit: &'static str = "a";
+    let s = String::from("b c");
+    let mut out: Vec<&str> = Vec::new();
+    let f = |o: &mut Vec<&str>| { o.push(lit); let y = o[0]; o.push(y); let z = *o.last().unwrap(); o.push(z); };
+    f(&mut out);
+    let g = |o: &mut Vec<&str>, t: &String| o.len() + t.len();
+    let n = g(&mut out, &s);
+    println!("{:?} {}", out, n);
+}"#;
+    assert_eq!(run(src), "[\"a\", \"a\", \"a\"] 6\n");
 }
 
 /// A cursor down a list: `cur = &mut n.next` lets go of what it pointed to.

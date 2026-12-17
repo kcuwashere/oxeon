@@ -6,8 +6,12 @@
 use oxeon_types::Ty;
 use oxeon_types::fast::{HashMap, HashSet};
 
-use super::Checker;
-use crate::{Context, Local, Operand, Place, Projection, Rvalue, Statement, Terminator};
+use oxeon_diagnostics::{Diagnostic, Span};
+
+use super::{Checker, Loan};
+use crate::{
+    AggregateKind, Context, Local, Operand, Place, Projection, Rvalue, Statement, Terminator,
+};
 
 /// In [`closure_stores`]' pairs, a `from` that is one of the closure's
 /// parameters (`|w| out.push(w.as_str())`): what the closure's caller
@@ -19,6 +23,31 @@ pub const PARAM: &str = "(param)";
 /// passes it point to hold, not their borrow.
 pub const PARAM_TARGET: &str = "(behind a param)";
 
+/// An `into` for what the closure stores where its parameter's type has
+/// lifetimes of the closure's own (`|x: &mut Vec<&str>| x.push(&s)`,
+/// [`ClosureInfo::own_lifetimes`]): from a capture, or from a parameter
+/// whose type was left out (`(param j)`), it must be borrowed for
+/// `'static`, as rustc's late-bound regions say.
+///
+/// [`ClosureInfo::own_lifetimes`]: oxeon_types::check::ClosureInfo::own_lifetimes
+pub const STATIC: &str = "(static)";
+
+/// Parameter `i` (not counting the closure itself), as an origin or a
+/// place stored into, in [`closure_stores`]' pairs between two parameters
+/// (`|x: &mut Vec<_>, y| x.push(y)`: `("(param 0)", "(param 1)")`) and in
+/// [`STATIC`]'s; elsewhere a parameter is [`PARAM`].
+pub fn param(i: usize) -> String {
+    format!("(param {i})")
+}
+
+/// The index in [`param`]'s name.
+pub fn param_index(name: &str) -> Option<usize> {
+    name.strip_prefix("(param ")?
+        .strip_suffix(')')?
+        .parse()
+        .ok()
+}
+
 /// An `into` that is the closure's result (`|| &a`): what it returns,
 /// which the call it's passed to may store where it stores
 /// (`m.entry(k).or_insert_with(|| &a)`).
@@ -26,8 +55,9 @@ pub const RETURN: &str = "(return)";
 
 /// For the closure `id` (with these generic arguments): the pairs of
 /// capture fields `(into, from)` such that its body may store what `from`
-/// holds (or a parameter, [`PARAM`]) through the reference `into`. Worked
-/// out once per closure.
+/// holds (or a parameter, [`PARAM`]) through the reference `into`; and
+/// stores from one parameter into another ([`param`]), and [`STATIC`]'s.
+/// Worked out once per closure.
 pub fn closure_stores(cx: &Context, id: u32, generics: &[Ty]) -> Vec<(String, String)> {
     let key = (id, generics.to_vec());
     let lock = || cx.env_stores.lock().unwrap_or_else(|e| e.into_inner());
@@ -63,6 +93,36 @@ pub fn closure_stores(cx: &Context, id: u32, generics: &[Ty]) -> Vec<(String, St
             .env_stores()
         })
         .unwrap_or_default();
+    let info = cx.types.closures.get(&id);
+    let own = |i: usize| info.and_then(|c| c.own_lifetimes.get(i).copied()) == Some(true);
+    let untyped = |j: usize| info.and_then(|c| c.untyped.get(j).copied()) == Some(true);
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut push = |pair: (String, String)| {
+        if !out.contains(&pair) {
+            out.push(pair);
+        }
+    };
+    for (into, from) in stores {
+        let (i, j) = (param_index(&into), param_index(&from));
+        if let Some(i) = i
+            && own(i)
+            && match j {
+                Some(j) => j != i && untyped(j),
+                None => from != PARAM_TARGET,
+            }
+        {
+            push((STATIC.to_string(), from.clone()));
+        }
+        match (i, j) {
+            (Some(i), Some(j)) if i != j => push((into, from)),
+            (Some(_), Some(_)) => {}
+            _ => push((
+                if i.is_some() { PARAM.to_string() } else { into },
+                if j.is_some() { PARAM.to_string() } else { from },
+            )),
+        }
+    }
+    let stores = out;
     lock().insert(key, stores.clone());
     stores
 }
@@ -71,7 +131,7 @@ pub fn closure_stores(cx: &Context, id: u32, generics: &[Ty]) -> Vec<(String, St
 /// comes from: [`PARAM_TARGET`] for a parameter, `*n` for capture `n`
 /// (what the local captured holds).
 fn target(origin: String) -> String {
-    if origin == PARAM {
+    if param_index(&origin).is_some() {
         PARAM_TARGET.to_string()
     } else if origin == PARAM_TARGET || origin.starts_with('*') {
         origin
@@ -162,7 +222,8 @@ impl Checker<'_> {
         let mut from: HashMap<Local, HashSet<String>> = (1..=self.body.arg_count as u32)
             .map(Local)
             .filter(|l| *l != env)
-            .map(|l| (l, HashSet::from_iter([PARAM.to_string()])))
+            .enumerate()
+            .map(|(i, l)| (l, HashSet::from_iter([param(i)])))
             .collect();
         let mut changed = true;
         while changed {
@@ -230,7 +291,7 @@ impl Checker<'_> {
         // What the closure returns, from its captures.
         if self.may_hold_reference(self.body.local_ty(Local(0))) {
             for w in from.get(&Local(0)).into_iter().flatten() {
-                if w != PARAM && w != PARAM_TARGET {
+                if param_index(w).is_none() && w != PARAM_TARGET {
                     stores.push((RETURN.to_string(), w.clone()));
                 }
             }
@@ -300,5 +361,118 @@ impl Checker<'_> {
             }
         }
         stores
+    }
+
+    /// What a closure stores where its parameter's type has lifetimes of
+    /// its own ([`STATIC`]) must be borrowed for `'static` (rustc's E0597):
+    /// a capture's loans where the closure is made (`let f = |x: &mut
+    /// Vec<&str>| x.push(&s);`), and the loans of an argument for a
+    /// parameter whose type was left out where it's called (`f(&mut out,
+    /// &n)` for `|x: &mut Vec<&i32>, y| x.push(y)`).
+    pub(super) fn check_own_lifetimes(
+        &mut self,
+        loans: &[Loan],
+        carriers: &[HashSet<Local>],
+        constant: &[bool],
+        reachable: &[bool],
+    ) {
+        // (Each loan held by one of `holders`, with where it's required.)
+        let mut found: Vec<(Vec<Local>, Span)> = Vec::new();
+        for (b, block) in self.body.blocks.iter().enumerate() {
+            if !reachable[b] {
+                continue;
+            }
+            for (i, Statement::Assign(dest, rvalue)) in block.statements.iter().enumerate() {
+                let Rvalue::Aggregate(AggregateKind::Closure(id), fields) = rvalue else {
+                    continue;
+                };
+                let generics = match self.body.place_ty(dest) {
+                    Ty::Closure(_, g) => g,
+                    _ => continue,
+                };
+                for (into, from) in (self.env_stores)(*id, &generics) {
+                    if into != STATIC {
+                        continue;
+                    }
+                    // (`*n`: what capture `n`, a reference, points to holds.)
+                    let (name, behind) = match from.strip_prefix('*') {
+                        Some(n) => (n, true),
+                        None => (from.as_str(), false),
+                    };
+                    let holders: Vec<Local> = fields
+                        .iter()
+                        .filter(|(n, _)| n == name)
+                        .filter_map(|(_, op)| match op {
+                            Operand::Copy(p) if p.projection.is_empty() => Some(p.local),
+                            _ => None,
+                        })
+                        .flat_map(|l| {
+                            if behind {
+                                self.borrowed_from(l)
+                            } else {
+                                vec![l]
+                            }
+                        })
+                        .collect();
+                    found.push((holders, block.info[i].span));
+                }
+            }
+            if let Terminator::CallClosure {
+                closure,
+                generics,
+                args,
+                ..
+            } = &block.terminator
+            {
+                for (into, from) in (self.env_stores)(*closure, generics) {
+                    if into != STATIC {
+                        continue;
+                    }
+                    let Some(j) = param_index(&from) else {
+                        continue;
+                    };
+                    if let Some(Operand::Copy(p)) = args.get(j + 1) {
+                        found.push((vec![p.local], block.terminator_span));
+                    }
+                }
+            }
+        }
+        for (holders, at) in found {
+            for (l, loan) in loans.iter().enumerate() {
+                if loan.place.projection.contains(&Projection::Deref)
+                    || constant[loan.place.local.index()]
+                    || !holders.iter().any(|h| carriers[l].contains(h))
+                {
+                    continue;
+                }
+                let what = self.describe(&loan.place);
+                self.error(
+                    Diagnostic::error(format!("`{what}` does not live long enough"), loan.span)
+                        .with_code("E0597")
+                        .with_label(
+                            at,
+                            format!("argument requires that `{what}` is borrowed for `'static`"),
+                        )
+                        .with_note(
+                            "a closure parameter's type written with `&` inside a reference \
+                             (`|x: &mut Vec<&str>|`) has lifetimes of the closure's own, \
+                             which only `'static` outlives",
+                        ),
+                );
+            }
+        }
+    }
+
+    /// The locals the reference in `l` was made from (`r` for `l = &r`).
+    fn borrowed_from(&self, l: Local) -> Vec<Local> {
+        self.body
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|Statement::Assign(dest, rv)| match rv {
+                Rvalue::Ref(_, p) if dest.local == l && dest.projection.is_empty() => Some(p.local),
+                _ => None,
+            })
+            .collect()
     }
 }
