@@ -2147,11 +2147,12 @@ impl Checker<'_> {
                 };
                 // What a reference argument through which stores may happen
                 // points to, when that may hold a reference.
-                // (A value read through a reference whose type holds none,
-                // `self.len`, passes no reference to store through.)
+                // (A value whose type holds no reference, `self.len` or an
+                // `Entity` read out of a borrowed row, passes no reference
+                // to store through, nor one to store.)
                 let plain_value = |a: &Operand| {
-                    matches!(a, Operand::Copy(p) if !p.projection.is_empty()
-                        && !self.may_hold_reference(&self.body.place_ty(p)))
+                    matches!(a, Operand::Copy(p)
+                        if !self.may_hold_reference(&self.body.place_ty(p)))
                 };
                 let open = |a: &Operand| -> Option<Local> {
                     if plain_value(a) {
@@ -2206,8 +2207,11 @@ impl Checker<'_> {
                     let stored: Vec<&Operand> = args
                         .iter()
                         .enumerate()
-                        .filter(|(j, _)| {
-                            *j != i && stores.get(*j).copied().unwrap_or(true) && storable(*j)
+                        .filter(|(j, b)| {
+                            *j != i
+                                && stores.get(*j).copied().unwrap_or(true)
+                                && storable(*j)
+                                && !plain_value(b)
                         })
                         .map(|(_, a)| a)
                         .collect();

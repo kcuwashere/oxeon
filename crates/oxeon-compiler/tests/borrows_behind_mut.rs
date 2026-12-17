@@ -675,6 +675,12 @@ fn main() { let mut v: Vec<&String> = vec![]; let a = String::from("a"); call(|v
         "s",
         r#"fn main() { let g = |x: &mut Vec<&str>| { let s = String::from("a"); x.push(&s); }; let mut v = vec![]; g(&mut v); }"#,
     ),
+    (
+        "a_local_vec_s_borrow_pushed_into_a_mut_parameter_of_borrows",
+        "E0597",
+        "l",
+        r#"fn g<'a>(x: &mut Vec<&'a Vec<&'a i32>>, p: &'a i32) { let l = vec![p]; x.push(&l); }"#,
+    ),
 ];
 
 #[test]
@@ -1426,6 +1432,20 @@ fn main() { let mut v: Vec<usize> = vec![]; let a = String::from("a"); let n = c
         "a_mut_parameter_swapped_with_a_local",
         r#"fn f(x: &mut Vec<&i32>) -> usize { let mut t = Vec::new(); std::mem::swap(x, &mut t); let u = std::mem::take(x); t.len() + u.len() }"#,
     ),
+    // The references a local holds have the lifetime of what they point
+    // to, not of the local: copies of them may go into a parameter.
+    (
+        "references_copied_out_of_a_local_vec_extend_a_mut_parameter",
+        r#"fn e<'a>(x: &mut Vec<&'a i32>, p: &'a Vec<i32>) { let l: Vec<&i32> = p.iter().collect(); x.extend(l.iter().copied()); x.extend(&l); }"#,
+    ),
+    (
+        "references_copied_out_of_a_local_into_a_reassigned_parameter",
+        r#"fn f<'a, 'b>(mut x: &'b mut Vec<&'a i32>, y: &'b mut Vec<&'a i32>, p: &'a Vec<i32>) { if p.len() > 5 { x = y; } let l: Vec<&i32> = p.iter().collect(); x.extend(l.iter().copied()); }"#,
+    ),
+    (
+        "split_pieces_of_a_local_vec_extend_a_mut_parameter",
+        r#"fn s<'a>(x: &mut Vec<&'a str>, p: &'a str) { let l: Vec<&str> = p.split(',').collect(); x.extend(l.iter()); x.extend(l.iter().cloned()); let m = l.iter().map(|s| *s); x.extend(m); l.iter().for_each(|s| x.push(s)); for s in &l { x.push(*s); } }"#,
+    ),
 ];
 
 #[test]
@@ -1621,6 +1641,19 @@ fn closures_storing_their_parameters_run() {
     assert_eq!(run(iter), "[\"a\", \"b\"]\n[\"a\", \"b\", \"\"]\n");
     let copied = r#"fn main() { let mut out: Vec<&str> = vec![]; let mut words = vec!["a", "b"]; words.iter().for_each(|w| out.push(*w)); words.push("c"); println!("{:?} {:?}", out, words); }"#;
     assert_eq!(run(copied), "[\"a\", \"b\"] [\"a\", \"b\", \"c\"]\n");
+}
+
+/// References copied out of a local `Vec` into a `&mut` parameter run as
+/// in Rust (rustc's output).
+#[test]
+fn references_copied_out_of_a_local_into_a_parameter_run() {
+    let src = r#"fn e<'a>(x: &mut Vec<&'a i32>, p: &'a Vec<i32>) { let l: Vec<&i32> = p.iter().collect(); x.extend(l.iter().copied()); x.extend(&l); }
+fn s<'a>(x: &mut Vec<&'a str>, p: &'a str) { let l: Vec<&str> = p.split(',').collect(); x.extend(l.iter()); x.extend(l.iter().cloned()); let m = l.iter().map(|s| *s); x.extend(m); l.iter().for_each(|s| x.push(s)); for s in &l { x.push(*s); } }
+fn main() { let v = vec![1, 2]; let mut i = vec![]; e(&mut i, &v); let mut w = vec![]; s(&mut w, "a,b"); println!("{:?} {:?}", i, w); }"#;
+    assert_eq!(
+        run(src),
+        "[1, 2, 1, 2] [\"a\", \"b\", \"a\", \"b\", \"a\", \"b\", \"a\", \"b\", \"a\", \"b\"]\n"
+    );
 }
 
 /// Closures passed with `&mut` arguments, `or_insert_with` and values read

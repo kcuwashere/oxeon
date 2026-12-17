@@ -473,7 +473,14 @@ impl Checker<'_> {
     /// lifetime outlives the call, so the loan would dangle once it returns
     /// (rustc's E0597). Only a parameter whose type can hold a reference
     /// carries one (`out` in `out.extend(v.iter().copied())`, a `&mut
-    /// Vec<i32>`, holds no borrow of `v`).
+    /// Vec<i32>`, holds no borrow of `v`), and only one whose references
+    /// can point into what the local owns ([`Self::may_point_into`]): the
+    /// `&'a i32`s copied out of a local `l: Vec<&'a i32>` into a `&mut
+    /// Vec<&'a i32>` (`x.extend(l.iter().copied())`) borrow what `l` points
+    /// to, not `l`, as rustc's regions say. What's behind a reference
+    /// parameter is what it holds, unless the parameter itself is assigned
+    /// (`x = &mut l`). A query holds none: what it reads is the world's
+    /// (`exclaim(&mut texts, e)` with an `e` from a borrowed query's rows).
     pub(super) fn escapes_into_param(
         &self,
         loan: &Loan,
@@ -488,11 +495,35 @@ impl Checker<'_> {
         {
             return None;
         }
+        let target = self.body.place_ty(&loan.place);
         self.body.args().find(|&p| {
+            let ty = self.body.local_ty(p);
+            let holder = match ty {
+                Ty::Ref(_, inner) if !self.assigned_whole(p) => inner,
+                _ => ty,
+            };
             p != own
                 && Some(p) != self.body.env
                 && carriers.contains(&p)
-                && self.may_hold_reference(self.body.local_ty(p))
+                && self.may_hold_reference(ty)
+                && !matches!(holder, Ty::Query(..))
+                && self.may_point_into(holder, &target)
+        })
+    }
+
+    /// Whether `local` is assigned anew in the body, not only through
+    /// (`x = &mut l`, not `*x = ..` or `x.push(..)`), from something
+    /// other than another parameter (`x = y`, `x = &mut *y`).
+    fn assigned_whole(&self, local: Local) -> bool {
+        let whole = |d: &Place| d.local == local && d.projection.is_empty();
+        let param = |p: &Place| self.body.args().any(|a| a == p.local);
+        self.body.blocks.iter().any(|b| {
+            b.terminator.dest().is_some_and(whole)
+                || b.statements.iter().any(|Statement::Assign(dest, rvalue)| {
+                    whole(dest)
+                        && !matches!(rvalue,
+                            Rvalue::Use(Operand::Copy(p)) | Rvalue::Ref(_, p) if param(p))
+                })
         })
     }
 
