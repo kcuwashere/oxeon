@@ -971,6 +971,56 @@ fn a_held_query_moved_twice_is_e0382() {
     assert!(ok, "{seen}");
 }
 
+/// A `move` closure that moves its held query on into an inner closure is
+/// `FnOnce`, as rustc makes it: calling it twice is E0382 (two inner
+/// closures would both write the rows), and passing it where `Fn` is
+/// required is E0525. Called once, it runs.
+#[test]
+fn a_closure_moving_its_query_on_is_fn_once() {
+    let inner = "move || move |e: Entity| { let Ok(mut x) = t.get_mut(e) else { return; }; \
+                 x.0.push('!'); }";
+    for (body, code) in [
+        (
+            format!(
+                "mut t: Query<&mut Text>) {{ let outer = {inner}; let mut a = outer(); let mut b = outer(); a(E); b(E); }}"
+            ),
+            "error[E0382]: ",
+        ),
+        (
+            format!(
+                "mut t: Query<&mut Text>) {{ let outer = {inner}; call(outer); }}\n\
+                 fn call<F: Fn() -> G, G: FnMut(Entity)>(f: F) {{ let mut g = f(); g(E); }}"
+            ),
+            "error[E0525]: ",
+        ),
+    ] {
+        let (ok, seen) = refused(&body);
+        assert!(!ok && seen.contains(code), "{body}: {seen}");
+    }
+    let mut app = game();
+    let e = app.world_mut().spawn(Text::new("t")).id();
+    let reports = load(
+        &mut app,
+        "use bevy::prelude::*;\n\
+         fn look(mut t: Query<&mut Text>, all: Query<Entity, With<Text>>) {\n\
+             let mut ids = Vec::new();\n\
+             for e in &all { ids.push(e); }\n\
+             let outer = move || move |e: Entity| {\n\
+                 let Ok(mut x) = t.get_mut(e) else { return; };\n\
+                 x.0.push('!');\n\
+             };\n\
+             let mut a = outer();\n\
+             for e in ids { a(e); a(e); }\n\
+         }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, look); }\n",
+    );
+    assert!(loaded(&reports), "{reports:?}");
+    // Each frame, the inner closure writes the row twice.
+    let before = app.world().get::<Text>(e).unwrap().0.clone();
+    app.update();
+    assert_eq!(app.world().get::<Text>(e).unwrap().0, format!("{before}!!"));
+}
+
 /// A query moved into a closure the host keeps (one observing an entity)
 /// is refused with a note naming it: the query's rows are the system
 /// call's, gone when the observer runs. (rustc refuses it too: the

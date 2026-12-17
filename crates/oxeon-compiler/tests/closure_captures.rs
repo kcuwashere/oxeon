@@ -1916,6 +1916,12 @@ fn p() -> P { P { a: "a".into(), b: "b".into(), n: 1, v: vec![1] } }
             "`p.a`",
             r#"fn run(mut f: impl FnMut()) { f() } fn main() { let p = p(); run(|| drop(p.a)); }"#,
         ),
+        // Given by a variable, the closure is already `FnOnce`: rustc's E0525.
+        (
+            "E0525",
+            "the `Fn` trait",
+            r#"fn call<F: Fn() -> G, G: Fn() -> usize>(f: F) -> usize { f()() } fn main() { let p = p(); let outer = move || move || p.a.len(); println!("{}", call(outer)); }"#,
+        ),
         (
             "E0505",
             "`p`",
