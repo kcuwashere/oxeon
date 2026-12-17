@@ -2378,8 +2378,15 @@ impl Runner {
                 .unwrap_or_else(|| Err("`plugin` didn't add it".to_owned()))
                 .and_then(|image| {
                     let name = crate::components::KeptBytes::local_name(number, 0);
-                    let _ = m.kept_bytes.set(&[(name, image.room())], cap)?;
-                    Ok(image)
+                    match m.kept_bytes.set(&[(name, image.room())], cap) {
+                        Ok(_) => Ok(image),
+                        Err(why) => {
+                            // Not kept: the `Arc`s it holds are let go
+                            // (their other holders' counts stay right).
+                            m.arcs.let_go(&image);
+                            Err(why)
+                        }
+                    }
                 });
             match kept {
                 Ok(image) => {
@@ -2466,7 +2473,20 @@ impl Runner {
             triggers: given.triggers.map(|t| (t, depth)),
             editor: *editor,
         };
+        let observes = event.is_some();
         let done = |ran: Ran, commands: &mut Commands| {
+            // Another call of the mod waiting on the machine took the
+            // pool or the mod's `Arcs` after `is_suspended` let this one
+            // by: it's skipped as it would have been (its work, if it
+            // ran, dropped whole; nothing counted as a failure).
+            if let Err((e, _)) = &ran
+                && is_busy(e)
+            {
+                if observes {
+                    m.missed_event();
+                }
+                return;
+            }
             report(m, &system.name, ran, commands, given.policy, frame, depth)
         };
         if let Some(p) = pending {
@@ -2585,6 +2605,13 @@ impl Runner {
         };
         done(ran, commands);
     }
+}
+
+/// A call that couldn't start, or keep what it did, because another call
+/// of its mod waits on the machine ([`bridge::BUSY`]): a skip, not a
+/// failure.
+fn is_busy(e: &crate::failures::CallFailure) -> bool {
+    e.kind == crate::ModFailureKind::Host && e.message == bridge::BUSY
 }
 
 /// What a call ran into, as its system's: its commands queued, its
@@ -3003,6 +3030,28 @@ fn apply(
 
 #[cfg(test)]
 mod tests {
+    /// A call that finds the mod's `Arc`s held by one waiting on the
+    /// machine (having passed `is_suspended` before that one suspended)
+    /// gets `BUSY` from `enter`, mapped as `prepare` and `finish` map it:
+    /// a skip, not a failure for the policy. Other failures aren't.
+    #[test]
+    fn arcs_held_by_a_waiting_call_skip_others() {
+        use crate::failures::CallFailure;
+        let shared = crate::captures::ArcShared::new(Default::default());
+        let waiting = shared.enter().expect("free");
+        waiting.waits();
+        let e = CallFailure::from(shared.enter().map(|_| ()).unwrap_err());
+        assert!(super::is_busy(&e), "{}", e.message);
+        assert!(!super::is_busy(&CallFailure {
+            kind: crate::ModFailureKind::Panic,
+            message: super::bridge::BUSY.to_owned(),
+        }));
+        assert!(!super::is_busy(&CallFailure::from("other".to_owned())));
+        // Ended, the next call holds them.
+        drop(waiting);
+        assert!(shared.enter().is_ok());
+    }
+
     /// Rows the module claims are refused past the mod's memory, before
     /// the host makes room for them.
     #[test]
