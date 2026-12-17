@@ -886,6 +886,48 @@ fn a_query_used_after_its_move_is_e0382() {
     assert!(!ok && seen.contains("error[E0382]: "), "{seen}");
 }
 
+/// A closure holding a query by value isn't `Copy` or `Clone` (rustc's
+/// E0382 and E0277): two copies would both write the same rows.
+#[test]
+fn a_closure_holding_a_query_is_neither_copy_nor_clone() {
+    for (body, code) in [
+        (
+            "q: Query<&Text>) { let f = move |e: Entity| q.get(e).is_ok(); let g = f; \
+             info!(\"{} {}\", f(E), g(E)); }",
+            "error[E0382]: ",
+        ),
+        (
+            "q: Query<&Text>) { let f = move |e: Entity| q.get(e).is_ok(); let g = f.clone(); \
+             info!(\"{} {}\", f(E), g(E)); }",
+            "error[E0277]: ",
+        ),
+    ] {
+        let (ok, seen) = refused(body);
+        assert!(!ok && seen.contains(code), "{body}: {seen}");
+    }
+}
+
+/// A query a move closure holds, moved again into two inner ones, is
+/// E0382 (rustc's), as is a query in a tuple moved twice.
+#[test]
+fn a_held_query_moved_twice_is_e0382() {
+    for body in [
+        "q: Query<&Text>) { let f = move || { let a = move |e: Entity| q.get(e).is_ok(); \
+         let b = move |e: Entity| q.get(e).is_ok(); a(E) && b(E) }; info!(\"{}\", f()); }",
+        "q: Query<&Text>) { let t = (q, 1); let a = move |e: Entity| t.0.get(e).is_ok(); \
+         let b = move |e: Entity| t.0.get(e).is_ok(); info!(\"{} {}\", a(E), b(E)); }",
+    ] {
+        let (ok, seen) = refused(body);
+        assert!(!ok && seen.contains("error[E0382]: "), "{body}: {seen}");
+    }
+    // Moved on once, as rustc lets it.
+    let (ok, seen) = refused(
+        "mut q: Query<&mut Text>) { let mut f = move || { let mut a = move |e: Entity| \
+         q.get_mut(e).is_ok(); a(E) }; info!(\"{}\", f()); }",
+    );
+    assert!(ok, "{seen}");
+}
+
 /// A query moved into a closure the host keeps (one observing an entity)
 /// is refused with a note naming it: the query's rows are the system
 /// call's, gone when the observer runs. (rustc refuses it too: the

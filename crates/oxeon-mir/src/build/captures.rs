@@ -87,6 +87,7 @@ impl Builder<'_> {
             let mut place = Place::local(local);
             place.projection.push(Projection::Deref);
             self.query_captures.insert(c.def, place);
+            self.held_queries.insert(c.def, field.clone());
             return;
         }
         let Ty::Ref(mutable, inner) = &stored else {
