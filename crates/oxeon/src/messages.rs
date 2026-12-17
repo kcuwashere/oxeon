@@ -163,7 +163,7 @@ pub(crate) fn check_text(layout: LayoutRef<'_>, image: &Image) -> Result<(), Str
                     return Ok(());
                 }
                 if elem.nests_too_deep() && parts.len > 0 {
-                    return Err(oxeon_compiler::layout::Elem::too_deep("a value it holds"));
+                    return Err(elem.too_deep("a value it holds"));
                 }
                 let size = elem.size();
                 let n = (parts.len as usize)

@@ -69,7 +69,7 @@ Some games would rather start each version of a mod fresh. With `OxeonPlugin { r
 A game that saves its world needs to save mods' data too. Mods' components aren't ordinary Rust types, so the game uses `oxeon::save`:
 
 ```rust
-let saved = oxeon::save::save_mods(world);      // every mod component and resource
+let saved = oxeon::save::save_mods(world)?;     // every mod component and resource
 let text = serde_json::to_string(&saved)?;
 // later, maybe after the mods changed:
 let saved: SavedMods = serde_json::from_str(&text)?;

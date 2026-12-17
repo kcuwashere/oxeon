@@ -21,6 +21,12 @@ use crate::{FieldLayout, Layout, VariantLayout};
 /// `FontSource`s) may nest. The host walks them recursively.
 pub const MAX_NESTING: usize = 16;
 
+/// How many structs, enums and `Vec`s together a value of a layout that
+/// holds itself through a `Vec` may nest (each `Vec` crossing may pass
+/// through up to [`MAX_NESTING`] structs): the host's walks of such values
+/// stay this deep ([`Elem::nests_too_deep`]).
+pub const MAX_LEVELS: usize = 64;
+
 /// The largest struct a layout may describe: 1 MiB.
 pub const MAX_SIZE: u32 = 1 << 20;
 
@@ -447,7 +453,7 @@ impl Layouts {
         Some(LayoutRef {
             set: self,
             index,
-            vecs: 0,
+            depth: Depth::default(),
         })
     }
 
@@ -456,7 +462,7 @@ impl Layouts {
         (0..self.0.list.len()).map(|index| LayoutRef {
             set: self,
             index,
-            vecs: 0,
+            depth: Depth::default(),
         })
     }
 
@@ -474,9 +480,9 @@ impl Layouts {
 pub struct LayoutRef<'a> {
     set: &'a Layouts,
     index: usize,
-    /// How many `Vec`s deep a value viewed as it is (0 for one viewed
-    /// whole; [`Elem::nests_too_deep`]).
-    vecs: usize,
+    /// How deep a value viewed as it is (none for one viewed whole;
+    /// [`Elem::nests_too_deep`]).
+    depth: Depth,
 }
 
 impl<'a> LayoutRef<'a> {
@@ -507,7 +513,7 @@ impl<'a> LayoutRef<'a> {
     /// Its fields, in the layout's order.
     pub fn fields(self) -> impl ExactSizeIterator<Item = Field<'a>> + 'a {
         let layout = self.layout();
-        let (set, parent, vecs) = (self.set, self.index, self.vecs);
+        let (set, parent, depth) = (self.set, self.index, self.depth);
         layout
             .fields
             .iter()
@@ -517,7 +523,7 @@ impl<'a> LayoutRef<'a> {
                 parent,
                 raw,
                 kind,
-                vecs,
+                depth,
             })
     }
 
@@ -526,7 +532,7 @@ impl<'a> LayoutRef<'a> {
         OwnedLayout {
             set: self.set.clone(),
             index: self.index,
-            vecs: self.vecs,
+            depth: self.depth,
         }
     }
 
@@ -555,7 +561,7 @@ impl<'a> LayoutRef<'a> {
 
     /// An enum's variants, by tag (none for a struct).
     pub fn variants(self) -> impl ExactSizeIterator<Item = Variant<'a>> + 'a {
-        let (set, parent, vecs) = (self.set, self.index, self.vecs);
+        let (set, parent, depth) = (self.set, self.index, self.depth);
         self.layout()
             .variants
             .iter()
@@ -565,7 +571,7 @@ impl<'a> LayoutRef<'a> {
                 parent,
                 index,
                 raw,
-                vecs,
+                depth,
             })
     }
 
@@ -603,7 +609,7 @@ pub struct Variant<'a> {
     parent: usize,
     index: usize,
     raw: &'a VariantLayout,
-    vecs: usize,
+    depth: Depth,
 }
 
 impl<'a> Variant<'a> {
@@ -618,7 +624,7 @@ impl<'a> Variant<'a> {
 
     /// Its fields, after the tag: read with the enum's view.
     pub fn fields(self) -> impl ExactSizeIterator<Item = Field<'a>> + 'a {
-        let (set, parent, vecs) = (self.set, self.parent, self.vecs);
+        let (set, parent, depth) = (self.set, self.parent, self.depth);
         self.raw
             .fields
             .iter()
@@ -628,7 +634,7 @@ impl<'a> Variant<'a> {
                 parent,
                 raw,
                 kind,
-                vecs,
+                depth,
             })
     }
 
@@ -644,7 +650,7 @@ impl<'a> Variant<'a> {
 pub struct OwnedLayout {
     set: Layouts,
     index: usize,
-    vecs: usize,
+    depth: Depth,
 }
 
 impl OwnedLayout {
@@ -652,7 +658,7 @@ impl OwnedLayout {
         LayoutRef {
             set: &self.set,
             index: self.index,
-            vecs: self.vecs,
+            depth: self.depth,
         }
     }
 }
@@ -665,8 +671,8 @@ pub struct Field<'a> {
     parent: usize,
     raw: &'a FieldLayout,
     kind: Kind,
-    /// Its struct's [`LayoutRef::vecs`].
-    vecs: usize,
+    /// Its struct's [`LayoutRef::depth`].
+    depth: Depth,
 }
 
 /// What a [`Field`] holds.
@@ -687,27 +693,34 @@ pub enum FieldType<'a> {
 pub struct Elem<'a> {
     set: &'a Layouts,
     kind: Kind,
-    /// How many `Vec`s deep its elements are (1 in a `Vec` that isn't in
-    /// one).
-    vecs: usize,
+    /// How deep its elements are (1 `Vec` in a `Vec` that isn't in one).
+    depth: Depth,
 }
 
 impl<'a> Elem<'a> {
     pub fn ty(self) -> FieldType<'a> {
-        kind_type(self.set, self.kind, self.vecs)
+        kind_type(self.set, self.kind, self.depth)
     }
 
-    /// Whether its elements are more than [`MAX_NESTING`] `Vec`s deep: a
+    /// Whether its elements are more than [`MAX_NESTING`] `Vec`s deep, or
+    /// more than [`MAX_LEVELS`] structs, enums and `Vec`s deep together: a
     /// `Vec` of them that isn't empty is refused (its elements have no
     /// [`view`](Self::view)), as a layout holding itself through a `Vec`
-    /// could otherwise nest as deep as memory allows.
+    /// could otherwise nest as deep as memory allows. (Below an element,
+    /// structs and enums nest at most [`MAX_NESTING`] deep, so a walk
+    /// goes at most `MAX_LEVELS + MAX_NESTING` deep.)
     pub fn nests_too_deep(self) -> bool {
-        self.vecs > MAX_NESTING
+        self.depth.vecs > MAX_NESTING || self.depth.levels > MAX_LEVELS
     }
 
-    /// The error for a value whose `Vec`s nest too deep, `what` naming it.
-    pub fn too_deep(what: &str) -> String {
-        format!("{what} nests `Vec`s more than {MAX_NESTING} deep")
+    /// The error for a `Vec` of these elements that [nests too
+    /// deep](Self::nests_too_deep), `what` naming the value.
+    pub fn too_deep(self, what: &str) -> String {
+        if self.depth.vecs > MAX_NESTING {
+            format!("{what} nests `Vec`s more than {MAX_NESTING} deep")
+        } else {
+            format!("{what} nests structs, enums and `Vec`s more than {MAX_LEVELS} deep")
+        }
     }
 
     /// Its name: `f32`, `Vec2`, `String`, `Vec<u8>`, ...
@@ -746,16 +759,39 @@ impl<'a> Elem<'a> {
     }
 }
 
-fn kind_type(set: &Layouts, kind: Kind, vecs: usize) -> FieldType<'_> {
+/// How deep a value is in the value it's walked from: how many `Vec`s,
+/// and how many structs, enums and `Vec`s together.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Depth {
+    vecs: usize,
+    levels: usize,
+}
+
+fn kind_type(set: &Layouts, kind: Kind, depth: Depth) -> FieldType<'_> {
+    let inner = Depth {
+        levels: depth.levels + 1,
+        ..depth
+    };
     match kind {
         Kind::Scalar(s) => FieldType::Scalar(s),
-        Kind::Struct(index) => FieldType::Struct(LayoutRef { set, index, vecs }),
-        Kind::Enum(index) => FieldType::Enum(LayoutRef { set, index, vecs }),
+        Kind::Struct(index) => FieldType::Struct(LayoutRef {
+            set,
+            index,
+            depth: inner,
+        }),
+        Kind::Enum(index) => FieldType::Enum(LayoutRef {
+            set,
+            index,
+            depth: inner,
+        }),
         Kind::String => FieldType::String,
         Kind::Vec(e) => FieldType::Vec(Elem {
             set,
             kind: set.0.elems[e],
-            vecs: vecs + 1,
+            depth: Depth {
+                vecs: depth.vecs + 1,
+                ..inner
+            },
         }),
         Kind::Handle(a) => FieldType::Handle(&set.0.assets[a]),
     }
@@ -803,7 +839,7 @@ impl<'a> Field<'a> {
     }
 
     pub fn ty(self) -> FieldType<'a> {
-        kind_type(self.set, self.kind, self.vecs)
+        kind_type(self.set, self.kind, self.depth)
     }
 
     pub fn offset(self) -> usize {
@@ -1352,6 +1388,54 @@ mod tests {
             ],
             "contains itself",
         );
+    }
+
+    /// Structs, enums and `Vec`s count together toward [`MAX_LEVELS`]: a
+    /// cycle of 15 layouts closed by a `Vec` goes 16 levels deeper each
+    /// time round, so its fifth `Vec` (5 of [`MAX_NESTING`]) is too deep.
+    #[test]
+    fn a_long_cycle_through_a_vec_stops_at_max_levels() {
+        let n = 15;
+        let layouts: Vec<Layout> = (0..n)
+            .map(|i| {
+                if i + 1 < n {
+                    layout(&format!("L{i}"), 12, &[("n", &format!("L{}", i + 1), 0)])
+                } else {
+                    layout(&format!("L{i}"), 12, &[("kids", "Vec<L0>", 0)])
+                }
+            })
+            .collect();
+        let set = Layouts::new(layouts).unwrap();
+        let bytes = [0u8; 12];
+        let mut view = set.get("L0").unwrap().view(&bytes).unwrap();
+        let mut crossings = 0;
+        loop {
+            match view.fields().next().unwrap().1 {
+                FieldView::Struct(inner) => view = inner,
+                FieldView::Vec(_, elem) => {
+                    crossings += 1;
+                    if elem.nests_too_deep() {
+                        assert!(elem.view(&bytes).is_none());
+                        let err = elem.too_deep("the value");
+                        assert_eq!(
+                            err,
+                            format!(
+                                "the value nests structs, enums and `Vec`s more than \
+                                 {MAX_LEVELS} deep"
+                            )
+                        );
+                        break;
+                    }
+                    let Some(FieldView::Struct(inner)) = elem.view(&bytes) else {
+                        panic!("an `L0`");
+                    };
+                    view = inner;
+                }
+                _ => panic!("a struct or a `Vec`"),
+            }
+        }
+        assert_eq!(crossings, MAX_LEVELS / 16 + 1);
+        assert!(crossings <= MAX_NESTING);
     }
 
     #[test]

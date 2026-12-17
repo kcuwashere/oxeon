@@ -434,7 +434,10 @@ fn mods_own_types_hold_enums() {
         .find(|e| e.contains_id(runner.component.unwrap()))
         .map(|e| e.id())
         .expect("the runner");
-    let value = runner.reflect(app.world(), entity).expect("a value");
+    let value = runner
+        .reflect(app.world(), entity)
+        .unwrap()
+        .expect("a value");
     let ReflectRef::Struct(s) = value.reflect_ref() else {
         panic!("{value:?}")
     };
@@ -473,7 +476,7 @@ fn mods_own_types_hold_enums() {
     assert!(err.contains("no variant `Sleep`"), "{err}");
 
     // Saved by variant name, and loaded into another session.
-    let saved = save_mods(app.world_mut());
+    let saved = save_mods(app.world_mut()).unwrap();
     let value = &saved.entities[0].components[0].value;
     let SavedValue::Struct(fields) = value else {
         panic!("{value:?}")

@@ -1008,7 +1008,10 @@ fn mod_types_are_reflected() {
         .find(|e| e.contains_id(component))
         .map(|e| e.id())
         .expect("the mover");
-    let value = mover.reflect(app.world(), entity).expect("a value");
+    let value = mover
+        .reflect(app.world(), entity)
+        .unwrap()
+        .expect("a value");
     let bevy_reflect::ReflectRef::Struct(s) = value.reflect_ref() else {
         panic!("{value:?}")
     };
@@ -1044,7 +1047,10 @@ fn mod_types_are_reflected() {
     );
 
     // The resource, read and set.
-    let value = ticks.reflect_resource(app.world()).expect("the resource");
+    let value = ticks
+        .reflect_resource(app.world())
+        .unwrap()
+        .expect("the resource");
     let bevy_reflect::ReflectRef::TupleStruct(t) = value.reflect_ref() else {
         panic!("{value:?}")
     };
@@ -1103,7 +1109,7 @@ fn mod_data_is_saved_and_loaded() {
         "{reports:?}"
     );
     first.update();
-    let saved = save_mods(first.world_mut());
+    let saved = save_mods(first.world_mut()).unwrap();
     assert_eq!(saved.entities.len(), 2);
     let json = serde_json::to_string(&saved).unwrap();
     assert!(json.contains("\"hp\":7.0"), "{json}");

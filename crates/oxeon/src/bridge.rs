@@ -1630,7 +1630,7 @@ fn field_value(
             };
             if elem.nests_too_deep() && parts.len > 0 {
                 let what = format!("`{}.{name}`", owner.name());
-                return Err(oxeon_compiler::layout::Elem::too_deep(&what));
+                return Err(elem.too_deep(&what));
             }
             let stride = elem.size();
             let len = parts.len as usize;
@@ -1900,7 +1900,7 @@ fn write_view(
                 return Err(format!("`{}` isn't a `Vec`", what()));
             };
             if elem.nests_too_deep() && !list.is_empty() {
-                return Err(oxeon_compiler::layout::Elem::too_deep(&what()));
+                return Err(elem.too_deep(&what()));
             }
             let len = list.len();
             let stride = elem.size();

@@ -533,7 +533,7 @@ fn a_shared_value_is_saved_once() {
     );
     app.world_mut().resource_mut::<Go>().0 = true;
     frames(&mut app, false, 1);
-    let saved = oxeon::save::save_mods(app.world_mut());
+    let saved = oxeon::save::save_mods(app.world_mut()).unwrap();
     let mut resources: Vec<(String, String)> = saved
         .resources
         .iter()
@@ -881,7 +881,7 @@ fn a_shared_value_saved_laid_out_otherwise_is_skipped() {
     load_mods(&mut app, &dir, &[("a", A, "common@0.1")]);
     app.world_mut().resource_mut::<Go>().0 = true;
     frames(&mut app, false, 2);
-    let mut saved = oxeon::save::save_mods(app.world_mut());
+    let mut saved = oxeon::save::save_mods(app.world_mut()).unwrap();
     let layouts: Vec<(&str, bool)> = saved
         .resources
         .iter()

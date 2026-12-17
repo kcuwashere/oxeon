@@ -76,11 +76,11 @@ fn fonts(
                 old,
                 FontSource::List(vec![FontSource::Generic(GenericFontFamily::Serif)]),
             ]);
-        } else if text.0 == "list" {
-            if let FontSource::List(l) = &mut font.font {
-                l[0] = FontSource::Family("Changed".into());
-                l.push(FontSource::default());
-            }
+        } else if text.0 == "list"
+            && let FontSource::List(l) = &mut font.font
+        {
+            l[0] = FontSource::Family("Changed".into());
+            l.push(FontSource::default());
         }
     }
     if !*done {

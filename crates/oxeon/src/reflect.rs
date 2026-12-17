@@ -195,15 +195,26 @@ impl ModType {
         self.fields.iter().find(|f| f.name == name)
     }
 
-    /// This component's value on `entity`, as a dynamic struct; `None` if
-    /// the entity doesn't have it.
-    pub fn reflect(&self, world: &World, entity: Entity) -> Option<Box<dyn PartialReflect>> {
-        let id = self.component?;
-        let layouts = world.resource::<ModTypes>().layouts.get(&self.mod_path)?;
+    /// This component's value on `entity`, as a dynamic struct; `Ok(None)`
+    /// if the entity doesn't have it. `Err` as [`ModType::value`].
+    pub fn reflect(
+        &self,
+        world: &World,
+        entity: Entity,
+    ) -> Result<Option<Box<dyn PartialReflect>>, String> {
+        let Some(id) = self.component else {
+            return Ok(None);
+        };
+        let Some(layouts) = world.resource::<ModTypes>().layouts.get(&self.mod_path) else {
+            return Ok(None);
+        };
         if let Some(image) = read_owned(world, entity, id) {
             return self.value(&image.bytes, layouts);
         }
-        self.value(&read_bytes(world, entity, id, self.size)?, layouts)
+        match read_bytes(world, entity, id, self.size) {
+            Some(bytes) => self.value(&bytes, layouts),
+            None => Ok(None),
+        }
     }
 
     /// Sets this component's fields on `entity` from `value` (a struct or
@@ -240,14 +251,25 @@ impl ModType {
         }
     }
 
-    /// This resource's value, if the mod added it.
-    pub fn reflect_resource(&self, world: &World) -> Option<Box<dyn PartialReflect>> {
-        let r = mod_resource(world, &self.mod_path, &self.name)?;
-        let layouts = world.resource::<ModTypes>().layouts.get(&self.mod_path)?;
+    /// This resource's value, if the mod added it. `Err` as
+    /// [`ModType::value`].
+    pub fn reflect_resource(
+        &self,
+        world: &World,
+    ) -> Result<Option<Box<dyn PartialReflect>>, String> {
+        let Some(r) = mod_resource(world, &self.mod_path, &self.name) else {
+            return Ok(None);
+        };
+        let Some(layouts) = world.resource::<ModTypes>().layouts.get(&self.mod_path) else {
+            return Ok(None);
+        };
         if let Some(image) = read_image(world, r.entity, r.id) {
             return self.value(&image.bytes, layouts);
         }
-        self.value(&read_bytes(world, r.entity, r.id, r.size)?, layouts)
+        match read_bytes(world, r.entity, r.id, r.size) {
+            Some(bytes) => self.value(&bytes, layouts),
+            None => Ok(None),
+        }
     }
 
     /// Sets this resource's fields from `value`, as [`ModType::apply`].
@@ -279,8 +301,19 @@ impl ModType {
     /// For a value owning memory, `bytes` go on with what it owns, its
     /// `String`s and `Vec`s pointing there by offset (as the host keeps
     /// it).
-    pub fn value(&self, bytes: &[u8], layouts: &Layouts) -> Option<Box<dyn PartialReflect>> {
-        Some(read_value(self.layout(layouts)?.view(bytes)?, bytes))
+    /// `Err` for a value the host can't walk whole
+    /// ([`Elem::nests_too_deep`](oxeon_compiler::layout::Elem::nests_too_deep)).
+    pub fn value(
+        &self,
+        bytes: &[u8],
+        layouts: &Layouts,
+    ) -> Result<Option<Box<dyn PartialReflect>>, String> {
+        let Some(view) = self.layout(layouts).and_then(|l| l.view(bytes)) else {
+            return Ok(None);
+        };
+        read_value(view, bytes)
+            .map(Some)
+            .map_err(|e| format!("`{}`: {e}", self.path))
     }
 
     /// Its layout in `layouts` (its mod's).
@@ -487,7 +520,12 @@ fn migrate(world: &mut World, mod_path: &str, old_types: &[ModType], old_fit: &c
                 return out;
             };
             // (Plain values: what owns memory isn't moved, below.)
-            let saved = migrated(world, &new.path, &to_saved(old_value, bytes));
+            // (Plain values hold no `Vec`, so always save.)
+            let Ok(saved) = to_saved(old_value, bytes) else {
+                report.mismatched.push(new.path.clone());
+                return out;
+            };
+            let saved = migrated(world, &new.path, &saved);
             let mut new_value = new_layout.view_mut(&mut out).expect("its size");
             from_saved(
                 &mut new_value,
@@ -802,53 +840,54 @@ pub(crate) fn heap_str(heap: &[u8], parts: HeapParts) -> Option<&str> {
 /// A struct's value from its bytes: a dynamic struct (or tuple struct),
 /// with dynamic structs for struct fields, dynamic enums for enum
 /// fields, `String`s and dynamic lists for `String`s and `Vec`s (whose
-/// contents are in `heap`, by offset).
-fn read_value(value: View<'_, '_>, heap: &[u8]) -> Box<dyn PartialReflect> {
+/// contents are in `heap`, by offset). `Err` for a non-empty `Vec` nesting
+/// deeper than the host walks ([`Elem::nests_too_deep`](oxeon_compiler::layout::Elem::nests_too_deep)).
+fn read_value(value: View<'_, '_>, heap: &[u8]) -> Result<Box<dyn PartialReflect>, String> {
     let field = |bytes| read_field(bytes, heap);
     let layout = value.layout();
     if layout.is_enum() {
         // (A tag no variant has: a value its type can't have.)
         let Some((variant, fields)) = value.variant_fields() else {
-            return Box::new(());
+            return Ok(Box::new(()));
         };
         let built = if variant.fields().len() == 0 {
             DynamicVariant::Unit
         } else if variant.is_tuple() {
             let mut t = DynamicTuple::default();
             for (_, bytes) in fields {
-                t.insert_boxed(field(bytes));
+                t.insert_boxed(field(bytes)?);
             }
             DynamicVariant::Tuple(t)
         } else {
             let mut s = DynamicStruct::default();
             for (f, bytes) in fields {
-                s.insert_boxed(f.name().to_owned(), field(bytes));
+                s.insert_boxed(f.name().to_owned(), field(bytes)?);
             }
             DynamicVariant::Struct(s)
         };
-        return Box::new(DynamicEnum::new(variant.name(), built));
+        return Ok(Box::new(DynamicEnum::new(variant.name(), built)));
     }
     if layout.fields().next().is_some_and(|f| f.name() == "0") {
         let mut s = DynamicTupleStruct::default();
         for (_, bytes) in value.fields() {
-            s.insert_boxed(field(bytes));
+            s.insert_boxed(field(bytes)?);
         }
-        Box::new(s)
+        Ok(Box::new(s))
     } else {
         let mut s = DynamicStruct::default();
         for (f, bytes) in value.fields() {
-            s.insert_boxed(f.name().to_owned(), field(bytes));
+            s.insert_boxed(f.name().to_owned(), field(bytes)?);
         }
-        Box::new(s)
+        Ok(Box::new(s))
     }
 }
 
 /// A field's (or a `Vec`'s element's) value. A value its type can't have
 /// (a `char` that isn't one, a `String` that isn't UTF-8 or isn't in
-/// `heap`) is `()`.
-fn read_field(bytes: FieldView<'_, '_>, heap: &[u8]) -> Box<dyn PartialReflect> {
-    match bytes {
-        FieldView::Struct(inner) | FieldView::Enum(inner) => read_value(inner, heap),
+/// `heap`) is `()`. `Err` as [`read_value`].
+fn read_field(bytes: FieldView<'_, '_>, heap: &[u8]) -> Result<Box<dyn PartialReflect>, String> {
+    Ok(match bytes {
+        FieldView::Struct(inner) | FieldView::Enum(inner) => read_value(inner, heap)?,
         FieldView::Scalar(s, b) => crate::values::read(s, b).unwrap_or_else(|_| Box::new(())),
         // A handle as the id the mod holds.
         FieldView::Handle(id, _) => Box::new(id),
@@ -858,18 +897,21 @@ fn read_field(bytes: FieldView<'_, '_>, heap: &[u8]) -> Box<dyn PartialReflect> 
         },
         FieldView::Vec(parts, elem) => {
             let Some(elems) = heap_elems(heap, parts, elem.size()) else {
-                return Box::new(());
+                return Ok(Box::new(()));
             };
+            if elem.nests_too_deep() && parts.len > 0 {
+                return Err(elem.too_deep("the value"));
+            }
             let mut list = DynamicList::default();
             for b in elems {
                 match elem.view(b) {
-                    Some(v) => list.push_box(read_field(v, heap)),
-                    None => return Box::new(()),
+                    Some(v) => list.push_box(read_field(v, heap)?),
+                    None => return Ok(Box::new(())),
                 }
             }
             Box::new(list)
         }
-    }
+    })
 }
 
 /// Writes the fields `value` has into `out`. An enum takes `value`'s
@@ -968,7 +1010,7 @@ fn write_slot(
                 _ => return Err(wrong()),
             };
             if elem.nests_too_deep() && !items.is_empty() {
-                return Err(oxeon_compiler::layout::Elem::too_deep(what));
+                return Err(elem.too_deep(what));
             }
             let size = elem.size();
             let n = items.len().saturating_mul(size);
