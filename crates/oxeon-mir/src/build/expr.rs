@@ -296,6 +296,33 @@ impl Builder<'_> {
         self.coerced(e.span, value, call)
     }
 
+    /// Whether `e` names a variable (`r`). (Not a field: `&mut *w.v`
+    /// would hold all of `w`'s loans, where `w.v` holds its field's.)
+    pub(super) fn is_place_path(e: &ast::Expr) -> bool {
+        matches!(strip_parens(e).kind, ExprKind::Path(_))
+    }
+
+    /// A call's argument; a `&mut` variable followed by more arguments
+    /// (`g(r, { r.push(2); 0 })`) is reborrowed (`&mut *r`) before they
+    /// are evaluated, as rustc does, so a borrow of `*r` in them is E0499.
+    pub(super) fn mut_ref_arg(&mut self, a: &ast::Expr, later: bool) -> Result<Operand> {
+        if !later || !Self::is_place_path(a) {
+            return self.expr(a);
+        }
+        let Ty::Ref(true, inner) = self.ty(a)? else {
+            return self.expr(a);
+        };
+        let saved = std::mem::replace(&mut self.span, a.span);
+        let place = self.place_or_temp(a).map(|mut p| {
+            p.projection.push(Projection::Deref);
+            let r = self.temp(Ty::Ref(true, inner));
+            self.assign(Place::local(r), Rvalue::Ref(true, p));
+            Operand::Copy(Place::local(r))
+        });
+        self.span = saved;
+        self.coerced(a.span, place?, false)
+    }
+
     /// `value`, the expression at `span`, with the coercion the checker
     /// found for it applied (`&Vec<T>` as `&[T]`, `Box<T>` as `Box<dyn
     /// Trait>`, ...). `call`: whether it's a call, which converts an array
@@ -871,7 +898,8 @@ impl Builder<'_> {
                 }
                 let args = args
                     .iter()
-                    .map(|a| self.expr(a))
+                    .enumerate()
+                    .map(|(i, a)| self.mut_ref_arg(a, i + 1 < args.len()))
                     .collect::<Result<Vec<_>>>()?;
                 Ok(self.call(def, args, ty, e.span))
             }
@@ -1199,10 +1227,25 @@ impl Builder<'_> {
                     // `v.swap(0, v.len() - 1)` is E0502, as in rustc.
                     let through_deref_mut =
                         by_ref == Some(true) && self.slice_method_on_vec(def, &target);
+                    // `r.push({ r.push(1); 2 })` with `r: &mut Vec<i32>`:
+                    // rustc reborrows a `&mut` receiver (`&mut *r`) in two
+                    // phases, so a `&mut` borrow of `*r` in the arguments is
+                    // E0499 while a read (`r.push(r.len())`) isn't. A
+                    // `&self` method on it takes `&*r`, a shared reborrow
+                    // (`q.grow(q.size())` on a `q: &mut dyn Sh` reads it).
+                    let reborrow = matches!(layers.as_slice(), [Ty::Ref(true, _)])
+                        && Self::is_place_path(receiver)
+                        && match by_ref {
+                            Some(true) => !args.is_empty(),
+                            Some(false) => true,
+                            None => false,
+                        };
                     match (layers.as_slice(), by_ref) {
                         // `x.f()` with `&self` on a `&T`: the reference itself.
                         // (With `self`, the value is read from behind it, below.)
-                        ([Ty::Ref(..)], Some(_)) if !through_deref_mut => self.expr(receiver)?,
+                        ([Ty::Ref(..)], Some(_)) if !through_deref_mut && !reborrow => {
+                            self.expr(receiver)?
+                        }
                         ([], None) => self.expr(receiver)?,
                         (_, by_ref) => {
                             let mut place = self.receiver_place(receiver, by_ref == Some(true))?;
