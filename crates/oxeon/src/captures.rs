@@ -462,8 +462,8 @@ impl ArcStore {
                 }
                 if self.busy != Busy::Free {
                     let r = self.released.entry(id).or_default();
-                    r.strong += less.strong;
-                    r.weak += less.weak;
+                    r.strong = r.strong.saturating_add(less.strong);
+                    r.weak = r.weak.saturating_add(less.weak);
                 }
             }
         }
