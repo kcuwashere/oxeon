@@ -140,7 +140,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
             }
             ast::MacroArgs::Repeat { value, count } => {
-                let t = self.expr(value);
+                if let Some(expected) = &expected_elem {
+                    self.unify(&elem, expected);
+                }
+                let t = match &expected_elem {
+                    Some(expected) => self.expr_expecting(value, expected),
+                    None => self.expr(value),
+                };
                 self.coerce(&t, &elem, value.span);
                 let c = self.expr(count);
                 self.coerce(&c, &Ty::Int(IntTy::Usize), count.span);

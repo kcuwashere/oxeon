@@ -1437,6 +1437,21 @@ pub mod iter {
             Some(s)
         }
     }
+    impl<'a, T> DoubleEndedIterator for Chunks<'a, T> {
+        type Item = &'a [T];
+        fn next_back(&mut self) -> Option<&'a [T]> {
+            if self.i >= self.len {
+                return None;
+            }
+            let rem = (self.len - self.i) % self.size;
+            let n = if rem == 0 { self.size } else { rem };
+            self.len -= n;
+            Some(__slice_from(self.ptr + self.len * __size_of::<T>(), n))
+        }
+    }
+    impl<'a, T> ExactSizeIterator for Chunks<'a, T> {
+        fn len(&self) -> usize { (self.len - self.i + self.size - 1) / self.size }
+    }
     /// Pieces of a list to change: `v.chunks_mut(2)`.
     pub struct ChunksMut<'a, T> { pub ptr: usize, pub len: usize, pub size: usize, pub i: usize }
     impl<'a, T> Iterator for ChunksMut<'a, T> {
@@ -1450,6 +1465,21 @@ pub mod iter {
             self.i += n;
             Some(s)
         }
+    }
+    impl<'a, T> DoubleEndedIterator for ChunksMut<'a, T> {
+        type Item = &'a mut [T];
+        fn next_back(&mut self) -> Option<&'a mut [T]> {
+            if self.i >= self.len {
+                return None;
+            }
+            let rem = (self.len - self.i) % self.size;
+            let n = if rem == 0 { self.size } else { rem };
+            self.len -= n;
+            Some(__slice_from_mut(self.ptr + self.len * __size_of::<T>(), n))
+        }
+    }
+    impl<'a, T> ExactSizeIterator for ChunksMut<'a, T> {
+        fn len(&self) -> usize { (self.len - self.i + self.size - 1) / self.size }
     }
     /// `v.chunks_exact(n)`: pieces of exactly `n` elements; what's left
     /// over is `remainder()`.

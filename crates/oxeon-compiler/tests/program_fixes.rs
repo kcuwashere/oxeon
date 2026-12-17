@@ -3042,3 +3042,48 @@ fn main() {
 "##;
     assert_eq!(run(src), "9 a!?+ b!#\n");
 }
+
+/// `chunks` and `chunks_mut` from the back (`rev`, `next_back`) and their
+/// `len()`, and `vec![&s; 3]` as a `Vec<&str>`.
+#[test]
+fn chunks_from_the_back_and_vec_repeat_coerces() {
+    let src = r#"fn main() {
+    let mut v = [1, 2, 3, 4, 5];
+    for c in v.chunks_mut(2).rev() { c[0] += 10; }
+    let mut it = v.chunks_mut(2);
+    println!("{}", it.len());
+    if let Some(last) = it.next_back() { last[0] = 0; }
+    println!("{} {:?}", it.len(), it.next());
+    let r: Vec<&[i32]> = v.chunks(2).rev().collect();
+    println!("{:?} {} {}", r, v.chunks(2).len(), v.chunks(5).len());
+    let mut w = [1, 2, 3, 4];
+    for c in w.chunks_mut(2).rev() { c[1] = 0; }
+    println!("{:?}", w);
+    let s = String::from("hi");
+    let rep: Vec<&str> = vec![&s; 3];
+    let mut a = [7u8; 2];
+    let one: Vec<&mut [u8]> = vec![&mut a];
+    println!("{:?} {:?}", rep, one);
+}
+"#;
+    assert_eq!(
+        run(src),
+        "3\n2 Some([11, 2])\n[[0], [13, 4], [11, 2]] 3 1\n[1, 0, 3, 0]\n[\"hi\", \"hi\", \"hi\"] [[7, 7]]\n"
+    );
+}
+
+/// A `&[T; N]` never becomes a `&mut [T]` (rustc's E0308), in `vec!` or
+/// a `let`.
+#[test]
+fn shared_array_ref_is_not_a_mut_slice() {
+    for src in [
+        "fn main() { let a = [1, 2]; let v: Vec<&mut [i32]> = vec![&a]; let _ = v; }",
+        "fn main() { let b = [1, 2]; let w: &mut [i32] = &b; let _ = w; }",
+    ] {
+        let errors = errors(src);
+        assert!(
+            errors.iter().any(|e| e.contains("mismatched types")),
+            "{src}\n{errors:?}"
+        );
+    }
+}

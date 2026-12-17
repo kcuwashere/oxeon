@@ -238,13 +238,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
             // A function, or a closure that captures nothing, where a
             // `fn` pointer is expected.
             (Ty::FnDef(..) | Ty::Closure(..), Ty::FnPtr(ps, r)) => self.fn_pointer(&a, ps, r, span),
+            // `&[T; N]` where `&[T]` is expected (`&mut` to `&mut` or `&`,
+            // never `&` to `&mut`).
+            (Ty::Ref(am, ai), Ty::Ref(em, ei))
+                if (*am || !*em)
+                    && let (Ty::Array(x, _), Ty::Slice(y)) =
+                        (self.shallow(ai), self.shallow(ei)) =>
+            {
+                self.unify(&x, &y)
+            }
             // `&mut T` where `&T` is expected.
             (Ty::Ref(true, ai), Ty::Ref(false, ei)) => self.unify(ai, ei),
-            // `&[T; N]` where `&[T]` is expected.
-            (Ty::Ref(_, ai), Ty::Ref(_, ei)) => match (self.shallow(ai), self.shallow(ei)) {
-                (Ty::Array(x, _), Ty::Slice(y)) => self.unify(&x, &y),
-                _ => self.unify(&e, &a),
-            },
             _ => self.unify(&e, &a),
         };
         if !ok {
