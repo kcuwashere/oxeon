@@ -1265,6 +1265,7 @@ pub mod std {
         /// A queue that can grow and shrink at both ends (Rust's `VecDeque`).
         /// (Adding or taking at the front moves the others along.)
         #[derive(Clone)]
+        #[lang = "vec_deque"]
         pub struct VecDeque<T> {
             items: crate::Vec<T>,
         }
@@ -1427,6 +1428,7 @@ pub mod std {
 
         /// A queue that gives its largest value first (Rust's `BinaryHeap`).
         #[derive(Clone)]
+        #[lang = "binary_heap"]
         pub struct BinaryHeap<T> {
             items: crate::Vec<T>,
         }
@@ -1542,6 +1544,7 @@ pub mod std {
         /// entries from the smallest key. (A sorted list: finding is
         /// quick, adding moves the entries after it along.)
         #[derive(Clone)]
+        #[lang = "btree_map"]
         pub struct BTreeMap<K, V> {
             entries: crate::Vec<(K, V)>,
         }
@@ -2128,6 +2131,7 @@ pub mod std {
         /// A set kept in order (Rust's `BTreeSet`): iterating gives the
         /// values from the smallest.
         #[derive(Clone)]
+        #[lang = "btree_set"]
         pub struct BTreeSet<T> {
             items: crate::Vec<T>,
         }
@@ -3844,8 +3848,19 @@ pub mod std {
 
         /// A value that can be replaced through a shared reference (`get`
         /// and `set`), as Rust's `Cell`.
+        #[lang = "cell"]
         pub struct Cell<T> {
             value: T,
+        }
+
+        impl<T: crate::Default> crate::Default for Cell<T> {
+            /// `Cell::new(T::default())`.
+            fn default() -> Cell<T> { Cell::new(T::default()) }
+        }
+
+        impl<T: crate::Default> crate::Default for RefCell<T> {
+            /// `RefCell::new(T::default())`.
+            fn default() -> RefCell<T> { RefCell::new(T::default()) }
         }
 
         impl<T> crate::From<T> for Cell<T> {
@@ -3895,6 +3910,7 @@ pub mod std {
         /// A value borrowed through a shared reference, with the borrow
         /// rules checked as the program runs (Rust's `RefCell`): any number
         /// of `borrow()`s, or one `borrow_mut()`; anything else panics.
+        #[lang = "ref_cell"]
         pub struct RefCell<T: ?Sized> {
             /// Shared borrows (more than 0), a unique one (-1), or none.
             borrows: Cell<isize>,
@@ -4338,6 +4354,7 @@ pub mod std {
 
         /// A value owned by every `Rc` that points to it (`Rc::clone`
         /// makes another), dropped when the last one is (Rust's `Rc`).
+        #[lang = "rc"]
         pub struct Rc<T: ?Sized> {
             /// A wide pointer for an `Rc<dyn Trait>`, with the method table.
             ptr: &'static RcBox<T>,

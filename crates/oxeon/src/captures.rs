@@ -229,6 +229,69 @@ pub(crate) fn save_within(
                     }
                 }
             }
+            HeapNode::Table { key, value } => {
+                let field = |offset: u32| at + offset as usize;
+                let (states, keys, values, cap_at) = (
+                    field(HeapNode::TABLE_STATES),
+                    field(HeapNode::TABLE_KEYS),
+                    field(HeapNode::TABLE_VALUES),
+                    field(HeapNode::TABLE_CAP),
+                );
+                let (ptr, len) = (word(&image.bytes, states)?, word(&image.bytes, states + 4)?);
+                word(&image.bytes, states + 8)?;
+                let cap = word(&image.bytes, cap_at)?;
+                if len != cap {
+                    return Err(format!(
+                        "the captures hold a map of {cap} slots with {len} states"
+                    ));
+                }
+                if cap == 0 {
+                    for at in [states, states + 8, keys, values] {
+                        set_word(&mut image.bytes, at, 0)?;
+                    }
+                    continue;
+                }
+                let n = |s: u32| {
+                    (cap as usize)
+                        .checked_mul(s as usize)
+                        .filter(|&n| n <= room)
+                        .ok_or_else(too_much)
+                };
+                let (kn, vn) = (n(key.size)?, n(value.size)?);
+                // The states take a byte each: checked before they're read,
+                // since keys and values of no bytes bound nothing.
+                if (cap as usize) > room.saturating_sub(image.room().saturating_add(empty)) {
+                    return Err(too_much());
+                }
+                mem.charge(cap as usize)?;
+                let flags = mem.read(ptr, cap as usize)?;
+                let to = append(&mut image.bytes, &flags, 1)?;
+                set_word(&mut image.bytes, states, to as u32)?;
+                set_word(&mut image.bytes, states + 8, cap)?;
+                image.relocs.push(states as u32);
+                let mut slots = [(keys, key, kn, 0usize), (values, value, vn, 0usize)];
+                for (at, s, n, to) in &mut slots {
+                    let block = mem.read(word(&image.bytes, *at)?, *n)?;
+                    *to = append(&mut image.bytes, &block, s.align)?;
+                    set_word(&mut image.bytes, *at, *to as u32)?;
+                    image.relocs.push(*at as u32);
+                }
+                for i in (0..cap as usize).rev() {
+                    if flags[i] != 1 {
+                        continue;
+                    }
+                    for (_, s, _, to) in slots.iter().rev() {
+                        if let Some(elem) = s.elem {
+                            // Bounded here, not only at the next step: a
+                            // map adds up to two per slot.
+                            if work.len() >= room {
+                                return Err("the captures' shape doesn't end".to_owned());
+                            }
+                            work.push((elem, to + i * s.size as usize));
+                        }
+                    }
+                }
+            }
             HeapNode::Box { size, align, inner } => {
                 let ptr = word(&image.bytes, at)?;
                 if *size == 0 {
@@ -791,7 +854,7 @@ pub(crate) fn layout_shape(layout: LayoutRef<'_>) -> HeapShape {
             HeapNode::Vec { elem: Some(e), .. } | HeapNode::Box { inner: Some(e), .. } => {
                 *e = swap(*e)
             }
-            HeapNode::Vec { .. } | HeapNode::Box { .. } => {}
+            HeapNode::Vec { .. } | HeapNode::Box { .. } | HeapNode::Table { .. } => {}
         }
     }
     HeapShape { nodes }
@@ -801,6 +864,7 @@ pub(crate) fn layout_shape(layout: LayoutRef<'_>) -> HeapShape {
 mod tests {
     use super::*;
     use crate::events::{Room, SharedObserverCounts, reserve_observers, take_bytes, take_reserved};
+    use oxeon_compiler::Slots;
 
     /// A closure observer's captures waiting for their drop still count
     /// against the mod's room: an `observe` is refused until the drop has
@@ -865,5 +929,66 @@ mod tests {
         let e = save(&shape, vec![0; 8], &mut mem).unwrap_err();
         assert!(e.contains("doesn't end"), "{e}");
         assert!(shape.check().is_err());
+    }
+
+    /// A map's value as the library lays it out: its states at `ptr`, its
+    /// keys and values at 0, `cap` slots.
+    fn map_root(ptr: u32, cap: u32) -> Vec<u8> {
+        let mut root = vec![0u8; 24];
+        for (at, w) in [(0, ptr), (4, cap), (8, cap), (20, cap)] {
+            root[at..at + 4].copy_from_slice(&u32::to_le_bytes(w));
+        }
+        root
+    }
+
+    fn map_shape(elem: Option<u32>) -> HeapShape {
+        let slots = Slots {
+            size: 0,
+            align: 1,
+            elem,
+        };
+        HeapShape {
+            nodes: vec![
+                HeapNode::Table {
+                    key: slots,
+                    value: slots,
+                },
+                HeapNode::Fields(Vec::new()),
+            ],
+        }
+    }
+
+    /// A tampered module's map of slots of no bytes that still name a
+    /// node, every slot holding an entry: the walk stops as its waiting
+    /// values pass the room, not after one per slot.
+    #[test]
+    fn a_tampered_map_of_empty_slots_stops_the_walk() {
+        let shape = map_shape(Some(1));
+        assert!(shape.check().is_err());
+        let cap = MAX_CAPTURE_BYTES - 64;
+        let mut mem = crate::heap::Bytes {
+            base: 0,
+            bytes: vec![1; cap],
+            left: usize::MAX,
+        };
+        let e = save(&shape, map_root(0, cap as u32), &mut mem).unwrap_err();
+        assert!(e.contains("doesn't end"), "{e}");
+    }
+
+    /// A `HashMap<(), ()>` claiming more slots than the room: refused
+    /// before its states are read.
+    #[test]
+    fn a_map_of_more_slots_than_the_room_is_refused_unread() {
+        let shape = map_shape(None);
+        shape.check().unwrap();
+        let cap = 4 * MAX_CAPTURE_BYTES;
+        let mut mem = crate::heap::Bytes {
+            base: 0,
+            bytes: vec![1; cap],
+            left: usize::MAX,
+        };
+        let e = save(&shape, map_root(0, cap as u32), &mut mem).unwrap_err();
+        assert_eq!(e, too_much());
+        assert_eq!(mem.left, usize::MAX, "nothing read");
     }
 }

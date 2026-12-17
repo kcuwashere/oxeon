@@ -625,8 +625,11 @@ fn local_param(
 ) -> Result<SystemParam> {
     let mut heap = HeapShapes::new(res, types, lcx);
     if let Err(why) = heap.node(ty) {
+        if let Some(refused) = heap.refused {
+            return Err(format!("takes `Local<{}>`: {refused}", ty.display(res)));
+        }
         return Err(format!(
-            "takes `Local<{}>`: a `Local` holds numbers, `bool`, `char`, `Entity`, `String`, `Vec`, `Box`, `Option` and the mod's own structs and enums of them yet{why}",
+            "takes `Local<{}>`: a `Local` holds numbers, `bool`, `char`, `Entity`, `String`, `Vec`, `Box`, `Option`, the collections (`HashMap`, `VecDeque`, `BTreeMap`, ..), `Cell`, `RefCell` and the mod's own structs and enums of them yet{why}",
             ty.display(res)
         ));
     }
@@ -673,12 +676,19 @@ pub(crate) fn observer_candidate<'a>(
         true => "a closure observing an entity",
         false => "a closure run as a system",
     };
-    let mut heap = HeapShapes::new(res, types, lcx);
+    let mut heap = HeapShapes::new(res, types, lcx).sync();
     for capture in &info.captures {
         let ty = types.normalize(&capture.stored_ty());
         if let Err(why) = heap.node(&ty) {
+            if let Some(refused) = heap.refused {
+                return Err(format!(
+                    "captures `{}`, a `{}`: {refused}",
+                    capture.name(res),
+                    ty.display(res)
+                ));
+            }
             return Err(format!(
-                "captures `{}`, a `{}`: {what} captures numbers, `bool`, `char`, `Entity`, `String`, `Vec`, `Box`, `Option` and the mod's own structs and enums of them yet{why}",
+                "captures `{}`, a `{}`: {what} captures numbers, `bool`, `char`, `Entity`, `String`, `Vec`, `Box`, `Option`, the collections (`HashMap`, `VecDeque`, `BTreeMap`, ..), `Cell`, `RefCell` and the mod's own structs and enums of them yet{why}",
                 capture.name(res),
                 ty.display(res)
             ));
@@ -737,14 +747,29 @@ fn pat_name(p: &ast::Pat) -> String {
     }
 }
 
+/// The library's types kept by their fields, as the module's own are:
+/// each holds only `Vec`s (and `HashMap`s, `Cell`s) of its parameters.
+const KEPT_BY_FIELDS: [oxeon_types::LangItem; 9] = [
+    oxeon_types::LangItem::Option,
+    oxeon_types::LangItem::Result,
+    oxeon_types::LangItem::HashSet,
+    oxeon_types::LangItem::VecDeque,
+    oxeon_types::LangItem::BinaryHeap,
+    oxeon_types::LangItem::BTreeMap,
+    oxeon_types::LangItem::BTreeSet,
+    oxeon_types::LangItem::Cell,
+    oxeon_types::LangItem::RefCell,
+];
+
 /// The [`HeapShape`](crate::HeapShape) of a closure observer's
 /// captures, worked out type by type: what the host follows to copy
 /// them whole between calls (each call's heap is freed after it).
 /// Pointers are followed only in the types known to own what they point
-/// to (`String`, `Vec`, `Box`), through `Option`, `Result`, tuples,
-/// arrays and the module's own structs and enums; any other type of the
-/// library's or the game's must be plain data (`Copy`, no references),
-/// as a pointer in it (an `Rc`'s, a map's buckets) would dangle.
+/// to (`String`, `Vec`, `Box`, `HashMap`'s slots), through tuples, arrays,
+/// the module's own structs and enums and the library's types made of
+/// those ([`KEPT_BY_FIELDS`]: `Option`, `VecDeque`, `RefCell`, ..); any
+/// other type of the library's or the game's must be plain data (`Copy`,
+/// no references), as a pointer in it (an `Rc`'s) would dangle.
 struct HeapShapes<'r, 'l> {
     res: &'r Resolution,
     types: &'r TypeckResults,
@@ -755,6 +780,12 @@ struct HeapShapes<'r, 'l> {
     nodes: Vec<Option<crate::HeapNode>>,
     /// Each type's node, `None` for plain data.
     seen: HashMap<Ty, Option<u32>>,
+    /// What the value must be, as Rust's Bevy asks: `Send + Sync` for a
+    /// closure it runs (`true`), `Send` for a `Local<T>`.
+    sync: bool,
+    /// Why rustc refuses the value, when it does (a type that isn't
+    /// `Send`, or `Sync` for a closure): the whole refusal.
+    refused: Option<String>,
 }
 
 impl<'r, 'l> HeapShapes<'r, 'l> {
@@ -766,7 +797,15 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
             drops: false,
             nodes: Vec::new(),
             seen: HashMap::default(),
+            sync: false,
+            refused: None,
         }
+    }
+
+    /// For a closure Bevy runs (a system or an observer): `Send + Sync`.
+    fn sync(mut self) -> Self {
+        self.sync = true;
+        self
     }
 
     /// The closure value's shape, its node first (the root the host
@@ -800,6 +839,13 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
                     crate::HeapNode::Array { elem, .. } => *elem = swap(*elem),
                     crate::HeapNode::Vec { elem: Some(e), .. } => *e = swap(*e),
                     crate::HeapNode::Box { inner: Some(e), .. } => *e = swap(*e),
+                    crate::HeapNode::Table { key, value } => {
+                        for s in [key, value] {
+                            if let Some(e) = &mut s.elem {
+                                *e = swap(*e);
+                            }
+                        }
+                    }
                     crate::HeapNode::Vec { .. } | crate::HeapNode::Box { .. } => {}
                 }
             }
@@ -815,106 +861,186 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
         }
         let (res, lcx) = (self.res, self.lcx);
         let lang = |item| res.lang(item);
+        // `std::rc::Weak`: `Rc`'s neighbour (`std::sync::Weak` is `Arc`'s).
+        let is_rc_weak = |d: DefId| {
+            res.def(d).name == "Weak"
+                && lang(oxeon_types::LangItem::Rc).is_some_and(|rc| {
+                    res.def(rc).parent.is_some() && res.def(rc).parent == res.def(d).parent
+                })
+        };
         let layout = |ty: &Ty| lcx.layout(ty).map_err(|e| format!(": it {e}"));
-        let found =
-            match ty {
-                Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => None,
-                Ty::Box(inner) => {
-                    if matches!(inner.as_ref(), Ty::Dyn(..) | Ty::Str | Ty::Slice(_))
-                        || lcx.layout(ty).is_ok_and(|l| l.size != 4)
-                    {
-                        return Err(format!(" (`{}` isn't sized)", inner.display(res)));
-                    }
-                    let l = layout(inner)?;
-                    let me = self.reserve(ty);
-                    let inner = self.node(inner)?;
-                    self.fill(
-                        ty,
-                        me,
-                        Some(crate::HeapNode::Box {
-                            size: l.size,
-                            align: l.align,
-                            inner,
-                        }),
-                    )
+        let found = match ty {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => None,
+            Ty::Box(inner) => {
+                if matches!(inner.as_ref(), Ty::Dyn(..) | Ty::Str | Ty::Slice(_))
+                    || lcx.layout(ty).is_ok_and(|l| l.size != 4)
+                {
+                    return Err(format!(" (`{}` isn't sized)", inner.display(res)));
                 }
-                Ty::Adt(d, _) if Some(*d) == lang(oxeon_types::LangItem::String) => {
-                    let me = self.reserve(ty);
-                    self.fill(
-                        ty,
-                        me,
-                        Some(crate::HeapNode::Vec {
-                            size: 1,
-                            align: 1,
-                            elem: None,
-                        }),
-                    )
+                let l = layout(inner)?;
+                let me = self.reserve(ty);
+                let inner = self.node(inner)?;
+                self.fill(
+                    ty,
+                    me,
+                    Some(crate::HeapNode::Box {
+                        size: l.size,
+                        align: l.align,
+                        inner,
+                    }),
+                )
+            }
+            Ty::Adt(d, _) if Some(*d) == lang(oxeon_types::LangItem::String) => {
+                let me = self.reserve(ty);
+                self.fill(
+                    ty,
+                    me,
+                    Some(crate::HeapNode::Vec {
+                        size: 1,
+                        align: 1,
+                        elem: None,
+                    }),
+                )
+            }
+            Ty::Adt(d, args) if Some(*d) == lang(oxeon_types::LangItem::Vec) => {
+                let elem_ty = args.first().ok_or(": a `Vec` without its type")?;
+                let l = layout(elem_ty)?;
+                let me = self.reserve(ty);
+                let elem = self.node(elem_ty)?;
+                self.fill(
+                    ty,
+                    me,
+                    Some(crate::HeapNode::Vec {
+                        size: l.size,
+                        align: l.align,
+                        elem,
+                    }),
+                )
+            }
+            Ty::Adt(d, args) if Some(*d) == lang(oxeon_types::LangItem::HashMap) => {
+                let (Some(k), Some(v)) = (args.first(), args.get(1)) else {
+                    return Err(": a `HashMap` without its types".to_owned());
+                };
+                // The host reads the map's fields where the library
+                // puts them ([`crate::HeapNode::Table`]).
+                let l = layout(ty)?;
+                let crate::layout::Shape::Struct(fields) = &l.shape else {
+                    return Err(": a `HashMap` laid out as no struct".to_owned());
+                };
+                let at = |name: &str| fields.iter().find(|f| f.name == name).map(|f| f.offset);
+                if [
+                    ("states", crate::HeapNode::TABLE_STATES),
+                    ("keys", crate::HeapNode::TABLE_KEYS),
+                    ("values", crate::HeapNode::TABLE_VALUES),
+                    ("cap", crate::HeapNode::TABLE_CAP),
+                ]
+                .iter()
+                .any(|(name, offset)| at(name) != Some(*offset))
+                {
+                    return Err(": a `HashMap` laid out as the host doesn't read it".to_owned());
                 }
-                Ty::Adt(d, args) if Some(*d) == lang(oxeon_types::LangItem::Vec) => {
-                    let elem_ty = args.first().ok_or(": a `Vec` without its type")?;
-                    let l = layout(elem_ty)?;
-                    let me = self.reserve(ty);
-                    let elem = self.node(elem_ty)?;
-                    self.fill(
-                        ty,
-                        me,
-                        Some(crate::HeapNode::Vec {
-                            size: l.size,
-                            align: l.align,
-                            elem,
-                        }),
-                    )
-                }
-                Ty::Adt(d, _)
-                    if !(lcx.names.is_own(*d, res)
-                        || [oxeon_types::LangItem::Option, oxeon_types::LangItem::Result]
+                let (kl, vl) = (layout(k)?, layout(v)?);
+                let me = self.reserve(ty);
+                let key = self.node(k)?;
+                let value = self.node(v)?;
+                self.fill(
+                    ty,
+                    me,
+                    Some(crate::HeapNode::Table {
+                        key: crate::Slots {
+                            size: kl.size,
+                            align: kl.align,
+                            elem: key,
+                        },
+                        value: crate::Slots {
+                            size: vl.size,
+                            align: vl.align,
+                            elem: value,
+                        },
+                    }),
+                )
+            }
+            Ty::Adt(d, _)
+                if Some(*d) == lang(oxeon_types::LangItem::Rc)
+                    || is_rc_weak(*d)
+                    || (self.sync
+                        && [oxeon_types::LangItem::Cell, oxeon_types::LangItem::RefCell]
                             .iter()
                             .any(|l| lang(*l) == Some(*d))) =>
+            {
+                let (how, bound) = match self.sync {
+                    true if Some(*d) != lang(oxeon_types::LangItem::Rc) && !is_rc_weak(*d) => (
+                        "shared",
+                        "a closure Bevy runs as a system or observer must be `Send + Sync`",
+                    ),
+                    true => (
+                        "sent",
+                        "a closure Bevy runs as a system or observer must be `Send + Sync`",
+                    ),
+                    false => ("sent", "`Local<T>` needs `T: Send`"),
+                };
+                self.refused = Some(format!(
+                    "`{}` cannot be {how} between threads safely (error[E0277] in rustc: {bound})",
+                    ty.display(res)
+                ));
+                return Err(String::new());
+            }
+            Ty::Adt(d, _)
+                if !(lcx.names.is_own(*d, res)
+                    || KEPT_BY_FIELDS.iter().any(|l| lang(*l) == Some(*d))) =>
+            {
+                if !(res.copy_types.contains(d) && self.plain(ty)) {
+                    return Err(match res.def(*d).name.as_str() {
+                        name @ ("Arc" | "Weak") => format!(
+                            " (an `{name}` shares its value with its clones, which the host doesn't keep with it: each call would see a copy of its own)"
+                        ),
+                        _ => String::new(),
+                    });
+                }
+                None
+            }
+            Ty::Adt(..) | Ty::Tuple(_) | Ty::Array(..) | Ty::Closure(..) => {
+                if let Ty::Adt(d, _) = ty
+                    && lcx.names.is_own(*d, res)
+                    && let Some(drop) = res.lang(oxeon_types::LangItem::Drop)
+                    && self
+                        .types
+                        .trait_impls
+                        .iter()
+                        .any(|i| i.trait_ == drop && matches!(&i.self_ty, Ty::Adt(s, _) if s == d))
                 {
-                    if !(res.copy_types.contains(d) && self.plain(ty)) {
-                        return Err(String::new());
-                    }
-                    None
+                    self.drops = true;
                 }
-                Ty::Adt(..) | Ty::Tuple(_) | Ty::Array(..) | Ty::Closure(..) => {
-                    if let Ty::Adt(d, _) = ty
-                        && let Some(drop) = res.lang(oxeon_types::LangItem::Drop)
-                        && self.types.trait_impls.iter().any(|i| {
-                            i.trait_ == drop && matches!(&i.self_ty, Ty::Adt(s, _) if s == d)
+                let l = layout(ty)?;
+                let me = self.reserve(ty);
+                let node = match &l.shape {
+                    crate::layout::Shape::Struct(fields) => {
+                        let fields = self.fields(fields)?;
+                        (!fields.is_empty()).then_some(crate::HeapNode::Fields(fields))
+                    }
+                    crate::layout::Shape::Enum(variants) => {
+                        let mut vs = Vec::new();
+                        for (_, fields) in variants {
+                            vs.push(self.fields(fields)?);
+                        }
+                        vs.iter()
+                            .any(|v| !v.is_empty())
+                            .then_some(crate::HeapNode::Enum(vs))
+                    }
+                    crate::layout::Shape::Array { elem, stride, len } => {
+                        let len = u32::try_from(*len).map_err(|_| ": an array too long")?;
+                        self.node(elem)?.map(|elem| crate::HeapNode::Array {
+                            stride: *stride,
+                            len,
+                            elem,
                         })
-                    {
-                        self.drops = true;
                     }
-                    let l = layout(ty)?;
-                    let me = self.reserve(ty);
-                    let node = match &l.shape {
-                        crate::layout::Shape::Struct(fields) => {
-                            let fields = self.fields(fields)?;
-                            (!fields.is_empty()).then_some(crate::HeapNode::Fields(fields))
-                        }
-                        crate::layout::Shape::Enum(variants) => {
-                            let mut vs = Vec::new();
-                            for (_, fields) in variants {
-                                vs.push(self.fields(fields)?);
-                            }
-                            vs.iter()
-                                .any(|v| !v.is_empty())
-                                .then_some(crate::HeapNode::Enum(vs))
-                        }
-                        crate::layout::Shape::Array { elem, stride, len } => {
-                            let len = u32::try_from(*len).map_err(|_| ": an array too long")?;
-                            self.node(elem)?.map(|elem| crate::HeapNode::Array {
-                                stride: *stride,
-                                len,
-                                elem,
-                            })
-                        }
-                        crate::layout::Shape::Scalar => None,
-                    };
-                    self.fill(ty, me, node)
-                }
-                _ => return Err(String::new()),
-            };
+                    crate::layout::Shape::Scalar => None,
+                };
+                self.fill(ty, me, node)
+            }
+            _ => return Err(String::new()),
+        };
         Ok(found)
     }
 

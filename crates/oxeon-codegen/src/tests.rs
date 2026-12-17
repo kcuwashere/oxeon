@@ -1767,3 +1767,24 @@ fn unknown_query_filters_refuse_the_system() {
         ]
     );
 }
+
+/// A shape from a tampered module whose map has slots of no bytes naming
+/// a node is refused: the host would walk a value per slot taking no room.
+#[test]
+fn heap_shape_refuses_a_map_of_empty_slots_holding_pointers() {
+    let slots = |size, elem| Slots {
+        size,
+        align: 1,
+        elem,
+    };
+    let shape = |key, value| HeapShape {
+        nodes: vec![HeapNode::Table { key, value }, HeapNode::Fields(Vec::new())],
+    };
+    let e = shape(slots(0, Some(1)), slots(4, None))
+        .check()
+        .unwrap_err();
+    assert!(e.contains("no bytes"), "{e}");
+    assert!(shape(slots(4, None), slots(0, Some(1))).check().is_err());
+    shape(slots(0, None), slots(0, None)).check().unwrap();
+    shape(slots(4, Some(1)), slots(0, None)).check().unwrap();
+}

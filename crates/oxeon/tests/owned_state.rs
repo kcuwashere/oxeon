@@ -1683,6 +1683,164 @@ pub fn plugin(app: &mut App) {
     );
 }
 
+static RUST_COLLECTIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// [`LOCAL_COLLECTIONS`]' system, in Rust.
+mod rust_local_collections {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, HashMap, VecDeque};
+
+    fn say(s: String) {
+        RUST_COLLECTIONS.lock().unwrap().push(s);
+    }
+
+    pub fn tally(
+        mut counts: Local<HashMap<String, u32>>,
+        mut order: Local<VecDeque<String>>,
+        cell: Local<RefCell<Vec<u32>>>,
+        mut sorted: Local<BTreeMap<u32, String>>,
+    ) {
+        let n = counts.len() as u32;
+        *counts.entry(format!("k{}", n % 3)).or_insert(0) += 1;
+        counts.insert(format!("n{n}"), n);
+        order.push_back(format!("o{n}"));
+        if order.len() > 2 {
+            order.pop_front();
+        }
+        cell.borrow_mut().push(n);
+        sorted.insert(n, format!("s{n}"));
+        let mut total = 0;
+        for v in counts.values() {
+            total += *v;
+        }
+        say(format!(
+            "tally {} {total} {:?} {:?} {:?}",
+            counts.len(),
+            *order,
+            cell.borrow(),
+            sorted.last_key_value()
+        ));
+    }
+}
+
+const LOCAL_COLLECTIONS: &str = r#"
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+fn say(s: String) {
+    println!("{s}");
+}
+
+fn tally(mut counts: Local<HashMap<String, u32>>, mut order: Local<VecDeque<String>>, cell: Local<RefCell<Vec<u32>>>, mut sorted: Local<BTreeMap<u32, String>>) {
+    let n = counts.len() as u32;
+    *counts.entry(format!("k{}", n % 3)).or_insert(0) += 1;
+    counts.insert(format!("n{n}"), n);
+    order.push_back(format!("o{n}"));
+    if order.len() > 2 {
+        order.pop_front();
+    }
+    cell.borrow_mut().push(n);
+    sorted.insert(n, format!("s{n}"));
+    let mut total = 0;
+    for v in counts.values() {
+        total += *v;
+    }
+    say(format!("tally {} {total} {:?} {:?} {:?}", counts.len(), *order, cell.borrow(), sorted.last_key_value()));
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, tally);
+}
+"#;
+
+/// `Local`s of the library's collections and of a `RefCell` (which is
+/// `Send`, all a `Local` asks) are kept across frames, as in Bevy.
+#[test]
+fn local_collections_are_kept_as_in_bevy() {
+    let mut bevy = App::new();
+    bevy.add_systems(Update, rust_local_collections::tally);
+    for _ in 0..5 {
+        bevy.update();
+    }
+    let expected = RUST_COLLECTIONS.lock().unwrap().clone();
+    assert_eq!(expected.len(), 5);
+    let mut app = game();
+    load(&mut app, LOCAL_COLLECTIONS).unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 4));
+    assert_eq!(said, expected, "{:?}", reports(&mut app));
+}
+
+/// A closure system capturing collections keeps them, as a closure
+/// observer does.
+#[test]
+fn a_closure_system_keeps_captured_collections() {
+    let mut app = game();
+    load(
+        &mut app,
+        r#"
+use std::collections::{BTreeSet, BinaryHeap, HashSet};
+
+pub fn plugin(app: &mut App) {
+    let mut set: HashSet<String> = HashSet::new();
+    let mut heap: BinaryHeap<u32> = BinaryHeap::new();
+    let mut tree: BTreeSet<u32> = BTreeSet::new();
+    app.add_systems(Update, move || {
+        let n = set.len() as u32;
+        set.insert(format!("s{n}"));
+        heap.push(n * 7 % 5);
+        tree.insert(n % 2);
+        println!("{} {:?} {:?} {}", set.len(), heap.peek(), tree, set.contains("s0"));
+    });
+}
+"#,
+    )
+    .unwrap();
+    let mut said = logs(&mut app);
+    said.extend(run(&mut app, 2));
+    assert_eq!(
+        said,
+        [
+            "1 Some(0) {0} true",
+            "2 Some(2) {0, 1} true",
+            "3 Some(4) {0, 1} true"
+        ],
+        "{:?}",
+        reports(&mut app)
+    );
+}
+
+/// An `Rc` isn't `Send`: rustc refuses it in a `Local` and in a closure
+/// Bevy runs, as a `RefCell` (not `Sync`) in the closure (error[E0277]).
+#[test]
+fn locals_and_closures_holding_what_isnt_send_are_refused_as_in_rust() {
+    for (source, why) in [
+        (
+            "use std::rc::Rc;\nfn tick(l: Local<Option<Rc<u32>>>) {}\npub fn plugin(app: &mut App) { app.add_systems(Update, tick); }",
+            "takes `Local<Option<Rc<u32>>>`: `Rc<u32>` cannot be sent between threads safely (error[E0277] in rustc: `Local<T>` needs `T: Send`)",
+        ),
+        (
+            "use std::cell::Cell;\npub fn plugin(app: &mut App) { let c = Cell::new(1u32); app.add_systems(Update, move || { c.set(c.get() + 1); }); }",
+            "captures `c`, a `Cell<u32>`: `Cell<u32>` cannot be shared between threads safely (error[E0277] in rustc",
+        ),
+    ] {
+        let mut app = game();
+        app.world_mut().write_message(LoadModSource {
+            name: "owned.ox".to_owned(),
+            source: source.to_owned(),
+        });
+        let mut said = String::new();
+        for _ in 0..3 {
+            app.update();
+            for r in reports(&mut app) {
+                said.push_str(&format!("{r:?}\n"));
+            }
+        }
+        assert!(said.contains(why), "{why}\n{said}");
+    }
+}
+
 /// A `Local<T>` needs `T: Default` (Bevy's `FromWorld`): refused,
 /// saying why.
 #[test]

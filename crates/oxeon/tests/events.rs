@@ -2761,6 +2761,129 @@ fn a_mods_closure_observer_keeps_its_captures_as_rusts_does() {
     assert!(failures(&mut app).is_empty());
 }
 
+/// What [`OBSERVE_COLLECTIONS`] does, in Rust: two entities observed
+/// by closures each keeping maps, sets, a deque and cells of their own.
+mod observe_collections_in_rust {
+    use super::*;
+    use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+    pub fn setup(mut commands: Commands) {
+        for hp in [10.0f32, 20.0] {
+            let mut counts: HashMap<String, Vec<u32>> = HashMap::new();
+            let mut recent: VecDeque<u32> = VecDeque::new();
+            let mut sorted: BTreeMap<u32, String> = BTreeMap::new();
+            let mut seen: HashSet<u32> = HashSet::new();
+            let mut log: Vec<u32> = Vec::new();
+            let mut calls = 0u32;
+            commands.spawn(Health { hp, hits: 0 }).observe(
+                move |pressed: On<Pressed>, mut tally: ResMut<Tally>| {
+                    calls += 1;
+                    for k in 0..pressed.times {
+                        counts.entry(format!("k{}", k % 40)).or_default().push(k);
+                        seen.insert(k % 50);
+                    }
+                    recent.push_back(pressed.times);
+                    if recent.len() > 2 {
+                        recent.pop_front();
+                    }
+                    sorted.insert(pressed.times, format!("t{}", pressed.times));
+                    log.push(calls);
+                    let mut entries = 0u32;
+                    for v in counts.values() {
+                        entries += v.len() as u32;
+                    }
+                    let mut queued = 0u32;
+                    for t in recent.iter() {
+                        queued += *t;
+                    }
+                    let mut named = 0u32;
+                    for (t, name) in sorted.iter() {
+                        named += *t * name.len() as u32;
+                    }
+                    tally.n += calls
+                        + 10 * counts.len() as u32
+                        + 1000 * entries
+                        + 7 * queued
+                        + 3 * named
+                        + 100_000 * seen.len() as u32
+                        + 11 * log.len() as u32;
+                },
+            );
+        }
+    }
+}
+
+const OBSERVE_COLLECTIONS: &str = r#"
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+fn setup(mut commands: Commands) {
+    for hp in [10.0f32, 20.0] {
+        let mut counts: HashMap<String, Vec<u32>> = HashMap::new();
+        let mut recent: VecDeque<u32> = VecDeque::new();
+        let mut sorted: BTreeMap<u32, String> = BTreeMap::new();
+        let mut seen: HashSet<u32> = HashSet::new();
+        let mut log: Vec<u32> = Vec::new();
+        let mut calls = 0u32;
+        commands.spawn(Health { hp, hits: 0 }).observe(
+            move |pressed: On<Pressed>, mut tally: ResMut<Tally>| {
+                calls += 1;
+                for k in 0..pressed.times {
+                    counts.entry(format!("k{}", k % 40)).or_insert(Vec::new()).push(k);
+                    seen.insert(k % 50);
+                }
+                recent.push_back(pressed.times);
+                if recent.len() > 2 {
+                    recent.pop_front();
+                }
+                sorted.insert(pressed.times, format!("t{}", pressed.times));
+                log.push(calls);
+                let mut entries = 0u32;
+                for v in counts.values() {
+                    entries += v.len() as u32;
+                }
+                let mut queued = 0u32;
+                for t in recent.iter() {
+                    queued += *t;
+                }
+                let mut named = 0u32;
+                for (t, name) in sorted.iter() {
+                    named += *t * name.len() as u32;
+                }
+                tally.n += calls
+                    + 10 * counts.len() as u32
+                    + 1000 * entries
+                    + 7 * queued
+                    + 3 * named
+                    + 100_000 * seen.len() as u32
+                    + 11 * log.len() as u32;
+            },
+        );
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#;
+
+/// A closure observer capturing the library's collections keeps them between events, each observer its own, as in Rust: maps
+/// growing past their first slots, `String`s and `Vec`s inside them.
+#[test]
+fn a_mods_closure_observer_keeps_collections_as_rusts_does() {
+    let mut rust = pressing_game(None::<fn(On<Pressed>)>);
+    rust.add_systems(bevy_app::Startup, observe_collections_in_rust::setup);
+    rust.update();
+    let expected = press_each(&mut rust);
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let loaded = load(&mut app, OBSERVE_COLLECTIONS);
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    assert_eq!(press_each(&mut app), expected);
+    assert!(failures(&mut app).is_empty());
+}
+
 /// Observers are systems to Bevy, which refuses conflicting parameters
 /// in one when it starts it (error[B0001]/[B0002], a panic): a global
 /// observer, an entity's and a closure taking two that conflict aren't
@@ -3030,20 +3153,33 @@ pub fn plugin(app: &mut App) {
 /// mod's own types it can) isn't compiled: the compiler warns, and the
 /// host refuses the `observe`, adding nothing.
 #[test]
-fn a_closure_observer_capturing_a_map_is_reported() {
+fn a_closure_observer_capturing_a_ref_cell_or_rc_is_refused_as_in_rust() {
     let mut app = pressing_game(None::<fn(On<Pressed>)>);
     let base = observers(&mut app);
     app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
     let mut seen = load(
         &mut app,
         r#"
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 fn setup(mut commands: Commands) {
-    let mut names = HashMap::new();
-    names.insert(1u32, 2u32);
+    let names = RefCell::new(vec![1u32]);
+    let shared = Rc::new(2u32);
     commands.spawn(Health { hp: 1.0, hits: 0 }).observe(move |_p: On<Pressed>| {
-        info!("{}", names.len());
+        info!("{}", names.borrow().len());
+    });
+    let weak = Rc::downgrade(&shared);
+    commands.spawn(Health { hp: 2.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        info!("{}", *shared);
+    });
+    commands.spawn(Health { hp: 3.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        info!("{}", weak.upgrade().is_some());
+    });
+    let arc = std::sync::Arc::new(4u32);
+    let arc_weak = std::sync::Arc::downgrade(&arc);
+    commands.spawn(Health { hp: 4.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        info!("{}", arc_weak.upgrade().is_some());
     });
 }
 
@@ -3059,13 +3195,21 @@ pub fn plugin(app: &mut App) {
             _ => Vec::new(),
         })
         .collect();
-    assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("observes an entity but won't run")
-                && n.contains("`HashMap<u32, u32>`")),
-        "{seen:?}"
-    );
+    // As rustc: error[E0277], Bevy's observers being `Send + Sync`.
+    for refused in [
+        "captures `names`, a `RefCell<Vec<u32>>`: `RefCell<Vec<u32>>` cannot be shared between threads safely (error[E0277] in rustc",
+        "captures `shared`, a `Rc<u32>`: `Rc<u32>` cannot be sent between threads safely (error[E0277] in rustc",
+        "captures `weak`, a `Weak<u32>`: `Weak<u32>` cannot be sent between threads safely (error[E0277] in rustc",
+        // `std::sync::Weak` is `Send`: refused for another reason.
+        "(an `Weak` shares its value with its clones",
+    ] {
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("observes an entity but won't run") && n.contains(refused)),
+            "{refused}\n{seen:?}"
+        );
+    }
     seen.extend(reports(&mut app));
     let failed = failed(seen);
     assert_eq!(failed.len(), 1, "{failed:?}");
@@ -3247,6 +3391,154 @@ pub fn plugin(app: &mut App) {
     app.world_mut().despawn(e);
     app.update();
     assert_eq!(logs(&mut app), ["drop 200000"], "the captures from before");
+}
+
+/// Pressed on every entity with a `Health`, then a frame: what the mod
+/// said.
+fn press_all(app: &mut App) -> Vec<String> {
+    let mut q = app.world_mut().query::<(Entity, &Health)>();
+    let es: Vec<Entity> = q.iter(app.world()).map(|(e, _)| e).collect();
+    for e in es {
+        app.world_mut().commands().trigger(Pressed {
+            entity: e,
+            by: e,
+            times: 1,
+        });
+    }
+    app.update();
+    logs(app)
+}
+
+/// A captured `HashMap` (and a `VecDeque`) that grows on each event
+/// counts against the room for captures, its slots and what its keys and
+/// values own: the event that takes it past 1 MiB fails, changing
+/// nothing, and the captures from before are the ones dropped, once.
+#[test]
+fn growing_map_captures_stay_within_the_limit() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let failed = load_failing(
+        &mut app,
+        r#"
+use std::collections::{HashMap, VecDeque};
+
+struct Loud { names: HashMap<u32, String>, queue: VecDeque<u32> }
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        info!("drop {} {}", self.names.len(), self.queue.len());
+    }
+}
+
+fn setup(mut commands: Commands) {
+    let mut loud = Loud { names: HashMap::new(), queue: VecDeque::new() };
+    commands.spawn(Health { hp: 1.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        let start = loud.names.len() as u32;
+        for i in start..start + 200 {
+            loud.names.insert(i, "n".repeat(1000));
+        }
+        loud.queue.push_back(start);
+        info!("holds {} {}", loud.names.len(), loud.names[&start].len());
+    });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#,
+    );
+    assert!(failed.is_empty(), "{failed:?}");
+    app.update();
+    // Some events fit, then one fails (and the policy disables the
+    // observer).
+    let (mut failed, mut said, mut kept) = (Vec::new(), Vec::new(), 0);
+    while failed.is_empty() && kept < 10 {
+        said.extend(press_all(&mut app));
+        failed.extend(failures(&mut app));
+        kept += 1;
+    }
+    kept -= 1;
+    assert!((1..9).contains(&kept), "{failed:?} {said:?}");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0]
+            .error
+            .contains("more than 1048576 bytes of what closures observing entities capture"),
+        "{failed:?}"
+    );
+    let expected: Vec<String> = (1..=kept + 1)
+        .map(|n| format!("holds {} 1000", n * 200))
+        .collect();
+    assert_eq!(said, expected);
+    let mut q = app.world_mut().query::<(Entity, &Health)>();
+    let e = q.iter(app.world()).next().unwrap().0;
+    app.world_mut().despawn(e);
+    app.update();
+    assert_eq!(logs(&mut app), [format!("drop {} {kept}", kept * 200)]);
+    app.update();
+    assert!(logs(&mut app).is_empty(), "dropped once");
+}
+
+/// A closure observer's collections start again on reload (Bevy builds
+/// the observer again), the old ones dropped once in the old version, and
+/// once more at unload.
+#[test]
+fn a_reload_starts_captured_collections_again_and_drops_the_old() {
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let source = r#"
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+struct Loud { counts: HashMap<String, u32>, order: VecDeque<String>, sorted: BTreeMap<u32, u32>, set: HashSet<u32> }
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        info!("VERSION drop {} {} {} {}", self.counts["a"], self.order.len(), self.sorted.len(), self.set.len());
+    }
+}
+
+fn setup(mut commands: Commands, mut done: Local<bool>) {
+    if *done {
+        return;
+    }
+    *done = true;
+    let mut loud = Loud { counts: HashMap::new(), order: VecDeque::new(), sorted: BTreeMap::new(), set: HashSet::new() };
+    loud.counts.insert("a".to_string(), 0);
+    commands.spawn(Health { hp: 1.0, hits: 0 }).observe(move |_p: On<Pressed>| {
+        *loud.counts.get_mut("a").unwrap() += 1;
+        let n = loud.counts["a"];
+        loud.order.push_front(format!("{n}"));
+        loud.sorted.insert(n, n * 2);
+        loud.set.insert(n % 2);
+        info!("VERSION count {} {:?} {:?}", n, loud.order.front(), loud.sorted.get(&n));
+    });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, setup);
+}
+"#;
+    let failed = load_failing(&mut app, &source.replace("VERSION", "v1"));
+    assert!(failed.is_empty(), "{failed:?}");
+    app.update();
+    let mut said = press_all(&mut app);
+    said.extend(press_all(&mut app));
+    assert_eq!(
+        said,
+        [
+            "v1 count 1 Some(\"1\") Some(2)",
+            "v1 count 2 Some(\"2\") Some(4)"
+        ]
+    );
+    let failed = load_failing(&mut app, &source.replace("VERSION", "v2"));
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(logs(&mut app), ["v1 drop 2 2 2 2"]);
+    app.update();
+    // Each `Health` pressed: only the new observer is there.
+    assert_eq!(press_all(&mut app), ["v2 count 1 Some(\"1\") Some(2)"]);
+    assert!(failures(&mut app).is_empty());
+    unload(&mut app, "events.ox");
+    assert_eq!(logs(&mut app), ["v2 drop 1 1 1 1"]);
+    app.update();
+    assert!(logs(&mut app).is_empty(), "dropped once");
 }
 
 /// Dropping captures runs the mod's code under its limits: a `Drop`
@@ -3725,6 +4017,18 @@ pub fn plugin(app: &mut App) {
             align: 3,
             inner: None,
         }],
+        vec![HeapNode::Table {
+            key: table_slots(None),
+            value: oxeon_compiler::Slots {
+                size: 4,
+                align: 16,
+                elem: None,
+            },
+        }],
+        vec![HeapNode::Table {
+            key: table_slots(Some(1)),
+            value: table_slots(None),
+        }],
     ];
     for nodes in bad {
         let shape = HeapShape {
@@ -3735,6 +4039,39 @@ pub fn plugin(app: &mut App) {
     }
     // Holding itself through a `Vec` takes memory each time round: fine.
     assert!(with(vec![HeapNode::Fields(vec![(0, 1)]), vec_of(0)]).is_ok());
+    // A map's keys and values (a `HashMap<String, Vec<..>>`) cross too,
+    // holding the map again through their memory.
+    let map = vec![
+        HeapNode::Fields(vec![(0, 1)]),
+        HeapNode::Table {
+            key: table_slots(Some(2)),
+            value: table_slots(Some(0)),
+        },
+        vec_of(0),
+    ];
+    assert!(with(map.clone()).is_ok());
+    let module = {
+        for s in &mut compiled.systems {
+            if let Some(SystemParam::Captures { heap, .. }) = s.params.first_mut() {
+                heap.nodes = map.clone();
+            }
+        }
+        oxeon_compiler::metadata::embed(&compiled, &prelude)
+    };
+    let loaded = oxeon_compiler::metadata::load(&module, &prelude).unwrap();
+    assert!(loaded.systems.iter().any(|s| matches!(
+        s.params.first(),
+        Some(SystemParam::Captures { heap, .. }) if heap.nodes == map
+    )));
+}
+
+/// A [`HeapNode::Table`]'s keys or values, 12 bytes each.
+fn table_slots(elem: Option<u32>) -> oxeon_compiler::Slots {
+    oxeon_compiler::Slots {
+        size: 12,
+        align: 4,
+        elem,
+    }
 }
 
 /// The closure of an `observe` that doesn't apply is dropped, as Bevy

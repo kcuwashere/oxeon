@@ -184,6 +184,7 @@ smart	ok	use std::rc::{Rc, Weak};	let a = Rc::new(1); let w: Weak<i32> = Rc::dow
 smart	ok	use std::rc::Rc; use std::cell::RefCell;	let v = Rc::new(RefCell::new(vec![1])); v.borrow_mut().push(2); let _ = v.borrow()[0];
 smart	ok	use std::rc::Rc;	let mut a = Rc::new(String::new()); Rc::make_mut(&mut a).push('x'); let _ = Rc::try_unwrap(a);
 smart	ok	use std::cell::Cell;	let c = Cell::new(1); c.set(2); let _ = c.get();
+smart	ok	use std::cell::{Cell, RefCell};	let c: Cell<u32> = Cell::default(); let r: RefCell<Vec<u32>> = Default::default(); r.borrow_mut().push(c.get());
 smart	ok	use std::cell::OnceCell;	let c: OnceCell<String> = OnceCell::new(); let _ = c.get_or_init(|| String::from("a")); let _ = c.set(String::from("b")).is_err();
 smart	ok	use std::cell::LazyCell;	let n = 3; let l = LazyCell::new(|| n * 2); let _ = *l + 1;
 smart	ok	use std::cell::UnsafeCell;	let mut c = UnsafeCell::new(1); *c.get_mut() += 1; let _ = c.get(); let _ = c.into_inner();
