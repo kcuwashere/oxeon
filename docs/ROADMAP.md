@@ -94,7 +94,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] A value whose `drop` uses a borrow dropped after what it borrows (`let h; let v = vec![1]; h = Guard(&v);`, both dropped at one scope's end) is accepted now (rustc: E0597)
 - [ ] A `&mut [T]` a call returns, reborrowed for another call (`let s = v.as_mut_slice(); let a = s.first_mut().unwrap(); v.len(); *a = 1`): the second call's result doesn't keep `v` borrowed, so the read is accepted (rustc: E0502)
 - [ ] `Vec::drain` and `String::drain` give an iterator that keeps the collection borrowed while it lives: they give an owned one now, so `let d = v.drain(..); v.len()` is accepted (rustc: E0502)
-- [x] A closure given where `T: Copy` or `T: Clone` is asked for checked by what it captures (E0277), and a closure's `.clone()`
+- [x] A closure given where `T: Copy` or `T: Clone` is asked for checked by what it captures (E0277), and a closure's `.clone()`; types holding one (`Option<{closure}>`, a `#[derive(Clone)]` struct over a closure field) copied and cloned by it, `[c; n]` and `vec![c; n]` of a closure, and `&b` kept a `&Box<dyn Fn()>` where one is expected
 - [ ] What's left of an enum of several variants when a pattern moves a part of it out (`if let Two::A(x, _) = two`) dropped: it's leaked now
 - [ ] Const generics: `struct Matrix<const R: usize, const C: usize>`, `[0; N]` and `[T; N]` in generic code, `impl<const N: usize>`
 - [x] A call's result holds only the borrows its type can hold: a `map` closure that copies a reference out (`self.v.iter().map(|w| *w).collect()` for a `Vec<&'a str>` field) no longer "borrows `self`", and a `Vec` made from an array's elements (`arr.to_vec()`, `arr.iter().copied().collect()` of `&str`s) no longer borrows the array

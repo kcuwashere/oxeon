@@ -1635,6 +1635,10 @@ struct FnCx<'t, 'a> {
     /// Closures that must be `Copy` (`true`) or `Clone` (`F: Copy`,
     /// `c.clone()`): checked once what they capture is known.
     later_closure_traits: Vec<(Ty, bool, Span)>,
+    /// Set once `analyze_captures` knows what closures capture: from then on
+    /// `is_copy`/`cloneable` answer for a closure by its captures (rustc's
+    /// rule), before that a closure is neither.
+    captures_known: bool,
     /// Calls with bounded type arguments, for [`FnCx::infer_from_impls`]
     /// again once the whole function is checked, and E0282 if they're
     /// unknown.

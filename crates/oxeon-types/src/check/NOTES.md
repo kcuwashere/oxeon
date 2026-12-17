@@ -30,6 +30,7 @@ Facts only; add a line when a PR learns something a later agent would need.
 
 ## Closures' `Copy`/`Clone`
 - `Copy` and `Clone` aren't library traits: bounds are recorded by name (`copy_params`; `copy_clone_bounds` says which calls need them, as `method_where` does for traits). A closure's `F: Copy`/`F: Clone` and `c.clone()` wait in `later_closure_traits` until captures are known (`report_closure_trait`); the MIR clones a closure capture by capture (`clone_place`, `closure_captures` in `oxeon-mir/src/build/derive.rs`).
+- `is_copy`/`cloneable` answer for a closure only once `FnCx::captures_known` (set in `analyze_captures`); before, a closure is neither. So `finish` runs `copy_checks` (`[v; n]`), `vec_clone_checks` and `clone_checks` after `analyze_captures`, and a type holding a closure that fails is reported by `report_closure_trait` (E0277 naming the capture, as rustc).
 - A `fn` pointer or a `Box<dyn Fn>`/`&dyn Fn` as a `dyn Fn*`: its method table's slot is the library's `__dyn_call_{mut,once}_N` (`core/types.ox`, up to 3 arguments), picked in `oxeon-codegen`'s `vtable`.
 
 ## Traps
