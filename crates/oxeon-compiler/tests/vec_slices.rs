@@ -480,3 +480,46 @@ fn chunks_exact_remainder() {
 "#;
     assert_eq!(run(src), "[6, 15] [7] [] []\n");
 }
+
+/// `chunks_mut`, `split_first_mut` and `split_last_mut`: pieces to change.
+#[test]
+fn chunks_mut_and_split_first_last_mut() {
+    let src = r#"fn main() {
+    let mut v = [1, 2, 3, 4, 5];
+    for c in v.chunks_mut(2) {
+        c[0] *= 10;
+    }
+    println!("{:?}", v);
+    if let Some((first, rest)) = v.split_first_mut() {
+        *first += 1;
+        rest[0] += 2;
+    }
+    if let Some((last, rest)) = v.split_last_mut() {
+        *last += 3;
+        rest[0] += 4;
+    }
+    println!("{:?}", v);
+    let mut e: [i32; 0] = [];
+    println!("{:?}", e.split_first_mut().is_none());
+}
+"#;
+    assert_eq!(run(src), "[10, 2, 30, 4, 50]\n[15, 4, 30, 4, 53]\ntrue\n");
+}
+
+/// `vec![&s]` where a `Vec<&str>` is expected (`s` a `String`), and
+/// `vec![&mut a]` as a `Vec<&mut [u8]>`: each element coerces.
+#[test]
+fn vec_macro_elements_coerce_to_str_and_slices() {
+    let src = r#"struct S<'a> { v: Vec<&'a str> }
+fn take(v: Vec<&str>) -> usize { v.len() }
+fn main() {
+    let t = String::from("q");
+    let v: Vec<&str> = vec![&t];
+    let mut a = [0u8; 4];
+    let w: Vec<&mut [u8]> = vec![&mut a];
+    let s = S { v: vec![&t, "r"] };
+    println!("{:?} {} {:?} {}", v, w.len(), s.v, take(vec![&t]));
+}
+"#;
+    assert_eq!(run(src), "[\"q\"] 1 [\"q\", \"r\"] 1\n");
+}

@@ -10,8 +10,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
         // u8)>` is, each tuple's parts their types).
         self.vec_elements = match expected.as_ref().map(|t| self.shallow(t)) {
             Some(Ty::Adt(d, args)) if Some(d) == self.t.vec_def && args.len() == 1 => {
+                // (And `&str` or `&mut [u8]`: `vec![&s]` for a `String`
+                // `s`, `vec![&mut a]` for an array `a`.)
                 Some(args[0].clone()).filter(|t| {
-                    self.is_coercion_target(t) || matches!(self.shallow(t), Ty::Tuple(_))
+                    self.is_coercion_target(t)
+                        || matches!(self.shallow(t), Ty::Tuple(_))
+                        || matches!(self.shallow(t), Ty::Ref(_, s)
+                            if matches!(self.shallow(&s), Ty::Str | Ty::Slice(_)))
                 })
             }
             _ => None,
@@ -21,6 +26,18 @@ impl<'t, 'a> FnCx<'t, 'a> {
             && let Some(Ty::FnPtr(ps, r)) = expected.as_ref().map(|t| self.shallow(t))
         {
             self.expected_closure = Some((ps, *r));
+        }
+        // A closure (or `&mut` one) where a `dyn FnMut(..)` behind a
+        // reference or box is expected: the `dyn`'s signature.
+        let closure = match &e.kind {
+            ExprKind::Ref { expr, .. } => &expr.kind,
+            k => k,
+        };
+        if matches!(closure, ExprKind::Closure(_))
+            && self.expected_closure.is_none()
+            && let Some(sig) = expected.as_ref().and_then(|t| self.dyn_fn_signature(t))
+        {
+            self.expected_closure = Some(sig);
         }
         self.value_wanted = expected
             .as_ref()
@@ -760,11 +777,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             | "split_at_mut"
                             | "windows"
                             | "chunks"
+                            | "chunks_mut"
                             | "chunks_exact"
                             | "starts_with"
                             | "ends_with"
                             | "split_first"
                             | "split_last"
+                            | "split_first_mut"
+                            | "split_last_mut"
                             | "binary_search_by"
                             | "binary_search_by_key"
                             | "sort_by"
@@ -805,6 +825,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             | "reverse"
                             | "swap"
                             | "split_at_mut"
+                            | "chunks_mut"
+                            | "split_first_mut"
+                            | "split_last_mut"
                             | "sort_by"
                             | "sort_unstable_by"
                             | "sort_unstable_by_key"

@@ -2908,3 +2908,182 @@ fn self_and_super_in_a_block_with_a_use() {
         use s::inner::ten;\n        println!(\"{} {}\", a, ten() + self::s::inner::nine());\n    }\n}\n";
     assert_eq!(run(src), "4 19\n");
 }
+
+/// `Option::as_deref_mut` on a `Box` and a `Vec` (`DerefMut`'s
+/// `Self::Target` is `Deref`'s).
+#[test]
+fn as_deref_mut_on_boxes_and_vecs() {
+    let src = r#"#[derive(Debug)]
+struct Node { v: i32 }
+fn main() {
+    let mut b: Option<Box<i32>> = Some(Box::new(3));
+    if let Some(x) = b.as_deref_mut() { *x += 1; }
+    let mut n: Option<Box<Node>> = Some(Box::new(Node { v: 1 }));
+    n.as_deref_mut().unwrap().v = 7;
+    let mut v: Option<Vec<i32>> = Some(vec![1, 2]);
+    v.as_deref_mut().unwrap()[0] = 9;
+    println!("{:?} {:?} {:?}", b, n, v);
+}
+"#;
+    assert_eq!(run(src), "Some(4) Some(Node { v: 7 }) Some([9, 2])\n");
+}
+
+/// A linked list walked with `as_deref_mut()?` and `as_mut().unwrap()`.
+#[test]
+fn linked_list_through_as_deref_mut() {
+    let src = r#"#[derive(Debug)] struct Node { v: i32, next: Option<Box<Node>> }
+fn push_back(head: &mut Option<Box<Node>>, v: i32) {
+    let mut cur = head;
+    while let Some(n) = cur { cur = &mut n.next; }
+    *cur = Some(Box::new(Node { v, next: None }));
+}
+fn last(head: &mut Option<Box<Node>>) -> Option<&mut Node> {
+    let mut cur = head.as_deref_mut()?;
+    while cur.next.is_some() { cur = cur.next.as_deref_mut().unwrap(); }
+    Some(cur)
+}
+fn insert_sorted(head: &mut Option<Box<Node>>, v: i32) {
+    let mut cur = head;
+    while cur.as_ref().map_or(false, |n| n.v < v) { cur = &mut cur.as_mut().unwrap().next; }
+    let rest = cur.take();
+    *cur = Some(Box::new(Node { v, next: rest }));
+}
+fn main() {
+    let mut h = None;
+    for x in [3, 1, 2] { push_back(&mut h, x); }
+    last(&mut h).unwrap().v = 9;
+    insert_sorted(&mut h, 2);
+    let mut c = h.as_ref(); let mut o = vec![];
+    while let Some(n) = c { o.push(n.v); c = n.next.as_ref(); }
+    println!("{:?}", o);
+}
+"#;
+    assert_eq!(run(src), "[2, 3, 1, 9]\n");
+}
+
+/// A closure's parameter types from an expected `&mut dyn FnMut(&mut
+/// String)`, in a `let` and as an argument.
+#[test]
+fn closure_params_from_an_expected_dyn_fn_mut() {
+    let src = r#"fn main() {
+    let mut s = String::new();
+    let f: &mut dyn FnMut(&mut String) = &mut |s| s.push('x');
+    f(&mut s);
+    f(&mut s);
+    let g: Box<dyn Fn(&str) -> usize> = Box::new(|t| t.len());
+    println!("{} {}", s, g("abc"));
+}
+"#;
+    assert_eq!(run(src), "xx 3\n");
+}
+
+/// `&mut |s| ..` passed as a `&mut dyn FnMut(&mut String)`.
+#[test]
+fn closure_as_mut_dyn_fn_mut_argument() {
+    let src = r#"fn process(items: &mut Vec<String>, f: &mut dyn FnMut(&mut String)) { for i in items.iter_mut() { f(i); } }
+fn modify<T: Clone>(v: &mut Vec<T>, i: usize) { let x = v[i].clone(); v.push(x); let y = v[0].clone(); v[i] = y; }
+fn largest<T: PartialOrd>(v: &mut [T]) -> &mut T { let mut m = 0; for i in 1..v.len() { if v[i] > v[m] { m = i; } } &mut v[m] }
+fn main() {
+    let mut v = vec!["a".to_string(), "b".to_string()];
+    let mut c = 0; process(&mut v, &mut |s| { s.push('!'); c += 1; });
+    modify(&mut v, 1); *largest(&mut v) += "Z";
+    let mut n = [3, 9, 2]; *largest(&mut n) = 0;
+    println!("{:?} {} {:?}", v, c, n);
+}
+"#;
+    assert_eq!(run(src), "[\"a!\", \"a!\", \"b!Z\"] 2 [3, 0, 2]\n");
+}
+
+/// `&mut Box<Node>` where a `&mut Node` is expected (let, argument,
+/// assignment, field), and `push_str` through `&mut &mut String`.
+#[test]
+fn box_and_mut_ref_receivers_coerce() {
+    let src = r#"struct Node { v: i32, next: Option<Box<Node>> }
+fn bump(n: &mut Node) { n.v += 1; }
+fn main() {
+    let mut node = Node { v: 1, next: Some(Box::new(Node { v: 2, next: None })) };
+    let r: &mut Node = node.next.as_mut().unwrap();
+    r.v += 10;
+    bump(node.next.as_mut().unwrap());
+    let mut cur: &mut Node = &mut node;
+    cur = cur.next.as_mut().unwrap();
+    cur.v += 100;
+    println!("{} {}", node.v, node.next.as_ref().unwrap().v);
+}
+"#;
+    assert_eq!(run(src), "1 113\n");
+}
+
+/// More of the same: a struct field, a returned `&mut Node`, an
+/// assignment after a typed `let`, and `&mut &mut String` receivers.
+#[test]
+fn box_and_mut_ref_receivers_coerce_more() {
+    let src = r##"struct Node { v: i32, next: Option<Box<Node>> }
+struct W<'a> { n: &'a mut Node }
+fn get(o: &mut Option<Box<Node>>) -> &mut Node { o.as_mut().unwrap() }
+fn main() {
+    let mut node = Node { v: 1, next: Some(Box::new(Node { v: 2, next: None })) };
+    { let w = W { n: node.next.as_mut().unwrap() }; w.n.v += 1; }
+    get(&mut node.next).v += 5;
+    let x: &mut Node;
+    x = node.next.as_mut().unwrap();
+    x.v += 1;
+    let mut a = String::from("a");
+    let mut b = String::from("b");
+    let mut v: Vec<&mut String> = vec![&mut a, &mut b];
+    for s in &mut v { s.push_str("!"); }
+    let m = &mut v[0];
+    m.push_str("?");
+    (&mut v[1]).push_str("#");
+    fn add(s: &mut &mut String) { s.push_str("+"); }
+    add(&mut v[0]);
+    println!("{} {} {}", node.next.as_ref().unwrap().v, a, b);
+}
+"##;
+    assert_eq!(run(src), "9 a!?+ b!#\n");
+}
+
+/// `chunks` and `chunks_mut` from the back (`rev`, `next_back`) and their
+/// `len()`, and `vec![&s; 3]` as a `Vec<&str>`.
+#[test]
+fn chunks_from_the_back_and_vec_repeat_coerces() {
+    let src = r#"fn main() {
+    let mut v = [1, 2, 3, 4, 5];
+    for c in v.chunks_mut(2).rev() { c[0] += 10; }
+    let mut it = v.chunks_mut(2);
+    println!("{}", it.len());
+    if let Some(last) = it.next_back() { last[0] = 0; }
+    println!("{} {:?}", it.len(), it.next());
+    let r: Vec<&[i32]> = v.chunks(2).rev().collect();
+    println!("{:?} {} {}", r, v.chunks(2).len(), v.chunks(5).len());
+    let mut w = [1, 2, 3, 4];
+    for c in w.chunks_mut(2).rev() { c[1] = 0; }
+    println!("{:?}", w);
+    let s = String::from("hi");
+    let rep: Vec<&str> = vec![&s; 3];
+    let mut a = [7u8; 2];
+    let one: Vec<&mut [u8]> = vec![&mut a];
+    println!("{:?} {:?}", rep, one);
+}
+"#;
+    assert_eq!(
+        run(src),
+        "3\n2 Some([11, 2])\n[[0], [13, 4], [11, 2]] 3 1\n[1, 0, 3, 0]\n[\"hi\", \"hi\", \"hi\"] [[7, 7]]\n"
+    );
+}
+
+/// A `&[T; N]` never becomes a `&mut [T]` (rustc's E0308), in `vec!` or
+/// a `let`.
+#[test]
+fn shared_array_ref_is_not_a_mut_slice() {
+    for src in [
+        "fn main() { let a = [1, 2]; let v: Vec<&mut [i32]> = vec![&a]; let _ = v; }",
+        "fn main() { let b = [1, 2]; let w: &mut [i32] = &b; let _ = w; }",
+    ] {
+        let errors = errors(src);
+        assert!(
+            errors.iter().any(|e| e.contains("mismatched types")),
+            "{src}\n{errors:?}"
+        );
+    }
+}

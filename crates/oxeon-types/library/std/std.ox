@@ -2500,7 +2500,7 @@ pub mod std {
     /// Slices' iterators: `v.iter()`, `v.iter_mut()`, `v.windows(n)`,
     /// `v.chunks(n)`.
     pub mod slice {
-        pub use crate::iter::{ChunkBy, Chunks, ChunksExact, Iter, IterMut, RChunks, Windows};
+        pub use crate::iter::{ChunkBy, Chunks, ChunksExact, ChunksMut, Iter, IterMut, RChunks, Windows};
     }
     /// `String`.
     pub mod string {
