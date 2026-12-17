@@ -36,6 +36,9 @@ Facts only; add a line when a PR learns something a later agent would need.
 ## Casts (`expr.rs`, `cast`/`cast_check`)
 - `e as T` is rustc's `check_cast`: a coercion (tried with `coerce`; what it reports becomes E0605) or a primitive cast by `CastTy`. A side still a general variable, or literals in a non-pointer target (`(1, 2) as (u8, u8)`), waits for the end of the body (`later_casts`). The library's own casts are only checked as coercions (`Tables::library`, `library_span`, `own_len`): it writes `u32 as char`. MIR lowers a cast to a reference or to the same type as its operand.
 
+## Calls through `Deref`
+- A callee that isn't callable but whose `Deref` target is a closure, a `fn` pointer or a `dyn Fn*` (`(u.f)()` on an `Rc<dyn Fn()>`) is recorded in `TypeckResults::callee_derefs` by the callee's span (`callee_through_deref` in `expr.rs`); the MIR calls the target through `deref_through`. A `dyn FnMut`/`dyn FnOnce` there is E0596/E0507 (`dyn_call_through_deref`); a changing closure is refused by borrowck (E0596).
+
 ## Traps
 - A silent wrong result (not an error) usually means inference defaulted a literal to `i32`: check `infer_impl`.
 - Test expected output comes from `rustc`, not from what Oxeon prints.

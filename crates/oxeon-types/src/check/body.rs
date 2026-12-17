@@ -342,6 +342,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             eq_methods: Vec::new(),
             dyn_fn_calls: Vec::new(),
             overloaded_derefs: Vec::new(),
+            callee_derefs: Vec::new(),
             io_writes: Vec::new(),
             makes_text: false,
             unsafe_depth: 0,
@@ -1083,6 +1084,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
         for (span, steps) in &self.overloaded_derefs {
             let steps = steps.iter().map(|t| self.finalize(t)).collect();
             out.overloaded_derefs.insert(*span, steps);
+        }
+        for (span, steps) in &self.callee_derefs {
+            let steps = steps.iter().map(|t| self.finalize(t)).collect();
+            out.callee_derefs.insert(*span, steps);
         }
         for (def, ty) in &self.fn_returns {
             out.fn_returns.insert(*def, self.finalize(ty));

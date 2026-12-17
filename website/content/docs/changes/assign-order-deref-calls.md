@@ -1,0 +1,3 @@
+- An assignment evaluates its right side before the place it assigns to, as Rust does: `*v.last_mut().unwrap() = v[0]` and `*v.first_mut().unwrap() += v.len()` are accepted, and side effects run in Rust's order; an overloaded `op=` (`AddAssign` on a struct) evaluates the place first, as Rust does.
+- A closure held in an `Rc`, an `Arc` or another `Deref` type is called through it: `(u.f)()` for an `Rc<dyn Fn()>` field no longer fails with E0618; a `dyn FnMut` or `dyn FnOnce` behind an `Rc` is refused with rustc's E0596 and E0507.
+- A method's receiver borrowed again in its arguments is refused as in Rust: `v.extend(&v)`, `s.push_str(&s)` and `s += &s` are E0502 (they were accepted).

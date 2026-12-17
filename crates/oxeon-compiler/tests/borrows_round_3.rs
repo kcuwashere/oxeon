@@ -80,6 +80,44 @@ fn run(src: &str) -> Result<String, String> {
 /// What rustc refuses: (what it shows, code, the place named, program).
 const REFUSED: &[(&str, &str, &str, &str)] = &[
     (
+        "an_overloaded_op_assigns_place_before_its_value",
+        "E0502",
+        "v",
+        r#"fn main() { let mut v = vec![String::from("a"), String::from("b")]; *v.last_mut().unwrap() += &v[0]; println!("{:?}", v); }"#,
+    ),
+    (
+        "a_borrow_made_while_a_two_phase_borrow_waits_for_its_call",
+        "E0502",
+        "v",
+        r#"fn main() { let mut v = vec![1]; v.extend(&v); println!("{:?}", v); }"#,
+    ),
+    (
+        "a_str_argument_borrowing_the_receiver",
+        "E0502",
+        "s",
+        r#"fn main() { let mut s = String::from("a"); s.push_str(&s); println!("{}", s); }"#,
+    ),
+    (
+        "an_overloaded_op_assign_borrowing_its_place",
+        "E0502",
+        "s",
+        r#"fn main() { let mut s = String::from("abc"); s += &s; println!("{:?}", s); }"#,
+    ),
+    (
+        "an_overloaded_op_assign_on_an_index_mut_place",
+        "E0502",
+        "w",
+        r#"#[derive(Debug, Clone, Copy)] struct Acc(i32);
+impl std::ops::AddAssign<i32> for Acc { fn add_assign(&mut self, o: i32) { self.0 += o; } }
+fn main() { let mut w = vec![Acc(1), Acc(2)]; w[0] += w.len() as i32; println!("{:?}", w); }"#,
+    ),
+    (
+        "a_read_while_a_call_made_mut_waits_for_an_assignment",
+        "E0502",
+        "v",
+        r#"fn main() { let mut v: Vec<usize> = vec![1, 2]; let r = v.last_mut().unwrap(); *r = v[0]; println!("{:?}", v); }"#,
+    ),
+    (
         "a_part_moved_out_leaves_the_rest_to_drop",
         "E0502",
         "v",
@@ -440,6 +478,26 @@ const ACCEPTED: &[(&str, &str, &str)] = &[
         "a_receivers_read_before_its_call",
         r#"fn main() { let mut v = vec![1usize]; v.push(v.len()); for _ in 0..2 { v.push(v.len()); let a = v.first_mut().unwrap(); *a += 1; } println!("{:?}", v); }"#,
         "[3, 1, 2, 3]\n",
+    ),
+    (
+        "a_value_read_before_a_call_made_place",
+        r#"fn main() { let mut v: Vec<usize> = vec![1, 2, 3]; *v.last_mut().unwrap() = v[0]; *v.first_mut().unwrap() += v.len(); *v.iter_mut().nth(1).unwrap() = v[2] + v.len(); println!("{:?}", v); }"#,
+        "[4, 4, 1]\n",
+    ),
+    (
+        "an_argument_read_through_the_receivers_index",
+        r#"fn main() { let mut v = vec![1, 2]; v.push(v[0]); v.push(v.len()); let mut s = String::from("a"); s.push_str(&s.clone()); s.insert(s.len(), 'x'); println!("{:?} {}", v, s); }"#,
+        "[1, 2, 1, 3] aax\n",
+    ),
+    (
+        "assignments_evaluate_in_rustcs_order",
+        r#"#[derive(Debug)] struct Acc(i32);
+impl std::ops::AddAssign<i32> for Acc { fn add_assign(&mut self, o: i32) { self.0 += o; } }
+fn p(s: &str, n: usize) -> usize { println!("{}", s); n }
+fn slot<'a>(v: &'a mut Vec<usize>, s: &str) -> &'a mut usize { println!("{}", s); v.last_mut().unwrap() }
+fn acc<'a>(v: &'a mut Vec<Acc>) -> &'a mut Acc { println!("acc place"); v.last_mut().unwrap() }
+fn main() { let mut v = vec![1, 2]; *slot(&mut v, "place") = p("value", 5); *slot(&mut v, "place2") += p("value2", 1); let mut w = vec![Acc(1)]; *acc(&mut w) += p("acc value", 3) as i32; let mut s = String::from("ab"); s += &s.clone(); let mut t = Acc(1); t += t.0; println!("{:?} {:?} {} {:?}", v, w, s, t); }"#,
+        "value\nplace\nvalue2\nplace2\nacc place\nacc value\n[1, 6] [Acc(4)] abab Acc(2)\n",
     ),
     (
         "call_made_results_that_hold_no_borrow",
