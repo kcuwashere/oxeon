@@ -160,8 +160,22 @@ impl<'a> Tables<'a> {
                 if last.ident.name == "Copy" {
                     self.copy_params.insert(def);
                 }
-                if last.ident.name == "Clone" {
-                    self.clone_params.insert(def);
+                // Which functions' calls need it: all of them, or the
+                // methods whose `where` says it (`fn repeat(..) where T:
+                // Copy` in `impl<T> Vec<T>`).
+                if let name @ ("Copy" | "Clone") = last.ident.name.as_str() {
+                    let entry = self
+                        .copy_clone_bounds
+                        .entry((def, name == "Copy"))
+                        .or_insert_with(|| Some(Vec::new()));
+                    match method {
+                        Some(m) if !own.contains(&def) => {
+                            if let Some(ms) = entry {
+                                ms.push(m);
+                            }
+                        }
+                        _ => *entry = None,
+                    }
                 }
                 if let (
                     "Fn" | "FnMut" | "FnOnce",
@@ -1266,10 +1280,26 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
         }
         for g in generics {
+            let ty = self.deep(&map[g]);
+            // `F: Copy`, `F: Clone` for a closure: by what it captures, once
+            // that's known.
+            // (Neither is a library trait: the bounds are recorded by name.)
+            if let Ty::Closure(..) = ty {
+                let applies = |copy: bool| {
+                    self.t
+                        .copy_clone_bounds
+                        .get(&(*g, copy))
+                        .is_some_and(|ms| ms.as_ref().is_none_or(|ms| ms.contains(&def)))
+                };
+                if applies(true) {
+                    self.later_closure_traits.push((ty.clone(), true, span));
+                } else if applies(false) {
+                    self.later_closure_traits.push((ty.clone(), false, span));
+                }
+            }
             let Some(mut traits) = self.t.trait_bounds.get(g).cloned() else {
                 continue;
             };
-            let ty = self.deep(&map[g]);
             // `F: Send`, `T: Sync`: checked for any type, closures too.
             let res = self.t.res;
             for tr in traits.iter().filter(|tr| res.is_auto_trait(**tr)) {
@@ -1283,16 +1313,6 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
             }
             traits.retain(|tr| !res.is_auto_trait(*tr));
-            // `F: Copy`, `F: Clone` for a closure: by what it captures, once
-            // that's known.
-            // (Neither is a library trait: the bounds are recorded by name.)
-            if let Ty::Closure(..) = ty {
-                if self.t.copy_params.contains(g) {
-                    self.later_closure_traits.push((ty.clone(), true, span));
-                } else if self.t.clone_params.contains(g) {
-                    self.later_closure_traits.push((ty.clone(), false, span));
-                }
-            }
             // A number, `bool`, `char` or text (or a reference to one): its
             // impls, the operators the language gives numbers, and what
             // prints; an integer literal not yet settled is checked as an

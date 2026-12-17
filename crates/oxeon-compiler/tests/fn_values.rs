@@ -491,3 +491,73 @@ fn main() { let g: &dyn Fn() = &f; g(); let p: fn() = f; let h: &dyn Fn() = &p; 
         "f\nf\nf\n"
     );
 }
+
+/// A `Box<dyn Fn*>`, `&dyn Fn` or `&mut dyn FnMut` is a `dyn Fn*` only as
+/// the standard library's impls say: a `Box<dyn FnOnce()>` isn't `Fn`
+/// (E0277, as rustc says), so it can't be called twice through one.
+#[test]
+fn boxed_fn_traits_keep_their_kind() {
+    let refused = |src: &str| -> Vec<(String, String)> {
+        oxeon_compiler::compile(src)
+            .err()
+            .expect("an error")
+            .into_iter()
+            .map(|d| (d.code.unwrap_or_default().to_string(), d.message))
+            .collect()
+    };
+    let e = |m: &str| vec![("E0277".to_string(), m.to_string())];
+    assert_eq!(
+        refused(
+            r#"struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn main() {
+    let d = D("a");
+    let b: Box<dyn FnOnce()> = Box::new(move || { let x = d; println!("took {}", x.0); });
+    let f: &dyn Fn() = &b; f(); f(); println!("end");
+}
+"#
+        ),
+        e("expected an `Fn()` closure, found `dyn FnOnce()`")
+    );
+    assert_eq!(
+        refused(
+            r#"fn main() { let b: Box<dyn FnMut()> = Box::new(|| ()); let f: &dyn Fn() = &b; f(); }"#
+        ),
+        e("expected an `Fn()` closure, found `dyn FnMut()`")
+    );
+    assert_eq!(
+        refused(
+            r#"fn main() { let b: Box<dyn FnOnce()> = Box::new(|| ()); let mut f: Box<dyn FnMut()> = Box::new(b); f(); }"#
+        ),
+        e("expected an `FnMut()` closure, found `dyn FnOnce()`")
+    );
+    assert_eq!(
+        refused(r#"fn main() { let c: &dyn FnMut() = &|| (); let g: &dyn FnOnce() = &c; }"#),
+        e("expected an `FnOnce()` closure, found `&dyn FnMut()`")
+    );
+    assert_eq!(
+        refused(
+            r#"fn main() { let mut h = || (); let d: &mut dyn Fn() = &mut h; let k: &dyn Fn() = &d; }"#
+        ),
+        e("expected an `Fn()` closure, found `&mut dyn Fn()`")
+    );
+    // What the impls allow: `Box<dyn FnMut>` as `dyn FnOnce`, `&mut dyn
+    // FnMut` as `dyn FnMut`, `&dyn Fn` as all three.
+    assert_eq!(
+        run(r#"fn main() {
+    let mut n = 0;
+    let b: Box<dyn FnMut()> = Box::new(move || { n += 1; println!("m {}", n); });
+    let o: Box<dyn FnOnce()> = Box::new(b); o();
+    let mut c = || println!("c");
+    { let r: &mut dyn FnMut() = &mut c; let m: &mut dyn FnMut() = &mut &mut *r; m(); m(); }
+    let f = || println!("f");
+    let r: &dyn Fn() = &f;
+    let a: &dyn Fn() = &r; a();
+    let m: &mut dyn FnMut() = &mut &*r; m();
+    let fb: Box<dyn Fn()> = Box::new(|| println!("b"));
+    let _g: &dyn FnMut() = &fb;
+}
+"#),
+        "m 1\nc\nc\nf\nf\n"
+    );
+}

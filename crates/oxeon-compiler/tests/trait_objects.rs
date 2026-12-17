@@ -399,3 +399,53 @@ fn main() { let b = Box::new(41); println!("{}", b.go()); let d = Box::new(D("a"
         "42\ngo a\ndrop a\n7\nend\n"
     );
 }
+
+/// A `self: Box<Self>` method on a `Box<dyn Trait>` moves the box: a second
+/// call is E0382, as rustc says, not a second drop.
+#[test]
+fn box_self_on_dyn_moves_the_box() {
+    let codes = |src: &str| -> Vec<(String, String)> {
+        oxeon_compiler::compile(src)
+            .err()
+            .expect("an error")
+            .into_iter()
+            .map(|d| (d.code.unwrap_or_default().to_string(), d.message))
+            .collect()
+    };
+    let moved = vec![("E0382".to_string(), "use of moved value `b`".to_string())];
+    assert_eq!(
+        codes(
+            r#"trait T { fn eat(self: Box<Self>); }
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+impl T for D { fn eat(self: Box<Self>) { println!("eat"); } }
+fn main() { let b: Box<dyn T> = Box::new(D("x")); b.eat(); b.eat(); println!("end"); }
+"#
+        ),
+        moved
+    );
+    assert_eq!(
+        codes(
+            r#"trait T { fn eat(self: Box<Self>); }
+struct S;
+impl T for S { fn eat(self: Box<Self>) {} }
+fn main() { let b: Box<dyn T> = Box::new(S); b.eat(); b.eat(); }
+"#
+        ),
+        moved
+    );
+    // Moved once, then by `let`, into a `Vec`: each value dropped once.
+    assert_eq!(
+        run(r#"struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+trait T { fn eat(self: Box<Self>) -> u32; }
+impl T for D { fn eat(self: Box<Self>) -> u32 { 1 } }
+fn main() {
+    let b: Box<dyn T> = Box::new(D("x")); let c = b; let n = c.eat(); println!("{}", n);
+    let v: Vec<Box<dyn T>> = vec![Box::new(D("p"))]; let x = v; for e in x { e.eat(); }
+    println!("end");
+}
+"#),
+        "drop x\n1\ndrop p\nend\n"
+    );
+}

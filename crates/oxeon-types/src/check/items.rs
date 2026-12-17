@@ -87,7 +87,7 @@ impl<'a> Tables<'a> {
             discriminants: HashMap::default(),
             trait_impls: Vec::new(),
             copy_params: HashSet::default(),
-            clone_params: HashSet::default(),
+            copy_clone_bounds: HashMap::default(),
             fn_once_params: HashSet::default(),
             fn_mut_params: HashSet::default(),
             bound_args: HashMap::default(),

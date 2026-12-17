@@ -2697,3 +2697,91 @@ fn main() {
         )]
     );
 }
+
+/// `F: Copy` (`F: Clone`) for a closure is checked at the call whatever
+/// else bounds `F` and whether the body uses it (E0277, as rustc says);
+/// a method's own `where T: Copy` (`Vec::repeat`) asks nothing of others
+/// (`v.push(c.clone())` with `c` capturing an `Rc`).
+#[test]
+fn copy_and_clone_bounds_on_closures_at_the_call() {
+    let not_copy = vec![(
+        "E0277".to_string(),
+        "the trait bound `String: Copy` is not satisfied in `{closure}`".to_string(),
+    )];
+    let not_clone = vec![(
+        "E0277".to_string(),
+        "the trait bound `&mut i32: Clone` is not satisfied in `{closure}`".to_string(),
+    )];
+    assert_eq!(
+        errors(
+            r#"fn need<F: Copy>(_f: F) {}
+fn main() { let s = String::new(); need(move || s.len()); println!("ok"); }
+"#
+        ),
+        not_copy
+    );
+    assert_eq!(
+        errors(
+            r#"fn need<F: Copy>(_f: F) -> i32 { 1 }
+fn main() { let s = String::new(); let n = need(move || s.len()); println!("ok {}", n); }
+"#
+        ),
+        not_copy
+    );
+    assert_eq!(
+        errors(
+            r#"fn need<F: Copy>(f: F) { let _a = f; let _b = f; }
+fn main() { let s = String::new(); need(move || s.len()); println!("ok"); }
+"#
+        ),
+        not_copy
+    );
+    assert_eq!(
+        errors(
+            r#"fn need<F: Clone>(_f: F) {}
+fn main() { let mut n = 0; need(|| n += 1); }
+"#
+        ),
+        not_clone
+    );
+    assert_eq!(
+        errors(
+            r#"fn need<F: Clone>(f: F) { let _g = f.clone(); }
+fn main() { let mut n = 0; need(|| n += 1); println!("ok"); }
+"#
+        ),
+        not_clone
+    );
+    assert_eq!(
+        errors(
+            r#"fn need<F: Copy>(_f: F) {}
+fn main() { let mut n = 0; need(|| n += 1); }
+"#
+        ),
+        vec![(
+            "E0277".to_string(),
+            "the trait bound `&mut i32: Copy` is not satisfied in `{closure}`".to_string(),
+        )]
+    );
+    assert_eq!(
+        run(r#"use std::rc::Rc;
+fn main() {
+    let r = Rc::new(String::from("rc"));
+    let mut cs = Vec::new();
+    let c = { let r = Rc::clone(&r); move || r.len() };
+    for _ in 0..4 { cs.push(c.clone()); }
+    println!("{}", Rc::strong_count(&r));
+    cs.truncate(2);
+    println!("{}", Rc::strong_count(&r));
+    let t: usize = cs.iter().map(|f| f()).sum();
+    println!("{}", t);
+    drop(cs); drop(c);
+    println!("{}", Rc::strong_count(&r));
+    let s = String::from("q"); let d = move || s.clone();
+    let mut v = Vec::new(); v.push(d.clone()); v.push(d);
+    println!("{} {}", v.len(), v[0]());
+}
+"#),
+        "6\n4\n4\n1\n2 q\n"
+    );
+}

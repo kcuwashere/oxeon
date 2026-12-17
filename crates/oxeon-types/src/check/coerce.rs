@@ -25,6 +25,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.mismatch(&Ty::Dyn(tr, args.clone(), auto), &inner, span);
             }
         }
+        // A `Box<dyn Fn*>`, `&dyn Fn`, `&mut dyn FnMut` as a `dyn Fn*`: by
+        // the standard library's impls (`Box<F>` is what `F` is, `&F` is
+        // `Fn` if `F` is, `&mut F` is `FnMut` if `F` is).
+        self.check_fn_object_as_dyn(&inner, tr, &args, auto, span);
         // `dyn Display` (`dyn Debug`): what prints with `{}` (`{:?}`), whose
         // formatting may be the compiler's (`Vec`'s `Debug`).
         let printable = [
@@ -55,6 +59,81 @@ impl<'t, 'a> FnCx<'t, 'a> {
         self.check_auto_traits(&inner, auto, span);
         self.dyn_coercions.push((span, inner, tr));
         true
+    }
+
+    /// A pointer to a `dyn Fn*` becoming a `dyn Fn*` itself
+    /// ([`Self::dyn_coercion`]): E0277 unless it implements the trait, as
+    /// rustc reports it; the signatures must agree.
+    fn check_fn_object_as_dyn(
+        &mut self,
+        inner: &Ty,
+        tr: DefId,
+        args: &[Ty],
+        auto: AutoTraits,
+        span: Span,
+    ) {
+        // Fn = 0, FnMut = 1, FnOnce = 2: a trait implies the ones after it.
+        let rank = |name: &str| match name {
+            "Fn" => Some(0u8),
+            "FnMut" => Some(1),
+            "FnOnce" => Some(2),
+            _ => None,
+        };
+        let Some(want) = rank(&self.t.res.def(tr).name) else {
+            return;
+        };
+        let (mutable, pointee) = match inner {
+            Ty::Box(t) => (None, self.shallow(t)),
+            Ty::Ref(m, t) => (Some(*m), self.shallow(t)),
+            _ => return,
+        };
+        let Ty::Dyn(src_tr, src_args, _) = &pointee else {
+            return;
+        };
+        let Some(has) = rank(&self.t.res.def(*src_tr).name) else {
+            return;
+        };
+        // Whether it implements the trait wanted; if not, the type rustc
+        // names, what that implements, and what it must.
+        let refused = match mutable {
+            None => (has > want).then_some((false, has, want)),
+            Some(false) => (has != 0).then_some((true, has, 0)),
+            Some(true) if has == 2 => Some((false, 2, 1)),
+            Some(true) => (want == 0).then_some((true, 1, 0)),
+        };
+        if let Some((outer, has, needed)) = refused {
+            let res = self.t.res;
+            let names = ["Fn", "FnMut", "FnOnce"];
+            let target = Ty::Dyn(tr, args.to_vec(), AutoTraits::default()).display(res);
+            let target = target.strip_prefix("dyn ").unwrap_or(&target).to_string();
+            let found = if outer { inner } else { &pointee }.display(res);
+            // (`&dyn FnMut()`'s note names the `dyn`.)
+            let implementor = if outer && mutable == Some(true) {
+                found.clone()
+            } else {
+                pointee.display(res)
+            };
+            self.diagnostics.push(
+                Diagnostic::error(
+                    format!("expected an `{target}` closure, found `{found}`"),
+                    span,
+                )
+                .with_code("E0277")
+                .with_note(format!(
+                    "`{implementor}` implements `{}`, but it must implement `{}`, which is more general",
+                    names[has as usize], names[needed as usize]
+                )),
+            );
+            return;
+        }
+        if let ([Ty::Tuple(ps), r], [Ty::Tuple(qs), q]) = (args, src_args.as_slice()) {
+            let ok = ps.len() == qs.len()
+                && ps.iter().zip(qs).all(|(a, b)| self.unify(a, b))
+                && self.unify(r, q);
+            if !ok {
+                self.mismatch(&Ty::Dyn(tr, args.to_vec(), auto), inner, span);
+            }
+        }
     }
 
     /// Checks that a value of type `actual` can be used where `expected` is
