@@ -467,7 +467,7 @@ impl Runtime {
             if plugin {
                 linker.allow_shadowing(true);
                 crate::process::add_async_to_linker(&mut linker).map_err(instantiate)?;
-                add_async_catch(&mut linker).map_err(instantiate)?;
+                add_async_unwinding(&mut linker).map_err(instantiate)?;
                 crate::net::add_async_to_linker(&mut linker).map_err(instantiate)?;
                 #[cfg(feature = "tls")]
                 crate::tls::add_async_to_linker(&mut linker).map_err(instantiate)?;
@@ -1688,6 +1688,68 @@ pub(crate) fn charge(caller: &mut Caller<'_, HostState>, bytes: usize) -> wasmti
 /// slot and environment).
 type ClosureCall = wasmtime::TypedFunc<(u32, u32), ()>;
 
+/// The program's panic hook, called back with the panic's text.
+type PanicHook = wasmtime::TypedFunc<i64, i32>;
+
+/// `oxeon.panic`'s start: the panic kept, and the program's hook, if it
+/// has one, with its argument (the text, on the heap) and where the panic
+/// is in the call's host calls; none when the host shows the panic. (A
+/// panic in the hook isn't given to it again.)
+fn panic_start(
+    caller: &mut Caller<'_, HostState>,
+    site: u32,
+) -> wasmtime::Result<Option<(PanicHook, i64, usize)>> {
+    let state = caller.data_mut();
+    let args = std::mem::take(&mut state.log_args);
+    let text = (!state.in_panic_hook)
+        .then(|| {
+            state
+                .format_sites
+                .get(site as usize)
+                .map(|pieces| oxeon_syntax::format::render(pieces, &args))
+        })
+        .flatten()
+        .map(|message| crate::panic_text(&state.panics, site, message));
+    let at = state.calls.len();
+    state.calls.push(HostCall::Panic { site, args });
+    let hook = text.is_some().then(|| {
+        caller
+            .get_export(crate::PANIC_HOOK_EXPORT)
+            .and_then(|e| e.into_func())
+            .and_then(|f| f.typed::<i64, i32>(&*caller).ok())
+    });
+    let (Some(text), Some(Some(hook))) = (text, hook) else {
+        // Shown by the host: with where it happened, if asked.
+        if caller.data().backtraces {
+            let trace = wasmtime::WasmBacktrace::force_capture(&*caller);
+            let text = backtrace(&caller.data().panics, &trace);
+            caller.data_mut().calls.push(HostCall::Backtrace(text));
+        }
+        return Ok(None);
+    };
+    let ptr = write_heap(caller, text.as_bytes())?;
+    caller.data_mut().in_panic_hook = true;
+    let arg = (ptr as u64 | (text.len() as u64) << 32) as i64;
+    Ok(Some((hook, arg, at)))
+}
+
+/// `oxeon.panic`'s end, once the hook `panic_start` gave ran.
+fn panic_end(
+    caller: &mut Caller<'_, HostState>,
+    ran: wasmtime::Result<i32>,
+    at: usize,
+) -> wasmtime::Result<()> {
+    caller.data_mut().in_panic_hook = false;
+    // (Right after the panic: what the hook logged comes after it.)
+    if ran? == 1 {
+        caller
+            .data_mut()
+            .calls
+            .insert(at + 1, HostCall::PanicHooked);
+    }
+    Ok(())
+}
+
 /// `oxeon.catch`'s start: the closure's call (`oxeon_call`), and where
 /// the call's host calls and saved log arguments were.
 fn catch_start(
@@ -1754,12 +1816,26 @@ fn catch_end(caller: &mut Caller<'_, HostState>, e: &wasmtime::Error, start: usi
     ));
 }
 
-/// An editor plugin's `oxeon.catch` (`catch_unwind`), in place of the
-/// blocking one: the closure runs on a nested fiber that's awaited, so a
-/// wait on the machine in it suspends the plugin's whole call, off the
-/// frame, as a wait outside it does.
+/// An editor plugin's `oxeon.catch` (`catch_unwind`) and `oxeon.panic`
+/// (its panic hook), in place of the blocking ones: the closure, and the
+/// hook, run on a nested fiber that's awaited, so a wait on the machine in
+/// them suspends the plugin's whole call, off the frame, as a wait outside
+/// them does.
 #[cfg(feature = "wasi")]
-fn add_async_catch(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
+fn add_async_unwinding(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
+    linker.func_wrap_async(
+        "oxeon",
+        "panic",
+        |mut caller: Caller<'_, HostState>, (site,): (u32,)| {
+            Box::new(async move {
+                let Some((hook, text, at)) = panic_start(&mut caller, site)? else {
+                    return Ok(());
+                };
+                let ran = hook.call_async(&mut caller, text).await;
+                panic_end(&mut caller, ran, at)
+            })
+        },
+    )?;
     linker.func_wrap_async(
         "oxeon",
         "catch",
@@ -2156,52 +2232,11 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
         "oxeon",
         "panic",
         |mut caller: Caller<'_, HostState>, site: u32| -> wasmtime::Result<()> {
-            let state = caller.data_mut();
-            let args = std::mem::take(&mut state.log_args);
-            let text = (!state.in_panic_hook)
-                .then(|| {
-                    state
-                        .format_sites
-                        .get(site as usize)
-                        .map(|pieces| oxeon_syntax::format::render(pieces, &args))
-                })
-                .flatten()
-                .map(|message| crate::panic_text(&state.panics, site, message));
-            let at = state.calls.len();
-            state.calls.push(HostCall::Panic { site, args });
-            // The program's panic hook, if it has one, shows it. (A panic in
-            // the hook isn't given to it again.)
-            let hook = text.is_some().then(|| {
-                caller
-                    .get_export(crate::PANIC_HOOK_EXPORT)
-                    .and_then(|e| e.into_func())
-                    .and_then(|f| f.typed::<i64, i32>(&caller).ok())
-            });
-            let (Some(text), Some(Some(hook))) = (text, hook) else {
-                // Shown by the host: with where it happened, if asked.
-                if caller.data().backtraces {
-                    let trace = wasmtime::WasmBacktrace::force_capture(&caller);
-                    let text = backtrace(&caller.data().panics, &trace);
-                    caller.data_mut().calls.push(HostCall::Backtrace(text));
-                }
+            let Some((hook, text, at)) = panic_start(&mut caller, site)? else {
                 return Ok(());
             };
-            let ptr = write_heap(&mut caller, text.as_bytes())?;
-            caller.data_mut().in_panic_hook = true;
-            let ran = call_back(
-                &mut caller,
-                &hook,
-                (ptr as u64 | (text.len() as u64) << 32) as i64,
-            );
-            caller.data_mut().in_panic_hook = false;
-            // (Right after the panic: what the hook logged comes after it.)
-            if ran? == 1 {
-                caller
-                    .data_mut()
-                    .calls
-                    .insert(at + 1, HostCall::PanicHooked);
-            }
-            Ok(())
+            let ran = call_back(&mut caller, &hook, text);
+            panic_end(&mut caller, ran, at)
         },
     )?;
     linker.func_wrap(

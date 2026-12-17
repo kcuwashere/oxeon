@@ -2012,6 +2012,134 @@ pub fn plugin(app: &mut App) {
     );
 }
 
+/// A wait in a panic hook (`std::panic::set_hook`; the host calls the hook
+/// back from the panic) suspends the call as any other wait does: the
+/// frames go on, the hook goes on with the child's status, and the panic
+/// is then caught, as in rustc's build (`hook: true`, `caught`).
+#[cfg(unix)]
+#[test]
+fn a_wait_in_a_panic_hook_doesnt_hold_the_frame() {
+    let root = folder("hook-wait");
+    let dir = waiter(
+        &root,
+        "hooked",
+        "\"sleep\"",
+        r#"use bevy::prelude::*;
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn count(mut seen: ResMut<Seen>) {
+    seen.0 += 1;
+    info!("count {}", seen.0);
+}
+
+fn child(seen: Res<Seen>) {
+    if seen.0 == 3 {
+        std::panic::set_hook(Box::new(|_| {
+            let ok = std::process::Command::new("sleep").arg("1").status().is_ok_and(|s| s.success());
+            info!("hook: {}", ok);
+        }));
+        let caught = std::panic::catch_unwind(|| {
+            panic!("to the hook");
+        });
+        info!("{}", if caught.is_err() { "caught" } else { "not caught" });
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Update, (count, child.after(count)));
+}
+"#,
+    );
+    let mut app = started(with_waiter(&root, &dir));
+    let started = std::time::Instant::now();
+    let w = wait_between(
+        &mut app,
+        "count 3",
+        "caught",
+        std::time::Duration::from_secs(30),
+    );
+    let all = format!("{:?} {:?}", w.reports, w.logs);
+    let texts: Vec<&str> = w.logs.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(texts.contains(&"hook: true"), "{all}");
+    assert!(texts.contains(&"caught"), "{all}");
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(1),
+        "{all}"
+    );
+    assert!(w.frames.len() >= 3, "{:?} {all}", w.frames);
+    let slowest = w.frames.iter().max().copied().unwrap_or_default();
+    assert!(slowest < QUICK, "{slowest:?}: {all}");
+    assert!(
+        !w.reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{all}"
+    );
+}
+
+/// A plugin uninstalled while its panic hook waits on the machine: the
+/// call is dropped whole, the child killed at once (not at the wait's
+/// bound, 5 s), and the frames go on.
+#[cfg(target_os = "linux")]
+#[test]
+fn uninstalling_during_a_wait_in_a_panic_hook_ends_the_child() {
+    let root = folder("uninstall-hook-wait");
+    let dir = waiter(
+        &root,
+        "hooking",
+        "\"sh\"",
+        r#"use bevy::prelude::*;
+
+fn wait(mut seen: Local<u32>) {
+    *seen += 1;
+    if *seen == 3 {
+        std::panic::set_hook(Box::new(|_| {
+            let script = "echo $$ > child; exec sleep 30";
+            let ok = std::process::Command::new("sh").arg("-c").arg(script).status().is_ok();
+            info!("hook waited {}", ok);
+        }));
+        panic!("to the hook");
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, wait);
+}
+"#,
+    );
+    let mut app = started(with_waiter(&root, &dir));
+    let said = frames_until_waiting(&mut app, &dir);
+    let pid: u32 = std::fs::read_to_string(dir.join("child"))
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no pid: {said:?}"));
+    let runs = |pid: u32| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            !stat
+                .rsplit_once(") ")
+                .is_some_and(|(_, s)| s.starts_with('Z'))
+        })
+    };
+    app.world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor
+        .run_line(":uninstall hooking")
+        .unwrap();
+    let uninstalled = std::time::Instant::now();
+    while runs(pid) {
+        frames_for_a_while(&mut app);
+        assert!(
+            uninstalled.elapsed() < std::time::Duration::from_secs(3),
+            "{pid} still runs"
+        );
+    }
+    let said = frames_for_a_while(&mut app);
+    assert!(
+        !said.iter().any(|t| t.starts_with("hook waited")),
+        "{said:?}"
+    );
+}
 /// Installs the plugin `name` granted `net` to connect to `127.0.0.1:port`,
 /// with `source` (`PORT` in it replaced by `port`) as its `src/lib.ox`:
 /// the editor with it installed.
