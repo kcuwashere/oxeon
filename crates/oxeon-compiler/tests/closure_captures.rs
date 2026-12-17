@@ -2882,3 +2882,102 @@ fn main() {
         vec!["E0382".to_string()]
     );
 }
+
+/// A closure moving a capture out is `FnOnce` wherever its type must be
+/// `Fn` or `FnMut`, not only given to a bounded parameter: returned as
+/// `impl Fn`, made a `Box<dyn Fn>` or a `&dyn Fn`, put in a field typed
+/// `Box<dyn FnMut()>` (it would be called again, dropping what it moved
+/// twice). rustc's E0525 for a variable holding one, E0507 for one written
+/// there.
+#[test]
+fn a_fn_once_closure_is_refused_where_fn_is_required() {
+    const BODY: &str = r#"move || { let t = s; println!("{t}"); }"#;
+    for (code, bound, src) in [
+        (
+            "E0525",
+            "`Fn`",
+            "fn mk(s: String) -> impl Fn() { let f = BODY; f } fn main() { let g = mk(\"a\".into()); g(); g(); }",
+        ),
+        (
+            "E0525",
+            "`FnMut`",
+            "fn mk(s: String) -> impl FnMut() { let f = BODY; f } fn main() { let mut g = mk(\"a\".into()); g(); }",
+        ),
+        (
+            "E0525",
+            "`Fn`",
+            "fn mk(s: String) -> Box<dyn Fn()> { let f = BODY; Box::new(f) } fn main() { let g = mk(\"a\".into()); g(); g(); }",
+        ),
+        (
+            "E0525",
+            "`Fn`",
+            "fn main() { let s = String::from(\"a\"); let f = BODY; let g: Box<dyn Fn()> = Box::new(f); g(); g(); }",
+        ),
+        (
+            "E0525",
+            "`Fn`",
+            "fn main() { let s = String::from(\"a\"); let f = BODY; let g = &f as &dyn Fn(); g(); g(); }",
+        ),
+        (
+            "E0525",
+            "`FnMut`",
+            "struct S { f: Box<dyn FnMut()> } fn main() { let s = String::from(\"a\"); let f = BODY; let mut x = S { f: Box::new(f) }; (x.f)(); (x.f)(); }",
+        ),
+        (
+            "E0525",
+            "`Fn`",
+            "fn main() { let s = String::from(\"a\"); let f = BODY; let g: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(f); g(); g(); }",
+        ),
+        (
+            "E0507",
+            "`Fn`",
+            "fn mk(s: String) -> impl Fn() { BODY } fn main() { let g = mk(\"a\".into()); g(); g(); }",
+        ),
+        (
+            "E0507",
+            "`FnMut`",
+            "fn mk(s: String) -> Box<dyn FnMut()> { Box::new(BODY) } fn main() { let mut g = mk(\"a\".into()); g(); g(); }",
+        ),
+        (
+            "E0507",
+            "`Fn`",
+            "fn main() { let s = String::from(\"a\"); let g: Box<dyn Fn()> = Box::new(BODY); g(); g(); }",
+        ),
+    ] {
+        let src = src.replace("BODY", BODY);
+        let errors = errors(&src);
+        assert!(
+            errors.iter().any(|(c, m)| c == code && m.contains(bound)),
+            "{src}: {errors:?}"
+        );
+    }
+}
+
+/// What may be called only once is still accepted as `FnOnce`, and what
+/// only clones, borrows or copies its captures as `Fn` (rustc's output).
+#[test]
+fn closures_returned_as_their_kind_are_accepted() {
+    assert_eq!(
+        run(r#"
+fn once(s: String) -> impl FnOnce() { let f = move || { let t = s; println!("{t}"); }; f }
+fn once_box(s: String) -> Box<dyn FnOnce()> { let f = move || { let t = s; println!("{t}"); }; Box::new(f) }
+fn once_inline(s: String) -> Box<dyn FnOnce()> { Box::new(move || { let t = s; println!("{t}"); }) }
+fn borrows(s: String) -> impl Fn() { let f = move || { let t = s.clone(); println!("{t} {}", s.len()); }; f }
+fn boxed_fn(s: String) -> Box<dyn Fn()> { let f = move || println!("{s}"); Box::new(f) }
+fn copies(n: i32) -> impl Fn() -> i32 { let f = move || { let m = n; m + 1 }; f }
+struct S { f: Box<dyn FnMut() -> i32> }
+fn counter() -> S { let mut c = 0; let f = move || { c += 1; c }; S { f: Box::new(f) } }
+fn main() {
+    once("a".into())();
+    once_box("b".into())();
+    once_inline("c".into())();
+    let g = borrows("d".into()); g(); g();
+    let h = boxed_fn("e".into()); h(); h();
+    let k = copies(4); println!("{} {}", k(), k());
+    let mut s = counter(); println!("{} {}", (s.f)(), (s.f)());
+    let v = String::from("f"); let r = move || { let t = v; t }; let d: &dyn Fn() -> i32 = &|| 1; println!("{} {}", r(), d());
+}
+"#),
+        "a\nb\nc\nd 1\nd 1\ne\ne\n5 5\n1 2\nf 1\n"
+    );
+}

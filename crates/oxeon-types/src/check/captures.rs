@@ -205,10 +205,15 @@ impl FnCx<'_, '_> {
                 Code::Expr(e) => closures.visit_expr(e),
             }
             let moves = closures.moves;
+            let mut reported = HashSet::default();
             for (id, changes, given) in std::mem::take(&mut self.repeated_closures) {
                 let Some(what) = moves.get(&id) else {
                     continue;
                 };
+                // (Once per closure, however many places need it `Fn`.)
+                if !reported.insert(id) {
+                    continue;
+                }
                 let bound = if changes { "FnMut" } else { "Fn" };
                 // A closure given by a variable already has its kind:
                 // rustc's E0525, as for a closure moving a `String` out.
@@ -232,7 +237,7 @@ impl FnCx<'_, '_> {
                         Span::new(id, id + 1),
                     )
                     .with_code("E0507")
-                    .with_note(format!("the function it's given to may call it more than once (its bound is `{bound}`)"))
+                    .with_help("`Fn` and `FnMut` closures require captured values to be able to be consumed multiple times, but `FnOnce` closures may consume them only once")
                     .with_help("borrow the value in the closure, or clone it"),
                 );
             }
