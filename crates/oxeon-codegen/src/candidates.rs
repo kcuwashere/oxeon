@@ -1256,14 +1256,16 @@ pub(crate) fn param_repr(lcx: &LayoutCx, ty: &Ty) -> Result<ParamRepr> {
     }
 }
 
-/// Whether a value of `ty` holds a lent query (`&Query`/`&mut Query`):
-/// is one, or has one in a field, variant or element (not behind another
+/// Whether a value of `ty` holds a lent query (`&Query`/`&mut Query`, or
+/// a query a `move` closure holds, laid out as one): is one, or has one in a field, variant or element (not behind another
 /// reference or a box). A function returning one isn't compiled yet:
 /// a lent query is its rows and count in locals, and nothing writes them
 /// to the caller's memory.
 pub(crate) fn holds_lent_query(lcx: &LayoutCx, ty: &Ty) -> Result<bool> {
     match ty {
         Ty::Ref(_, inner) => return Ok(matches!(**inner, Ty::Query(..))),
+        // A query a `move` closure holds: as a `&Query`.
+        Ty::Query(..) => return Ok(true),
         Ty::Box(_) | Ty::FnPtr(..) | Ty::FnDef(..) => return Ok(false),
         Ty::Tuple(_) | Ty::Adt(..) | Ty::Array(..) | Ty::Closure(..) | Ty::Range(_) => {}
         _ => return Ok(false),

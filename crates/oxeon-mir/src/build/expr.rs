@@ -1520,7 +1520,14 @@ impl Builder<'_> {
                     let place = self.capture_place(capture)?;
                     use oxeon_types::check::CaptureMode;
                     let value = match capture.mode {
-                        CaptureMode::Value => Operand::Copy(place),
+                        // A query this closure holds, moved on: from its
+                        // field, so the borrow checker sees the move.
+                        CaptureMode::Value => {
+                            Operand::Copy(match self.held_queries.get(&capture.def) {
+                                Some(field) if capture.path.is_empty() => field.clone(),
+                                _ => place,
+                            })
+                        }
                         mode => {
                             let m = mode == CaptureMode::Mut;
                             let ty = self

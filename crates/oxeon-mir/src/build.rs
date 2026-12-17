@@ -527,6 +527,10 @@ struct Builder<'a> {
     /// stands for (`*q`, or `q` for a captured `&Query`): a query is
     /// used through a local ([`Builder::query_local`]).
     query_captures: HashMap<DefId, Place>,
+    /// In a closure body: the queries it holds by value, each as its
+    /// field of the env, the place an inner `move` closure moves it from
+    /// (so a second move is E0382, as rustc's).
+    held_queries: HashMap<DefId, Place>,
     /// The source of the statements being made.
     span: Span,
     /// The place being lowered is written to (for `v[i] = ..`).
@@ -585,6 +589,7 @@ impl<'a> Builder<'a> {
             inlining: HashSet::default(),
             env: None,
             query_captures: HashMap::default(),
+            held_queries: HashMap::default(),
             captures: Vec::new(),
             span: Span::default(),
             writing: false,
