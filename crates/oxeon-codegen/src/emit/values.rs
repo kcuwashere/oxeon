@@ -281,7 +281,10 @@ impl Emitter<'_, '_> {
             Rvalue::Ref(_, p) | Rvalue::Use(Operand::Copy(p)) => p.clone(),
             _ => unreachable!("a loaded query is a reborrow or a copy"),
         };
-        if matches!(rvalue, Rvalue::Ref(..)) {
+        // (`&*env.0` names the `&Query` in memory by its `*`; `&env.0`, a
+        // query a `move` closure holds, by itself.)
+        if matches!(rvalue, Rvalue::Ref(..)) && place.projection.last() == Some(&Projection::Deref)
+        {
             place.projection.pop();
         }
         let Access::Memory { base, offset, .. } = self.access(&place)? else {
@@ -295,10 +298,14 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    /// Stores a lent query's rows and count (a `&Query` operand) at
-    /// `offset` from `dst`: a closure capturing it.
+    /// Stores a lent query's rows and count (a `&Query` operand, or the
+    /// system's own query a `move` closure takes) at `offset` from `dst`:
+    /// a closure capturing it.
     pub(super) fn store_query(&mut self, op: &Operand, dst: u32, offset: u32) -> Result<()> {
-        let (rows, count) = self.lent_query(op).expect("a lent query");
+        let (rows, count) = self
+            .lent_query(op)
+            .or_else(|| self.held_query(op))
+            .expect("a lent query");
         self.check_lent(op)?;
         for (w, at) in [(rows, 0), (count, 4)] {
             self.emit(I::LocalGet(dst));
@@ -318,7 +325,12 @@ impl Emitter<'_, '_> {
         let Repr::Query { query, .. } = &self.reprs[p.local.index()] else {
             unreachable!("a lent query has a query's repr")
         };
-        let expected = crate::candidates::lent_query(self.lcx, &self.body.operand_ty(op));
+        // (A query by value is checked as a `&Query`, as it's held.)
+        let ty = match self.body.operand_ty(op) {
+            ty @ Ty::Query(..) => Ty::Ref(false, Box::new(ty)),
+            ty => ty,
+        };
+        let expected = crate::candidates::lent_query(self.lcx, &ty);
         match expected {
             Some(Ok(lent)) if crate::candidates::same_rows(query, &lent) => Ok(()),
             Some(Err(e)) => Err(e),
@@ -326,6 +338,24 @@ impl Emitter<'_, '_> {
                 "lends a query whose rows aren't laid out as `{}`'s (an internal error)",
                 self.body.operand_ty(op).display(self.lcx.res)
             )),
+        }
+    }
+
+    /// The rows and count locals of a query operand by value (the
+    /// system's own, moved into a closure, which holds it as a `&Query`;
+    /// or one a `move` closure holds, `*q`, moved on into another).
+    pub(super) fn held_query(&self, op: &Operand) -> Option<(u32, u32)> {
+        let Operand::Copy(p) = op else {
+            return None;
+        };
+        if !(p.projection.is_empty() || p.projection == [Projection::Deref])
+            || !matches!(self.body.place_ty(p), Ty::Query(..))
+        {
+            return None;
+        }
+        match &self.reprs[p.local.index()] {
+            Repr::Query { rows, count, .. } => Some((*rows, *count)),
+            _ => None,
         }
     }
 

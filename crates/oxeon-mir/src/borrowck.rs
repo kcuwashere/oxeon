@@ -198,7 +198,12 @@ impl Checker<'_> {
 
     fn operand_access(&self, op: &Operand, span: Span, accesses: &mut Vec<Access>) {
         if let Operand::Copy(place) = op {
-            let kind = if self.is_copy(&self.body.place_ty(place)) {
+            // A query by value (the system's own, moved into a closure)
+            // moves: it isn't `Copy`, so a use after is rustc's E0382.
+            // (A lent query read through its `&Query` copies that.)
+            let ty = self.body.place_ty(place);
+            let moved_query = matches!(ty, Ty::Query(..)) && place.projection.is_empty();
+            let kind = if self.is_copy(&ty) && !moved_query {
                 AccessKind::Read
             } else {
                 AccessKind::Move

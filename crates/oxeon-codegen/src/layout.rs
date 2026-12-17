@@ -218,7 +218,9 @@ impl<'a> LayoutCx<'a> {
                     _ => Class::Scalar(POINTER),
                 }
             }
-            Ty::Adt(..) | Ty::Tuple(_) | Ty::Closure(..) | Ty::Array(..) => {
+            // A query in memory (a `move` closure's capture of the
+            // system's): laid out as a `&Query`, its rows and count.
+            Ty::Adt(..) | Ty::Tuple(_) | Ty::Closure(..) | Ty::Array(..) | Ty::Query(..) => {
                 Class::Memory(self.layout(ty)?)
             }
             // 128-bit integers: two `u64`s in memory (WebAssembly has no
@@ -285,7 +287,12 @@ impl<'a> LayoutCx<'a> {
                     shape: Shape::Struct(fields),
                 })
             }
-            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Query(..)) => {
+            // A query in memory (a `move` closure's) is laid out as a
+            // `&Query`: its rows and count.
+            Ty::Query(..) | Ty::Ref(..)
+                if matches!(ty, Ty::Query(..))
+                    || matches!(ty, Ty::Ref(_, inner) if matches!(**inner, Ty::Query(..))) =>
+            {
                 let fields = vec![
                     ("rows".to_owned(), Ty::Int(oxeon_types::IntTy::U32)),
                     ("count".to_owned(), Ty::Int(oxeon_types::IntTy::U32)),
