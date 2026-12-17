@@ -1272,13 +1272,23 @@ impl Checker<'_> {
                     let held = holding[l].get_or_insert_with(|| {
                         self.holding(loan, &carriers[l], &points_into, reachable, accesses, live)
                     });
+                    // A receiver's two-phase borrow only reads until its
+                    // call: reads then conflict only with what else holds the
+                    // loan (`v.iter_mut()`'s result), not with the receiver.
+                    let reserved = loan.two_phase
+                        && matches!(
+                            a.kind,
+                            AccessKind::Read | AccessKind::Borrow { mutable: false, .. }
+                        );
                     let holds = |[before, after_it]: &[HashSet<Local>; 2]| {
                         if own {
                             before.contains(&loan.place.local)
                         } else if again {
                             before.iter().any(|c| *c != loan.dest && after.contains(c))
                         } else {
-                            after_it.iter().any(|c| after.contains(c))
+                            after_it
+                                .iter()
+                                .any(|c| !(reserved && *c == loan.dest) && after.contains(c))
                         }
                     };
                     if !held.get(loc).is_some_and(holds) {
@@ -1306,7 +1316,7 @@ impl Checker<'_> {
                             ),
                         ),
                         AccessKind::Read | AccessKind::Borrow { mutable: false, .. } => {
-                            if !loan.mutable || loan.two_phase {
+                            if !loan.mutable || (loan.two_phase && (own || again)) {
                                 continue;
                             }
                             let code = if a.kind == AccessKind::Read {

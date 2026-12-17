@@ -92,6 +92,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] `T: From<&'a str>` with `T = &str` (Rust's `impl<T> From<T> for T`) is refused (E0277)
 - [ ] Two-phase borrows of a receiver or argument that is itself a `&mut` (`r.push({ r.push(1); 2 })`, `g(r, { r.push(2); 0 })`), a reborrow through a `&mut &mut` used beside the inner reference (`c.push(&mut **rr); *r += 1`), `s[0] += &s[0].clone()` (`index_mut` borrows before the right side is read), and a slice method through `DerefMut` with a read of the receiver in its arguments (`r.swap(0, r.len() - 1)`): accepted now (rustc: E0499, E0503, E0502)
 - [ ] A value whose `drop` uses a borrow dropped after what it borrows (`let h; let v = vec![1]; h = Guard(&v);`, both dropped at one scope's end) is accepted now (rustc: E0597)
+- [ ] A `&mut [T]` a call returns, reborrowed for another call (`let s = v.as_mut_slice(); let a = s.first_mut().unwrap(); v.len(); *a = 1`): the second call's result doesn't keep `v` borrowed, so the read is accepted (rustc: E0502)
 - [ ] `Vec::drain` and `String::drain` give an iterator that keeps the collection borrowed while it lives: they give an owned one now, so `let d = v.drain(..); v.len()` is accepted (rustc: E0502)
 - [x] A closure given where `T: Copy` or `T: Clone` is asked for checked by what it captures (E0277), and a closure's `.clone()`
 - [ ] What's left of an enum of several variants when a pattern moves a part of it out (`if let Two::A(x, _) = two`) dropped: it's leaked now
