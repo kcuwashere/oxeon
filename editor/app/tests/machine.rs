@@ -1725,6 +1725,96 @@ fn uninstalling_during_an_observers_wait_drops_its_captures_once() {
     assert!(said.is_empty(), "{said:?}");
 }
 
+/// A closure observer's call dropped past its bound leaves its captures
+/// as it found them, so they're let go without `Drop` when the plugin
+/// goes: the value the call took and dropped isn't dropped again. (A later
+/// call that ends would make them its own again, but the editor disables
+/// a system or observer that fails, so none runs.)
+#[cfg(unix)]
+#[test]
+fn an_observers_timed_out_call_leaves_its_captures_let_go() {
+    let root = folder("observer-timeout-drop");
+    let dir = waiter(
+        &root,
+        "timing_out",
+        "\"sleep\"",
+        r#"use bevy::prelude::*;
+
+#[derive(Component)]
+struct Watched;
+
+#[derive(Component)]
+struct Ping;
+
+struct Loud { n: u32 }
+impl Drop for Loud {
+    fn drop(&mut self) { info!("dropped {}", self.n); }
+}
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn setup(mut commands: Commands) {
+    let mut held = Some(Loud { n: 1 });
+    let panel = editor::ui::panel("main", "Watching", "left").unwrap();
+    commands.spawn((Watched, ChildOf(panel.entity))).observe(move |_p: On<Insert<Ping>>| {
+        drop(held.take());
+        loop {
+            let _ = std::process::Command::new("sleep").arg("1").status();
+        }
+    });
+}
+
+fn ping(mut seen: ResMut<Seen>, q: Query<Entity, With<Watched>>, mut commands: Commands) {
+    seen.0 += 1;
+    if seen.0 == 3 {
+        for e in &q {
+            commands.entity(e).insert(Ping);
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Startup, setup);
+    app.add_systems(Update, ping);
+}
+"#,
+    );
+    let mut app = oxeon_editor_app::app(with_waiter(&root, &dir));
+    app.insert_resource(oxeon_editor_app::PluginBuild {
+        call_wait: std::time::Duration::from_secs(1),
+        ..Default::default()
+    });
+    app.finish();
+    app.cleanup();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let (mut said, mut failed) = (Vec::new(), Vec::new());
+    while failed.is_empty() {
+        let (reports, logs) = frames(&mut app, 1);
+        failed.extend(reports.into_iter().filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f.error),
+            _ => None,
+        }));
+        said.extend(logs.into_iter().map(|(_, t)| t));
+        assert!(std::time::Instant::now() < deadline, "{said:?} {failed:?}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0].contains("waited on the machine longer than"),
+        "{failed:?}"
+    );
+    app.world_mut()
+        .resource_mut::<oxeon_editor_app::Core>()
+        .editor
+        .run_line(":uninstall timing_out")
+        .unwrap();
+    said.extend(frames_for_a_while(&mut app));
+    // (What the call logged, its "dropped 1", went with it.)
+    assert!(said.is_empty(), "{said:?}");
+}
+
 /// An observer triggering what it observes, waiting on a child each time,
 /// is refused at the depth one that doesn't wait is: the depth its call
 /// started at is kept across its waits.

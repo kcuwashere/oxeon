@@ -1913,8 +1913,16 @@ impl Call<'_, '_, '_, '_, '_> {
         let writes =
             match checked {
                 Ok((writes, captures, locals)) => {
-                    if let (Some(image), Some(kept)) = (captures, state.captures.as_mut()) {
-                        kept.image = image;
+                    if let Some(kept) = state.captures.as_mut() {
+                        if let Some(image) = captures {
+                            kept.image = image;
+                        }
+                        // Its end decides what the captures are now. (A call
+                        // that waited and failed, or was dropped, leaves them
+                        // lent: the image is the one it started from, so
+                        // they're let go without `Drop` when the observer
+                        // goes.)
+                        kept.in_call = false;
                     }
                     let mut set = state.locals.lock();
                     if set.gone {
@@ -2396,10 +2404,6 @@ impl Runner {
                 ..
             } = pending.take().expect("there");
             suspended.1 = None;
-            // (Its end decides what the captures are now.)
-            if let Some(kept) = call.state.captures.as_mut() {
-                kept.in_call = false;
-            }
             let ran = call.finish(prepared, result, &mut instance);
             m.resumed(Some(instance));
             return done(ran, commands);
