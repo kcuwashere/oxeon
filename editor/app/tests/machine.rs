@@ -1021,10 +1021,11 @@ pub fn plugin(app: &mut App) {
     }
 }
 
-/// A plugin uninstalled while a call waits on the machine: the child is
-/// killed and the call ends first, so the value it took and dropped
-/// (`Option::take()`) isn't dropped again from the `Local` as the call
-/// found it, and the other system's `Local` is dropped once.
+/// A plugin uninstalled while a call waits on the machine: the call is
+/// dropped, so the value it took and dropped (`Option::take()`) isn't
+/// dropped again from the `Local` as the call found it (it's let go,
+/// uncounted); the other system's `Local`, which the mod would drop in
+/// the instance the call held, is let go with the mod, and said so.
 #[cfg(target_os = "linux")]
 #[test]
 fn uninstalling_during_a_wait_drops_nothing_twice() {
@@ -1049,7 +1050,8 @@ fn wait(mut held: Local<Option<Loud>>, mut seen: Local<u32>) {
     if *seen == 3 {
         drop(held.take());
         info!("waiting");
-        let _ = std::process::Command::new("sh").arg("-c").arg("exec sleep 30").status();
+        let script = "echo $$ > child; exec sleep 30";
+        let _ = std::process::Command::new("sh").arg("-c").arg(script).status();
     }
 }
 
@@ -1061,26 +1063,19 @@ pub fn plugin(app: &mut App) {
 "#,
     );
     let mut app = started(with_waiter(&root, &dir));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut said = Vec::new();
-    while !said.iter().any(|t| t == "waiting") {
-        let (reports, logs) = frames(&mut app, 1);
-        assert!(
-            !reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
-            "{reports:?}"
-        );
-        said.extend(logs.into_iter().map(|(_, t)| t));
-        assert!(std::time::Instant::now() < deadline, "no wait: {said:?}");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let mut said = frames_until_waiting(&mut app, &dir);
     app.world_mut()
         .resource_mut::<oxeon_editor_app::Core>()
         .editor
         .run_line(":uninstall dropping")
         .unwrap();
-    let (_, logs) = frames(&mut app, 3);
-    said.extend(logs.into_iter().map(|(_, t)| t));
-    assert_eq!(said, ["dropped 1", "waiting", "dropped 2"]);
+    said.extend(frames_for_a_while(&mut app));
+    // (What the call logged went with it.)
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("1 value with `Drop` was let go without dropping as the mod went"),
+        "{said:?}"
+    );
 }
 
 /// A call that waited on the machine across frames doesn't write over
