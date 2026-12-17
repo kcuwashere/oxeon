@@ -7,13 +7,11 @@ impl Emitter<'_, '_> {
     /// Calls function `index` with `args`, storing its result in `dest`.
     pub(super) fn call(&mut self, index: u32, args: &[Operand], dest: &Place) -> Result<()> {
         let dest_class = self.class(&self.body.place_ty(dest))?;
-        if let Class::Memory(_) = dest_class {
-            // The callee writes the result through a pointer.
-            let Access::Memory { base, offset, .. } = self.access(dest)? else {
-                return Err("returns a struct into a place it can't address".to_owned());
-            };
-            self.push_address(base, offset);
-        }
+        // The callee writes the result through a pointer.
+        let result = match dest_class {
+            Class::Memory(_) => self.push_result_address(dest)?,
+            _ => None,
+        };
         for a in args {
             self.argument(a)?;
         }
@@ -21,6 +19,7 @@ impl Emitter<'_, '_> {
         if let Class::Scalar(s) = dest_class {
             self.store_result(dest, s)?;
         }
+        self.load_result(dest, result);
         Ok(())
     }
 
@@ -43,12 +42,10 @@ impl Emitter<'_, '_> {
             return self.call(index, args, dest);
         };
         let dest_class = self.class(&self.body.place_ty(dest))?;
-        if let Class::Memory(_) = dest_class {
-            let Access::Memory { base, offset, .. } = self.access(dest)? else {
-                return Err("returns a struct into a place it can't address".to_owned());
-            };
-            self.push_address(base, offset);
-        }
+        let result = match dest_class {
+            Class::Memory(_) => self.push_result_address(dest)?,
+            _ => None,
+        };
         self.push_address(base, offset);
         for a in rest {
             self.argument(a)?;
@@ -57,6 +54,7 @@ impl Emitter<'_, '_> {
         if let Class::Scalar(s) = dest_class {
             self.store_result(dest, s)?;
         }
+        self.load_result(dest, result);
         Ok(())
     }
 
@@ -678,13 +676,13 @@ impl Emitter<'_, '_> {
         };
         let mut params = Vec::new();
         let dest_class = self.class(&self.body.place_ty(dest))?;
-        if let Class::Memory(_) = dest_class {
-            let Access::Memory { base, offset, .. } = self.access(dest)? else {
-                return Err("returns a struct into a place it can't address".to_owned());
-            };
-            self.push_address(base, offset);
-            params.push(ValType::I32);
-        }
+        let result = match dest_class {
+            Class::Memory(_) => {
+                params.push(ValType::I32);
+                self.push_result_address(dest)?
+            }
+            _ => None,
+        };
         // `self`: the data pointer.
         self.emit(I::LocalGet(fat));
         self.load(POINTER, fat_offset);
@@ -729,6 +727,7 @@ impl Emitter<'_, '_> {
         if let Class::Scalar(s) = dest_class {
             self.store_result(dest, s)?;
         }
+        self.load_result(dest, result);
         Ok(())
     }
 
@@ -822,13 +821,13 @@ impl Emitter<'_, '_> {
     ) -> Result<()> {
         let mut params = Vec::new();
         let dest_class = self.class(&self.body.place_ty(dest))?;
-        if let Class::Memory(_) = dest_class {
-            let Access::Memory { base, offset, .. } = self.access(dest)? else {
-                return Err("returns a struct into a place it can't address".to_owned());
-            };
-            self.push_address(base, offset);
-            params.push(ValType::I32);
-        }
+        let result = match dest_class {
+            Class::Memory(_) => {
+                params.push(ValType::I32);
+                self.push_result_address(dest)?
+            }
+            _ => None,
+        };
         for a in args {
             // A lent query: its rows and count, as every function taking
             // its type has them (`ParamRepr::Query`).
@@ -857,6 +856,7 @@ impl Emitter<'_, '_> {
         if let Class::Scalar(s) = dest_class {
             self.store_result(dest, s)?;
         }
+        self.load_result(dest, result);
         Ok(())
     }
 

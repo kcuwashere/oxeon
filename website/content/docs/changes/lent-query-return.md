@@ -1,0 +1,1 @@
+- Mods: a function can return a lent query (`-> &Query<..>`, `-> &mut Query<..>`, `-> Option<&Query<..>>`, `.unwrap()` on one) or a closure capturing one (`-> impl Fn() + 'a`), and a lent query's variable can be assigned again (`cur = &b`, an `if`'s arms, a lent parameter); both were refused with a note.

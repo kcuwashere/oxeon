@@ -836,6 +836,15 @@ fn closures_borrow_queries_as_rustcs_do() {
              f(&q); }",
             "E0596",
         ),
+        // A lent `&mut Query` returned: two calls' results alias the query.
+        (
+            "mut q: Query<&mut Text>) { \
+             fn first_mut<'a, 'w, 's, 'x>(q: &'a mut Query<'w, 's, &'x mut Text>) \
+             -> &'a mut Query<'w, 's, &'x mut Text> { q } \
+             let x = first_mut(&mut q); let y = first_mut(&mut q); \
+             let _ = x.get_mut(E); let _ = y.get_mut(E); }",
+            "E0499",
+        ),
     ] {
         let (ok, seen) = refused(body);
         assert!(
@@ -873,6 +882,40 @@ fn queries_moved_into_closures_match_bevys() {
     };
     let native = run(true);
     assert_eq!(native, "count 3 summed 14 kids 4[a bb! c]\n");
+    assert_eq!(run(false), native);
+}
+
+/// `tests/mods/picked.ox`, compiled by rustc: the native side of
+/// [`lent_queries_returned_and_reassigned_match_bevys`].
+#[path = "mods/picked.ox"]
+mod picked_mod;
+
+/// Lent queries returned from functions (`&Query`, `&mut Query`,
+/// `Option<&Query>` unwrapped), a lent query's variable assigned again,
+/// and a helper returning a closure that captures one: the texts a mod
+/// writes are those the same code compiled by rustc writes.
+#[test]
+fn lent_queries_returned_and_reassigned_match_bevys() {
+    let run = |native: bool| {
+        let mut app = game_with(|app| {
+            if native {
+                app.add_plugins(picked_mod::plugin);
+            }
+        });
+        if native {
+            app.update();
+        } else {
+            let reports = load(&mut app, include_str!("mods/picked.ox"));
+            assert!(loaded(&reports), "{reports:?}");
+        }
+        app.update();
+        tree(app.world_mut())
+    };
+    let native = run(true);
+    assert_eq!(
+        native,
+        "picked 14 unwrapped 7 missing true walked 28 summer 8 let 7[a bb!! c]\n"
+    );
     assert_eq!(run(false), native);
 }
 
@@ -946,52 +989,18 @@ fn a_query_moved_into_a_kept_closure_is_refused() {
 }
 
 /// A function returning a lent query (`-> &Query`, `Option<&Query>`, a
-/// generic `T` that is one, as `Option::unwrap`'s) isn't compiled yet: its
-/// result would be the caller's memory, never written. The mod is told
-/// so (of its own function; of the library's, through the system calling
-/// it), the system is refused, and the rest of the mod loads.
+/// generic `T` that is one, as `Option::unwrap`'s), and a lent query's
+/// variable assigned again (`cur = b`, an `if`'s arms, a lent parameter):
+/// compiled, every system with them.
 #[test]
-fn returning_a_lent_query_is_not_compiled_yet() {
-    let sum = "\nfn sum(q: &Query<&Text>) -> usize { let mut n = 0; for _ in q { n += 1; } n }";
-    for (body, note) in [
-        (
-            format!(
-                "q: Query<&Text>) {{ let p = pick(&q); let k = move || sum(p); info!(\"{{}}\", k()); }}\n\
-                 fn pick<'a>(q: &'a Query<&'a Text>) -> &'a Query<&'a Text> {{ q }}{sum}"
-            ),
-            "`pick` isn't compiled to WebAssembly yet: it returns a lent query (`&Query`)",
-        ),
-        (
-            format!(
-                "q: Query<&Text>) {{ if let Some(p) = some(&q) {{ info!(\"{{}}\", sum(p)); }} }}\n\
-                 fn some<'a>(q: &'a Query<&'a Text>) -> Option<&'a Query<&'a Text>> {{ Some(q) }}{sum}"
-            ),
-            "`some` isn't compiled to WebAssembly yet: it returns a lent query (`&Query`)",
-        ),
-        (
-            format!(
-                "q: Query<&Text>) {{ let o = Some(&q); info!(\"{{}}\", sum(o.unwrap())); }}{sum}"
-            ),
-            "`look` isn't compiled to WebAssembly yet: it calls `unwrap`, which isn't compiled yet",
-        ),
-    ] {
-        let (ok, seen) = refused(&body);
-        assert!(
-            !ok && seen.contains("Loaded")
-                && seen.contains(note)
-                && seen.contains("`look` isn't compiled to WebAssembly yet"),
-            "{body}: {seen}"
-        );
-    }
-}
-
-/// A lent query's variable assigned a second time (`cur = b`, in a
-/// branch or not) isn't compiled yet, rather than keeping the first
-/// query's rows: the function is refused with a note.
-#[test]
-fn reassigning_a_lent_query_is_not_compiled_yet() {
+fn lent_queries_returned_or_assigned_again_compile() {
     let sum = "\nfn sum(q: &Query<&Text>) -> usize { let mut n = 0; for _ in q { n += 1; } n }";
     for body in [
+        "q: Query<&Text>) { let p = pick(&q); let k = move || sum(p); info!(\"{}\", k()); }\n\
+         fn pick<'a>(q: &'a Query<&'a Text>) -> &'a Query<&'a Text> { q }",
+        "q: Query<&Text>) { if let Some(p) = some(&q) { info!(\"{}\", sum(p)); } }\n\
+         fn some<'a>(q: &'a Query<&'a Text>) -> Option<&'a Query<&'a Text>> { Some(q) }",
+        "q: Query<&Text>) { let o = Some(&q); info!(\"{}\", sum(o.unwrap())); }",
         "q: Query<&Text>, r: Query<&Text>) { info!(\"{}\", two(&q, &r)); }\n\
          fn two(a: &Query<&Text>, b: &Query<&Text>) -> usize { let mut cur = a; cur = b; sum(cur) }",
         "q: Query<&Text>, r: Query<&Text>) { info!(\"{}\", two(&q, Some(&r))); }\n\
@@ -1001,17 +1010,28 @@ fn reassigning_a_lent_query_is_not_compiled_yet() {
          fn two(a: &Query<&Text>, b: &Query<&Text>, f: bool) -> usize { \
          let cur = if f { a } else { b }; sum(cur) }",
         "q: Query<&Text>, r: Query<&Text>) { info!(\"{}\", two(&q, &r)); }\n\
-         fn two(mut a: &Query<&Text>, b: &Query<&Text>) -> usize { a = b; sum(a) }",
+         fn two(mut a: &Query<&Text>, b: &Query<&Text>) -> usize { let c = a; a = b; sum(a) + sum(c) }",
     ] {
         let body = format!("{body}{sum}");
         let (ok, seen) = refused(&body);
-        assert!(
-            !ok && seen.contains("Loaded")
-                && seen
-                    .contains("`two` isn't compiled to WebAssembly yet: it assigns a lent query"),
-            "{body}: {seen}"
-        );
+        assert!(ok && !seen.contains("isn't compiled"), "{body}: {seen}");
     }
+}
+
+/// A closure a helper returns, capturing a lent query, can't reach where
+/// the host would keep it (observing an entity): the query's rows are
+/// the system call's. rustc's E0597, as the observer must be `'static`.
+#[test]
+fn a_returned_closure_capturing_a_lent_query_is_not_kept() {
+    let (ok, seen) = refused(
+        "q: Query<&Text>, mut commands: Commands) { let f = counter(&q); \
+         commands.spawn(Text::new(\"x\")).observe(move |_a: On<Activate>| { info!(\"{}\", f()); }); }\n\
+         fn counter<'a>(q: &'a Query<&'a Text>) -> impl Fn() -> bool + 'a { move || q.get(E).is_ok() }",
+    );
+    assert!(
+        !ok && seen.contains("error[E0597]: `q` does not live long enough"),
+        "{seen}"
+    );
 }
 
 /// A lent query's type is the system query's, filters and the items'

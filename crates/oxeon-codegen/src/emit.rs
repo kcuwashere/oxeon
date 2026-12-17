@@ -109,13 +109,15 @@ enum Repr {
 /// lent query's of that type, which `system_param` sees to for the
 /// queries a system lends.
 ///
-/// Each such local is given its query by one assignment, which emits no
-/// code (or loads it, [`Emitter::load_query`]): a function assigning one
-/// again (`cur = b`, in a branch or not, or to a lent parameter) isn't
-/// compiled yet, rather than keep the first query. The result (local 0)
-/// is never one: a function returning a lent query isn't compiled
-/// (`instances.rs` `compile_fn_body`), so a lent query is only ever read
-/// from memory `store_query` wrote.
+/// A local given its query by one assignment, from a local never written
+/// again, shares its source's locals: the assignment emits no code (or
+/// loads it, [`Emitter::load_query`]). Any other (assigned again, as
+/// `cur = b` or an `if`'s arms; a call's result; a lent parameter
+/// assigned; one copied from such a local) has locals of its own, written
+/// at each assignment ([`Emitter::copy_query`]), checked against its type
+/// as every store of a lent query is. A function returning one writes it
+/// to the caller's memory as [`Emitter::store_query`] does; the caller
+/// loads it from there into its own locals.
 fn lend_queries(e: &mut Emitter, body: &Body, lcx: &LayoutCx) -> Result<()> {
     // The assignments giving a local its query, by block and statement.
     let mut giving = HashSet::<(usize, usize)>::default();
@@ -128,6 +130,30 @@ fn lend_queries(e: &mut Emitter, body: &Body, lcx: &LayoutCx) -> Result<()> {
                 .map(move |(k, s)| ((b, k), s))
         })
     };
+    // The locals written more than once, or by a call (owned): each has
+    // locals of its own. (A lent parameter is one already.)
+    let mut writes = vec![0usize; body.locals.len()];
+    for (_, Statement::Assign(dest, rvalue)) in statements() {
+        if dest.projection.is_empty() {
+            let simple = matches!(rvalue, Rvalue::Ref(..) | Rvalue::Use(Operand::Copy(_)));
+            writes[dest.local.index()] += if simple { 1 } else { 2 };
+        }
+    }
+    for block in &body.blocks {
+        if let Some(dest) = block.terminator.dest()
+            && dest.projection.is_empty()
+        {
+            writes[dest.local.index()] += 2;
+        }
+    }
+    for (d, &n) in writes.iter().enumerate().skip(1) {
+        let param = (1..=body.arg_count).contains(&d);
+        if param && n > 0 && matches!(e.reprs[d], Repr::Query { .. }) {
+            e.owned_queries.insert(d);
+        } else if !param && n > 1 {
+            own_query(e, body, lcx, d)?;
+        }
+    }
     loop {
         let mut changed = false;
         for (at, Statement::Assign(dest, rvalue)) in statements() {
@@ -167,7 +193,8 @@ fn lend_queries(e: &mut Emitter, body: &Body, lcx: &LayoutCx) -> Result<()> {
             if !(src.projection.is_empty() || src.projection == [Projection::Deref]) {
                 continue;
             }
-            let Repr::Query { query, .. } = &e.reprs[src.local.index()] else {
+            let s = src.local.index();
+            let Repr::Query { query, .. } = &e.reprs[s] else {
                 continue;
             };
             if !crate::candidates::same_rows(query, &lent?) {
@@ -177,8 +204,14 @@ fn lend_queries(e: &mut Emitter, body: &Body, lcx: &LayoutCx) -> Result<()> {
                         .to_owned(),
                 );
             }
-            e.reprs[d] = e.reprs[src.local.index()].clone();
-            giving.insert(at);
+            // A source written again: copied, as sharing its locals would
+            // see the later query.
+            if e.owned_queries.contains(&s) {
+                own_query(e, body, lcx, d)?;
+            } else {
+                e.reprs[d] = e.reprs[s].clone();
+                giving.insert(at);
+            }
             changed = true;
         }
         if !changed {
@@ -189,14 +222,27 @@ fn lend_queries(e: &mut Emitter, body: &Body, lcx: &LayoutCx) -> Result<()> {
         if dest.projection.is_empty()
             && matches!(e.reprs[dest.local.index()], Repr::Query { .. })
             && !giving.contains(&at)
+            && !e.owned_queries.contains(&dest.local.index())
         {
             return Err(
-                "assigns a lent query (`&Query`) to a variable a second time, which isn't \
-                 supported yet"
-                    .to_owned(),
+                "assigns a lent query (`&Query`) it can't follow (an internal error)".to_owned(),
             );
         }
     }
+    Ok(())
+}
+
+/// Gives `&Query` local `d` locals of its own, written at each of its
+/// assignments ([`Emitter::copy_query`]) and call results.
+fn own_query(e: &mut Emitter, body: &Body, lcx: &LayoutCx, d: usize) -> Result<()> {
+    let Some(lent) = crate::candidates::lent_query(lcx, &body.locals[d].ty) else {
+        return Ok(());
+    };
+    let query = lent?;
+    let rows = e.new_local(POINTER);
+    let count = e.new_local(POINTER);
+    e.reprs[d] = Repr::Query { rows, count, query };
+    e.owned_queries.insert(d);
     Ok(())
 }
 
@@ -300,6 +346,9 @@ pub(crate) struct Emitter<'g, 'r> {
     /// `&Query` locals loaded from memory where they're assigned (a
     /// closure's captured query, [`lend_queries`]).
     loaded_queries: HashSet<usize>,
+    /// `&Query` locals with locals of their own, written at each
+    /// assignment ([`lend_queries`], [`Emitter::copy_query`]).
+    owned_queries: HashSet<usize>,
     /// Where the code registering the cleanup has its table slot.
     slot_at: Option<usize>,
     /// Locals a small copy reuses: its two addresses, and the `i64`s and
@@ -349,6 +398,7 @@ pub(crate) fn function<'r>(
         lines: Vec::new(),
         mirrors: Vec::new(),
         loaded_queries: HashSet::default(),
+        owned_queries: HashSet::default(),
         slot_at: None,
         copy_locals: CopyLocals::default(),
     };
@@ -683,6 +733,7 @@ fn cleanup_function<'r>(
         lines: Vec::new(),
         mirrors: Vec::new(),
         loaded_queries: HashSet::default(),
+        owned_queries: HashSet::default(),
         slot_at: None,
         copy_locals: CopyLocals::default(),
     };
@@ -1354,9 +1405,17 @@ impl Emitter<'_, '_> {
             if place.projection.is_empty()
                 && matches!(self.reprs[place.local.index()], Repr::Query { .. })
             {
-                if self.loaded_queries.contains(&place.local.index()) {
+                if self.owned_queries.contains(&place.local.index()) {
+                    self.copy_query(place.local.index(), rvalue)?;
+                } else if self.loaded_queries.contains(&place.local.index()) {
                     self.load_query(place.local.index(), rvalue)?;
                 }
+                continue;
+            }
+            // A lent query stored (`_0 = &*q`, returned): its rows and
+            // count, checked as every store of one.
+            if let Some(src) = self.lent_source(place, rvalue) {
+                self.store_query_at(place, &src)?;
                 continue;
             }
             self.assign(place, rvalue)?;
