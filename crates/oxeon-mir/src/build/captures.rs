@@ -56,7 +56,8 @@ impl Builder<'_> {
     }
 
     /// The queries the closure holds a reference to (`&q`, `&mut q`, or a
-    /// `&Query` it was lent, by value): each reborrowed into a local of
+    /// `&Query` it was lent, by value) or holds (`move`, the system's
+    /// own, laid out as a `&Query`): each reborrowed into a local of
     /// its own at the body's start, which the variable then stands for,
     /// so the query is used through a local as a lent one is
     /// ([`Builder::query_local`]). Code generation loads its rows and
@@ -75,6 +76,20 @@ impl Builder<'_> {
 
     fn capture_query(&mut self, c: &Capture, field: &Place) {
         let stored = self.types.normalize(&c.stored_ty().subst(&self.subst));
+        // A query moved in (`move |e| q.get(e)`, the system's own): held
+        // as a lent one is, its rows and count, and reborrowed from the
+        // closure's value, `&mut` if the variable is `mut` (a `move`
+        // closure's copy is), as rustc lets `get_mut` through it.
+        if let (Ty::Query(..), CaptureMode::Value, []) = (&stored, c.mode, c.path.as_slice()) {
+            let mutable = self.res.def(c.def).mutable;
+            let local = self.new_local(Ty::Ref(mutable, Box::new(stored.clone())), None);
+            self.assign(Place::local(local), Rvalue::Ref(mutable, field.clone()));
+            let mut place = Place::local(local);
+            place.projection.push(Projection::Deref);
+            self.query_captures.insert(c.def, place);
+            self.held_queries.insert(c.def, field.clone());
+            return;
+        }
         let Ty::Ref(mutable, inner) = &stored else {
             return;
         };

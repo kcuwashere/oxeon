@@ -203,6 +203,14 @@ fn lend_queries(e: &mut Emitter, body: &Body, lcx: &LayoutCx) -> Result<()> {
 /// The type of the `&Query` in memory that `rvalue` reborrows or copies
 /// (`&*env.0`, `copy env.0`), if it does: not a lent query's own locals.
 fn stored_query(body: &Body, rvalue: &Rvalue) -> Option<Ty> {
+    // A query a `move` closure holds (`&env.0`, a field, not a lent
+    // query's `&*q`), laid out as a `&Query`.
+    if let Rvalue::Ref(_, p) = rvalue
+        && matches!(p.projection.last(), Some(Projection::Field { .. }))
+        && let ty @ Ty::Query(..) = body.place_ty(p)
+    {
+        return Some(Ty::Ref(false, Box::new(ty)));
+    }
     let place = match rvalue {
         Rvalue::Ref(_, p) if p.projection.last() == Some(&Projection::Deref) => {
             let mut p = p.clone();

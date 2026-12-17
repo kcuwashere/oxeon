@@ -845,17 +845,102 @@ fn closures_borrow_queries_as_rustcs_do() {
     }
 }
 
-/// A query moved into a closure (`move |..| q.get(..)`, the query itself
-/// in the closure's value) isn't compiled yet: the mod is told so, and
-/// the rest of it loads.
+/// `tests/mods/moved.ox`, compiled by rustc: the native side of
+/// [`queries_moved_into_closures_match_bevys`].
+#[path = "mods/moved.ox"]
+mod moved_mod;
+
+/// A system's own queries moved into `move` closures (`get_mut` through
+/// the closure's `mut` copy, `iter`, lent on to a helper, moved on into
+/// an inner closure): the texts a mod writes are those the same code
+/// compiled by rustc writes.
 #[test]
-fn a_query_moved_into_a_closure_is_not_compiled_yet() {
+fn queries_moved_into_closures_match_bevys() {
+    let run = |native: bool| {
+        let mut app = game_with(|app| {
+            if native {
+                app.add_plugins(moved_mod::plugin);
+            }
+        });
+        if native {
+            app.update();
+        } else {
+            let reports = load(&mut app, include_str!("mods/moved.ox"));
+            assert!(loaded(&reports), "{reports:?}");
+        }
+        app.update();
+        tree(app.world_mut())
+    };
+    let native = run(true);
+    assert_eq!(native, "count 3 summed 14 kids 4[a bb! c]\n");
+    assert_eq!(run(false), native);
+}
+
+/// A query used after it's moved into a closure is rustc's E0382.
+#[test]
+fn a_query_used_after_its_move_is_e0382() {
     let (ok, seen) = refused(
-        "q: Query<&Text>) { let f = move |e: Entity| q.get(e).is_ok(); info!(\"{}\", f(E)); }",
+        "q: Query<&Text>) { let f = move |e: Entity| q.get(e).is_ok(); \
+         info!(\"{} {}\", f(E), q.get(E).is_ok()); }",
+    );
+    assert!(!ok && seen.contains("error[E0382]: "), "{seen}");
+}
+
+/// A closure holding a query by value isn't `Copy` or `Clone` (rustc's
+/// E0382 and E0277): two copies would both write the same rows.
+#[test]
+fn a_closure_holding_a_query_is_neither_copy_nor_clone() {
+    for (body, code) in [
+        (
+            "q: Query<&Text>) { let f = move |e: Entity| q.get(e).is_ok(); let g = f; \
+             info!(\"{} {}\", f(E), g(E)); }",
+            "error[E0382]: ",
+        ),
+        (
+            "q: Query<&Text>) { let f = move |e: Entity| q.get(e).is_ok(); let g = f.clone(); \
+             info!(\"{} {}\", f(E), g(E)); }",
+            "error[E0277]: ",
+        ),
+    ] {
+        let (ok, seen) = refused(body);
+        assert!(!ok && seen.contains(code), "{body}: {seen}");
+    }
+}
+
+/// A query a move closure holds, moved again into two inner ones, is
+/// E0382 (rustc's), as is a query in a tuple moved twice.
+#[test]
+fn a_held_query_moved_twice_is_e0382() {
+    for body in [
+        "q: Query<&Text>) { let f = move || { let a = move |e: Entity| q.get(e).is_ok(); \
+         let b = move |e: Entity| q.get(e).is_ok(); a(E) && b(E) }; info!(\"{}\", f()); }",
+        "q: Query<&Text>) { let t = (q, 1); let a = move |e: Entity| t.0.get(e).is_ok(); \
+         let b = move |e: Entity| t.0.get(e).is_ok(); info!(\"{} {}\", a(E), b(E)); }",
+    ] {
+        let (ok, seen) = refused(body);
+        assert!(!ok && seen.contains("error[E0382]: "), "{body}: {seen}");
+    }
+    // Moved on once, as rustc lets it.
+    let (ok, seen) = refused(
+        "mut q: Query<&mut Text>) { let mut f = move || { let mut a = move |e: Entity| \
+         q.get_mut(e).is_ok(); a(E) }; info!(\"{}\", f()); }",
+    );
+    assert!(ok, "{seen}");
+}
+
+/// A query moved into a closure the host keeps (one observing an entity)
+/// is refused with a note naming it: the query's rows are the system
+/// call's, gone when the observer runs. (rustc refuses it too: the
+/// closure must be `'static`.)
+#[test]
+fn a_query_moved_into_a_kept_closure_is_refused() {
+    let (ok, seen) = refused(
+        "q: Query<&Text>, mut commands: Commands) { commands.spawn(Text::new(\"x\"))\
+         .observe(move |_a: On<Activate>| { info!(\"{}\", q.get(E).is_ok()); }); }",
     );
     assert!(
-        !ok && seen.contains("`look` isn't compiled to WebAssembly yet: it uses `Query<")
-            && seen.contains("Loaded"),
+        !ok && seen
+            .contains("a closure observes an entity but won't run: it captures `q`, a `Query<"),
         "{seen}"
     );
 }
