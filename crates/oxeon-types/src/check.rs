@@ -492,6 +492,11 @@ pub struct ClosureInfo {
     /// reference the parameter is (`|x: &mut Vec<&str>|`), in a closure no
     /// `Fn` bound gives a signature (`let f = |..| ..;`).
     pub own_lifetimes: Vec<bool>,
+    /// For each parameter: whether it is a reference written without a
+    /// lifetime (`|k: &Vec<&'static str>|`) in such a closure: its own
+    /// lifetime too, so its argument's borrow goes into no other parameter
+    /// (only what's behind it may, `x.extend(k.iter().copied())`).
+    pub own_ref: Vec<bool>,
     /// For each parameter: whether its type was left out (`|x|`), so its
     /// lifetimes are the caller's.
     pub untyped: Vec<bool>,

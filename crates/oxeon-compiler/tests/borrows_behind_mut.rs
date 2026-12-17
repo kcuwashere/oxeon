@@ -1418,6 +1418,22 @@ fn lit_len(o: &Vec<&str>) -> usize { o.len() }"#;
     println!("{:?} {}", out, n);
 }"#;
     assert_eq!(run(src), "[\"a\", \"a\", \"a\"] 6\n");
+    // What it copies out from behind another annotated parameter
+    // (`k.iter().copied()`) is that parameter's elements, not a borrow of
+    // its argument (a temporary here).
+    let src = r#"static A: i32 = 1;
+fn main() {
+    let mut out: Vec<&str> = Vec::new();
+    let f = |x: &mut Vec<&str>, k: &Vec<&'static str>| { x.extend(k.iter().copied()); };
+    f(&mut out, &vec!["p"]);
+    let g = |x: &mut Vec<_>, k: &Vec<&'static str>| { x.extend(k.iter().copied()); };
+    g(&mut out, &vec!["q"]);
+    let mut nums: Vec<&i32> = Vec::new();
+    let h = |x: &mut Vec<_>, k: &Vec<&'static i32>| { x.extend(k.iter().copied()); };
+    h(&mut nums, &vec![&A]);
+    println!("{:?} {:?}", out, nums);
+}"#;
+    assert_eq!(run(src), "[\"p\", \"q\"] [1]\n");
 }
 
 /// A cursor down a list: `cur = &mut n.next` lets go of what it pointed to.

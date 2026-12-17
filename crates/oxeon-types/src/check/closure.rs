@@ -44,6 +44,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
             .iter()
             .map(|p| unexpected && p.ty.as_ref().is_some_and(own_lifetimes))
             .collect();
+        let own_ref = c
+            .params
+            .iter()
+            .map(|p| {
+                unexpected
+                    && p.ty.as_ref().is_some_and(|t| {
+                        matches!(&t.kind, ast::TyKind::Ref { lifetime, .. }
+                            if lifetime.as_ref().is_none_or(|l| l.name == "'_"))
+                    })
+            })
+            .collect();
         let untyped = c.params.iter().map(|p| p.ty.is_none()).collect();
         let mut params = Vec::new();
         for (i, p) in c.params.iter().enumerate() {
@@ -76,6 +87,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 captures: Vec::new(),
                 changes: false,
                 own_lifetimes,
+                own_ref,
                 untyped,
             },
         );

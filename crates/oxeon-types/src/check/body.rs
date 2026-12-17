@@ -1064,6 +1064,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 captures: Vec::new(),
                 changes: false,
                 own_lifetimes: info.own_lifetimes.clone(),
+                own_ref: info.own_ref.clone(),
                 untyped: info.untyped.clone(),
             };
             out.closures.insert(*id, info);

@@ -96,6 +96,7 @@ pub fn closure_stores(cx: &Context, id: u32, generics: &[Ty]) -> Vec<(String, St
     let info = cx.types.closures.get(&id);
     let own = |i: usize| info.and_then(|c| c.own_lifetimes.get(i).copied()) == Some(true);
     let untyped = |j: usize| info.and_then(|c| c.untyped.get(j).copied()) == Some(true);
+    let own_ref = |j: usize| info.and_then(|c| c.own_ref.get(j).copied()) == Some(true);
     let mut out: Vec<(String, String)> = Vec::new();
     let mut push = |pair: (String, String)| {
         if !out.contains(&pair) {
@@ -114,7 +115,10 @@ pub fn closure_stores(cx: &Context, id: u32, generics: &[Ty]) -> Vec<(String, St
             push((STATIC.to_string(), from.clone()));
         }
         match (i, j) {
-            (Some(i), Some(j)) if i != j => push((into, from)),
+            // (A parameter whose reference is the closure's own: what it
+            // stores is from behind it, `x.extend(k.iter().copied())` for
+            // `k: &Vec<&'static str>`, not its argument's borrow.)
+            (Some(i), Some(j)) if i != j && !own_ref(j) => push((into, from)),
             (Some(_), Some(_)) => {}
             _ => push((
                 if i.is_some() { PARAM.to_string() } else { into },
