@@ -2982,6 +2982,116 @@ fn closure_observers_share_an_arc_as_rusts_do() {
     assert!(logs(&mut app).is_empty(), "dropped once");
 }
 
+/// [`OBSERVE_WEAKS`], in Rust.
+mod observe_weaks_in_rust {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Weak};
+
+    pub struct Loud(pub u32, pub Arc<AtomicU32>);
+
+    impl Drop for Loud {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub fn setup(mut commands: Commands) {
+        let drops = Arc::new(AtomicU32::new(0));
+        let loud = Arc::new(Loud(7, drops.clone()));
+        let weak = Arc::downgrade(&loud);
+        let never: Weak<Loud> = Weak::new();
+        commands.spawn(Health { hp: 10.0, hits: 0 }).observe(
+            move |pressed: On<Pressed>, mut tally: ResMut<Tally>| {
+                let up = weak
+                    .upgrade()
+                    .map_or(0, |l| l.0 + 10 * Arc::strong_count(&l) as u32);
+                let nothing = never.upgrade().map_or(0, |l| l.0)
+                    + never.strong_count() as u32
+                    + never.weak_count() as u32;
+                tally.n = pressed.times * 100_000
+                    + up * 1000
+                    + 100 * weak.strong_count() as u32
+                    + 10 * weak.weak_count() as u32
+                    + nothing
+                    + drops.load(Ordering::SeqCst);
+            },
+        );
+        let mut keep = Some(loud);
+        commands.spawn(Health { hp: 20.0, hits: 0 }).observe(
+            move |pressed: On<Pressed>, mut tally: ResMut<Tally>| {
+                tally.n = pressed.times * 100_000
+                    + keep.as_ref().map_or(0, |l| {
+                        10 * Arc::strong_count(l) as u32 + Arc::weak_count(l) as u32
+                    });
+                keep = None;
+            },
+        );
+    }
+}
+
+const OBSERVE_WEAKS: &str = r#"
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Weak};
+
+struct Loud(u32, Arc<AtomicU32>);
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn setup(mut commands: Commands) {
+    let drops = Arc::new(AtomicU32::new(0));
+    let loud = Arc::new(Loud(7, drops.clone()));
+    let weak = Arc::downgrade(&loud);
+    let never: Weak<Loud> = Weak::new();
+    commands.spawn(Health { hp: 10.0, hits: 0 }).observe(move |pressed: On<Pressed>, mut tally: ResMut<Tally>| {
+        let up = weak.upgrade().map_or(0, |l| l.0 + 10 * Arc::strong_count(&l) as u32);
+        let nothing = never.upgrade().map_or(0, |l| l.0) + never.strong_count() as u32 + never.weak_count() as u32;
+        tally.n = pressed.times * 100_000 + up * 1000 + 100 * weak.strong_count() as u32 + 10 * weak.weak_count() as u32 + nothing + drops.load(Ordering::SeqCst);
+    });
+    let mut keep = Some(loud);
+    commands.spawn(Health { hp: 20.0, hits: 0 }).observe(move |pressed: On<Pressed>, mut tally: ResMut<Tally>| {
+        tally.n = pressed.times * 100_000 + keep.as_ref().map_or(0, |l| 10 * Arc::strong_count(l) as u32 + Arc::weak_count(l) as u32);
+        keep = None;
+    });
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, setup);
+}
+"#;
+
+/// A closure observer holding a `std::sync::Weak` of an `Arc` another
+/// observer holds, as in Rust: `upgrade` gives the value while that
+/// observer keeps its `Arc`, `None` once it dropped it (its `Drop`
+/// running once, counted in an `Arc` the value holds), `strong_count`
+/// and `weak_count` count as Rust's do, and a `Weak::new()` points to
+/// nothing.
+#[test]
+fn closure_observers_hold_weaks_as_rusts_do() {
+    let mut rust = pressing_game(None::<fn(On<Pressed>)>);
+    rust.add_systems(bevy_app::Startup, observe_weaks_in_rust::setup);
+    rust.update();
+    let expected = press_each(&mut rust);
+    assert_eq!(
+        expected.0.iter().map(|s| s.0).collect::<Vec<_>>(),
+        [127_110, 1_000_011, 1_000_011, 10_000_001, 10_000_001]
+    );
+    let mut app = pressing_game(None::<fn(On<Pressed>)>);
+    let loaded = load(&mut app, OBSERVE_WEAKS);
+    assert!(
+        matches!(loaded.last(), Some(ModReport::Loaded { .. })),
+        "{loaded:?}"
+    );
+    assert_eq!(press_each(&mut app), expected);
+    assert!(failures(&mut app).is_empty());
+    unload(&mut app, "events.ox");
+    assert!(failures(&mut app).is_empty());
+}
+
 /// Observers are systems to Bevy, which refuses conflicting parameters
 /// in one when it starts it (error[B0001]/[B0002], a panic): a global
 /// observer, an entity's and a closure taking two that conflict aren't
@@ -3274,11 +3384,6 @@ fn setup(mut commands: Commands) {
     commands.spawn(Health { hp: 3.0, hits: 0 }).observe(move |_p: On<Pressed>| {
         info!("{}", weak.upgrade().is_some());
     });
-    let arc = std::sync::Arc::new(4u32);
-    let arc_weak = std::sync::Arc::downgrade(&arc);
-    commands.spawn(Health { hp: 4.0, hits: 0 }).observe(move |_p: On<Pressed>| {
-        info!("{}", arc_weak.upgrade().is_some());
-    });
 }
 
 pub fn plugin(app: &mut App) {
@@ -3298,8 +3403,6 @@ pub fn plugin(app: &mut App) {
         "captures `names`, a `RefCell<Vec<u32>>`: `RefCell<Vec<u32>>` cannot be shared between threads safely (error[E0277] in rustc",
         "captures `shared`, a `Rc<u32>`: `Rc<u32>` cannot be sent between threads safely (error[E0277] in rustc",
         "captures `weak`, a `Weak<u32>`: `Weak<u32>` cannot be sent between threads safely (error[E0277] in rustc",
-        // `std::sync::Weak` is `Send`: not kept yet, which rustc doesn't say.
-        "(a `std::sync::Weak` isn't kept between calls yet)",
     ] {
         assert!(
             notes

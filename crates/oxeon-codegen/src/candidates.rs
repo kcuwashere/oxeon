@@ -971,14 +971,27 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
                         }),
                     )
                 }
-                Ty::Adt(d, args) if Some(*d) == lang(oxeon_types::LangItem::Arc) => {
+                Ty::Adt(d, args)
+                    if Some(*d) == lang(oxeon_types::LangItem::Arc)
+                        || Some(*d) == lang(oxeon_types::LangItem::SyncWeak) =>
+                {
+                    let weak = Some(*d) == lang(oxeon_types::LangItem::SyncWeak);
                     let value = args.first().ok_or(": an `Arc` without its type")?;
                     if matches!(value, Ty::Dyn(..) | Ty::Str | Ty::Slice(_)) {
                         return Err(format!(" (`{}` isn't sized)", value.display(res)));
                     }
-                    // Its block, the library's `ArcInner<T>` its one field
-                    // points to: the counts at 0 and 4, as the host reads them.
-                    let l = layout(ty)?;
+                    // A `Weak<T>` is one word, the address of the `Arc<T>`'s
+                    // block (0 for `Weak::new()`).
+                    if weak && layout(ty)?.size != 4 {
+                        return Err(": a `Weak` laid out as the host doesn't read it".to_owned());
+                    }
+                    let arc = lang(oxeon_types::LangItem::Arc)
+                        .map(|a| Ty::Adt(a, args.clone()))
+                        .ok_or(": a `Weak` without `Arc`")?;
+                    // Its block, the library's `ArcInner<T>` the `Arc`'s one
+                    // field points to: the counts at 0 and 4, as the host
+                    // reads them.
+                    let l = layout(&arc)?;
                     let block = match &l.shape {
                         crate::layout::Shape::Struct(fs) if fs.len() == 1 && l.size == 4 => {
                             match &fs[0].ty {
@@ -1016,6 +1029,7 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
                             size: bl.size,
                             align: bl.align,
                             inner,
+                            weak,
                         }),
                     )
                 }
@@ -1067,11 +1081,7 @@ impl<'r, 'l> HeapShapes<'r, 'l> {
                         || KEPT_BY_FIELDS.iter().any(|l| lang(*l) == Some(*d))) =>
                 {
                     if !(res.copy_types.contains(d) && self.plain(ty) || self.atomic(*d)) {
-                        return Err(if Some(*d) == lang(oxeon_types::LangItem::SyncWeak) {
-                            " (a `std::sync::Weak` isn't kept between calls yet)".to_owned()
-                        } else {
-                            String::new()
-                        });
+                        return Err(String::new());
                     }
                     None
                 }
