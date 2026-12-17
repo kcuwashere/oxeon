@@ -418,6 +418,17 @@ impl<'a> Tables<'a> {
                 {
                     return bevy;
                 }
+                // `Self::Target` in `trait DerefMut: Deref`: a supertrait's
+                // associated type.
+                if let [first, second] = path.segments.as_slice()
+                    && first.ident.name == "Self"
+                    && self.path_def(path).is_none()
+                    && let Some(tr) = self.res.use_at(first.ident.span.start)
+                    && self.res.def(tr).kind == DefKind::Trait
+                    && let Some(decl) = self.assoc_in(tr, &second.ident.name)
+                {
+                    return self.normalize(&Ty::Assoc(Box::new(self_ty.clone()), decl));
+                }
                 // `I::Item` for a parameter bounded by a trait declaring `Item`.
                 if let [first, second] = path.segments.as_slice()
                     && let Some(p) = self.res.use_at(first.ident.span.start)

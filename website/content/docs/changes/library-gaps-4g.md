@@ -1,0 +1,4 @@
+- Slices have `chunks_mut`, `split_first_mut` and `split_last_mut`.
+- `Option::as_deref_mut` compiles (a `DerefMut` trait's `Self::Target` is its supertrait `Deref`'s), so a linked list can be walked with `head.as_deref_mut()?`.
+- A closure takes its parameter types from an expected `&mut dyn FnMut(..)`: `let f: &mut dyn FnMut(&mut String) = &mut |s| s.push('x');`.
+- `vec![&s]` where a `Vec<&str>` is expected (`s` a `String`), and `vec![&mut a]` as a `Vec<&mut [u8]>`: each element coerces, as in Rust.

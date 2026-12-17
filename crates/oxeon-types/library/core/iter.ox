@@ -1437,6 +1437,20 @@ pub mod iter {
             Some(s)
         }
     }
+    /// Pieces of a list to change: `v.chunks_mut(2)`.
+    pub struct ChunksMut<'a, T> { pub ptr: usize, pub len: usize, pub size: usize, pub i: usize }
+    impl<'a, T> Iterator for ChunksMut<'a, T> {
+        type Item = &'a mut [T];
+        fn next(&mut self) -> Option<&'a mut [T]> {
+            if self.i >= self.len {
+                return None;
+            }
+            let n = if self.len - self.i < self.size { self.len - self.i } else { self.size };
+            let s = __slice_from_mut(self.ptr + self.i * __size_of::<T>(), n);
+            self.i += n;
+            Some(s)
+        }
+    }
     /// `v.chunks_exact(n)`: pieces of exactly `n` elements; what's left
     /// over is `remainder()`.
     pub struct ChunksExact<'a, T> { pub ptr: usize, pub len: usize, pub size: usize, pub i: usize, pub rem: usize }

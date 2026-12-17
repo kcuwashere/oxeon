@@ -26,6 +26,7 @@ Facts only; add a line when a PR learns something a later agent would need.
 - A std item that works: flip its row in `crates/oxeon-compiler/tests/std_survey.tsv` (`missing` to `ok`) and check the roadmap.
 - Default type parameters: `Tables::adt_defaults` (structs/enums, filled in `lower` by `with_defaults` when fewer arguments are written; E0107 for wrong counts is `generic_count_problems`) and `type_aliases` (aliases). A library interior-mutable type must hold `Cell`, `UnsafeCell` or an atomic so `changes_through_shared` (`items.rs`) finds it for mods' `static_in_mod`.
 - Needs a checker rule the library can't say (const-generic lengths): see `array.rs`, `ord.rs` (the checker picks the callee via `call_overrides`).
+- A slice method the library defines on `Vec` must also be listed in `expr.rs`'s `allowed` (and `changes` if it changes elements) for arrays and slices to reach it (`chunks_mut`).
 
 ## Traps
 - A silent wrong result (not an error) usually means inference defaulted a literal to `i32`: check `infer_impl`.

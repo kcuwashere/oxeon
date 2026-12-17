@@ -701,6 +701,11 @@ impl<T> Vec<T> {
         if size == 0 { panic!("chunk size must be non-zero"); }
         iter::Chunks { ptr: self.ptr, len: self.len, size: size, i: 0 }
     }
+    /// [`chunks`](Self::chunks), each piece to change: they don't overlap.
+    pub fn chunks_mut(&mut self, size: usize) -> iter::ChunksMut<T> {
+        if size == 0 { panic!("chunk size must be non-zero"); }
+        iter::ChunksMut { ptr: self.ptr, len: self.len, size: size, i: 0 }
+    }
     /// A copy of the list, cloning each element (copying them all at once
     /// when they're `Copy`).
     pub fn clone(&self) -> Vec<T> where T: Clone {
@@ -1265,6 +1270,18 @@ impl<T> Vec<T> {
         if self.len == 0 { return None; }
         let size = __size_of::<T>();
         Some((__ref(self.ptr + (self.len - 1) * size), __slice_from(self.ptr, self.len - 1)))
+    }
+    /// [`split_first`](Self::split_first), both parts to change.
+    pub fn split_first_mut(&mut self) -> Option<(&mut T, &mut [T])> {
+        if self.len == 0 { return None; }
+        let size = __size_of::<T>();
+        Some((__mut(self.ptr), __slice_from_mut(self.ptr + size, self.len - 1)))
+    }
+    /// [`split_last`](Self::split_last), both parts to change.
+    pub fn split_last_mut(&mut self) -> Option<(&mut T, &mut [T])> {
+        if self.len == 0 { return None; }
+        let size = __size_of::<T>();
+        Some((__mut(self.ptr + (self.len - 1) * size), __slice_from_mut(self.ptr, self.len - 1)))
     }
     /// Copies `src`'s elements over these; the lengths must be the same.
     #[track_caller]
