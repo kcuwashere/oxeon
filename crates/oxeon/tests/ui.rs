@@ -836,6 +836,15 @@ fn closures_borrow_queries_as_rustcs_do() {
              f(&q); }",
             "E0596",
         ),
+        // A lent `&mut Query` returned: two calls' results alias the query.
+        (
+            "mut q: Query<&mut Text>) { \
+             fn first_mut<'a, 'w, 's, 'x>(q: &'a mut Query<'w, 's, &'x mut Text>) \
+             -> &'a mut Query<'w, 's, &'x mut Text> { q } \
+             let x = first_mut(&mut q); let y = first_mut(&mut q); \
+             let _ = x.get_mut(E); let _ = y.get_mut(E); }",
+            "E0499",
+        ),
     ] {
         let (ok, seen) = refused(body);
         assert!(
