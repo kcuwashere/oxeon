@@ -2176,6 +2176,25 @@ impl FnCx<'_, '_> {
         matches!(self.shallow(ty), Ty::Slice(_) | Ty::Str | Ty::Dyn(..))
     }
 
+    /// Whether a pointer to the sized `a` becomes a pointer to the unsized
+    /// `b` by an unsizing (`[T; N]` to `[T]`, a `T: Trait` to `dyn Trait`),
+    /// as `&s as *const dyn Trait` and `*mut [T; N] as *mut [T]` are.
+    fn ptr_unsizes(&mut self, a: &Ty, b: &Ty, span: Span) -> bool {
+        let (a, b) = (self.deep(a), self.deep(b));
+        match (&a, &b) {
+            (Ty::Array(e, _), Ty::Slice(t)) => self.unify(e, t),
+            (a, Ty::Dyn(..)) if !self.wide_pointee(a) => {
+                // Its checks (E0277 for a type without the trait), but
+                // not the `&dyn` a coercion builds: the pointer stays raw.
+                let before = self.dyn_coercions.len();
+                self.dyn_coercion(a, &b, span);
+                self.dyn_coercions.truncate(before);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// [`Self::cast`]'s check. `inner`: the operand's span, where a
     /// coercion is recorded.
     fn cast_check(&mut self, from: &Ty, to: &Ty, inner: Span, span: Span) {
@@ -2258,7 +2277,8 @@ impl FnCx<'_, '_> {
                 CastTy::Ptr(pm, target) => {
                     (*m || !*pm)
                         && (self.unify(pointee, target)
-                            || matches!(self.deep(pointee), Ty::Array(e, _) if self.unify(&e, target)))
+                            || matches!(self.deep(pointee), Ty::Array(e, _) if self.unify(&e, target))
+                            || self.ptr_unsizes(pointee, target, inner))
                 }
                 _ => false,
             };
@@ -2308,7 +2328,38 @@ impl FnCx<'_, '_> {
                 );
             }
             (K::Ptr(_, a), K::Ptr(_, b)) => {
-                if !self.wide_pointee(a) && self.wide_pointee(b) {
+                let (a, b) = (self.deep(a), self.deep(b));
+                if self.wide_pointee(&a) && self.wide_pointee(&b) {
+                    // Both wide: the same kind of metadata (a length, or
+                    // the same trait's method table).
+                    let note = match (&a, &b) {
+                        (Ty::Dyn(x, ..), Ty::Dyn(y, ..)) => {
+                            (x != y).then_some("the trait objects may have different vtables")
+                        }
+                        (Ty::Slice(_) | Ty::Str, Ty::Dyn(..)) => {
+                            let at = self.finalize(&a).display(self.t.res);
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    format!("the size for values of type `{at}` cannot be known at compilation time"),
+                                    span,
+                                )
+                                .with_code("E0277"),
+                            );
+                            None
+                        }
+                        (Ty::Dyn(..), _) => Some("the pointers have different metadata"),
+                        _ => None,
+                    };
+                    if let Some(note) = note {
+                        invalid(self);
+                        if let Some(d) = self.diagnostics.last_mut() {
+                            *d = d.clone().with_note(note);
+                        }
+                    }
+                } else if !self.wide_pointee(&a)
+                    && self.wide_pointee(&b)
+                    && !self.ptr_unsizes(&a, &b, inner)
+                {
                     let (fs, ts) = shown(self);
                     self.diagnostics.push(
                         Diagnostic::error(

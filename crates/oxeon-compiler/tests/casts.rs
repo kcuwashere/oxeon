@@ -221,3 +221,44 @@ fn literals_cast_to_char() {
         )
     );
 }
+
+/// A pointer becomes a wide pointer by an unsizing (`[T; N]` to `[T]`, a
+/// `T: Trait` to `dyn Trait`); two wide pointers need the same metadata.
+#[test]
+fn unsizing_pointer_casts() {
+    let items = "trait Tr {}\ntrait U {}\nstruct S;\nimpl Tr for S {}\n";
+    let errors = |body: &str| errors(&format!("}}\n{items}fn f() {{ {body}"));
+    for ok in [
+        "let s = S; let _p = &s as *const dyn Tr;",
+        "let s = S; let _p = &s as *const S as *const dyn Tr;",
+        "let a = [1i32, 2, 3]; let _q = &a as *const [i32];",
+        "let mut a = [1i32, 2, 3]; let _q = &mut a as *mut [i32];",
+        "let mut a = [1i32, 2, 3]; let p = &mut a as *mut [i32; 3]; let _q = p as *mut [i32];",
+        "let s = S; let p = &s as *const S; let _q = p as *const dyn Tr;",
+        "let s = S; let p = &s as *const dyn Tr; let _q = p as *mut dyn Tr;",
+        "let a = [1u8]; let p = &a[..] as *const [u8]; let _q = p as *const [i8];",
+    ] {
+        assert_eq!(errors(ok), Vec::new(), "{ok}");
+    }
+    assert_eq!(
+        errors("let a = [1i32]; let p = &a[..] as *const [i32]; let _q = p as *const dyn Tr;"),
+        vec![(
+            "E0277".into(),
+            "the size for values of type `[i32]` cannot be known at compilation time".into()
+        )]
+    );
+    assert_eq!(
+        errors("let s = S; let p = &s as *const dyn Tr; let _q = p as *const [i32];"),
+        vec![(
+            "E0606".into(),
+            "casting `*const dyn Tr` as `*const [i32]` is invalid".into()
+        )]
+    );
+    assert_eq!(
+        errors("let s = S; let p = &s as *const dyn Tr; let _q = p as *const dyn U;"),
+        vec![(
+            "E0606".into(),
+            "casting `*const dyn Tr` as `*const dyn U` is invalid".into()
+        )]
+    );
+}
