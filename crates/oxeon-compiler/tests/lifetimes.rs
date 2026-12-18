@@ -97,6 +97,84 @@ fn a_type_without_lifetimes_holds_only_static_borrows() {
     assert_eq!(run(&src), "5 3 lit\n");
 }
 
+/// A `Box<dyn Trait + 'a>` may hold borrows that live as long as `'a`
+/// (a plain `Box<dyn Trait>` is `'static`): it holds them as any value
+/// does, so it can't outlive what it borrows.
+#[test]
+fn a_dyn_with_a_lifetime_holds_borrows() {
+    let src = "struct W<'a> { f: Box<dyn FnMut(i32) + 'a> }\n\
+               fn main() { let mut v = vec![]; \
+               { let mut w = W { f: Box::new(|x| v.push(x)) }; (w.f)(1); (w.f)(2); } \
+               println!(\"{:?}\", v); \
+               let y = 3; let g: Box<dyn Fn() -> i32 + '_> = Box::new(|| y + 1); \
+               println!(\"{}\", g()); }\n";
+    // rustc's output.
+    assert_eq!(run(src), "[1, 2]\n4\n");
+    for (main, error) in [
+        // The box outlives `v` (rustc: `v` does not live long enough).
+        (
+            "fn main() { let mut w; { let mut v = vec![]; w = W { f: Box::new(|x| v.push(x)) }; \
+             (w.f)(1); } (w.f)(2); }",
+            "`v` does not live long enough",
+        ),
+        // Through a function's result.
+        (
+            "fn mk<'a>(y: &'a i32) -> Box<dyn Fn() + 'a> { Box::new(move || println!(\"{y}\")) }\n\
+             fn main() { let f; { let y = 1; f = mk(&y); } f(); }",
+            "`y` does not live long enough",
+        ),
+        // Stored in a `Vec` through a `&mut`.
+        (
+            "fn keep<'a>(s: &mut Vec<Box<dyn Fn() + 'a>>, x: &'a i32) { s.push(Box::new(move || println!(\"{x}\"))); }\n\
+             fn main() { let mut s = Vec::new(); { let x = 3; keep(&mut s, &x); } for f in &s { f(); } }",
+            "`x` does not live long enough",
+        ),
+    ] {
+        let e = errors(&format!(
+            "struct W<'a> {{ f: Box<dyn FnMut(i32) + 'a> }}\n{main}\n"
+        ));
+        assert_eq!(e, [error], "{main}");
+    }
+}
+
+/// A method returning a field's lifetime (`first(&self) -> &'a str` of
+/// `L<'a, 'b>`) borrows only what the fields naming it hold, as rustc's
+/// lifetimes say: the result may outlive what `'b`'s field borrows.
+#[test]
+fn a_result_borrows_only_the_fields_its_lifetime_names() {
+    let decls = "struct L<'a, 'b> { a: &'a str, b: &'b str }\n\
+                 impl<'a, 'b> L<'a, 'b> {\n\
+                     fn first(&self) -> &'a str { self.a }\n\
+                     fn second(&self) -> &'b str { self.b }\n\
+                 }\n\
+                 fn by_ref<'p, 'q>(l: &L<'p, 'q>) -> &'p str { l.a }\n";
+    let src = format!(
+        "{decls}fn main() {{ let a = String::from(\"A\"); let r; let s; \
+         {{ let b = String::from(\"B\"); let l = L {{ a: &a, b: &b }}; \
+         r = l.first(); s = by_ref(&l); println!(\"{{}}\", l.second()); }} \
+         println!(\"{{r}} {{s}}\"); }}\n"
+    );
+    // rustc's output.
+    assert_eq!(run(&src), "B\nA A\n");
+    // rustc: `b` does not live long enough, each.
+    for main in [
+        // The other field's lifetime.
+        "r = l.second(); println!(\"{}\", l.first());",
+        // The field was changed after the struct was made.
+        "let mut l = L { a: &a, b: &a }; l.a = &b; r = l.first();",
+        // A free function's argument, its fields the other way round.
+        "let l = L { a: &b, b: &a }; r = by_ref(&l);",
+    ] {
+        let src = format!(
+            "{decls}fn main() {{ let a = String::from(\"A\"); let r; \
+             {{ let b = String::from(\"B\"); let l = L {{ a: &a, b: &b }}; {main} }} \
+             println!(\"{{r}}\"); }}\n"
+        );
+        let e = errors(&src);
+        assert_eq!(e, ["`b` does not live long enough"], "{main}");
+    }
+}
+
 /// What rustc promotes to `'static` (borrowed constants: arrays, tuples,
 /// unit structs, `const` items, `Some(&5)`), and a generic field beside a
 /// `'static` one, can be kept in a type without a lifetime parameter.

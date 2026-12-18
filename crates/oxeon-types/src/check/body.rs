@@ -894,7 +894,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         // A value made a `dyn Trait`: its method table holds all the
         // trait's methods (`type_id` for `dyn Any`).
-        for (_, _, tr) in &self.dyn_coercions {
+        for (_, _, tr, _) in &self.dyn_coercions {
             u.defs
                 .extend(self.t.methods_of.get(tr).into_iter().flatten().copied());
         }
@@ -1096,8 +1096,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         out.deref_coercions
             .extend(self.deref_coercions.iter().copied());
-        for (span, ty, tr) in &self.dyn_coercions {
-            out.dyn_coercions.insert(*span, (self.finalize(ty), *tr));
+        for (span, ty, tr, auto) in &self.dyn_coercions {
+            out.dyn_coercions
+                .insert(*span, (self.finalize(ty), *tr, *auto));
         }
         out.operator_methods
             .extend(self.operator_methods.iter().copied());

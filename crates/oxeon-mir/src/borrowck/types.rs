@@ -107,8 +107,9 @@ impl Checker<'_> {
                     .iter()
                     .all(|cap| self.pointees(&cap.stored_ty().subst(&map), out))
             }),
-            // `Box<dyn Trait>` holds no borrow (see `may_hold_reference`).
-            Ty::Dyn(..) => true,
+            // `Box<dyn Trait>` holds no borrow (see `may_hold_reference`);
+            // one with a lifetime (`+ 'a`) doesn't say what.
+            Ty::Dyn(_, _, auto) => !auto.borrows(),
             Ty::Param(_) | Ty::Assoc(..) | Ty::Unknown | Ty::Infer(_) | Ty::Query(..) => false,
             _ => true,
         }

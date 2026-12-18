@@ -228,11 +228,18 @@ pub struct AutoTraits(pub u8);
 impl AutoTraits {
     pub const SEND: u8 = 1;
     pub const SYNC: u8 = 2;
+    /// A lifetime bound other than `'static` (`dyn FnMut(i32) + 'a`,
+    /// `+ '_`): the value may hold borrows that live that long. Without
+    /// one, a `Box<dyn Trait>` is `'static`.
+    pub const BORROWS: u8 = 4;
     pub fn send(self) -> bool {
         self.0 & Self::SEND != 0
     }
     pub fn sync(self) -> bool {
         self.0 & Self::SYNC != 0
+    }
+    pub fn borrows(self) -> bool {
+        self.0 & Self::BORROWS != 0
     }
 }
 
@@ -734,8 +741,9 @@ pub struct TypeckResults {
     /// Each closure's signature and the variables it captures (by value).
     pub closures: HashMap<u32, ClosureInfo>,
     /// Where a reference becomes a `&dyn Trait` (by the expression's span):
-    /// the referenced type and the trait.
-    pub dyn_coercions: HashMap<Span, (Ty, DefId)>,
+    /// the referenced type, the trait and the `dyn`'s auto traits and
+    /// lifetime bound ([`AutoTraits::borrows`]).
+    pub dyn_coercions: HashMap<Span, (Ty, DefId, AutoTraits)>,
     /// Where a reference to a reference is passed as the inner reference
     /// (`&arena` as `&Arena` when `arena: Res<Arena>`), by the expression's
     /// span: how many references to look through.
@@ -814,6 +822,12 @@ pub struct TypeckResults {
     /// borrows (`self` first) its result may hold, from its signature's
     /// lifetimes; the borrow checker follows a call's loans by it.
     pub result_borrows: HashMap<DefId, Vec<bool>>,
+    /// For a function whose result doesn't hold a reference argument's
+    /// borrow ([`TypeckResults::result_borrows`]) to a struct with
+    /// lifetime parameters (`&self` of `L<'a, 'b>`): by argument (`self`
+    /// first), the struct's fields whose lifetimes the result may name
+    /// (`first(&self) -> &'a str`: `a`, not `b`), or `None` for all.
+    pub result_fields: HashMap<DefId, Vec<Option<Vec<String>>>>,
     /// For each generic function: what each argument's borrows (`self`
     /// first) may reach its result through, as indexes into a call's type
     /// arguments: `None` for anything, `Some(list)` only through those (and
@@ -963,6 +977,7 @@ fn check_bodies(
         trait_impls: tables.trait_impls.clone(),
         copy_params: tables.copy_params.clone(),
         result_borrows: tables.result_borrows.clone(),
+        result_fields: tables.result_fields.clone(),
         result_via: tables.result_via.clone(),
         store_via: tables.store_via.clone(),
         stores_into: tables.stores_into.clone(),
@@ -1115,7 +1130,9 @@ pub struct CheckedLibrary {
     assoc_bounds_of: HashMap<DefId, Vec<(DefId, ast::Ty)>>,
     adt_lifetimes: HashSet<DefId>,
     adt_field_lifetimes: HashMap<DefId, Vec<(String, Vec<String>)>>,
+    adt_lifetime_params: HashMap<DefId, Vec<String>>,
     result_borrows: HashMap<DefId, Vec<bool>>,
+    result_fields: HashMap<DefId, Vec<Option<Vec<String>>>>,
     result_via: HashMap<DefId, Vec<Option<Vec<usize>>>>,
     store_via: HashMap<DefId, Vec<Option<Vec<usize>>>>,
     stores_into: HashMap<DefId, Vec<bool>>,
@@ -1181,7 +1198,9 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         assoc_bounds_of: tables.assoc_bounds_of.clone(),
         adt_lifetimes: tables.adt_lifetimes.clone(),
         adt_field_lifetimes: tables.adt_field_lifetimes.clone(),
+        adt_lifetime_params: tables.adt_lifetime_params.clone(),
         result_borrows: tables.result_borrows.clone(),
+        result_fields: tables.result_fields.clone(),
         result_via: tables.result_via.clone(),
         store_via: tables.store_via.clone(),
         stores_into: tables.stores_into.clone(),
@@ -1266,6 +1285,8 @@ impl Tables<'_> {
             .extend(lib.assoc_bounds_of.iter().map(|(k, v)| (*k, v.clone())));
         self.result_borrows
             .extend(lib.result_borrows.iter().map(|(k, v)| (*k, v.clone())));
+        self.result_fields
+            .extend(lib.result_fields.iter().map(|(k, v)| (*k, v.clone())));
         self.result_via
             .extend(lib.result_via.iter().map(|(k, v)| (*k, v.clone())));
         self.store_via
@@ -1305,6 +1326,7 @@ pub fn check_on(
     tables.adt_defaults = library.adt_defaults.clone();
     tables.adt_lifetimes = library.adt_lifetimes.clone();
     tables.adt_field_lifetimes = library.adt_field_lifetimes.clone();
+    tables.adt_lifetime_params = library.adt_lifetime_params.clone();
     adt_generics(before, &mut tables);
     adt_generics(after, &mut tables);
     let mut collect = Collect {
@@ -1419,11 +1441,16 @@ struct Tables<'a> {
     adt_lifetimes: HashSet<DefId>,
     /// Those structs' fields, with the lifetimes their types name.
     adt_field_lifetimes: HashMap<DefId, Vec<(String, Vec<String>)>>,
+    /// Those structs' lifetime parameters in order, when they have no type
+    /// parameters (whose fields could hold any borrow).
+    adt_lifetime_params: HashMap<DefId, Vec<String>>,
     /// The traits each struct's or enum's type parameters are bounded by,
     /// in order (for `Drop` impls, which can't add bounds: E0367).
     adt_param_bounds: HashMap<DefId, Vec<Vec<DefId>>>,
     /// [`TypeckResults::result_borrows`].
     result_borrows: HashMap<DefId, Vec<bool>>,
+    /// [`TypeckResults::result_fields`].
+    result_fields: HashMap<DefId, Vec<Option<Vec<String>>>>,
     /// [`TypeckResults::result_via`].
     result_via: HashMap<DefId, Vec<Option<Vec<usize>>>>,
     /// [`TypeckResults::store_via`].
@@ -1624,7 +1651,7 @@ struct FnCx<'t, 'a> {
     later_tries: Vec<(Span, Ty, Ty)>,
     fn_returns: Vec<(DefId, Ty)>,
     closures: HashMap<u32, ClosureInfo>,
-    dyn_coercions: Vec<(Span, Ty, DefId)>,
+    dyn_coercions: Vec<(Span, Ty, DefId, AutoTraits)>,
     deref_coercions: Vec<(Span, u32)>,
     /// The type the next expression is expected to have (a function's
     /// result, an annotated `let`, a parameter), when it's a `Box<dyn Trait>`

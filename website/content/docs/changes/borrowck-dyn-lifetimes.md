@@ -1,0 +1,1 @@
+- The borrow checker accepts a `Box<dyn Trait + 'a>` holding a borrow (`Box<dyn FnMut(i32) + 'a>` in a struct; a plain `Box<dyn Trait>` stays `'static`), and a method whose result names one of a struct's lifetimes (`fn first(&self) -> &'a str` on `L<'a, 'b>`) borrows only the fields naming it, as rustc does: both were refused with E0597.

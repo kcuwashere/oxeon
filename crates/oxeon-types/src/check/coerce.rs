@@ -68,7 +68,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         // `dyn Trait + Send`: the value must be.
         self.check_auto_traits(&inner, auto, span);
-        self.dyn_coercions.push((span, inner, tr));
+        self.dyn_coercions.push((span, inner, tr, auto));
         true
     }
 
