@@ -238,6 +238,10 @@ pub struct ModHealth {
     /// while one of its calls waits on the machine, as its instance is
     /// that call's.
     pub missed_events: u64,
+    /// Runs of its systems and observers skipped because another mod's
+    /// call waiting on the machine (an editor plugin's) writes what they
+    /// write: they wait for it to end, so its write isn't refused.
+    pub held_off: u64,
 }
 
 impl ModHealth {

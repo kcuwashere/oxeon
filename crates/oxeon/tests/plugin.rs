@@ -2142,6 +2142,63 @@ fn precompiled_mods_run() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Metadata claiming `ResMut<Health>` (tampered with: code generation
+/// refuses `Res` of a component) gets no rows: the system fails, saying
+/// why, and no entity's `Health` is read or changed, the host's hidden
+/// ones included. Without the check it got every entity with `Health`,
+/// with none of a query's filters.
+#[test]
+fn tampered_res_of_a_component_reaches_no_entity() {
+    use oxeon_compiler::SystemParam;
+    let dir = std::env::temp_dir().join(format!("oxeon-res-component-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("mods")).unwrap();
+    let mut app = game(dir.to_str().unwrap());
+    let prelude = app
+        .world()
+        .resource::<oxeon::OxeonBindings>()
+        .prelude
+        .clone();
+    let source = "fn touch(q: Query<&Health>) {}\n\
+                  fn hit(mut r: ResMut<Score>) { r.changed = 99; }\n\
+                  pub fn plugin(app: &mut App) { app.add_systems(Update, (touch, hit)); }";
+    let mut compiled = oxeon_compiler::compile_with_prelude(source, &prelude).unwrap();
+    let hit = compiled
+        .systems
+        .iter_mut()
+        .find(|s| s.name.ends_with("hit"))
+        .unwrap();
+    hit.params = vec![SystemParam::Res {
+        ty: "Health".to_owned(),
+        mutable: true,
+    }];
+    std::fs::write(
+        dir.join("mods/hit.wasm"),
+        oxeon_compiler::metadata::embed(&compiled, &prelude),
+    )
+    .unwrap();
+    let open = app.world_mut().spawn(Health(5.0)).id();
+    let hidden = app
+        .world_mut()
+        .spawn((Health(7.0), oxeon::HiddenFromMods))
+        .id();
+    load(&mut app, "mods/hit.wasm");
+    app.update();
+    assert_eq!(health(&app, open), 5.0);
+    assert_eq!(health(&app, hidden), 7.0);
+    assert_eq!(app.world().resource::<Score>().changed, 0);
+    let reports: Vec<ModReport> = app
+        .world_mut()
+        .resource_mut::<bevy_ecs::message::Messages<ModReport>>()
+        .drain()
+        .collect();
+    assert!(
+        reports.iter().any(|r| matches!(r, ModReport::Failed(f)
+            if f.error.contains("`Health` is one of the game's components, not a resource"))),
+        "{reports:?}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A mod package's module (`oxeon build` in a package with `kind =
 /// "mod"`) holds its dependencies' code: here another mod's, whose
 /// functions it calls and whose component it spawns and queries. The game
