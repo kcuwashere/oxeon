@@ -681,6 +681,46 @@ fn main() { let mut v: Vec<&String> = vec![]; let a = String::from("a"); call(|v
         "l",
         r#"fn g<'a>(x: &mut Vec<&'a Vec<&'a i32>>, p: &'a i32) { let l = vec![p]; x.push(&l); }"#,
     ),
+    // A borrow made in a closure's body of what lives only as long as one
+    // call (its own values, a capture moved into it, or what a captured
+    // `&mut` points to, reborrowed through the closure) stored into what a
+    // capture points to, which outlives the call.
+    (
+        "a_move_closure_pushes_a_borrow_of_its_own_copy_into_a_captured_vec",
+        "E0521",
+        "",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let p = &mut c; let f = move || { p.push(&a); }; let mut f = f; f(); a += 1; println!("{}", c.len()); }"#,
+    ),
+    (
+        "a_closure_stores_a_mut_borrow_of_a_capture_into_a_captured_reference",
+        "E0521",
+        "",
+        r#"fn main() { let mut x = 1; let mut y = 2; let mut r = &mut x; let mut f = || { r = &mut y; }; f(); *r += 1; println!("{}", y); }"#,
+    ),
+    (
+        "a_closure_pushes_a_mut_borrow_of_a_capture",
+        "E0521",
+        "",
+        r#"fn main() { let mut y = 2; let mut c: Vec<&mut i32> = vec![]; let p = &mut c; let mut f = || { p.push(&mut y); }; f(); println!("{}", c.len()); }"#,
+    ),
+    (
+        "a_move_closure_pushes_a_reborrow_of_a_captured_mut",
+        "E0521",
+        "",
+        r#"fn main() { let mut z = 3; let q = &mut z; let mut c: Vec<&i32> = vec![]; let p = &mut c; let mut f = move || { p.push(&*q); }; f(); println!("{}", c.len()); }"#,
+    ),
+    (
+        "a_closure_pushes_its_local_into_a_captured_vec",
+        "E0597",
+        "s",
+        r#"fn main() { let mut c: Vec<&String> = vec![]; let p = &mut c; let mut f = || { let s = String::new(); p.push(&s); }; f(); println!("{}", c.len()); }"#,
+    ),
+    (
+        "a_closure_pushes_its_parameter_into_a_captured_vec",
+        "E0597",
+        "x",
+        r#"fn main() { let mut c: Vec<&i32> = vec![]; let p = &mut c; let mut f = |x: i32| { p.push(&x); }; f(1); println!("{}", c.len()); }"#,
+    ),
 ];
 
 #[test]
@@ -1445,6 +1485,30 @@ fn main() { let mut v: Vec<usize> = vec![]; let a = String::from("a"); let n = c
     (
         "split_pieces_of_a_local_vec_extend_a_mut_parameter",
         r#"fn s<'a>(x: &mut Vec<&'a str>, p: &'a str) { let l: Vec<&str> = p.split(',').collect(); x.extend(l.iter()); x.extend(l.iter().cloned()); let m = l.iter().map(|s| *s); x.extend(m); l.iter().for_each(|s| x.push(s)); for s in &l { x.push(*s); } }"#,
+    ),
+    (
+        "closures_store_static_owned_and_outer_data_through_captures",
+        r#"fn main() {
+    let mut z = 3;
+    let q = &mut z;
+    let mut c: Vec<&mut i32> = vec![];
+    let p = &mut c;
+    let s0 = String::new();
+    let f = move || { p.push(&mut *q); drop(s0); };
+    f();
+    let a = 1; let r = &a; let mut d: Vec<&i32> = vec![]; let p2 = &mut d;
+    let mut g = move || { p2.push(r); p2.push(&*r); p2.push(&7); };
+    g();
+    let z2 = 3; let mut c2: Vec<&i32> = vec![]; let p3 = &mut c2;
+    let mut g2 = || { let q = &z2; p3.push(q); p3.push(&*q); };
+    g2();
+    let mut e: Vec<String> = vec![]; let pe = &mut e; let mut h = || { let s = String::from("x"); pe.push(s.clone()); pe.push(s); }; h();
+    let mut n = 0; let mut inc = || n += 1; inc(); inc();
+    let outer = 4; let mut v: Vec<&i32> = vec![]; let mut push = |x| v.push(x); push(&outer);
+    let mut w: Vec<&str> = vec![]; let pw = &mut w; let mut k = || pw.push("lit"); k();
+    let mut u: Vec<i32> = vec![]; let pu = &mut u; let mut m = || { let s = 5; pu.push(s); }; m();
+    println!("{} {} {} {} {n} {} {} {:?}", c.len(), d.len(), c2.len(), e.len(), v.len(), w.len(), u);
+}"#,
     ),
 ];
 
