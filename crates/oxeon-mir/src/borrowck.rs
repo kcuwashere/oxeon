@@ -2117,7 +2117,7 @@ impl Checker<'_> {
                                 (is_whole
                                     && assigned.get(p) == Some(&1)
                                     && !mut_borrowed.contains(p)
-                                    && !self.interior_mut(&self.body.local_ty(*p)))
+                                    && !self.interior_mut(self.body.local_ty(*p)))
                                 .then(|| {
                                     built
                                         .iter()
