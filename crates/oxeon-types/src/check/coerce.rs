@@ -29,6 +29,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
         // the standard library's impls (`Box<F>` is what `F` is, `&F` is
         // `Fn` if `F` is, `&mut F` is `FnMut` if `F` is).
         self.check_fn_object_as_dyn(&inner, tr, &args, auto, span);
+        // A closure as a `dyn Fn` or `dyn FnMut` may be called again: it
+        // can't move out of what it captured (written here, rustc's E0507;
+        // held by a variable, E0525).
+        if let Ty::Closure(id, _) = inner {
+            let name = self.t.res.def(tr).name.as_str();
+            if matches!(name, "Fn" | "FnMut") {
+                let written_here = span.start <= id && id < span.end;
+                self.repeated_closures
+                    .push((id, name == "FnMut", (!written_here).then_some(span)));
+            }
+        }
         // `dyn Display` (`dyn Debug`): what prints with `{}` (`{:?}`), whose
         // formatting may be the compiler's (`Vec`'s `Debug`).
         let printable = [

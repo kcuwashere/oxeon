@@ -604,6 +604,31 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }) = &f.sig.ret
         {
             self.fit_fn_bounds(&ret, bounds);
+            // `-> impl Fn()` (`FnMut`) may be called again: a closure
+            // returned can't move out of what it captured. Written as the
+            // tail, rustc's E0507; held by a variable, E0525 (from the
+            // return type).
+            if let Ty::Closure(id, _) = self.deep(&ret)
+                && let Some(changes) = bounds.iter().find_map(|b| match b {
+                    ast::GenericBound::Trait { path, .. } => {
+                        match path.segments.last()?.ident.name.as_str() {
+                            "Fn" => Some(false),
+                            "FnMut" => Some(true),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                })
+            {
+                let written = body
+                    .tail()
+                    .is_some_and(|e| matches!(e.kind, ast::ExprKind::Closure(_)));
+                self.repeated_closures.push((
+                    id,
+                    changes,
+                    (!written).then_some(self.ret_span.unwrap_or(span)),
+                ));
+            }
         }
         for ret in std::mem::take(&mut self.never_fallbacks) {
             if matches!(self.shallow(&ret), Ty::Infer(_)) {
