@@ -1,0 +1,14 @@
+[package]
+name = "duplicate"
+version = "0.1.0"
+kind = "mod"
+
+[editor]
+api = 0
+
+# Spawning the copies (`world.spawn`) needs `edit`, which gives `read`:
+# reading the selection (`selection.get`) and each entity (`world.get`),
+# and selecting the copies (`selection.set`). Registering a command needs
+# no grant.
+[sandbox]
+editor = ["edit"]

@@ -303,8 +303,9 @@ fn a_request_past_the_limit_is_refused() {
 
 /// A plugin's calls share a time per frame: once a slow one (a game that
 /// doesn't answer) has spent it, the rest that frame are `too_slow`, so a
-/// plugin can't hold the editor's frame for long. A game's request made by
-/// a plugin waits a shorter time than the user's.
+/// plugin can't hold the editor's frame for long; the calls answered from
+/// the editor's memory (`UNTIMED_CALLS`) still run. A game's request made
+/// by a plugin waits a shorter time than the user's.
 #[test]
 fn slow_calls_spend_the_plugins_time_per_frame() {
     // Accepts connections (the system's backlog) and never answers.
@@ -318,7 +319,10 @@ fn slow_calls_spend_the_plugins_time_per_frame() {
         "editor::call_text({})",
         serde_json::to_string(&request).unwrap()
     ));
-    let body = [call.as_str(); 3].join("\n");
+    // Then a call the editor answers from its memory, which isn't timed:
+    // outside a command's handler, `command.args` is `no_command`.
+    let local = outcome("editor::command::args()");
+    let body = [call.as_str(), call.as_str(), call.as_str(), local.as_str()].join("\n");
     plugin(
         &mut editor,
         &root,
@@ -337,6 +341,7 @@ fn slow_calls_spend_the_plugins_time_per_frame() {
         "{logs:?} {reports:?}"
     );
     assert_eq!(logged(&logs, "slow", "too_slow"), 2, "{logs:?}");
+    assert_eq!(logged(&logs, "slow", "no_command"), 1, "{logs:?}");
     assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     drop(silent);
 }

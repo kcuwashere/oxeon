@@ -31,6 +31,9 @@ bevy_input = { workspace = true, features = ["keyboard", "mouse"] }
 bevy_ui_widgets = { workspace = true, optional = true }
 oxeon-diagnostics.workspace = true
 serde = { workspace = true, features = ["derive"] }
+# The name of a plugin's editor call, read to exempt the calls answered
+# from the editor's memory from the time per frame (`editor::UNTIMED_CALLS`).
+serde_json.workspace = true
 # `SmolStr` (font names in `TextFont`) crossing as a mod's `String`.
 smol_str.workspace = true
 
@@ -39,7 +42,6 @@ smol_str.workspace = true
 bevy = { workspace = true, features = ["std", "bevy_log", "bevy_asset"] }
 rand.workspace = true
 bevy_math.workspace = true
-serde_json.workspace = true
 bevy_transform.workspace = true
 # Bevy's 2D and UI built-ins, which mods get when the game exposes them.
 bevy_camera.workspace = true
