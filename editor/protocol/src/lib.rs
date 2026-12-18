@@ -52,6 +52,15 @@ pub const TO_RON_METHOD: &str = "oxeon.to_ron";
 /// reference, `{ "Path": "ship.png" }`.
 pub const FROM_RON_METHOD: &str = "oxeon.from_ron";
 
+/// The method that despawns an entity unless entities are linked to it:
+/// `{ entity }` (bits). Bevy's despawn takes along every entity of a
+/// relationship whose target despawns its sources (`linked_spawn`:
+/// `Children`, and any of the game's own, reflected or not), so an entity
+/// with such a relationship target is refused with [`LINKED_CODE`], nothing
+/// despawned. Checked and despawned in one exclusive system: no frame of
+/// the game's comes between them.
+pub const DESPAWN_UNLINKED_METHOD: &str = "oxeon.despawn_unlinked";
+
 /// The methods that only read a game: the ones a read-only game serves,
 /// and a plugin with the editor's `read` grant (not `edit`) may call. A list
 /// of what is allowed, so a method a later Bevy adds is refused until it is
@@ -77,6 +86,10 @@ pub const HIDDEN_CODE: i16 = -23901;
 
 /// The JSON-RPC error code of a request a read-only game refuses.
 pub const READ_ONLY_CODE: i16 = -23902;
+
+/// The JSON-RPC error code of [`DESPAWN_UNLINKED_METHOD`] refusing an
+/// entity other entities are linked to.
+pub const LINKED_CODE: i16 = -23903;
 
 /// The type path of the companion's `StableId` component (scene files keep
 /// it, so the companion's crate keeps its name for every Bevy version).

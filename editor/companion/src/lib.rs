@@ -5,10 +5,12 @@
 //! `RemoteHttpPlugin`: the companion adds Bevy's `RemotePlugin` (BRP) and
 //! serves it itself, on `127.0.0.1` only, refusing every request not signed
 //! with the game's token (which is never sent; it signs its answers too), with a `Host` that isn't the companion's own loopback
-//! address, or with an `Origin` (a web page's request). It adds four
-//! methods, `oxeon.hello`, `oxeon.timing` (the game's time per frame), and
+//! address, or with an `Origin` (a web page's request). It adds five
+//! methods, `oxeon.hello`, `oxeon.timing` (the game's time per frame),
 //! `oxeon.to_ron` and `oxeon.from_ron` (a value between BRP's JSON and the
 //! RON of the game's scene files, for the editor to keep edits in one), and
+//! `oxeon.despawn_unlinked` (a despawn refused while entities are linked to
+//! the entity, for reverting the editor's spawns), and
 //! two components: [`StableId`], and [`Internal`], which it puts on Bevy's
 //! observers and registered systems for the editor to leave them out of
 //! its lists. The game can limit what the editor does
@@ -46,8 +48,8 @@ use bevy_remote::{
     RemoteSystems,
 };
 use oxeon_editor_protocol::{
-    DEFAULT_PORT, FROM_RON_METHOD, HELLO_METHOD, Hello, MAX_TOKEN_LEN, PORT_ENV, PROTOCOL,
-    TIMING_METHOD, TO_RON_METHOD, TOKEN_ENV, Timing, is_token,
+    DEFAULT_PORT, DESPAWN_UNLINKED_METHOD, FROM_RON_METHOD, HELLO_METHOD, Hello, LINKED_CODE,
+    MAX_TOKEN_LEN, PORT_ENV, PROTOCOL, TIMING_METHOD, TO_RON_METHOD, TOKEN_ENV, Timing, is_token,
 };
 use serde::de::DeserializeSeed;
 use serde_json::Value;
@@ -275,11 +277,16 @@ impl Plugin for OxeonEditorCompanion {
         let timing = world.register_system(timing);
         let to_ron = world.register_system(to_ron);
         let from_ron = world.register_system(from_ron);
+        let despawn_unlinked = world.register_system(despawn_unlinked);
         let mut methods = world.resource_mut::<RemoteMethods>();
         methods.insert(HELLO_METHOD, RemoteMethodSystemId::Instant(hello));
         methods.insert(TIMING_METHOD, RemoteMethodSystemId::Instant(timing));
         methods.insert(TO_RON_METHOD, RemoteMethodSystemId::Instant(to_ron));
         methods.insert(FROM_RON_METHOD, RemoteMethodSystemId::Instant(from_ron));
+        methods.insert(
+            DESPAWN_UNLINKED_METHOD,
+            RemoteMethodSystemId::Instant(despawn_unlinked),
+        );
     }
 }
 
@@ -512,6 +519,50 @@ fn from_ron(In(params): In<Option<Value>>, world: &World) -> BrpResult {
             type_path(registration)
         ))
     })
+}
+
+/// `oxeon.despawn_unlinked`: despawns the entity `{ entity }` unless it
+/// has a relationship target that despawns its sources with it
+/// (`linked_spawn`, as `Children`), reflected or not. Bevy removes an empty
+/// target, so one present has sources. One exclusive system: nothing
+/// changes the entity between the check and the despawn. The read-only
+/// check is the server's, as for every writing method; the type names
+/// nothing, so no hidden type can be named.
+fn despawn_unlinked(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let entity = params
+        .as_ref()
+        .and_then(|p| p.get("entity"))
+        .and_then(Value::as_u64)
+        .and_then(Entity::try_from_bits)
+        .ok_or_else(|| invalid("`entity` must be an entity's bits".to_owned()))?;
+    let found = world.get_entity(entity).map_err(|e| BrpError {
+        code: bevy_remote::error_codes::ENTITY_NOT_FOUND,
+        message: e.to_string(),
+        data: None,
+    })?;
+    let components = world.components();
+    let linked = found.archetype().components().iter().any(|&id| {
+        components
+            .get_info(id)
+            .and_then(|info| info.relationship_accessor())
+            .is_some_and(|accessor| {
+                matches!(
+                    accessor,
+                    bevy_ecs::relationship::RelationshipAccessor::RelationshipTarget { .. }
+                ) && accessor.linked_spawn()
+            })
+    });
+    if linked {
+        return Err(BrpError {
+            code: LINKED_CODE,
+            message: format!(
+                "{entity} has children or other entities linked to it, which despawning it would take along"
+            ),
+            data: None,
+        });
+    }
+    world.despawn(entity);
+    Ok(Value::Null)
 }
 
 /// The live component `registration` of the entity `bits`.

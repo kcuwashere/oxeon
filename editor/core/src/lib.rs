@@ -41,8 +41,9 @@ pub use machine::{Access, AccessDir, Machine, MachineGrant};
 /// `session.timing`'s answer.
 pub use oxeon_editor_protocol::Timing;
 use oxeon_editor_protocol::{
-    FROM_RON_METHOD, HELLO_METHOD, HIDDEN_CODE, Hello, MAX_TOKEN_LEN, PROTOCOL, READ_ONLY_CODE,
-    READING_METHODS, STABLE_ID_TYPE_PATH, TIMING_METHOD, TO_RON_METHOD,
+    DESPAWN_UNLINKED_METHOD, FROM_RON_METHOD, HELLO_METHOD, HIDDEN_CODE, Hello, LINKED_CODE,
+    MAX_TOKEN_LEN, PROTOCOL, READ_ONLY_CODE, READING_METHODS, STABLE_ID_TYPE_PATH, TIMING_METHOD,
+    TO_RON_METHOD,
 };
 pub use ports::{Ports, SessionPort};
 use scene::Scene;
@@ -508,6 +509,9 @@ impl Editor {
             }
             BrpFailure::Rpc { code, message } if code == i64::from(READ_ONLY_CODE) => {
                 ApiError::new("read_only", message)
+            }
+            BrpFailure::Rpc { code, message } if code == i64::from(LINKED_CODE) => {
+                ApiError::new("has_children", message)
             }
             BrpFailure::Http(message) | BrpFailure::Rpc { message, .. } => {
                 ApiError::new("game_error", format!("{method}: {message}"))
@@ -1069,34 +1073,34 @@ impl Editor {
     fn despawn_entry(&mut self, k: usize, index: usize) -> Result<LogEntry, ApiError> {
         let n = self.log[k].n;
         let bits = self.log[k].entity.expect("a spawn has its entity");
-        let components = match self.component_paths(index, bits) {
-            Ok(components) => Some(components),
-            Err(error) if gone(&error) => None,
+        // The companion's despawn checks and despawns in one system: one
+        // with children or other entities linked to it (a relationship
+        // that despawns with it, which may be the game's) is refused.
+        match self.brp(index, DESPAWN_UNLINKED_METHOD, json!({ "entity": bits })) {
+            Ok(_) => {}
+            Err(error) if gone(&error) => {
+                self.log[k].state = EditState::Overwritten;
+                return Err(ApiError::new(
+                    "overwritten",
+                    format!(
+                        "the game despawned {}, spawned by edit {n}, since: nothing was despawned",
+                        bevy::display(bits)
+                    ),
+                ));
+            }
+            Err(error) if error.code == "has_children" => {
+                return Err(ApiError::new(
+                    "has_children",
+                    format!(
+                        "{}, spawned by edit {n}, has children or other entities linked to it, \
+                         which despawning it would take along: move or despawn them first; \
+                         nothing was despawned",
+                        bevy::display(bits)
+                    ),
+                ));
+            }
             Err(error) => return Err(error),
-        };
-        let Some(components) = components else {
-            self.log[k].state = EditState::Overwritten;
-            return Err(ApiError::new(
-                "overwritten",
-                format!(
-                    "the game despawned {}, spawned by edit {n}, since: nothing was despawned",
-                    bevy::display(bits)
-                ),
-            ));
-        };
-        // BRP's despawn takes the entity's children along, which may be
-        // the game's or other edits' (Bevy removes an empty `Children`).
-        if components.iter().any(|path| path == bevy::CHILDREN) {
-            return Err(ApiError::new(
-                "has_children",
-                format!(
-                    "{}, spawned by edit {n}, has children, which despawning it would take along: \
-                     move or despawn them first; nothing was despawned",
-                    bevy::display(bits)
-                ),
-            ));
         }
-        self.brp(index, DESPAWN_METHOD, json!({ "entity": bits }))?;
         self.log[k].state = EditState::Reverted;
         self.log[k].warning = None;
         self.events.push(Event::EditReverted {
@@ -2387,10 +2391,9 @@ const LEFT_OUT: [(&str, &str); 6] = [
 ];
 const HIERARCHY: &str = "it names other entities, which the scene file doesn't have";
 
-/// BRP's methods spawning and despawning an entity (`world.spawn`, and
-/// reverting it).
+/// BRP's method spawning an entity (`world.spawn`; reverting it is the
+/// companion's `DESPAWN_UNLINKED_METHOD`).
 const SPAWN_METHOD: &str = "world.spawn_entity";
-const DESPAWN_METHOD: &str = "world.despawn_entity";
 
 /// The components `world.spawn` refuses, with why: the companion's (an
 /// entity's stable id, which names one entity; its marker of Bevy's own

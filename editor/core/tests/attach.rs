@@ -87,6 +87,27 @@ fn reap(mut commands: Commands, mortals: Query<(Entity, &Mortal)>) {
 #[derive(Component)]
 struct Secret;
 
+/// A lure: the game gives an entity that gets one an item, held by an
+/// unreflected relationship of the game's that despawns with its target
+/// (`linked_spawn`), named `Lured`.
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Lure(u32);
+
+#[derive(Component)]
+#[relationship(relationship_target = Holds)]
+struct HeldBy(Entity);
+
+#[derive(Component)]
+#[relationship_target(relationship = HeldBy, linked_spawn)]
+struct Holds(Vec<Entity>);
+
+fn lure(mut commands: Commands, lured: Query<Entity, Added<Lure>>) {
+    for entity in &lured {
+        commands.spawn((Name::new("Lured"), HeldBy(entity)));
+    }
+}
+
 /// The headless game: a player with a stable id, an entity without one,
 /// and a stable id given twice.
 struct Game {
@@ -131,7 +152,8 @@ fn start_game_every(
             .register_type::<Place>()
             .register_type::<Ticker>()
             .register_type::<Mortal>()
-            .add_systems(Update, (keep_badges, tick, reap));
+            .register_type::<Lure>()
+            .add_systems(Update, (keep_badges, tick, reap, lure));
         let world = app.world_mut();
         world.spawn((
             Score(7),
@@ -921,6 +943,27 @@ fn a_spawn_with_children_isnt_reverted() {
     assert_eq!(get_bits(&mut editor, &parent), Err("no_entity".to_owned()));
 }
 
+/// Reverting a spawn the game linked an entity to, by a relationship of
+/// its own the editor can't see, is refused too: despawning would take the
+/// game's entity along.
+#[test]
+fn a_spawn_the_game_links_to_isnt_reverted() {
+    let (mut editor, _game) = attached();
+    let lure = editor
+        .call_json(spawn(json!({ "attach::Lure": 1 })))
+        .unwrap()["entity"]
+        .clone();
+    let error = editor.run_line("revert 1").unwrap_err();
+    assert_eq!(error.code, "has_children", "{error:?}");
+    assert!(get_bits(&mut editor, &lure).is_ok());
+    let rows = editor.run_line("entities").unwrap()["rows"].clone();
+    assert!(get_bits(&mut editor, &row(&rows, "name", "Lured")["entity"]).is_ok());
+    assert_eq!(
+        editor.run_line("log").unwrap()[0]["state"],
+        json!("applied")
+    );
+}
+
 /// `ChildOf` is spawned (a copy of a child is its sibling); what
 /// `world.spawn` can't spawn is refused, and nothing is spawned or logged.
 #[test]
@@ -998,7 +1041,8 @@ fn a_spawn_the_game_despawns() {
 }
 
 /// The request to the game is BRP's spawn, with the components as given;
-/// reverting is BRP's despawn of the entity it named.
+/// reverting is the companion's `oxeon.despawn_unlinked` of the entity it
+/// named.
 #[test]
 fn a_spawns_requests() {
     let spawned = bits(7);
