@@ -3631,6 +3631,7 @@ pub mod std {
                 20 => (ErrorKind::AlreadyExists, 17, "File exists"),
                 28 => (ErrorKind::InvalidInput, 22, "Invalid argument"),
                 29 => (ErrorKind::Other, 5, "Input/output error"),
+                33 => (ErrorKind::Other, 24, "Too many open files"),
                 31 => (ErrorKind::Other, 21, "Is a directory"),
                 44 => (ErrorKind::NotFound, 2, "No such file or directory"),
                 51 => (ErrorKind::Other, 28, "No space left on device"),
@@ -8928,6 +8929,17 @@ pub mod std {
             stderr: Option<(i32, u32)>,
         }
 
+        /// It keeps the pipes it's given (it may start again): closed with it.
+        impl crate::Drop for Command {
+            fn drop(&mut self) {
+                for set in [self.stdin, self.stdout, self.stderr] {
+                    if let Some((3, pipe)) = set {
+                        crate::__process_close(pipe);
+                    }
+                }
+            }
+        }
+
         impl Command {
             /// `program`, to be run: a name, found on the `PATH`, or a
             /// path.
@@ -9081,7 +9093,8 @@ pub mod std {
                     None => (0, -1),
                 };
                 // (The pipes it's given go in at `out`, after the child's
-                // handle: the host takes them.)
+                // handle: the host gives the child a copy, this `Command`
+                // keeps them and closes them when dropped.)
                 let out = crate::__alloc(16, 4);
                 crate::__write(out, 0u32);
                 crate::__write(out + 4, pipe(self.stdin));
@@ -9292,13 +9305,8 @@ pub mod std {
                 let out_len: u32 = crate::__read(result + 8);
                 let err_len: u32 = crate::__read(result + 12);
                 crate::__free(result, 16, 4);
+                // (On failure the host has closed the pipes.)
                 if errno != 0 {
-                    if out != 0 {
-                        crate::__process_close(out);
-                    }
-                    if err != 0 {
-                        crate::__process_close(err);
-                    }
                     return Err(error(errno));
                 }
                 let stdout = take(out, out_len as usize);
