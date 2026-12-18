@@ -943,6 +943,11 @@ thread_local! {
 /// budget of its own, so the host's work for a call stays within a few
 /// steps per byte of `ceiling` however many values a tampered module
 /// gives. One begun while another lives is the same budget.
+///
+/// Begun by every call whose walks a module's shapes drive: a system's
+/// `finish` and `start_locals` (`systems.rs`), `plugin`'s
+/// `keep_system_captures` and `keep_inserted` (`bridge.rs`), and each
+/// observer drop's [`run_drop`].
 pub(crate) struct CallWalks(bool);
 
 impl CallWalks {
@@ -1749,6 +1754,8 @@ fn run_drop(
         Ok(_) => {
             if let Some(mut call) = arcs {
                 let cap = crate::components::KeptBytes::cap(limit);
+                // One step budget for the blocks' walks.
+                let _walks = CallWalks::begin(cap);
                 let too_much = || crate::components::KeptBytes::too_much(cap);
                 let mut mem = crate::heap::Live::new(instance, limit, &m.handles, registry);
                 let kept = call
@@ -2228,6 +2235,71 @@ mod tests {
         }
         let e = save_within(&plain, vec_root(big), &mut mem, 16 << 20, &too_much).unwrap_err();
         assert_eq!(e, too_much());
+    }
+
+    /// Many small `Arc`s (as a `Local`'s `Default` may make), each
+    /// block's value a tampered shape unfolding ~60 Ki nodes that copy
+    /// nothing: alone, each block's walk passes; in one call's budget the
+    /// blocks together stop within a few steps per byte copied.
+    #[test]
+    fn many_tampered_arc_blocks_share_the_calls_steps() {
+        let n = 100u32;
+        let shape = HeapShape {
+            nodes: vec![
+                HeapNode::Array {
+                    stride: 4,
+                    len: n,
+                    elem: 1,
+                },
+                HeapNode::Arc {
+                    size: 12,
+                    align: 4,
+                    inner: Some(2),
+                    weak: false,
+                },
+                HeapNode::Fields(vec![(8, 3); 250]),
+                HeapNode::Fields(vec![(0, 4); 240]),
+                HeapNode::Fields(Vec::new()),
+            ],
+        };
+        shape.check().unwrap();
+        let mut bytes = Vec::new();
+        for _ in 0..n {
+            bytes.extend(words(&[1, 1, 0]));
+        }
+        let root = words(&(0..n).map(|i| 12 * i).collect::<Vec<_>>());
+        let cap = 16 << 20;
+        let run = |walks: Option<CallWalks>| {
+            let mut mem = crate::heap::Bytes {
+                base: 0,
+                bytes: bytes.clone(),
+                left: usize::MAX,
+            };
+            let (store, placed) = (ArcStore::default(), ArcPlaced::default());
+            let mut save = store.save();
+            save_sharing(
+                &shape,
+                root.clone(),
+                &mut mem,
+                cap,
+                &too_much,
+                (&mut save, &placed),
+            )
+            .unwrap();
+            let left = store.save_left(&placed, &mut save, &mut mem, cap, &too_much);
+            let steps = CallWalks::steps();
+            drop(walks);
+            (left, steps)
+        };
+        // Alone, each block has a budget of its own: they all pass.
+        run(None).0.unwrap();
+        let (left, steps) = run(Some(CallWalks::begin(cap)));
+        let e = left.unwrap_err();
+        assert!(e.contains("doesn't end"), "{e}");
+        assert!(
+            steps <= walk_steps(64 * n as usize, cap) + 1,
+            "{steps} steps"
+        );
     }
 
     /// A `HashMap<(), ()>` claiming more slots than the room: refused

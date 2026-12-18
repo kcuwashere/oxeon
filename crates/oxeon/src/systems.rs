@@ -944,6 +944,11 @@ fn start_locals(
         return Ok(());
     };
     let runner = *runner;
+    // One step budget for all the walks of the `Local`s it starts, and of
+    // the `Arc` blocks they hold.
+    let _walks = crate::captures::CallWalks::begin(crate::components::KeptBytes::cap(
+        m.runtime.config().max_memory_bytes,
+    ));
     for (index, param) in params.iter().enumerate() {
         let Param::Local {
             size,
