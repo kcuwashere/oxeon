@@ -1,1 +1,0 @@
-- oxeon.dev has an editor section, `/editor/`: what the editor is, how to build and run it, attaching a game, the window and its keys, writing plugins from the example plugins, and the API (the page is `docs/editor/API.md`, rendered, so it follows the file).

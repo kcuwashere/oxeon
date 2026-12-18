@@ -1,2 +1,0 @@
-- Mods: a query captured by a closure (`|e| q.get(e)`, `|e| q.get_mut(e)`), borrowed as rustc borrows it (E0502, E0499), and a `&Query` passed through a function pointer or a `dyn Fn`, compile; tested against the same code compiled by rustc in a Bevy app.
-- `oxeon fmt` writes a function pointer type as rustfmt does (`fn(u32) -> u32`, not `fn (u32) -> u32`).

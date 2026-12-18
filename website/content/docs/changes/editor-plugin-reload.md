@@ -1,1 +1,0 @@
-- The editor reloads a plugin installed from a folder when its files change: checked again with the grants approved, built without stalling the editor, its panels closed and its commands replaced before the new version runs. A version that's refused or doesn't compile leaves the old one running.

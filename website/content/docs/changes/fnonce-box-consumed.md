@@ -1,4 +1,0 @@
-- Calling a `Box<dyn FnOnce()>` takes the box, as in Rust: what the closure captured is dropped once, as its body ends (what it moved out was dropped twice), and calling or using the box again is E0382. One can also be given where an `impl FnOnce()` is asked for
-- Calling a closure that changes what it captured needs a `mut` variable (E0596), and so does changing a variable a `move` closure took (E0594, E0596)
-- `let ref r = p.a;` borrows `p.a` instead of moving it
-- A panic after part of a box's value was moved out (`let x = b.0;`) drops what's left of it correctly

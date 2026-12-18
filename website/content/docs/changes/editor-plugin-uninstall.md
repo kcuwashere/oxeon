@@ -1,3 +1,0 @@
-- The editor's `:uninstall <name>` removes a plugin: out of `Plugins.lock` and the running editor, its panels closed and its commands removed.
-- `Plugins.lock` records a digest of a folder plugin's files at install (`digest = "sha256:.."`, also shown by `:inspect`); `:plugins` marks a folder whose files changed since as `changed`. A changed plugin still loads with the grants approved.
-- Installing an editor plugin from a folder now refuses (`bad_plugin`) a folder of more than 4096 files and folders (those outside hidden folders and `target`, up to 8 deep), a source file that isn't a regular file (a FIFO, a link to a device), and a source over 4 MiB or 32 MiB of sources in all.

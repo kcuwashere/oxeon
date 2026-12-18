@@ -1,1 +1,0 @@
-- The editor keeps the docks' sizes: a splitter dragged is saved in `docks.toml` in the editor's configuration folder when the drag ends, and the next start begins with it.

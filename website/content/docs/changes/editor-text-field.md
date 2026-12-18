@@ -1,2 +1,0 @@
-- Editor: text fields for plugins. A plugin puts `editor::TextField` on a node of its panel; a click focuses it, the editor edits it (the command line's keys and paste, at most 4096 bytes) and draws it, and Enter writes its `value` and triggers `editor::TextSubmitted` (Escape drops the edit). Plugins still get no keys.
-- Editor: the inspector example edits strings, numbers and bools by typing in their fields (Enter writes them through the edit log); a value that isn't of the old one's kind is shown as an error and not sent.

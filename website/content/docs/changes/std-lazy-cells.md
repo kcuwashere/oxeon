@@ -1,3 +1,0 @@
-- `std::sync::LazyLock`, `std::cell::OnceCell`, `std::cell::LazyCell` and `std::cell::UnsafeCell`, as Rust's: `static TABLE: LazyLock<HashMap<..>> = LazyLock::new(|| ..)` is made on first use, once. A mod refuses them in `static`s, as other state that changes through `&` (`static_in_mod`).
-- Structs and enums take default type parameters (`struct Lazy<T, F = fn() -> T>`), and a `static`'s or `const`'s type is what its value is expected to be, so `LazyLock::new(|| ..)` there takes the closure as a `fn` pointer.
-- A method call doesn't find an associated function without `self` (`l.get(k)` on a `LazyLock` is its value's `get`), and `map[key]` works through `Deref` (`TABLE["one"]` on a `LazyLock<HashMap<..>>`).
