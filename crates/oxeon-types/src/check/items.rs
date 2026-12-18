@@ -61,8 +61,10 @@ impl<'a> Tables<'a> {
             library_span: None,
             adt_lifetimes: HashSet::default(),
             adt_field_lifetimes: HashMap::default(),
+            adt_lifetime_params: HashMap::default(),
             adt_param_bounds: HashMap::default(),
             result_borrows: HashMap::default(),
+            result_fields: HashMap::default(),
             result_via: HashMap::default(),
             store_via: HashMap::default(),
             stores_into: HashMap::default(),
@@ -574,6 +576,13 @@ impl<'a> Tables<'a> {
                     } else if self.res.lang(LangItem::Sync) == Some(t) {
                         auto.0 |= AutoTraits::SYNC;
                     }
+                }
+                // `+ 'a`: may hold borrows (only borrowck reads it).
+                if bounds
+                    .iter()
+                    .any(|b| matches!(b, ast::GenericBound::Lifetime(l) if l.name != "'static"))
+                {
+                    auto.0 |= AutoTraits::BORROWS;
                 }
                 traits
                     .into_iter()
@@ -1370,6 +1379,10 @@ impl Collect<'_, '_> {
                 .tables
                 .result_borrows(&f.sig, self.impl_self.last().filter(|_| in_impl));
             if borrows.iter().any(|b| !b) {
+                let impl_self = self.impl_self.last().filter(|_| in_impl);
+                if let Some(fields) = self.tables.result_fields(&f.sig, impl_self, &borrows) {
+                    self.tables.result_fields.insert(def, fields);
+                }
                 self.tables.result_borrows.insert(def, borrows);
             }
             let names: Vec<String> = generics
@@ -1814,6 +1827,21 @@ pub(super) fn adt_generics(items: &[ast::Item], tables: &mut Tables) {
                         })
                         .collect();
                     tables.adt_field_lifetimes.insert(def, fields);
+                    if generics
+                        .params
+                        .iter()
+                        .all(|p| matches!(p, ast::GenericParam::Lifetime { .. }))
+                    {
+                        let names = (generics.params.iter())
+                            .filter_map(|p| match p {
+                                ast::GenericParam::Lifetime { lifetime, .. } => {
+                                    Some(lifetime.name.clone())
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        tables.adt_lifetime_params.insert(def, names);
+                    }
                 }
             }
             let bounds = param_bounds(tables, generics);
