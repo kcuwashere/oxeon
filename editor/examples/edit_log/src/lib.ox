@@ -156,10 +156,15 @@ fn summary(count: usize) -> String {
     }
 }
 
-/// An entry's line: `3 applied #score Transform.translation.1: 280.0 -> 100`.
+/// An entry's line: `3 applied #score Transform.translation.1: 280.0 -> 100`,
+/// or for a spawn (`world.spawn`) `4 applied spawned entity 4294967283`.
 fn describe(entry: &editor::Json) -> String {
     let n = entry.get("n").and_then(|n| n.as_u64()).unwrap_or(0);
     let state = entry.get("state").and_then(|s| s.as_str()).unwrap_or("?");
+    if entry.get("kind").and_then(|k| k.as_str()) == Some("spawn") {
+        let bits = entry.get("entity").and_then(|e| e.as_u64()).unwrap_or(0);
+        return format!("{} {} spawned entity {}", n, state, bits);
+    }
     let mut what = String::new();
     if let Some(resource) = entry.get("resource").and_then(|r| r.as_str()) {
         what.push_str(short(resource));

@@ -87,6 +87,27 @@ fn reap(mut commands: Commands, mortals: Query<(Entity, &Mortal)>) {
 #[derive(Component)]
 struct Secret;
 
+/// A lure: the game gives an entity that gets one an item, held by an
+/// unreflected relationship of the game's that despawns with its target
+/// (`linked_spawn`), named `Lured`.
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Lure(u32);
+
+#[derive(Component)]
+#[relationship(relationship_target = Holds)]
+struct HeldBy(Entity);
+
+#[derive(Component)]
+#[relationship_target(relationship = HeldBy, linked_spawn)]
+struct Holds(Vec<Entity>);
+
+fn lure(mut commands: Commands, lured: Query<Entity, Added<Lure>>) {
+    for entity in &lured {
+        commands.spawn((Name::new("Lured"), HeldBy(entity)));
+    }
+}
+
 /// The headless game: a player with a stable id, an entity without one,
 /// and a stable id given twice.
 struct Game {
@@ -131,7 +152,8 @@ fn start_game_every(
             .register_type::<Place>()
             .register_type::<Ticker>()
             .register_type::<Mortal>()
-            .add_systems(Update, (keep_badges, tick, reap));
+            .register_type::<Lure>()
+            .add_systems(Update, (keep_badges, tick, reap, lure));
         let world = app.world_mut();
         world.spawn((
             Score(7),
@@ -813,6 +835,286 @@ fn a_hidden_type_cannot_be_set() {
     assert_eq!(editor.run_line("log").unwrap(), json!([]));
 }
 
+/// `world.spawn` of `components` in session 1.
+fn spawn(components: Value) -> Value {
+    json!({ "call": "world.spawn", "session": 1, "components": components })
+}
+
+/// An entity's components by bits, or the error's code.
+fn get_bits(editor: &mut Editor, bits: &Value) -> Result<Value, String> {
+    editor
+        .call_json(json!({ "call": "world.get", "session": 1, "entity": { "entity": bits } }))
+        .map(|data| data["components"].clone())
+        .map_err(|e| e.code)
+}
+
+/// A spawn is an entry of the edit log; reverting it despawns the entity,
+/// after the later edits of the entity are reverted.
+#[test]
+fn a_spawn_and_its_revert() {
+    use oxeon_editor::{EditKind, Event};
+    let (mut editor, _game) = attached();
+    editor.take_events(usize::MAX);
+    let components = json!({ SCORE: 5, PLACE: { "x": 1.5, "at": [3, 4] } });
+    let entry = editor.call_json(spawn(components.clone())).unwrap();
+    assert_eq!(entry["n"], json!(1));
+    assert_eq!(entry["kind"], json!("spawn"));
+    assert_eq!(entry["state"], json!("applied"), "{entry}");
+    assert_eq!((&entry["old"], &entry["new"]), (&Value::Null, &components));
+    for absent in ["id", "component", "resource", "field"] {
+        assert!(entry.get(absent).is_none(), "{entry}");
+    }
+    let bits = entry["entity"].clone();
+    let read = get_bits(&mut editor, &bits).unwrap();
+    assert_eq!(read[SCORE], json!(5));
+    assert_eq!(read[PLACE]["at"], json!([3, 4]));
+    assert_eq!(editor.run_line("log").unwrap(), json!([entry]));
+    // Spawned entities have no stable id: their spawns are live only.
+    assert_eq!(code(editor.run_line("keep 1")), "no_stable_id");
+
+    // A set's entry says it is one.
+    let set = editor
+        .call_json(json!({
+            "call": "world.set", "session": 1, "entity": { "entity": bits },
+            "component": SCORE, "value": 6,
+        }))
+        .unwrap();
+    assert_eq!(set["kind"], json!("set"));
+    assert_eq!(code(editor.run_line("revert 1")), "later_edit");
+    editor.run_line("revert 2").unwrap();
+    let reverted = editor.run_line("revert 1").unwrap();
+    assert_eq!(reverted["state"], json!("reverted"));
+    assert_eq!(get_bits(&mut editor, &bits), Err("no_entity".to_owned()));
+    assert_eq!(code(editor.run_line("revert 1")), "reverted");
+    assert_eq!(
+        editor.take_events(usize::MAX),
+        [
+            Event::EditApplied {
+                n: 1,
+                kind: EditKind::Spawn
+            },
+            Event::EditApplied {
+                n: 2,
+                kind: EditKind::Set
+            },
+            Event::EditReverted {
+                n: 2,
+                kind: EditKind::Set
+            },
+            Event::EditReverted {
+                n: 1,
+                kind: EditKind::Spawn
+            },
+        ]
+    );
+}
+
+/// Reverting a spawn whose entity has children is refused, nothing
+/// despawned: despawning it would take them along, and they may be the
+/// game's. (`ChildOf` is immutable in Bevy: an entity gets a parent as it
+/// is spawned, here by a second spawn.) Once the child is gone, the revert
+/// despawns the entity.
+#[test]
+fn a_spawn_with_children_isnt_reverted() {
+    let (mut editor, _game) = attached();
+    let parent = editor.call_json(spawn(json!({ SCORE: 5 }))).unwrap()["entity"].clone();
+    let child = editor
+        .call_json(spawn(
+            json!({ "bevy_ecs::hierarchy::ChildOf": parent, SCORE: 6 }),
+        ))
+        .unwrap()["entity"]
+        .clone();
+    let error = editor.run_line("revert 1").unwrap_err();
+    assert_eq!(error.code, "has_children", "{error:?}");
+    assert!(error.message.contains("has children"), "{error:?}");
+    assert!(get_bits(&mut editor, &parent).is_ok());
+    assert_eq!(
+        get_bits(&mut editor, &child).unwrap()["bevy_ecs::hierarchy::ChildOf"],
+        parent
+    );
+    assert_eq!(
+        editor.run_line("log").unwrap()[0]["state"],
+        json!("applied")
+    );
+
+    editor.run_line("revert 2").unwrap();
+    let reverted = editor.run_line("revert 1").unwrap();
+    assert_eq!(reverted["state"], json!("reverted"));
+    assert_eq!(get_bits(&mut editor, &parent), Err("no_entity".to_owned()));
+}
+
+/// Reverting a spawn the game linked an entity to, by a relationship of
+/// its own the editor can't see, is refused too: despawning would take the
+/// game's entity along.
+#[test]
+fn a_spawn_the_game_links_to_isnt_reverted() {
+    let (mut editor, _game) = attached();
+    let lure = editor
+        .call_json(spawn(json!({ "attach::Lure": 1 })))
+        .unwrap()["entity"]
+        .clone();
+    let error = editor.run_line("revert 1").unwrap_err();
+    assert_eq!(error.code, "has_children", "{error:?}");
+    assert!(get_bits(&mut editor, &lure).is_ok());
+    let rows = editor.run_line("entities").unwrap()["rows"].clone();
+    assert!(get_bits(&mut editor, &row(&rows, "name", "Lured")["entity"]).is_ok());
+    assert_eq!(
+        editor.run_line("log").unwrap()[0]["state"],
+        json!("applied")
+    );
+}
+
+/// `ChildOf` is spawned (a copy of a child is its sibling); what
+/// `world.spawn` can't spawn is refused, and nothing is spawned or logged.
+#[test]
+fn what_world_spawn_refuses() {
+    let (mut editor, _game) = attach_to(start_limited_game(|c| c.hide_component::<Badge>()));
+    let level = editor.run_line("get #level").unwrap()["entity"].clone();
+    let child = editor
+        .call_json(spawn(
+            json!({ "bevy_ecs::hierarchy::ChildOf": level, SCORE: 1 }),
+        ))
+        .unwrap();
+    let read = get_bits(&mut editor, &child["entity"]).unwrap();
+    assert_eq!(read["bevy_ecs::hierarchy::ChildOf"], level);
+
+    let refused = [
+        json!({}),
+        json!({ "oxeon_editor_companion::StableId": "copy", SCORE: 1 }),
+        json!({ oxeon_editor_protocol::INTERNAL_TYPE_PATH: null }),
+        json!({ "bevy_ecs::hierarchy::Children": [level] }),
+        json!({ "bevy_ecs::resource::IsResource": null }),
+        json!({ "bevy_window::window::Window": {} }),
+        json!({ "bevy_window::window::PrimaryWindow": {} }),
+        json!({ "bevy_ecs::entity_disabling::Disabled": {} }),
+        // A type the game doesn't register, and a value that isn't the type's.
+        json!({ "attach::Nope": 1 }),
+        json!({ SCORE: "seven" }),
+    ];
+    for components in refused {
+        let error = editor.call_json(spawn(components.clone())).unwrap_err();
+        assert_eq!(error.code, "bad_argument", "{components}: {error:?}");
+    }
+    let error = editor
+        .call_json(spawn(json!({ "attach::Nope": 1 })))
+        .unwrap_err();
+    assert!(error.message.contains("attach::Nope"), "{error:?}");
+    // Refused by the editor, not the game (which may not register them).
+    for path in [
+        "bevy_window::window::Window",
+        "bevy_window::window::PrimaryWindow",
+        "bevy_ecs::entity_disabling::Disabled",
+    ] {
+        let error = editor.call_json(spawn(json!({ path: {} }))).unwrap_err();
+        let refusal = format!("`world.spawn` can't spawn `{path}`");
+        assert!(error.message.contains(&refusal), "{error:?}");
+    }
+    assert_eq!(code(editor.call_json(spawn(json!({ BADGE: 1 })))), "hidden");
+    assert_eq!(
+        code(editor.call_json(json!({ "call": "world.spawn", "session": 1 }))),
+        "bad_call"
+    );
+    let log = editor.run_line("log").unwrap();
+    assert_eq!(log.as_array().unwrap().len(), 1, "{log}");
+}
+
+#[test]
+fn a_read_only_game_refuses_spawns() {
+    let (mut editor, _game) = attach_to(start_limited_game(|c| c.read_only()));
+    assert_eq!(
+        code(editor.call_json(spawn(json!({ SCORE: 1 })))),
+        "read_only"
+    );
+    assert_eq!(editor.run_line("log").unwrap(), json!([]));
+}
+
+/// A spawn the game despawns in its next frame is overwritten, and its
+/// revert despawns nothing.
+#[test]
+fn a_spawn_the_game_despawns() {
+    let (mut editor, _game) = attached();
+    let entry = editor
+        .call_json(spawn(json!({ "attach::Mortal": 99 })))
+        .unwrap();
+    assert_eq!(entry["state"], json!("overwritten"), "{entry}");
+    assert_eq!(code(editor.run_line("revert 1")), "overwritten");
+}
+
+/// The request to the game is BRP's spawn, with the components as given;
+/// reverting is the companion's `oxeon.despawn_unlinked` of the entity it
+/// named.
+#[test]
+fn a_spawns_requests() {
+    let spawned = bits(7);
+    let (addr, seen) = fake_game(move |method, _| match method {
+        "world.spawn_entity" => Ok(json!({ "entity": spawned })),
+        oxeon_editor_protocol::TIMING_METHOD => {
+            static FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let frames = FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(json!({ "frames": frames, "seconds": 0.0, "last": 0.0 }))
+        }
+        _ => Ok(json!([])),
+    });
+    let mut editor = Editor::new();
+    editor.run_line(&format!(":attach {addr} {TOKEN}")).unwrap();
+    let components = json!({ SCORE: 5 });
+    let entry = editor.call_json(spawn(components.clone())).unwrap();
+    assert_eq!(entry["entity"], json!(spawned));
+    assert_eq!(entry["state"], json!("applied"), "{entry}");
+    assert_eq!(seen.lock().unwrap()[0], json!({ "components": components }));
+    seen.lock().unwrap().clear();
+    editor.run_line("revert 1").unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.last(), Some(&json!({ "entity": spawned })), "{seen:?}");
+}
+
+/// Replayed, a spawn spawns its entity again: a new one, which its entry
+/// and the later edits of the entity name from then on.
+#[test]
+fn replaying_a_spawn() {
+    let (mut editor, _game) = attached();
+    let first = editor.call_json(spawn(json!({ SCORE: 5 }))).unwrap()["entity"].clone();
+    editor
+        .call_json(json!({
+            "call": "world.set", "session": 1, "entity": { "entity": first },
+            "component": SCORE, "value": 6,
+        }))
+        .unwrap();
+    let replay = editor.run_line("replay").unwrap();
+    assert_eq!(cursor(&replay), (vec![1, 2], 0, None), "{replay}");
+    assert_eq!(get_bits(&mut editor, &first), Err("no_entity".to_owned()));
+
+    let replay = editor.run_line("step").unwrap();
+    let again = replay["current"]["entity"].clone();
+    assert_ne!(again, first);
+    assert_eq!(get_bits(&mut editor, &again).unwrap()[SCORE], json!(5));
+    editor.run_line("step").unwrap();
+    assert_eq!(get_bits(&mut editor, &again).unwrap()[SCORE], json!(6));
+    let log = editor.run_line("log").unwrap();
+    assert_eq!((&log[0]["entity"], &log[1]["entity"]), (&again, &again));
+
+    editor.run_line("back").unwrap();
+    editor.run_line("back").unwrap();
+    assert_eq!(get_bits(&mut editor, &again), Err("no_entity".to_owned()));
+    editor.run_line("replay_end").unwrap();
+}
+
+/// `world.spawn` needs `edit`.
+#[test]
+fn spawning_needs_edit() {
+    let (mut editor, _game) = attached();
+    let reader = plugin("spawn_reader", "\"read\"");
+    let error = editor
+        .call_json_as(&reader, spawn(json!({ SCORE: 1 })))
+        .unwrap_err();
+    assert_eq!(error.code, "not_granted", "{error:?}");
+    let spawner = plugin("spawner", "\"edit\"");
+    let entry = editor
+        .call_json_as(&spawner, spawn(json!({ SCORE: 1 })))
+        .unwrap();
+    assert_eq!(entry["state"], json!("applied"), "{entry}");
+}
+
 /// A replay's numbers: `(edits, at, current's n)`.
 fn cursor(replay: &Value) -> (Vec<u64>, u64, Option<u64>) {
     let edits = replay["edits"]
@@ -1306,7 +1608,7 @@ fn a_users_command_waits_for_the_game_within_one_time_in_all() {
 /// queues none.
 #[test]
 fn calls_queue_events_in_order() {
-    use oxeon_editor::Event;
+    use oxeon_editor::{EditKind, Event};
     let (mut editor, _game) = attached();
     editor.run_line("set #player Score 9").unwrap();
     editor.run_line("revert 1").unwrap();
@@ -1317,14 +1619,23 @@ fn calls_queue_events_in_order() {
         editor.take_events(2),
         [
             Event::SessionAttached { session: 1 },
-            Event::EditApplied { n: 1 },
+            Event::EditApplied {
+                n: 1,
+                kind: EditKind::Set
+            },
         ]
     );
     assert_eq!(
         editor.take_events(usize::MAX),
         [
-            Event::EditReverted { n: 1 },
-            Event::EditApplied { n: 2 },
+            Event::EditReverted {
+                n: 1,
+                kind: EditKind::Set
+            },
+            Event::EditApplied {
+                n: 2,
+                kind: EditKind::Set
+            },
             Event::SessionDetached { session: 1 },
         ]
     );

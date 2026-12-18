@@ -37,6 +37,24 @@ struct Level(u32);
 #[reflect(Resource)]
 struct Seed(u64);
 
+/// An entity with an item held by an unreflected relationship that
+/// despawns with its target (`linked_spawn`), and the item.
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Holder;
+
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Item;
+
+#[derive(Component)]
+#[relationship(relationship_target = Holds)]
+struct HeldBy(Entity);
+
+#[derive(Component)]
+#[relationship_target(relationship = HeldBy, linked_spawn)]
+struct Holds(Vec<Entity>);
+
 const SCORE: &str = "companion::Score";
 const SECRET: &str = "companion::Secret";
 const SEED: &str = "companion::Seed";
@@ -68,6 +86,8 @@ fn start_limited_game(
             .register_type::<Hushed>()
             .register_type::<Level>()
             .register_type::<Seed>()
+            .register_type::<Holder>()
+            .register_type::<Item>()
             .insert_resource(Level(3))
             .insert_resource(Seed(42))
             // An observer, an entity of Bevy's (as are BRP's methods,
@@ -79,6 +99,8 @@ fn start_limited_game(
             Hushed(5),
             StableId("player".to_owned()),
         ));
+        let holder = app.world_mut().spawn(Holder).id();
+        app.world_mut().spawn((Item, HeldBy(holder)));
         app.finish();
         app.cleanup();
         tx.send(app.world().resource::<CompanionAddress>().0)
@@ -874,4 +896,52 @@ fn observers_and_systems_are_marked_internal() {
             .all(|row| row["components"].get(INTERNAL).is_none()),
         "{data:?}"
     );
+}
+
+/// The bits of the entity with the component `path`.
+fn entity_with(addr: SocketAddr, path: &str) -> Option<Value> {
+    let rows = call(
+        addr,
+        "world.query",
+        json!({ "data": {}, "filter": { "with": [path] } }),
+    );
+    rows["result"]
+        .as_array()
+        .unwrap()
+        .first()
+        .map(|row| row["entity"].clone())
+}
+
+/// `oxeon.despawn_unlinked` refuses an entity with a relationship target
+/// that despawns its sources (an unreflected one too), nothing despawned;
+/// despawns one without; answers BRP's error for no entity; and is refused
+/// by a read-only game.
+#[test]
+fn despawn_unlinked_refuses_linked_entities() {
+    use oxeon_editor_protocol::{DESPAWN_UNLINKED_METHOD, LINKED_CODE, READ_ONLY_CODE};
+    let addr = start_game();
+    let holder = entity_with(addr, "companion::Holder").unwrap();
+    let answer = call(addr, DESPAWN_UNLINKED_METHOD, json!({ "entity": holder }));
+    assert_eq!(answer["error"]["code"], json!(LINKED_CODE), "{answer}");
+    assert_eq!(entity_with(addr, "companion::Holder"), Some(holder.clone()));
+    let item = entity_with(addr, "companion::Item").unwrap();
+
+    let answer = call(addr, DESPAWN_UNLINKED_METHOD, json!({ "entity": item }));
+    assert_eq!(answer["result"], Value::Null, "{answer}");
+    assert_eq!(entity_with(addr, "companion::Item"), None);
+    let answer = call(addr, DESPAWN_UNLINKED_METHOD, json!({ "entity": item }));
+    assert_eq!(
+        answer["error"]["code"],
+        json!(bevy_remote::error_codes::ENTITY_NOT_FOUND),
+        "{answer}"
+    );
+    // The item gone, Bevy removed the holder's empty target.
+    let answer = call(addr, DESPAWN_UNLINKED_METHOD, json!({ "entity": holder }));
+    assert_eq!(answer["result"], Value::Null, "{answer}");
+    assert_eq!(entity_with(addr, "companion::Holder"), None);
+
+    let addr = start_limited_game(|c| c.read_only());
+    let holder = entity_with(addr, "companion::Holder").unwrap();
+    let answer = call(addr, DESPAWN_UNLINKED_METHOD, json!({ "entity": holder }));
+    assert_eq!(answer["error"]["code"], json!(READ_ONLY_CODE), "{answer}");
 }

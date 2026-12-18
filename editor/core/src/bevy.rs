@@ -16,6 +16,8 @@ pub const RESOURCE_ERRORS: [i64; 2] = [-23501, -23502];
 /// reads them.
 pub const NAME: &str = "bevy_ecs::name::Name";
 pub const CHILD_OF: &str = "bevy_ecs::hierarchy::ChildOf";
+/// Bevy's `Children`, which `world.spawn` refuses.
+pub const CHILDREN: &str = "bevy_ecs::hierarchy::Children";
 
 /// Bevy's own entities that are no part of a game's world, left out of
 /// `world.entities` by the types they have: its resources, which Bevy 0.20

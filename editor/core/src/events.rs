@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 
-use crate::{ApiError, EditorGrant, Plugin, SessionId};
+use crate::{ApiError, EditKind, EditorGrant, Plugin, SessionId};
 
 /// One of the core's events: ids only; a plugin reads what changed with a
 /// call.
@@ -18,12 +18,12 @@ pub enum Event {
     SessionDetached { session: SessionId },
     /// `core.session_lost`: its game stopped answering.
     SessionLost { session: SessionId },
-    /// `core.edit_applied`: the log entry's number (`world.set`,
-    /// `world.set_resource`, a replay's step).
-    EditApplied { n: u32 },
+    /// `core.edit_applied`: the log entry's number and kind (`world.set`,
+    /// `world.set_resource`, `world.spawn`, a replay's step).
+    EditApplied { n: u32, kind: EditKind },
     /// `core.edit_reverted`: `log.revert`, `log.revert_all`, a replay's
     /// step back.
-    EditReverted { n: u32 },
+    EditReverted { n: u32, kind: EditKind },
     /// `core.events_dropped`: `n` events were dropped since the last
     /// take, the queue being full; taken first, before the events still
     /// queued (which are older than those dropped).
@@ -142,22 +142,46 @@ mod tests {
     fn the_queue_is_bounded() {
         let mut queue = Queue::default();
         for n in 1..=MAX_QUEUED_EVENTS as u32 + 10 {
-            queue.push(Event::EditApplied { n });
+            queue.push(Event::EditApplied {
+                n,
+                kind: EditKind::Set,
+            });
         }
         let first = queue.take(3);
         assert_eq!(
             first,
             [
                 Event::EventsDropped { n: 10 },
-                Event::EditApplied { n: 1 },
-                Event::EditApplied { n: 2 }
+                Event::EditApplied {
+                    n: 1,
+                    kind: EditKind::Set
+                },
+                Event::EditApplied {
+                    n: 2,
+                    kind: EditKind::Set
+                }
             ]
         );
         let rest = queue.take(usize::MAX);
         assert_eq!(rest.len(), MAX_QUEUED_EVENTS - 2);
-        assert_eq!(rest[0], Event::EditApplied { n: 3 });
-        queue.push(Event::EditReverted { n: 1 });
-        assert_eq!(queue.take(10), [Event::EditReverted { n: 1 }]);
+        assert_eq!(
+            rest[0],
+            Event::EditApplied {
+                n: 3,
+                kind: EditKind::Set
+            }
+        );
+        queue.push(Event::EditReverted {
+            n: 1,
+            kind: EditKind::Set,
+        });
+        assert_eq!(
+            queue.take(10),
+            [Event::EditReverted {
+                n: 1,
+                kind: EditKind::Set
+            }]
+        );
         assert!(queue.take(0).is_empty());
     }
 
@@ -169,19 +193,37 @@ mod tests {
         let mut queue = Queue::default();
         queue.push(Event::SessionAttached { session: 1 });
         for n in 1..MAX_QUEUED_EVENTS as u32 + 5 {
-            queue.push(Event::EditApplied { n });
+            queue.push(Event::EditApplied {
+                n,
+                kind: EditKind::Set,
+            });
         }
         queue.push(Event::SessionLost { session: 1 });
-        queue.push(Event::EditReverted { n: 1 });
+        queue.push(Event::EditReverted {
+            n: 1,
+            kind: EditKind::Set,
+        });
         let taken = queue.take(usize::MAX);
         assert_eq!(taken.len(), MAX_QUEUED_EVENTS + 1);
         // 5 edits dropped as they came, 1 for the lost session, the
         // revert as it came.
         assert_eq!(taken[0], Event::EventsDropped { n: 7 });
         assert_eq!(taken[1], Event::SessionAttached { session: 1 });
-        assert_eq!(taken[2], Event::EditApplied { n: 1 });
+        assert_eq!(
+            taken[2],
+            Event::EditApplied {
+                n: 1,
+                kind: EditKind::Set
+            }
+        );
         let last = MAX_QUEUED_EVENTS as u32 - 2;
-        assert_eq!(taken[MAX_QUEUED_EVENTS - 1], Event::EditApplied { n: last });
+        assert_eq!(
+            taken[MAX_QUEUED_EVENTS - 1],
+            Event::EditApplied {
+                n: last,
+                kind: EditKind::Set
+            }
+        );
         assert_eq!(taken[MAX_QUEUED_EVENTS], Event::SessionLost { session: 1 });
 
         for session in 0..MAX_QUEUED_EVENTS as u32 + 1 {

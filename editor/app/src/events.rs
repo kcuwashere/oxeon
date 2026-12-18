@@ -38,16 +38,20 @@ pub struct SessionLost {
     pub session: u32,
 }
 
-/// `core.edit_applied`: the edit log entry's number.
+/// `core.edit_applied`: the edit log entry's number, and its kind: `set`
+/// (`world.set`) or `spawn` (`world.spawn`).
 #[derive(Event, Reflect, Clone, Debug, Default, PartialEq)]
 pub struct EditApplied {
     pub n: u32,
+    pub kind: String,
 }
 
-/// `core.edit_reverted`: the edit log entry's number.
+/// `core.edit_reverted`: the edit log entry's number, and its kind (a
+/// `spawn` reverted is despawned).
 #[derive(Event, Reflect, Clone, Debug, Default, PartialEq)]
 pub struct EditReverted {
     pub n: u32,
+    pub kind: String,
 }
 
 /// `core.events_dropped`: `n` events were dropped, more than the core
@@ -121,8 +125,14 @@ pub(crate) fn deliver(world: &mut World) {
             CoreEvent::SessionAttached { session } => world.trigger(SessionAttached { session }),
             CoreEvent::SessionDetached { session } => world.trigger(SessionDetached { session }),
             CoreEvent::SessionLost { session } => world.trigger(SessionLost { session }),
-            CoreEvent::EditApplied { n } => world.trigger(EditApplied { n }),
-            CoreEvent::EditReverted { n } => world.trigger(EditReverted { n }),
+            CoreEvent::EditApplied { n, kind } => world.trigger(EditApplied {
+                n,
+                kind: kind.name().to_owned(),
+            }),
+            CoreEvent::EditReverted { n, kind } => world.trigger(EditReverted {
+                n,
+                kind: kind.name().to_owned(),
+            }),
             CoreEvent::ThemeChanged => world.trigger(ThemeChanged {}),
             CoreEvent::SelectionChanged => world.trigger(SelectionChanged {}),
         }
