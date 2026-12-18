@@ -1425,8 +1425,10 @@ fn uninstall(world: &mut World, old: &Installed) {
             e.despawn();
         }
     }
-    // Their closures' captures, and its systems' `Local`s (Bevy keeps
-    // the systems until the app ends), dropped in the old version.
+    // Their closures' captures, and its systems' `Local`s with an
+    // `impl Drop`, dropped in the old version while its `Arc`s are there.
+    // (Removing its systems, below, drops them in Bevy: the other
+    // `Local`s go then, no longer counted, `Locals`' `Drop`.)
     captures::drop_locals(&old.m);
     captures::run_drops(world, &old.m);
     captures::let_go_drops(world, &old.m);
