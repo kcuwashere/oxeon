@@ -1,0 +1,1 @@
+- Borrow checking: a closure storing, where one of its captures points, a borrow that lasts only as long as its call is refused as rustc does: of a capture moved into it (`move || p.push(&a)`) or of what a captured `&mut` points to (`|| r = &mut y`), E0521; of its own local or parameter (`|| { let s = 5; p.push(&s); }`), E0597.
