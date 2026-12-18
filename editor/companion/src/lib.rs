@@ -739,6 +739,15 @@ fn entities_in(value: &dyn PartialReflect, out: &mut Vec<Entity>) {
         ReflectRef::List(s) => s.iter().for_each(|f| entities_in(f, out)),
         ReflectRef::Array(s) => s.iter().for_each(|f| entities_in(f, out)),
         ReflectRef::Enum(s) => s.iter_fields().for_each(|f| entities_in(f.value(), out)),
+        ReflectRef::Map(s) => s.iter().for_each(|(k, v)| {
+            entities_in(k, out);
+            entities_in(v, out);
+        }),
+        ReflectRef::Set(s) => s.iter().for_each(|f| entities_in(f, out)),
+        // Opaque values (`reflect(opaque)`, other than `Entity`) aren't
+        // looked into: reflection shows nothing inside them. Bevy's own
+        // entity collections aren't opaque; only a game's own type can
+        // hide an entity this way.
         _ => {}
     }
 }

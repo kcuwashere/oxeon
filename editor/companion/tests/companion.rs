@@ -70,6 +70,12 @@ struct Leaf;
 #[relationship(relationship_target = LikedBy)]
 struct Likes(Entity);
 
+/// A component holding a set of entities (as a `linked_spawn` target
+/// holding an `EntityHashSet` would).
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Watches(bevy_ecs::entity::EntityHashSet);
+
 #[derive(Component, Reflect)]
 #[reflect(Component)]
 #[relationship_target(relationship = Likes)]
@@ -113,6 +119,7 @@ fn start_limited_game(
             .register_type::<ChildOf>()
             .register_type::<Likes>()
             .register_type::<LikedBy>()
+            .register_type::<Watches>()
             .register_type::<bevy_ecs::resource::IsResource>()
             .insert_resource(Level(3))
             .insert_resource(Seed(42))
@@ -1178,6 +1185,35 @@ fn a_relationship_cant_name_a_hidden_entity() {
         addr,
         "world.spawn_entity",
         json!({ "components": { LIKES: branch } }),
+    );
+    assert!(spawned["result"]["entity"].is_u64(), "{spawned}");
+}
+
+/// An entity in a set (`EntityHashSet`) naming one of Bevy's own entities
+/// is refused on spawn as well; one naming a game entity is not.
+#[test]
+fn a_set_cant_name_a_hidden_entity() {
+    const WATCHES: &str = "companion::Watches";
+    let addr = start_game();
+    let observer = entities(addr, json!({ "with": [INTERNAL] }))[0];
+    let branch = entity_with(addr, "companion::Branch").unwrap();
+    let refused = call(
+        addr,
+        "world.spawn_entity",
+        json!({ "components": { WATCHES: [branch, observer] } }),
+    );
+    assert_eq!(refused["error"]["code"], json!(-32602), "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(WATCHES),
+        "{refused}"
+    );
+    let spawned = call(
+        addr,
+        "world.spawn_entity",
+        json!({ "components": { WATCHES: [branch] } }),
     );
     assert!(spawned["result"]["entity"].is_u64(), "{spawned}");
 }
