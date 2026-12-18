@@ -25,6 +25,7 @@ use std::time::Duration;
 use bevy_app::{AppExit, ScheduleRunnerPlugin, Update};
 use bevy_ecs::prelude::*;
 use oxeon::ModReport;
+use oxeon_editor::printable;
 use oxeon_editor_app::{Core, PluginRefused};
 
 /// The lines read from standard input, by a thread of their own so the
@@ -147,9 +148,10 @@ fn report(mut refused: MessageReader<PluginRefused>, mut reports: MessageReader<
         match plugin {
             Some(name) => eprintln!(
                 "error[{}]: plugin `{name}` isn't loaded: {}",
-                error.code, error.message
+                error.code,
+                printable(&error.message)
             ),
-            None => eprintln!("error[{}]: {}", error.code, error.message),
+            None => eprintln!("error[{}]: {}", error.code, printable(&error.message)),
         }
     }
     for report in reports.read() {
@@ -163,7 +165,9 @@ fn report(mut refused: MessageReader<PluginRefused>, mut reports: MessageReader<
             }
             ModReport::Failed(failure) => eprintln!(
                 "error: plugin `{}`: `{}` failed: {}",
-                failure.name, failure.system, failure.error
+                failure.name,
+                failure.system,
+                printable(&failure.error)
             ),
         }
     }
@@ -189,7 +193,7 @@ fn command_line(lines: Res<Lines>, mut core: ResMut<Core>, mut exit: MessageWrit
                 let pretty = serde_json::to_string_pretty(&value).unwrap_or_default();
                 let _ = writeln!(stdout.lock(), "{pretty}");
             }
-            Err(error) => eprintln!("error[{}]: {}", error.code, error.message),
+            Err(error) => eprintln!("error[{}]: {}", error.code, printable(&error.message)),
         }
     }
 }

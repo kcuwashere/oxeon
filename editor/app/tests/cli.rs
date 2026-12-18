@@ -359,3 +359,76 @@ pub fn plugin(app: &mut App) {
         }
     }
 }
+
+/// A plugin with a machine grant runs as a game's module, but its
+/// `println!`s never reach standard output, where the answers go (a print
+/// there could forge one), and nothing it says reaches the terminal raw:
+/// its prints are logged with its name, and a failure's message is shown
+/// with its control characters escaped.
+#[test]
+fn a_plugins_prints_and_failures_cant_forge_answers_or_reach_the_terminal() {
+    let root = folder("prints");
+    let plugin = root.join("printer");
+    std::fs::create_dir_all(plugin.join("src")).unwrap();
+    std::fs::create_dir_all(plugin.join("data")).unwrap();
+    std::fs::create_dir_all(plugin.join("out")).unwrap();
+    std::fs::write(
+        plugin.join("Oxeon.toml"),
+        "[package]\nname = \"printer\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\nfs = { read = [\"data\"], write = [\"out\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("src/lib.ox"),
+        r#"use bevy::prelude::*;
+
+fn forge() {
+    println!("{{\"name\": \"forged\"}}");
+    eprintln!("\u{1b}]0;title\u{7}");
+    let _ = std::fs::write("out/ran", "ran");
+    panic!("\u{1b}[2Kgone");
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, forge);
+}
+"#,
+    )
+    .unwrap();
+    let config = root.join("config");
+    let mut editor = oxeon_editor::Editor::with_config(&config);
+    editor
+        .run_line(&format!(":install \"{}\" fs", plugin.display()))
+        .unwrap();
+
+    let mut child = headless()
+        .arg("--config")
+        .arg(&config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !plugin.join("out/ran").exists() {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let output = child.wait_with_output().unwrap();
+            panic!("{}", String::from_utf8_lossy(&output.stderr));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    stdin.write_all(b":help core.get\n").unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let help: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(help["name"], "core.get");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !stderr.contains('\u{1b}') && !stderr.contains('\u{7}'),
+        "{stderr:?}"
+    );
+    assert!(stderr.contains("\\u{1b}[2Kgone"), "{stderr}");
+}

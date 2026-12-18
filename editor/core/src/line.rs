@@ -56,8 +56,59 @@ pub fn valid_name(name: &str) -> bool {
     matches!(name.split_once('.'), Some((ns, n)) if part(ns) && part(n))
 }
 
+/// Whether `c` would make text shown differ from what it holds, or reach a
+/// terminal as more than text: control characters (C0, DEL, C1, so the
+/// escape sequences), and the format characters that hide or reorder text
+/// (zero-width ones, bidirectional marks, overrides and isolates,
+/// invisible operators, line and paragraph separators, the byte order
+/// mark).
+pub fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{061C}'
+                | '\u{2028}'
+                | '\u{2029}'
+        )
+}
+
+/// `text` with every [`hidden`] character escaped as Rust's `escape_debug`
+/// writes it (`\n`, `\u{1b}`, `\u{202e}`): one line that shows what it
+/// holds, for text from a game or a plugin printed to a terminal or shown
+/// in the centre.
+pub fn printable(text: &str) -> String {
+    if !text.chars().any(hidden) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if hidden(c) => out.extend(c.escape_unicode()),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn printable_escapes_controls_and_hidden_formats() {
+        assert_eq!(printable("plain é"), "plain é");
+        assert_eq!(
+            printable("a\nb\u{1b}]52;c;x\u{7}\u{202e}\u{9b}"),
+            "a\\nb\\u{1b}]52;c;x\\u{7}\\u{202e}\\u{9b}"
+        );
+    }
+
     use super::*;
 
     #[test]

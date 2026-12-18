@@ -260,6 +260,11 @@ pub(crate) fn inspect(config: &Path, source: &str) -> Result<Asks, ApiError> {
         &others(&lock, &declared.name),
     )?;
     let mut install = format!(":install {}", pinned.typed());
+    // A folder pinned to the files read, so one changed before `:install`
+    // (its `[sandbox]` lists too) is refused rather than approved unseen.
+    if let Some(digest) = &digest {
+        install += &format!(" {digest}");
+    }
     for grant in &declared.grants {
         install += &format!(" {grant}");
     }
@@ -288,14 +293,50 @@ pub(crate) fn inspect(config: &Path, source: &str) -> Result<Asks, ApiError> {
 }
 
 /// Installs `source` with the grants `approved` (`core.install`), each
-/// one it asks for, replacing the plugin's entry if it has one.
+/// one it asks for, replacing the plugin's entry if it has one. A folder
+/// given `expected`, the digest `:inspect` read, is installed only if its
+/// files are still those (`changed`), checked before and after reading
+/// its `Oxeon.toml`.
 pub(crate) fn install(
     config: &Path,
     source: &str,
+    expected: Option<&str>,
     approved: &[EditorGrant],
     machine_approved: &[MachineGrant],
 ) -> Result<Installed, ApiError> {
     let source = Source::parse(source)?;
+    let unchanged = |dir: &Path| -> Result<(), ApiError> {
+        let Some(expected) = expected else {
+            return Ok(());
+        };
+        let now = digest(dir)?;
+        if now == expected {
+            return Ok(());
+        }
+        Err(ApiError::new(
+            "changed",
+            format!(
+                "`{}` changed since it was inspected: its files are `{now}`, not `{expected}`; `:inspect` it again",
+                dir.display()
+            ),
+        ))
+    };
+    match (&source, expected) {
+        (Source::Git(_), Some(_)) => {
+            return Err(ApiError::new(
+                "bad_argument",
+                "a git plugin has no digest: `?rev=..` pins it",
+            ));
+        }
+        (_, Some(expected)) if !is_digest(expected) => {
+            return Err(ApiError::new(
+                "bad_argument",
+                format!("a digest is `{DIGEST_PREFIX}` and 64 hexadecimal digits"),
+            ));
+        }
+        (Source::Folder(dir), _) => unchanged(dir)?,
+        (Source::Git(_), None) => {}
+    }
     let fetched = fetch(config, &source, None)?;
     let declared = read(&fetched.dir, &source)?;
     dependencies(&fetched.dir, &declared.manifest)?;
@@ -331,7 +372,10 @@ pub(crate) fn install(
         }
     }
     let digest = match &source {
-        Source::Folder(dir) => Some(digest(dir)?),
+        Source::Folder(dir) => {
+            unchanged(dir)?;
+            Some(digest(dir)?)
+        }
         Source::Git(_) => None,
     };
     let mut lock = read_lock(config)?;

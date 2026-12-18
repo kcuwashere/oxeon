@@ -1,0 +1,4 @@
+- Editor: a plugin's `println!` and `eprintln!` are logged under its name even when it has a machine grant, so they can't forge the headless editor's answers on standard output or send escape sequences to the terminal.
+- Editor: a game's or a plugin's text (error messages, failures, answers) shows its control and hidden format characters escaped (`\n`, `\u{202e}`), on standard error and in the window's centre.
+- Editor: the user's command waits for the game 10 s in all, however many requests it makes, so a slow game can't hold the window for 10 s per request.
+- Editor: `:inspect`'s `install` line pins a folder plugin to the digest of the files it read; `:install` with it refuses (`changed`) a folder whose files, its `[sandbox]` lists included, changed in between.

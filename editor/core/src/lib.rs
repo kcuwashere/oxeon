@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use api::*;
 use brp::{BrpFailure, Client};
@@ -36,6 +36,7 @@ pub use install::{
     Asks, GrantAsked, Installed, MAX_PLUGIN_BYTES, MAX_PLUGIN_DEPTH, MAX_PLUGIN_ENTRIES,
     MAX_PLUGIN_FILE_BYTES, MIN_API_LEVEL, MachineAsked, PLUGINS_LOCK, PluginPackage, digest,
 };
+pub use line::{hidden, printable};
 pub use machine::{Access, AccessDir, Machine, MachineGrant};
 /// `session.timing`'s answer.
 pub use oxeon_editor_protocol::Timing;
@@ -135,6 +136,11 @@ pub struct Editor {
     /// what every one of them was granted. None: the user's call, which may
     /// do everything.
     callers: Vec<Plugin>,
+    /// How long one of the user's commands or calls may wait for games in
+    /// all ([`Editor::set_command_time`]).
+    command_time: Duration,
+    /// When the user's command or call that runs must have its answers.
+    deadline: Option<Instant>,
     /// The plugins' commands that run, outermost first.
     running: Vec<Running>,
     /// What runs plugins' code, for their commands. None: plugins can't
@@ -199,6 +205,8 @@ impl Editor {
             log: Vec::new(),
             replay: None,
             callers: Vec::new(),
+            command_time: brp::TIMEOUT,
+            deadline: None,
             running: Vec::new(),
             code: None,
             config: None,
@@ -390,13 +398,47 @@ impl Editor {
     }
 
     /// How long a game's answer may take: shorter for a plugin's call,
-    /// which holds the editor's frame.
+    /// which holds the editor's frame; for the user's, what is left of the
+    /// command's time ([`Editor::set_command_time`]), however many
+    /// requests it makes.
     fn brp_timeout(&self) -> Duration {
-        if self.callers.is_empty() {
-            brp::TIMEOUT
-        } else {
-            brp::PLUGIN_TIMEOUT
+        if !self.callers.is_empty() {
+            return brp::PLUGIN_TIMEOUT;
         }
+        match self.deadline {
+            Some(deadline) => deadline
+                .saturating_duration_since(Instant::now())
+                .min(brp::TIMEOUT),
+            None => brp::TIMEOUT,
+        }
+    }
+
+    /// How long one of the user's commands (`run_line`) or calls (`call`)
+    /// may wait for games in all, its requests together: by default
+    /// [`brp::TIMEOUT`], 10 s. Past it the request waiting fails and its
+    /// session is `lost`, as when a game doesn't answer one request, so a
+    /// slow game holds the window's frame that long at most per command.
+    pub fn set_command_time(&mut self, time: Duration) {
+        self.command_time = time;
+    }
+
+    /// Runs `f` as the user's command, its requests to games within
+    /// [`Editor::set_command_time`] together; a plugin's call, or one
+    /// inside a command already timed, as it is.
+    fn timed<T>(&mut self, f: impl FnOnce(&mut Editor) -> T) -> T {
+        /// Ends the deadline with the command, even by a panic.
+        struct Timed<'a>(&'a mut Editor);
+        impl Drop for Timed<'_> {
+            fn drop(&mut self) {
+                self.0.deadline = None;
+            }
+        }
+        if !self.callers.is_empty() || self.deadline.is_some() {
+            return f(self);
+        }
+        self.deadline = Some(Instant::now() + self.command_time);
+        let timed = Timed(self);
+        f(&mut *timed.0)
     }
 
     /// Calls a BRP method on a session's game. A game that doesn't answer
@@ -414,58 +456,63 @@ impl Editor {
             self.not_in_event(&format!("the game's `{method}`"))?;
         }
         let timeout = self.brp_timeout();
+        let plugins = !self.callers.is_empty();
         let attached = &mut self.sessions[index];
         if attached.session.state == SessionState::Lost {
             return Err(lost(&attached.session));
         }
-        attached
-            .client
-            .call(method, params, timeout)
-            .map_err(|f| match f {
-                // A plugin's call waits less than the user's: the game may
-                // only be slow, so its session stays.
-                BrpFailure::TimedOut(t) if t < brp::TIMEOUT => ApiError::new(
-                    "timed_out",
-                    format!("the game didn't answer a plugin's call within {t:?}"),
-                ),
-                BrpFailure::Unreachable(_) | BrpFailure::TimedOut(_) => {
-                    // (A lost session refuses every request first: this
-                    // happens once per session.)
-                    attached.session.state = SessionState::Lost;
-                    self.events.push(Event::SessionLost {
-                        session: attached.session.id,
-                    });
-                    lost(&attached.session)
-                }
-                BrpFailure::Refused => ApiError::new("refused", REFUSED_REQUEST),
-                BrpFailure::BadToken => ApiError::new("refused", REFUSED),
-                // The game is gone and another program answers on its
-                // port: the session is lost, as when nothing answers. Any
-                // unsigned answer, a refusal too: the game, which took
-                // the token, signs every answer to a signed request.
-                BrpFailure::NotTheGame | BrpFailure::Unsigned(_) => {
-                    attached.session.state = SessionState::Lost;
-                    self.events.push(Event::SessionLost {
-                        session: attached.session.id,
-                    });
-                    not_the_game(&attached.session.address)
-                }
-                BrpFailure::Rpc { code, message } if code == bevy::ENTITY_NOT_FOUND => {
-                    ApiError::new("no_entity", message)
-                }
-                BrpFailure::Rpc { code, message } if bevy::RESOURCE_ERRORS.contains(&code) => {
-                    ApiError::new("no_resource", message)
-                }
-                BrpFailure::Rpc { code, message } if code == i64::from(HIDDEN_CODE) => {
-                    ApiError::new("hidden", message)
-                }
-                BrpFailure::Rpc { code, message } if code == i64::from(READ_ONLY_CODE) => {
-                    ApiError::new("read_only", message)
-                }
-                BrpFailure::Http(message) | BrpFailure::Rpc { message, .. } => {
-                    ApiError::new("game_error", format!("{method}: {message}"))
-                }
-            })
+        let answer = if timeout.is_zero() {
+            // The user's command has used its time: as if this one
+            // weren't answered.
+            Err(BrpFailure::TimedOut(timeout))
+        } else {
+            attached.client.call(method, params, timeout)
+        };
+        answer.map_err(|f| match f {
+            // A plugin's call waits less than the user's: the game may
+            // only be slow, so its session stays.
+            BrpFailure::TimedOut(t) if plugins => ApiError::new(
+                "timed_out",
+                format!("the game didn't answer a plugin's call within {t:?}"),
+            ),
+            BrpFailure::Unreachable(_) | BrpFailure::TimedOut(_) => {
+                // (A lost session refuses every request first: this
+                // happens once per session.)
+                attached.session.state = SessionState::Lost;
+                self.events.push(Event::SessionLost {
+                    session: attached.session.id,
+                });
+                lost(&attached.session)
+            }
+            BrpFailure::Refused => ApiError::new("refused", REFUSED_REQUEST),
+            BrpFailure::BadToken => ApiError::new("refused", REFUSED),
+            // The game is gone and another program answers on its
+            // port: the session is lost, as when nothing answers. Any
+            // unsigned answer, a refusal too: the game, which took
+            // the token, signs every answer to a signed request.
+            BrpFailure::NotTheGame | BrpFailure::Unsigned(_) => {
+                attached.session.state = SessionState::Lost;
+                self.events.push(Event::SessionLost {
+                    session: attached.session.id,
+                });
+                not_the_game(&attached.session.address)
+            }
+            BrpFailure::Rpc { code, message } if code == bevy::ENTITY_NOT_FOUND => {
+                ApiError::new("no_entity", message)
+            }
+            BrpFailure::Rpc { code, message } if bevy::RESOURCE_ERRORS.contains(&code) => {
+                ApiError::new("no_resource", message)
+            }
+            BrpFailure::Rpc { code, message } if code == i64::from(HIDDEN_CODE) => {
+                ApiError::new("hidden", message)
+            }
+            BrpFailure::Rpc { code, message } if code == i64::from(READ_ONLY_CODE) => {
+                ApiError::new("read_only", message)
+            }
+            BrpFailure::Http(message) | BrpFailure::Rpc { message, .. } => {
+                ApiError::new("game_error", format!("{method}: {message}"))
+            }
+        })
     }
 
     /// `session.timing`: the game's time per frame.
@@ -1775,6 +1822,10 @@ impl Editor {
     /// `command.run`: runs a command line; the command's value. An empty
     /// line does nothing.
     pub fn run_line(&mut self, line: &str) -> Result<Value, ApiError> {
+        self.timed(|editor| editor.run_line_timed(line))
+    }
+
+    fn run_line_timed(&mut self, line: &str) -> Result<Value, ApiError> {
         let words = line::words(line)?;
         let Some((name, typed)) = words.split_first() else {
             return Ok(Value::Null);
@@ -1803,6 +1854,10 @@ impl Editor {
 
     /// Any call; its response, as JSON.
     pub fn call(&mut self, call: Call) -> Result<Value, ApiError> {
+        self.timed(|editor| editor.call_timed(call))
+    }
+
+    fn call_timed(&mut self, call: Call) -> Result<Value, ApiError> {
         for &grant in call.needs() {
             self.need(grant, &format!("`{}`", call.name()))?;
         }
@@ -2031,16 +2086,18 @@ impl Editor {
 
     /// `core.install`: installs the plugin at `source` with the grants
     /// `approved` and the machine's grants `machine` (each kind whole),
-    /// each one it asks for, recording them in `Plugins.lock`. Only the
-    /// user's.
+    /// each one it asks for, recording them in `Plugins.lock`. A folder
+    /// given `digest` (`:inspect`'s, `sha256:..`) is installed only if its
+    /// files still have it, else `changed`. Only the user's.
     pub fn install(
         &mut self,
         source: &str,
+        digest: Option<&str>,
         approved: &[EditorGrant],
         machine: &[MachineGrant],
     ) -> Result<Installed, ApiError> {
         self.user_only("`core.install`")?;
-        install::install(self.config()?, source, approved, machine)
+        install::install(self.config()?, source, digest, approved, machine)
     }
 
     /// `core.uninstall`: removes the plugin `name` from `Plugins.lock`,
@@ -2844,7 +2901,7 @@ fn core_commands(editor: &mut Editor) {
         (
             command(
                 "install",
-                "Install a plugin (as for `inspect`) with the grants named, each one it asks for; installing again updates it.",
+                "Install a plugin (as for `inspect`) with the grants named, each one it asks for; installing again updates it. A folder given `sha256:..` (as `inspect` gives it) is installed only if its files are still those.",
                 vec![
                     ArgSpec::new("source", ArgKind::String),
                     ArgSpec::new("grant", ArgKind::String).optional().many(),
@@ -2854,7 +2911,14 @@ fn core_commands(editor: &mut Editor) {
                 let source = args[0].as_str().unwrap_or_default().to_owned();
                 let mut grants = Vec::new();
                 let mut machine = Vec::new();
+                let mut digest = None;
                 for g in &args[1..] {
+                    if let Some(d) = g.as_str().filter(|g| g.starts_with("sha256:")) {
+                        if digest.replace(d).is_some() {
+                            return Err(ApiError::new("bad_argument", "one digest at most"));
+                        }
+                        continue;
+                    }
                     if let Some(m) = g.as_str().and_then(MachineGrant::named) {
                         machine.push(m);
                         continue;
@@ -2868,7 +2932,7 @@ fn core_commands(editor: &mut Editor) {
                         )
                     })?);
                 }
-                Ok(to_json(editor.install(&source, &grants, &machine)?))
+                Ok(to_json(editor.install(&source, digest, &grants, &machine)?))
             }),
         ),
         (
