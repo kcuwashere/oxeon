@@ -1051,8 +1051,15 @@ impl Checker<'_> {
                 else {
                     continue;
                 };
-                if matches!(self.body.place_ty(dest), Ty::Ref(..)) {
-                    continue;
+                // `&dyn Trait` lives as long as its reference; `Box<dyn
+                // Trait + 'a>` as long as `'a`: the loans it carries are
+                // followed as any other value's.
+                match self.body.place_ty(dest) {
+                    Ty::Ref(..) => continue,
+                    Ty::Box(t) if matches!(&*t, Ty::Dyn(_, _, auto) if auto.borrows()) => {
+                        continue;
+                    }
+                    _ => {}
                 }
                 for (l, loan) in loans.iter().enumerate() {
                     if carriers[l].contains(&from.local) {
@@ -1721,6 +1728,11 @@ impl Checker<'_> {
         // (`&*r`, as a deref coercion does): the local each points into.
         let mut pointee: HashMap<Local, Local> = HashMap::default();
         let mut reborrows: Vec<(Local, Local)> = Vec::new();
+        // The references among those that point to the whole of their
+        // local (`&x`, `&*r` or a copy of `r` for such an `r`), not into
+        // a part of it (`&x.f`, `&x[0]`).
+        let mut whole: HashSet<Local> = HashSet::default();
+        let mut whole_reborrows: Vec<(Local, Local)> = Vec::new();
         // The locals put whole into a struct's, tuple's, array's or
         // closure's fields (`W { v: p }`, `[p]`, a closure capturing `p`),
         // by field, and whole copies of such values (`let g = f;`).
@@ -1731,11 +1743,21 @@ impl Checker<'_> {
         // `{ ptr: r, len, cap: 0 }`): a method's `&mut view` holds the
         // reference's loans (`v.as_mut_slice().swap(..)`, `a.swap(..)`).
         let mut views: HashSet<Local> = HashSet::default();
+        // Each value put together whole (`L { a: &a, b: &b }`), with its
+        // fields, and the locals borrowed `&mut` (in part or whole): a
+        // struct assigned once that way and never changed holds in each
+        // field only what was put there.
+        let mut aggregates: HashMap<Local, Vec<(String, Operand)>> = HashMap::default();
+        let mut mut_borrowed: HashSet<Local> = HashSet::default();
         for block in &self.body.blocks {
             for Statement::Assign(dest, rvalue) in &block.statements {
+                if let Rvalue::Ref(true, place) = rvalue {
+                    mut_borrowed.insert(place.local);
+                }
                 if let Rvalue::Aggregate(_, fields) = rvalue
                     && dest.projection.is_empty()
                 {
+                    aggregates.insert(dest.local, fields.clone());
                     for (name, op) in fields {
                         if let Operand::Copy(p) = op
                             && p.projection.is_empty()
@@ -1764,8 +1786,14 @@ impl Checker<'_> {
                 {
                     if self.through_reference(place).is_none() {
                         pointee.insert(dest.local, place.local);
+                        if place.projection.is_empty() {
+                            whole.insert(dest.local);
+                        }
                     } else if place.projection.first() == Some(&Projection::Deref) {
                         reborrows.push((dest.local, place.local));
+                        if place.projection.len() == 1 {
+                            whole_reborrows.push((dest.local, place.local));
+                        }
                     }
                 }
                 // A slice (or a `Vec` view) made of a reference's address
@@ -1798,6 +1826,7 @@ impl Checker<'_> {
                     && matches!(self.body.local_ty(place.local), Ty::Ref(..))
                 {
                     reborrows.push((dest.local, place.local));
+                    whole_reborrows.push((dest.local, place.local));
                 }
             }
             if let Some(d) = block.terminator.dest() {
@@ -1874,6 +1903,9 @@ impl Checker<'_> {
                     && let Some(p) = pointee.get(from).copied()
                 {
                     pointee.insert(*dest, p);
+                    if whole.contains(from) && whole_reborrows.contains(&(*dest, *from)) {
+                        whole.insert(*dest);
+                    }
                     changed = true;
                 }
             }
@@ -2066,6 +2098,40 @@ impl Checker<'_> {
                             from.extend(held.iter().filter_map(|l| pointee.get(l)).copied());
                             from.extend(held);
                         } else if let Some(local) = roots(&mut std::iter::once(a)).first() {
+                            // A struct whose lifetimes the result names only
+                            // some of (`first(&self) -> &'a str` of `L<'a,
+                            // 'b>`): what those fields hold, when the struct
+                            // holds only what it was put together with.
+                            let fields = (self.types.result_fields.get(func))
+                                .and_then(|f| f.get(i)?.as_ref());
+                            // Only for a reference to the whole struct (`&l`),
+                            // not to a part of a larger value (`&o.inner`,
+                            // `&arr[0]`, `&t.0`): `aggregates` has the
+                            // outer value's fields.
+                            let parts = pointee.get(local).and_then(|p| {
+                                let fields = fields?;
+                                let built = aggregates.get(p)?;
+                                let is_whole = whole.contains(local)
+                                    && matches!(self.body.local_ty(*local),
+                                        Ty::Ref(_, t) if **t == *self.body.local_ty(*p));
+                                (is_whole
+                                    && assigned.get(p) == Some(&1)
+                                    && !mut_borrowed.contains(p)
+                                    && !self.interior_mut(self.body.local_ty(*p)))
+                                .then(|| {
+                                    built
+                                        .iter()
+                                        .filter(|(name, _)| fields.contains(name))
+                                        .map(|(_, op)| op)
+                                        .collect::<Vec<_>>()
+                                })
+                            });
+                            if let Some(ops) = parts {
+                                let held = roots(&mut ops.into_iter());
+                                from.extend(held.iter().filter_map(|l| pointee.get(l)).copied());
+                                from.extend(held);
+                                continue;
+                            }
                             match pointee.get(local) {
                                 Some(p) => from.push(*p),
                                 // Not known: what it holds, as before.
@@ -2687,9 +2753,10 @@ impl Checker<'_> {
         match ty {
             Ty::Ref(..) | Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => true,
             // `dyn Trait` behind a `Box` (or `Rc`, `Arc`) is `'static`: it
-            // holds no borrow (making one checks that). Behind a reference,
-            // the reference holds it.
-            Ty::Dyn(..) => false,
+            // holds no borrow (making one checks that), unless it names a
+            // lifetime (`dyn FnMut() + 'a`). Behind a reference, the
+            // reference holds it.
+            Ty::Dyn(_, _, auto) => auto.borrows(),
             Ty::Tuple(ts) => ts.iter().any(|t| self.may_hold_reference(t)),
             // A lifetime parameter (`Iter<'a, T>`, `Windows<'a, T>`, which
             // hold only an address), its type arguments, and fields of its

@@ -8,6 +8,23 @@ use super::*;
 /// `'_`, or a struct's lifetime parameter left out).
 type Lifetime = Option<String>;
 
+/// Whether `l`, or a lifetime it outlives, transitively (`'a: 'b`), is
+/// among `output`'s.
+fn reaches_output(l: &str, output: &[Lifetime], outlives: &[(String, String)]) -> bool {
+    let mut seen = vec![l.to_owned()];
+    let mut i = 0;
+    while i < seen.len() {
+        for (a, b) in outlives {
+            if *a == seen[i] && !seen.contains(b) {
+                seen.push(b.clone());
+            }
+        }
+        i += 1;
+    }
+    seen.iter()
+        .any(|m| output.iter().any(|o| o.as_deref() == Some(m.as_str())))
+}
+
 impl Tables<'_> {
     /// For each of `sig`'s parameters (`self` first), whether the
     /// function's result may hold the borrow the argument is: true unless
@@ -22,14 +39,7 @@ impl Tables<'_> {
         sig: &ast::FnSig,
         impl_self: Option<&ast::Ty>,
     ) -> Vec<bool> {
-        let mut output = Vec::new();
-        if let Some(ret) = &sig.ret {
-            match impl_self {
-                Some(s) => self.lifetimes(&replace_self(ret, s), &mut output),
-                None => self.lifetimes(ret, &mut output),
-            }
-            output.extend(bound_lifetimes(sig, ret).into_iter().map(Some));
-        }
+        let (output, outlives) = self.output_lifetimes(sig, impl_self);
         // Each parameter's own lifetime, if it's a reference.
         let mut inputs: Vec<Option<Lifetime>> = Vec::new();
         let mut self_ref = false;
@@ -55,7 +65,39 @@ impl Tables<'_> {
             self.lifetimes(&p.ty, &mut in_positions);
         }
         let single = !self_ref && in_positions.len() == 1;
-        // What each lifetime outlives, from `<'a: 'b>` and `where 'a: 'b`.
+        inputs
+            .iter()
+            .enumerate()
+            .map(|(i, input)| match input {
+                None => true,
+                // A `'static` borrow can go anywhere.
+                Some(Some(l)) if l == "'static" => true,
+                // `'a`, or a lifetime it outlives (`'a: 'b`).
+                Some(Some(l)) => reaches_output(l, &output, &outlives),
+                Some(None) => {
+                    let is_self = self_ref && i == 0;
+                    output.iter().any(Option::is_none) && (is_self || single)
+                }
+            })
+            .collect()
+    }
+
+    /// The lifetimes the result's type names (`None` for an elided one),
+    /// and what each of the signature's lifetimes outlives (`<'a: 'b>`,
+    /// `where 'a: 'b`).
+    fn output_lifetimes(
+        &self,
+        sig: &ast::FnSig,
+        impl_self: Option<&ast::Ty>,
+    ) -> (Vec<Lifetime>, Vec<(String, String)>) {
+        let mut output = Vec::new();
+        if let Some(ret) = &sig.ret {
+            match impl_self {
+                Some(s) => self.lifetimes(&replace_self(ret, s), &mut output),
+                None => self.lifetimes(ret, &mut output),
+            }
+            output.extend(bound_lifetimes(sig, ret).into_iter().map(Some));
+        }
         let mut outlives: Vec<(String, String)> = Vec::new();
         for p in &sig.generics.params {
             if let ast::GenericParam::Lifetime { lifetime, bounds } = p {
@@ -78,37 +120,71 @@ impl Tables<'_> {
                 );
             }
         }
-        // `l` and every lifetime it outlives, transitively.
-        let outlived = |l: &str| -> Vec<String> {
-            let mut out = vec![l.to_owned()];
-            let mut i = 0;
-            while i < out.len() {
-                for (a, b) in &outlives {
-                    if *a == out[i] && !out.contains(b) {
-                        out.push(b.clone());
-                    }
-                }
-                i += 1;
-            }
-            out
-        };
-        inputs
+        (output, outlives)
+    }
+
+    /// [`TypeckResults::result_fields`]: for each argument whose borrow the
+    /// result doesn't hold (`borrows`, from [`Self::result_borrows`]) and
+    /// that is a reference to a struct with only lifetime parameters, all
+    /// written (`&self` in `impl<'a, 'b> L<'a, 'b>`, `l: &L<'a, 'b>`), the
+    /// fields whose lifetimes reach the result: `None` when nothing is
+    /// left out.
+    pub(super) fn result_fields(
+        &self,
+        sig: &ast::FnSig,
+        impl_self: Option<&ast::Ty>,
+        borrows: &[bool],
+    ) -> Option<Vec<Option<Vec<String>>>> {
+        let (output, outlives) = self.output_lifetimes(sig, impl_self);
+        let mut pointees: Vec<Option<&ast::Ty>> = Vec::new();
+        if let Some(sp) = &sig.self_param {
+            pointees.push(match &sp.kind {
+                ast::SelfKind::Ref(..) => impl_self,
+                _ => None,
+            });
+        }
+        for p in &sig.params {
+            pointees.push(match &p.ty.kind {
+                TyKind::Ref { ty, .. } => Some(&**ty),
+                _ => None,
+            });
+        }
+        let out: Vec<Option<Vec<String>>> = pointees
             .iter()
-            .enumerate()
-            .map(|(i, input)| match input {
-                None => true,
-                // A `'static` borrow can go anywhere.
-                Some(Some(l)) if l == "'static" => true,
-                // `'a`, or a lifetime it outlives (`'a: 'b`).
-                Some(Some(l)) => outlived(l)
-                    .iter()
-                    .any(|m| output.iter().any(|o| o.as_deref() == Some(m.as_str()))),
-                Some(None) => {
-                    let is_self = self_ref && i == 0;
-                    output.iter().any(Option::is_none) && (is_self || single)
+            .zip(borrows)
+            .map(|(ty, &borrowed)| {
+                if borrowed {
+                    return None;
                 }
+                let TyKind::Path(path) = &(*ty)?.kind else {
+                    return None;
+                };
+                let def = self.path_def(path)?;
+                let params = self.adt_lifetime_params.get(&def)?;
+                let fields = self.adt_field_lifetimes.get(&def)?;
+                // The struct's lifetime arguments, all named.
+                let mut args = Vec::new();
+                self.path_lifetimes(path, &mut args);
+                if args.len() != params.len() || args.iter().any(Option::is_none) {
+                    return None;
+                }
+                // The struct's own names for the lifetimes that reach the
+                // result.
+                let reaching: Vec<&String> = (params.iter().zip(&args))
+                    .filter(|(_, a)| {
+                        let a = a.as_deref().expect("named");
+                        a == "'static" || reaches_output(a, &output, &outlives)
+                    })
+                    .map(|(p, _)| p)
+                    .collect();
+                let kept: Vec<String> = (fields.iter())
+                    .filter(|(_, ls)| ls.iter().any(|l| l == "'static" || reaching.contains(&l)))
+                    .map(|(f, _)| f.clone())
+                    .collect();
+                (kept.len() < fields.len()).then_some(kept)
             })
-            .collect()
+            .collect();
+        out.iter().any(Option::is_some).then_some(out)
     }
 
     /// For a function with a reference parameter (`self` first): whether

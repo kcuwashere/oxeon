@@ -423,13 +423,13 @@ impl Builder<'_> {
             };
             value = self.slice_value(ptr, len, elem, m);
         }
-        let Some((ty, trait_def)) = self.types.dyn_coercions.get(&span).cloned() else {
+        let Some((ty, trait_def, auto)) = self.types.dyn_coercions.get(&span).cloned() else {
             return Ok(value);
         };
         let ty = self.types.normalize(&ty.subst(&self.subst));
         // A `Box<T>` becomes a `Box<dyn Trait>`; a reference a `&dyn Trait`.
         let dyn_ty = match self.ty_at(span)? {
-            Ty::Box(_) => Ty::Box(Box::new(Ty::Dyn(trait_def, Vec::new(), Default::default()))),
+            Ty::Box(_) => Ty::Box(Box::new(Ty::Dyn(trait_def, Vec::new(), auto))),
             // An `Rc<T>` an `Rc<dyn Trait>`, an `Rc<RefCell<T>>` an
             // `Rc<RefCell<dyn Trait>>`: the same type with `T` (at the end
             // of its last type arguments) the `dyn Trait`.
