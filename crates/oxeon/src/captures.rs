@@ -907,6 +907,22 @@ pub(crate) fn save_sharing(
     walk(shape, None, 0, root, mem, room, too_much, Some(arcs))
 }
 
+/// The steps a walk may take with an image of `bytes` bytes so far, in a
+/// room of `room` (a step is a value at an offset): a few per byte, and
+/// some for structs nesting around the first pointer, however large the
+/// room. A walk of the compiler's shapes takes fewer, a value pointing to
+/// memory taking 4 bytes at least; a tampered shape naming many nodes
+/// over a few bytes stops there, so the host's work stays in proportion
+/// to what it copies, which fuel doesn't pay for.
+fn walk_steps(bytes: usize, room: usize) -> usize {
+    const PER_BYTE: usize = 16;
+    const NESTING: usize = 4096;
+    bytes
+        .saturating_mul(PER_BYTE)
+        .saturating_add(NESTING)
+        .min(room.saturating_mul(4))
+}
+
 /// The walk of [`save_within`] from `shape`'s node `start`.
 #[allow(clippy::too_many_arguments)]
 fn walk(
@@ -927,16 +943,19 @@ fn walk(
         return Ok(image);
     }
     // Each step is a value at an offset; a struct inside another starts
-    // where its first field does, so a few steps per byte at most.
-    let mut steps = 4 * room;
+    // where its first field does, so a few steps per byte at most. The
+    // steps are bounded by the bytes the image holds so far, not by the
+    // room: a tampered shape over a few bytes stops after a few steps.
+    let mut steps = 0usize;
     // What the `Vec`s of empty values hold, counted as
     // [`EMPTY_ELEMENT_COST`] bytes each.
     let mut empty = 0usize;
     let mut work = Work::new(room, start);
     while let Some((node, at)) = work.pop() {
-        steps = steps
-            .checked_sub(1)
-            .ok_or("the captures' shape doesn't end")?;
+        steps += 1;
+        if steps > walk_steps(image.room(), room) {
+            return Err("the captures' shape doesn't end".to_owned());
+        }
         let node = shape
             .nodes
             .get(node as usize)
@@ -1355,8 +1374,8 @@ pub(crate) struct LocalSet {
 }
 
 /// The `Local`s of one of a mod's systems, at least one of which has an
-/// `impl Drop`, for [`drop_locals`]: Bevy keeps a system its schedule
-/// let go until the app ends, so the host drops them itself.
+/// `impl Drop`, for [`drop_locals`]: the host drops them in the mod as it
+/// goes, before its `Arc`s do (the systems Bevy drops let go of the rest).
 pub(crate) struct SystemLocals {
     /// The system's number (`KeptBytes::local_name`): the order they're
     /// dropped in, systems' in the order they were made.
@@ -1590,8 +1609,11 @@ fn run_drop(
     registry: &bevy_reflect::TypeRegistry,
 ) -> (Result<(), Option<CallFailure>>, Vec<HostCall>) {
     let host = |e: String| (Err(Some(CallFailure::from(e))), Vec::new());
-    let base = instance.global_i32("oxeon_data_base").unwrap_or(0) as usize;
     let limit = m.runtime.config().max_memory_bytes;
+    let base = match crate::bridge::data_base(instance, limit) {
+        Ok(base) => base,
+        Err(e) => return host(e),
+    };
     if p.image.bytes.len() > limit {
         return host("the captures are larger than the mod's memory".into());
     }
@@ -1961,6 +1983,66 @@ mod tests {
             let most = MOST_WAITING.with(|m| m.get());
             assert!(most <= room / 4, "{most} values waited");
         }
+    }
+
+    /// A tampered module's shape that passes [`HeapShape::check`] but
+    /// names millions of nodes over a value of a few bytes (fields of
+    /// fields, none of them reading memory): the walk stops after a few
+    /// steps per byte of the value, not after a few per byte of the room,
+    /// so the host's work stays in proportion to what it copies.
+    #[test]
+    fn a_tampered_shape_over_a_few_bytes_stops_in_proportion() {
+        let shape = HeapShape {
+            nodes: vec![
+                HeapNode::Fields(vec![(0, 1); 2000]),
+                HeapNode::Fields(vec![(0, 2); 2000]),
+                HeapNode::Fields(Vec::new()),
+            ],
+        };
+        shape.check().unwrap();
+        let mut mem = crate::heap::Bytes {
+            base: 0,
+            bytes: Vec::new(),
+            left: 0,
+        };
+        let e =
+            save_within(&shape, vec![0; 8], &mut mem, MAX_CAPTURE_BYTES, &too_much).unwrap_err();
+        assert!(e.contains("doesn't end"), "{e}");
+        assert!(walk_steps(8, MAX_CAPTURE_BYTES) < 5000);
+        // The compiler's shapes walk as before: a `Vec<String>` of many.
+        let (n, each) = (100_000usize, 3usize);
+        let mut bytes = vec![b'x'; n * each];
+        let strings = bytes.len();
+        for i in 0..n {
+            for w in [(i * each) as u32, each as u32, each as u32] {
+                bytes.extend(w.to_le_bytes());
+            }
+        }
+        let shape = HeapShape {
+            nodes: vec![
+                HeapNode::Vec {
+                    size: 12,
+                    align: 4,
+                    elem: Some(1),
+                },
+                HeapNode::Vec {
+                    size: 1,
+                    align: 1,
+                    elem: None,
+                },
+            ],
+        };
+        let mut root = Vec::new();
+        for w in [strings as u32, n as u32, n as u32] {
+            root.extend(w.to_le_bytes());
+        }
+        let mut mem = crate::heap::Bytes {
+            base: 0,
+            bytes,
+            left: usize::MAX,
+        };
+        let image = save_within(&shape, root, &mut mem, 16 << 20, &too_much).unwrap();
+        assert_eq!(image.relocs.len(), n + 1);
     }
 
     /// A `HashMap<(), ()>` claiming more slots than the room: refused

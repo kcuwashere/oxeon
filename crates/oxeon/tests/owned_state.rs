@@ -1608,6 +1608,44 @@ pub fn plugin(app: &mut App) { app.add_systems(Update, count); }
     assert_eq!(said, ["4 xxxx", "1 x", "2 xx"]);
 }
 
+/// A reload lets go of the old systems' `Local`s (without `Drop` too):
+/// what they owned no longer counts, so the new version has the whole
+/// 16 MiB, as after an unload.
+#[test]
+fn a_reload_lets_go_of_the_old_locals() {
+    let source = r#"
+fn grow(mut s: Local<String>) {
+    if s.is_empty() {
+        s.push_str("xxxxxxxx");
+    } else if s.len() < (8 << 20) {
+        let c = s.clone();
+        s.push_str(&c);
+    }
+    println!("{}", s.len());
+}
+
+pub fn plugin(app: &mut App) { app.add_systems(Update, grow); }
+"#;
+    let mut app = game();
+    // 8 MiB each version: 16 together, past the cap if the old counted.
+    let (said, failed) = load_and_run(&mut app, source, 25);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(said.last().map(String::as_str), Some("8388608"));
+    load(&mut app, &format!("{source}\n// changed")).unwrap();
+    let mut said = logs(&mut app);
+    let mut failed = Vec::new();
+    for _ in 0..25 {
+        app.update();
+        said.extend(logs(&mut app));
+        failed.extend(reports(&mut app).into_iter().filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f.error),
+            _ => None,
+        }));
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(said.last().map(String::as_str), Some("8388608"));
+}
+
 /// Locals count toward the mod's 16 MiB with its resources; a call that
 /// fails (here, growing past it) leaves its `Local`s as the last call
 /// left them, still counted.
