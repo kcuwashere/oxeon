@@ -35,8 +35,10 @@ pub(crate) struct NetState {
     pub(crate) connect: Vec<String>,
     /// Where it may listen, the same way.
     pub(crate) listen: Vec<String>,
-    /// By handle, less one: `None` once closed.
-    streams: Arc<Mutex<Vec<Option<Arc<Socket>>>>>,
+    /// By handle, at most [`crate::handles::MAX_HANDLES`] open (a
+    /// plugin's [`crate::handles::PLUGIN_MAX_HANDLES`]), clones and TLS
+    /// included: each holds a descriptor of the host's.
+    streams: Arc<Mutex<crate::handles::Handles<Socket>>>,
     /// The programs it runs (`std::process::Command`), shared the same way.
     pub(crate) processes: crate::process::ProcessState,
     /// What it may do with the terminal (`crossterm::terminal`).
@@ -202,6 +204,10 @@ impl NetState {
     /// program may reach: for a plugin, a loopback address only through a
     /// grant naming this machine (`crate::plugin_may_reach`).
     fn reachable(&self, text: &str, addrs: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, i32> {
+        // A program's granted name reaches whatever it resolves to, this
+        // machine and private networks included (DNS rebinding), on
+        // purpose: the user granted that name, and internal hosts are
+        // legitimate. The capabilities docs say so.
         if self.plugin.is_none() {
             return Ok(addrs);
         }
@@ -313,28 +319,38 @@ impl NetState {
         }
     }
 
-    fn table(&self) -> std::sync::MutexGuard<'_, Vec<Option<Arc<Socket>>>> {
+    fn table(&self) -> std::sync::MutexGuard<'_, crate::handles::Handles<Socket>> {
         self.streams.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A new handle for `socket`.
-    fn add(&self, socket: Socket) -> u32 {
-        let mut table = self.table();
-        table.push(Some(Arc::new(socket)));
-        table.len() as u32
+    /// How many sockets it may hold open at once.
+    fn max_open(&self) -> usize {
+        match self.plugin {
+            None => crate::handles::MAX_HANDLES,
+            Some(_) => crate::handles::PLUGIN_MAX_HANDLES,
+        }
+    }
+
+    /// A new handle for `socket`; EMFILE (and `socket` closed) when the
+    /// program holds as many as it may ([`NetState::max_open`]).
+    fn add(&self, socket: Socket) -> Result<u32, i32> {
+        self.table().add(socket, self.max_open()).ok_or(EMFILE)
+    }
+
+    /// Whether it may open another socket.
+    fn room(&self) -> bool {
+        self.table().len() < self.max_open()
     }
 
     /// The open socket `handle`.
     fn get(&self, handle: i32) -> Option<Arc<Socket>> {
-        let i = (handle as u32 as usize).checked_sub(1)?;
-        self.table().get(i)?.clone()
+        self.table().get(handle)
     }
 
     /// Closes `handle` (a thread using it meanwhile finishes first);
     /// false if it wasn't open.
     fn close(&self, handle: i32) -> bool {
-        let i = (handle as u32 as usize).wrapping_sub(1);
-        self.table().get_mut(i).and_then(Option::take).is_some()
+        self.table().remove(handle).is_some()
     }
 }
 
@@ -352,6 +368,8 @@ const EFAULT: i32 = 21;
 const EHOSTUNREACH: i32 = 23;
 const EINVAL: i32 = 28;
 const EIO: i32 = 29;
+/// Too many open: a program at its cap of sockets.
+pub(crate) const EMFILE: i32 = 33;
 const ENETUNREACH: i32 = 40;
 const ENOTCONN: i32 = 53;
 const EPIPE: i32 = 64;
@@ -1206,9 +1224,9 @@ async fn tls_send_waiting(
     .await
 }
 
-/// A new handle for the TLS stream `s`.
+/// A new handle for the TLS stream `s` (EMFILE as [`NetState::add`]).
 #[cfg(feature = "tls")]
-pub(crate) fn add_tls(caller: &Caller<'_, HostState>, s: crate::tls::Stream) -> u32 {
+pub(crate) fn add_tls(caller: &Caller<'_, HostState>, s: crate::tls::Stream) -> Result<u32, i32> {
     #[cfg(unix)]
     let fd = std::os::fd::AsRawFd::as_raw_fd(&s.sock);
     caller.data().net.add(Socket::Tls(Box::new(TlsSocket {
@@ -1216,6 +1234,11 @@ pub(crate) fn add_tls(caller: &Caller<'_, HostState>, s: crate::tls::Stream) -> 
         #[cfg(unix)]
         fd,
     })))
+}
+
+/// Closes the handle `h` the program couldn't be told of.
+pub(crate) fn close(caller: &Caller<'_, HostState>, h: u32) {
+    caller.data().net.close(h as i32);
 }
 
 /// A copy of the connection `handle` (not a listener, a UDP socket or
@@ -1226,6 +1249,10 @@ pub(crate) fn tcp_copy(
     handle: i32,
 ) -> Result<(TcpStream, Arc<Socket>), i32> {
     let s = stream(caller, handle).ok_or(EBADF)?;
+    // (The TLS connection made over it takes a handle.)
+    if !caller.data().net.room() {
+        return Err(EMFILE);
+    }
     let copy = s.tcp().try_clone().map_err(|e| errno(&e))?;
     Ok((copy, s))
 }
@@ -1354,10 +1381,15 @@ fn recv_size(len: i32) -> usize {
 fn add_written(caller: &mut Caller<'_, HostState>, made: Result<Socket, i32>, out: i32) -> i32 {
     match made {
         Ok(socket) => {
-            let handle = caller.data().net.add(socket);
+            let handle = match caller.data().net.add(socket) {
+                Ok(h) => h,
+                Err(e) => return e,
+            };
             if write_u32(caller, out, handle) {
                 0
             } else {
+                // (The program can't hear of it: closed.)
+                caller.data().net.close(handle as i32);
                 EFAULT
             }
         }
@@ -1407,11 +1439,15 @@ fn accepted_written(
     if text.len() > len as u32 as usize {
         return EINVAL;
     }
-    let handle = caller.data().net.add(Socket::Stream(stream));
+    let handle = match caller.data().net.add(Socket::Stream(stream)) {
+        Ok(h) => h,
+        Err(e) => return e,
+    };
     if !write_u32(caller, out, handle)
         || !write_bytes(caller, buf, text.as_bytes())
         || !write_u32(caller, out_len, text.len() as u32)
     {
+        caller.data().net.close(handle as i32);
         return EFAULT;
     }
     0
@@ -1912,6 +1948,11 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let Some(s) = socket(&caller, h) else {
                 return EBADF;
             };
+            // (Checked before the copy is made: no descriptor of the
+            // host's is used up to be refused.)
+            if !caller.data().net.room() {
+                return EMFILE;
+            }
             let copy = match &*s {
                 Socket::Stream(s) => s.try_clone().map(Socket::Stream),
                 Socket::Udp(s, heard) => s.try_clone().map(|c| Socket::Udp(c, heard.clone())),
@@ -1923,8 +1964,12 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 Ok(c) => c,
                 Err(e) => return errno(&e),
             };
-            let handle = caller.data().net.add(copy);
+            let handle = match caller.data().net.add(copy) {
+                Ok(h) => h,
+                Err(e) => return e,
+            };
             if !write_u32(&mut caller, out, handle) {
+                caller.data().net.close(handle as i32);
                 return EFAULT;
             }
             0
@@ -2267,6 +2312,35 @@ mod tests {
         );
     }
 
+    /// A plugin holds at most `PLUGIN_MAX_HANDLES` sockets, copies of one
+    /// connection included (EMFILE past them, nothing left open), and a
+    /// closed one's handle is given out again: the table doesn't grow.
+    #[test]
+    fn a_plugins_sockets_are_capped_and_handles_reused() {
+        let net = plugin_net(&[], Duration::from_secs(1));
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let max = crate::handles::PLUGIN_MAX_HANDLES;
+        let hs: Vec<u32> = (0..max)
+            .map(|_| net.add(Socket::Stream(s.try_clone().unwrap())).unwrap())
+            .collect();
+        assert!(!net.room());
+        assert_eq!(net.add(Socket::Stream(s.try_clone().unwrap())), Err(EMFILE));
+        for _ in 0..10 {
+            assert!(net.close(hs[7] as i32));
+            assert!(net.get(hs[7] as i32).is_none());
+            assert_eq!(net.add(Socket::Stream(s.try_clone().unwrap())), Ok(hs[7]));
+        }
+        assert_eq!(net.table().len(), max);
+        for h in hs {
+            assert!(net.close(h as i32));
+        }
+        assert!(net.room());
+        // A program's cap is the usual limit on open files.
+        let program = NetState::new(Vec::new(), Vec::new(), Default::default());
+        assert_eq!(program.max_open(), crate::handles::MAX_HANDLES);
+    }
+
     /// The editor's ports are refused to a plugin, whatever it may listen on.
     #[test]
     fn a_plugin_never_listens_on_the_editors_ports() {
@@ -2323,12 +2397,14 @@ mod tests {
         );
         assert!(ports.taken.lock().unwrap().is_empty());
         ports.sessions.lock().unwrap().clear();
-        let h = net.add(net.listen(&format!("127.0.0.1:{port}"), None).unwrap());
+        let h = net
+            .add(net.listen(&format!("127.0.0.1:{port}"), None).unwrap())
+            .unwrap();
         assert_eq!(*ports.taken.lock().unwrap(), vec![port]);
         assert!(net.close(h as i32));
         assert!(ports.taken.lock().unwrap().is_empty());
         // Port 0: the port bound is taken.
-        let h = net.add(net.listen("127.0.0.1:0", None).unwrap());
+        let h = net.add(net.listen("127.0.0.1:0", None).unwrap()).unwrap();
         let socket = net.get(h as i32).unwrap();
         let Socket::Listener(l, _) = &*socket else {
             panic!("not a listener")

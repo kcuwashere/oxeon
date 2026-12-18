@@ -478,6 +478,61 @@ fn main() {
     );
 }
 
+/// A command given another child's pipe keeps it, as Rust's does: started
+/// twice, both children read from that pipe, and the second isn't handed
+/// the first one's output (whose handle once took the pipe's place).
+#[test]
+fn a_pipe_given_to_a_command_started_twice() {
+    let d = Fresh::new("pipe-twice");
+    std::fs::write(
+        d.0.join("main.ox"),
+        r#"use std::process::{Command, Stdio};
+
+fn main() {
+    let oxeon = std::env::args().nth(1).unwrap();
+    let mut first = Command::new(&oxeon).arg("--version").stdout(Stdio::piped()).spawn().unwrap();
+    let out = first.stdout.take().unwrap();
+    let mut upper = Command::new(&oxeon);
+    upper
+        .args(["run", "upper.ox", "--allow", "log,stdin"])
+        .current_dir("work")
+        .stdin(Stdio::from(out))
+        .stdout(Stdio::piped());
+    let one = upper.spawn().unwrap();
+    let two = upper.spawn().unwrap();
+    drop(upper);
+    let one = one.wait_with_output().unwrap();
+    let two = two.wait_with_output().unwrap();
+    println!("{}", first.wait().unwrap().success());
+    println!("{} {}", one.status.success(), two.status.success());
+    print!("{}{}", String::from_utf8_lossy(&one.stdout), String::from_utf8_lossy(&two.stdout));
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        d.0.join("Oxeon.toml"),
+        "[sandbox]\nallow = [\"log\", \"args\"]\nfs = { read = [\"work\"] }\n",
+    )
+    .unwrap();
+    let out = run_granted(&d.0, &[], "main.ox");
+    let stdout = text(&out.stdout);
+    let mut lines = stdout.lines();
+    assert_eq!(lines.next(), Some("true"), "{stdout}{}", text(&out.stderr));
+    assert_eq!(
+        lines.next(),
+        Some("true true"),
+        "{stdout}{}",
+        text(&out.stderr)
+    );
+    assert!(
+        lines.next().is_some_and(|l| l.starts_with("OXEON ")),
+        "{stdout}{}",
+        text(&out.stderr)
+    );
+    assert_eq!(lines.next(), None, "{stdout}");
+}
+
 /// `std::process::id()` needs no grant; `main` returning an `ExitCode`
 /// ends with its status; `abort()` ends the program as Rust's does (by
 /// `SIGABRT` on Unix, with status 3 on Windows), even in a thread or

@@ -140,6 +140,9 @@ pub(crate) struct Health {
     /// Events its observers missed while one of its calls waited on the
     /// machine (an editor plugin's).
     pub missed_events: u64,
+    /// Runs skipped while another mod's waiting call wrote what they
+    /// write ([`crate::ModHealth::held_off`]).
+    pub held_off: u64,
 }
 
 impl LoadedMod {
@@ -182,7 +185,9 @@ impl LoadedMod {
     ///
     /// With [`LoadedMod::max_instances`] made and all busy, it waits for one
     /// to come back. That can't deadlock: a call holds one instance and
-    /// waits for nothing else.
+    /// waits for nothing else, and one that suspends (holding its instance
+    /// across frames) wakes the waiters ([`LoadedMod::suspended`]), which
+    /// then get `BUSY`.
     pub fn take_instance(&self) -> Result<ModInstance, String> {
         let mut pool = self.pool.lock().expect("not poisoned");
         loop {
@@ -221,8 +226,13 @@ impl LoadedMod {
 
     /// An instance taken for a call that suspends between frames: not in
     /// the pool until [`LoadedMod::resumed`] gives it back.
+    ///
+    /// Wakes every call waiting for an instance: none comes back this
+    /// frame, so they get `BUSY` (a skip) instead of blocking the frame
+    /// the suspended call needs to resume in.
     pub fn suspended(&self) {
         self.pool.lock().expect("not poisoned").suspended += 1;
+        self.pool_free.notify_all();
     }
 
     /// The suspended call ended (or was dropped, `instance` with it).
@@ -251,6 +261,15 @@ impl LoadedMod {
         self.publish(&health);
     }
 
+    /// One of its systems or observers was skipped, as another mod's call
+    /// waiting on the machine writes what it writes: counted in its
+    /// [`crate::ModHealth`], so a plugin starving it shows.
+    pub fn held_off(&self) {
+        let mut health = self.health.lock().expect("not poisoned");
+        health.held_off += 1;
+        self.publish(&health);
+    }
+
     pub fn give_back(&self, instance: ModInstance) {
         self.pool.lock().expect("not poisoned").free.push(instance);
         self.pool_free.notify_one();
@@ -275,6 +294,7 @@ impl LoadedMod {
                 disabled_systems,
                 failures: health.failures.clone(),
                 missed_events: health.missed_events,
+                held_off: health.held_off,
             },
         );
     }
@@ -2292,6 +2312,33 @@ fn spawn(mut commands: Commands) {
             os: None,
         };
         (std::sync::Arc::new(m), world)
+    }
+
+    /// A call waiting for the one instance while the call holding it
+    /// suspends (an editor plugin's two systems Bevy runs in parallel)
+    /// gets `BUSY`, not a wait no frame can end: the instance comes back
+    /// only when the suspended call is polled, in a later frame.
+    #[test]
+    fn a_call_waiting_for_an_instance_gets_busy_when_its_holder_suspends() {
+        let (m, _world) = loaded();
+        let held = m.take_instance().expect("the one instance");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = std::sync::Arc::clone(&m);
+        std::thread::spawn(move || {
+            tx.send(waiter.take_instance().map(|_| ())).ok();
+        });
+        // The waiter blocks: none free, none suspended.
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(100))
+                .is_err()
+        );
+        m.suspended();
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the waiter was woken");
+        assert_eq!(got, Err(BUSY.to_owned()));
+        m.resumed(Some(held));
+        assert!(m.take_instance().is_ok());
     }
 
     fn insert(bytes: Vec<u8>) -> (World, Entity, Result<(), String>) {
