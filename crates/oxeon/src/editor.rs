@@ -314,7 +314,14 @@ pub fn run_command<R: EditorHost>(
         return (Err(("command_failed", e.to_string())), host);
     }
     instance.take_host_calls();
-    let base = instance.global_i32("oxeon_data_base").unwrap_or(0) as usize;
+    let base = match crate::bridge::data_base(&mut instance, m.runtime.config().max_memory_bytes) {
+        Ok(base) => base,
+        Err(e) => {
+            m.give_back(instance);
+            m.return_fuel(frame, fuel);
+            return (Err(("command_failed", e)), host);
+        }
+    };
     instance.reset_heap((base.div_ceil(8) * 8) as i32);
     let mut used = *m.editor_frame.lock().expect("not poisoned");
     if used.frame != frame {

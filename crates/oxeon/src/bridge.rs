@@ -666,14 +666,38 @@ fn owned_image(
     })
 }
 
+/// Where the host puts a call's data: the module's `oxeon_data_base`
+/// (0 without one), within the mod's memory (`limit`). A tampered
+/// module's, negative or past it, is refused, so the host's sums with it
+/// can't overflow.
+pub(crate) fn data_base(instance: &mut ModInstance, limit: usize) -> Result<usize, String> {
+    data_base_in(instance.global_i32("oxeon_data_base"), limit)
+}
+
+fn data_base_in(global: Option<i32>, limit: usize) -> Result<usize, String> {
+    let Some(base) = global else {
+        return Ok(0);
+    };
+    usize::try_from(base)
+        .ok()
+        .filter(|&b| b <= limit)
+        .ok_or_else(|| format!("the module's data starts at {base}, outside its memory"))
+}
+
 /// Runs the mod's `plugin` function, which adds its resources (its
 /// `add_systems` calls were read from the source when it compiled).
 pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFailure> {
     let mut instance = m.take_instance()?;
     instance.refuel().map_err(|e| e.to_string())?;
     instance.take_host_calls();
-    let base = instance.global_i32("oxeon_data_base").unwrap_or(0);
-    instance.reset_heap((base + 7) / 8 * 8);
+    let base = match data_base(&mut instance, m.runtime.config().max_memory_bytes) {
+        Ok(base) => base,
+        Err(e) => {
+            m.give_back(instance);
+            return Err(CallFailure::from(e));
+        }
+    };
+    instance.reset_heap((base.div_ceil(8) * 8) as i32);
     // `app` is never read: `App`'s methods are host calls.
     let result = instance.call("plugin", &[Value::I32(0)]);
     let calls = instance.take_host_calls();
@@ -731,6 +755,8 @@ fn keep_system_captures(world: &World, m: &LoadedMod, instance: &mut ModInstance
     let cap = crate::components::KeptBytes::cap(memory);
     let registry = world.resource::<AppTypeRegistry>().read();
     let mut kept = HashMap::new();
+    // One step budget for all their walks.
+    let _walks = crate::captures::CallWalks::begin(cap);
     // What they own together, against the mod's cap: once past it, the
     // rest aren't copied either.
     let mut total = 0usize;
@@ -864,6 +890,9 @@ fn add_resources(
                 check_size(&name, layout, &bytes)?;
                 let value = match kept.remove(&i) {
                     Some(image) => image,
+                    // A later insert of its type replaces it: that one
+                    // was copied ([`keep_inserted`]).
+                    None if layout.has_heap() => continue,
                     None => crate::captures::Image::plain(bytes),
                 };
                 set_mod_resource(world, &m.path, &name, layout, Some(value))?;
@@ -882,6 +911,12 @@ fn add_resources(
 /// Copies whole the resources owning memory (a `String`, a `Vec`) that
 /// `plugin`'s `calls` insert, into `kept` by the call's index, and
 /// checks what they take against the cap ([`KeptBytes`](crate::components::KeptBytes)).
+///
+/// Only the last insert of each type is copied (it replaces the others,
+/// as Bevy's `insert_resource` does; [`add_resources`] skips those), all
+/// through one read budget, and each copy has only the room the copies
+/// before it left: however many inserts a tampered module records, and
+/// wherever their values point, the host copies no more than the cap.
 fn keep_inserted(
     world: &World,
     m: &LoadedMod,
@@ -893,7 +928,20 @@ fn keep_inserted(
     let cap = crate::components::KeptBytes::cap(memory);
     m.kept_bytes.count(world, &m.path);
     let registry = world.resource::<AppTypeRegistry>().read();
-    let mut rooms = HashMap::new();
+    // The last insert of each type, by name.
+    let mut last = HashMap::new();
+    for (i, call) in calls.iter().enumerate() {
+        if let HostCall::InsertResource { ty, .. } = call
+            && let Some(name) = m.command_components.get(*ty as usize)
+        {
+            last.insert(name, i);
+        }
+    }
+    let mut mem = crate::heap::Live::new(instance, memory, &m.handles, &registry);
+    let mut rooms = Vec::new();
+    let mut total = 0usize;
+    // One step budget for all their walks.
+    let _walks = crate::captures::CallWalks::begin(cap);
     for (i, call) in calls.iter().enumerate() {
         let HostCall::InsertResource { ty, bytes } = call else {
             continue;
@@ -908,20 +956,22 @@ fn keep_inserted(
             continue;
         }
         check_size(name, layout, bytes)?;
+        if last.get(name) != Some(&i) {
+            continue;
+        }
         let shape = crate::captures::layout_shape(layout);
-        let mut mem = crate::heap::Live::new(instance, memory, &m.handles, &registry);
-        let image = crate::captures::save_within(&shape, bytes.clone(), &mut mem, cap, &|| {
-            crate::components::KeptBytes::too_much(cap)
-        })?;
-        rooms.insert(name.clone(), image.room());
+        let image =
+            crate::captures::save_within(&shape, bytes.clone(), &mut mem, cap - total, &|| {
+                crate::components::KeptBytes::too_much(cap)
+            })?;
+        total += image.room();
+        rooms.push((
+            crate::components::resource_name(&m.path, name),
+            image.room(),
+        ));
         kept.insert(i, image);
     }
-    // (The last insert of each is the one kept. Counted once they're
-    // added: `run_plugin` counts the world's again.)
-    let rooms: Vec<(String, usize)> = rooms
-        .into_iter()
-        .map(|(name, room)| (crate::components::resource_name(&m.path, &name), room))
-        .collect();
+    // (Counted once they're added: `run_plugin` counts the world's again.)
     m.kept_bytes.check(&rooms, cap)
 }
 
@@ -2396,6 +2446,71 @@ fn spawn(mut commands: Commands) {
         let checked =
             check_commands(&TypeRegistry::default(), &m, &good, &mut NoMemory).map(|_| ());
         assert_eq!(checked, Ok(()));
+    }
+
+    /// A tampered module's `plugin` recording many inserts of a resource
+    /// owning memory, all pointing at one large buffer: only the last is
+    /// copied (it replaces the others, as in Bevy), and copies of several
+    /// types together stop at the cap as they're made, so the host copies
+    /// no more than the cap.
+    #[test]
+    fn many_inserts_of_one_large_buffer_are_copied_once() {
+        let (m, mut world) = loaded_from(
+            "#[derive(Resource)]
+struct Big { text: String }
+
+#[derive(Resource)]
+struct Other { text: String }
+
+pub fn plugin(app: &mut App) {
+    app.insert_resource(Big { text: String::new() });
+    app.insert_resource(Other { text: String::new() });
+}
+",
+        );
+        world.init_resource::<AppTypeRegistry>();
+        let ty = |name: &str| {
+            m.command_components
+                .iter()
+                .position(|c| c == name)
+                .expect("inserted") as u32
+        };
+        let (big, other) = (ty("crate::Big"), ty("crate::Other"));
+        let mut instance = m.take_instance().expect("an instance");
+        let (at, len) = (1u32 << 20, 10u32 << 20);
+        instance
+            .write_memory(at as usize, &vec![b'x'; len as usize])
+            .unwrap();
+        let insert = |ty: u32| {
+            let mut bytes = Vec::new();
+            for w in [at, len, len] {
+                bytes.extend(w.to_le_bytes());
+            }
+            HostCall::InsertResource { ty, bytes }
+        };
+        let calls: Vec<HostCall> = (0..100).map(|_| insert(big)).collect();
+        let mut kept = HashMap::new();
+        keep_inserted(&world, &m, &calls, &mut instance, &mut kept).unwrap();
+        assert_eq!(kept.keys().copied().collect::<Vec<_>>(), [99]);
+        assert_eq!(kept[&99].bytes.len(), 12 + len as usize);
+        // 10 MiB of each of two types: refused as the second is copied.
+        let mut kept = HashMap::new();
+        let calls = [insert(big), insert(other), insert(big)];
+        let e = keep_inserted(&world, &m, &calls, &mut instance, &mut kept).unwrap_err();
+        assert!(e.contains("16 MiB"), "{e}");
+        m.give_back(instance);
+    }
+
+    /// A tampered module's `oxeon_data_base`, negative or past its
+    /// memory, is refused (the host's sums with it would overflow).
+    #[test]
+    fn a_tampered_data_base_is_refused() {
+        assert_eq!(data_base_in(None, 1 << 20), Ok(0));
+        assert_eq!(data_base_in(Some(4096), 1 << 20), Ok(4096));
+        for bad in [-8, i32::MIN, (1 << 20) + 1] {
+            let e = data_base_in(Some(bad), 1 << 20).unwrap_err();
+            assert!(e.contains("outside its memory"), "{e}");
+        }
     }
 
     /// A mod never has more instances than its limit: a call that finds

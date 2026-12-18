@@ -944,6 +944,11 @@ fn start_locals(
         return Ok(());
     };
     let runner = *runner;
+    // One step budget for all the walks of the `Local`s it starts, and of
+    // the `Arc` blocks they hold.
+    let _walks = crate::captures::CallWalks::begin(crate::components::KeptBytes::cap(
+        m.runtime.config().max_memory_bytes,
+    ));
     for (index, param) in params.iter().enumerate() {
         let Param::Local {
             size,
@@ -970,9 +975,9 @@ fn start_locals(
                     .unwrap_or("its `add_systems` didn't run in `plugin`")
             )));
         }
-        let base = instance.global_i32("oxeon_data_base").unwrap_or(0) as usize;
         let limit = m.runtime.config().max_memory_bytes;
-        if base + size > limit {
+        let base = bridge::data_base(instance, limit).map_err(host)?;
+        if base.checked_add(*size).is_none_or(|end| end > limit) {
             return Err(host("a `Local` is larger than the mod's memory".into()));
         }
         let budget = instance.fuel_budget();
@@ -1064,10 +1069,10 @@ impl Call<'_, '_, '_, '_, '_> {
         let host = |e: String| (CallFailure::from(e), Vec::new());
         // The data goes where the module says (after its stack); pointers
         // passed to the system are relative to that.
-        let base = instance.global_i32("oxeon_data_base").unwrap_or(0) as usize;
-        let mut buf: Vec<u8> = Vec::new();
         // What the call's data may take: no more than the mod's memory.
         let limit = m.runtime.config().max_memory_bytes;
+        let base = bridge::data_base(instance, limit).map_err(host)?;
+        let mut buf: Vec<u8> = Vec::new();
         let mut args = Vec::new();
         let mut write_backs = Vec::new();
         // Where a closure observer's captures are in the call's data.
@@ -1655,6 +1660,14 @@ impl Call<'_, '_, '_, '_, '_> {
             ..
         } = prepared;
         instance.set_methods(None);
+        // One step budget for all the walks copying what the call left
+        // (observers' and its own captures, kept resources, `Local`s,
+        // `Arc` blocks, components owning memory), within what a call
+        // may keep: the mod's cap, and the captures' rooms.
+        let _walks = crate::captures::CallWalks::begin(
+            crate::components::KeptBytes::cap(m.runtime.config().max_memory_bytes)
+                .saturating_add(2 * crate::events::MAX_CAPTURE_BYTES),
+        );
         // (Never more than it drew.)
         m.return_fuel(frame, instance.remaining_fuel().min(fuel));
         if let Err(e) = result {
