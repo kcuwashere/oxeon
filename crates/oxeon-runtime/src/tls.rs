@@ -99,6 +99,8 @@ fn written(
             if crate::net::write_u32(caller, out, handle) {
                 0
             } else {
+                // (The program can't hear of it: closed.)
+                crate::net::close(caller, handle);
                 EFAULT
             }
         }
@@ -145,10 +147,11 @@ pub(crate) fn add_async_to_linker(linker: &mut Linker<HostState>) -> wasmtime::R
                         })
                         .await;
                         match shaken {
-                            Ok(Ok((conn, tcp))) => Ok(crate::net::add_tls(
+                            Ok(Ok((conn, tcp))) => crate::net::add_tls(
                                 &caller,
                                 rustls::StreamOwned::new(conn, tcp),
-                            )),
+                            )
+                            .map_err(|e| (e, String::new())),
                             Ok(Err(failure)) => Err(failure),
                             Err(errno) => Err((errno, String::new())),
                         }
@@ -191,10 +194,7 @@ fn connect(
         &tcp,
         &mut net.waiting(&tcp, crate::net::Wait::Here),
     )?;
-    Ok(crate::net::add_tls(
-        caller,
-        rustls::StreamOwned::new(conn, tcp),
-    ))
+    crate::net::add_tls(caller, rustls::StreamOwned::new(conn, tcp)).map_err(|e| (e, String::new()))
 }
 
 /// What `tls_connect` starts from, before the handshake.

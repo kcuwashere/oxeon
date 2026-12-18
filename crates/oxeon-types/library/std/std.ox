@@ -3631,6 +3631,7 @@ pub mod std {
                 20 => (ErrorKind::AlreadyExists, 17, "File exists"),
                 28 => (ErrorKind::InvalidInput, 22, "Invalid argument"),
                 29 => (ErrorKind::Other, 5, "Input/output error"),
+                33 => (ErrorKind::Other, 24, "Too many open files"),
                 31 => (ErrorKind::Other, 21, "Is a directory"),
                 44 => (ErrorKind::NotFound, 2, "No such file or directory"),
                 51 => (ErrorKind::Other, 28, "No space left on device"),

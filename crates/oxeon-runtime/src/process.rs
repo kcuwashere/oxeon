@@ -75,11 +75,13 @@ pub(crate) struct ProcessState {
 /// unloaded or reloaded, or the editor ending (see [`end`]).
 #[derive(Default)]
 struct Children {
-    /// By handle, less one: `None` once closed.
-    table: Mutex<Vec<Option<Arc<Entry>>>>,
-    /// Children the program let go of that may still be running: they
-    /// count against [`MAX_CHILDREN`] until they end.
-    detached: Mutex<Vec<Proc>>,
+    /// By handle, at most [`crate::handles::MAX_HANDLES`] open (a
+    /// plugin's [`crate::handles::PLUGIN_MAX_HANDLES`]).
+    table: Mutex<crate::handles::Handles<Entry>>,
+    /// Children the program let go of that may still be running (one
+    /// another of its threads may still be waiting for): they count
+    /// against [`MAX_CHILDREN`] until they end.
+    detached: Mutex<Vec<Arc<Entry>>>,
     /// Whether its children lead process groups (on Windows, jobs) of
     /// their own (a plugin's: see `spawn`).
     groups: bool,
@@ -96,16 +98,12 @@ impl Drop for Children {
         // a slow disk).
         let mut ended = Vec::new();
         let table = self.table.get_mut().unwrap_or_else(|e| e.into_inner());
-        for entry in table.drain(..).flatten() {
+        let detached = self.detached.get_mut().unwrap_or_else(|e| e.into_inner());
+        for entry in table.drain().chain(detached.drain(..)) {
             if let Entry::Child(c) = &*entry {
                 end(&mut c.lock().unwrap_or_else(|e| e.into_inner()));
                 ended.push(entry);
             }
-        }
-        let detached = self.detached.get_mut().unwrap_or_else(|e| e.into_inner());
-        for mut c in detached.drain(..) {
-            end(&mut c);
-            ended.push(Arc::new(Entry::Child(Mutex::new(c))));
         }
         reap_later(ended);
     }
@@ -230,21 +228,30 @@ impl ProcessState {
 
     /// Whether the program may start another child: it has fewer than
     /// [`MAX_CHILDREN`], counting those it let go of that still run (the
-    /// ones that have ended are reaped here).
+    /// ones that have ended are reaped here), and room for the child's
+    /// handle and its three pipes'. (Threads starting children at once
+    /// may each pass this before any adds them.)
     fn room(&self) -> bool {
         let mut detached = self
             .children
             .detached
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        detached.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
-        let held = self
-            .table()
+        detached.retain(|e| running(e));
+        let table = self.table();
+        let held = table
             .iter()
-            .flatten()
             .filter(|e| matches!(***e, Entry::Child(_)))
             .count();
-        held + detached.len() < MAX_CHILDREN
+        held + detached.len() < MAX_CHILDREN && table.len() + 4 <= self.max_open()
+    }
+
+    /// How many handles it may hold open at once.
+    fn max_open(&self) -> usize {
+        match self.plugin {
+            None => crate::handles::MAX_HANDLES,
+            Some(_) => crate::handles::PLUGIN_MAX_HANDLES,
+        }
     }
 
     /// Closes `handle`; a child goes on running, watched until it ends.
@@ -252,7 +259,7 @@ impl ProcessState {
     /// Windows, its job) first ([`end`]): nothing it started outlives the
     /// plugin's hold on it.
     fn close(&self, handle: i32) -> bool {
-        let Some(entry) = self.take(handle) else {
+        let Some(entry) = self.table().remove(handle) else {
             return false;
         };
         // (Under the child's lock, so also when another thread still
@@ -262,49 +269,80 @@ impl ProcessState {
         {
             end(&mut child.lock().unwrap_or_else(|e| e.into_inner()));
         }
-        if let Ok(Entry::Child(child)) = Arc::try_unwrap(entry) {
-            let mut child = child.into_inner().unwrap_or_else(|e| e.into_inner());
-            if matches!(child.try_wait(), Ok(None)) {
-                self.children
-                    .detached
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(child);
-            }
+        // (Counted until it ends, also while another thread holds it.)
+        if running(&entry) {
+            self.children
+                .detached
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(entry);
         }
         true
     }
 
-    fn table(&self) -> std::sync::MutexGuard<'_, Vec<Option<Arc<Entry>>>> {
+    /// Lets go of the child `spawn` started and its pipes (`spawn`'s
+    /// handles) when the program can't be told of them: the pipes closed,
+    /// and the child stopped, counted until it's reaped.
+    fn forget(&self, [child, pipes @ ..]: [u32; 4]) {
+        for h in pipes.into_iter().filter(|&h| h != 0) {
+            self.table().remove(h as i32);
+        }
+        if let Some(entry) = self.get(child as i32)
+            && let Entry::Child(c) = &*entry
+        {
+            let _ = stop(
+                &mut c.lock().unwrap_or_else(|e| e.into_inner()),
+                self.children.groups,
+            );
+        }
+        self.close(child as i32);
+    }
+
+    fn table(&self) -> std::sync::MutexGuard<'_, crate::handles::Handles<Entry>> {
         self.children
             .table
             .lock()
             .unwrap_or_else(|e| e.into_inner())
     }
 
+    /// A new handle for `entry` (its room checked before: [`Self::room`]).
     fn add(&self, entry: Entry) -> u32 {
-        let mut table = self.table();
-        table.push(Some(Arc::new(entry)));
-        table.len() as u32
+        self.table().add_arc(Arc::new(entry))
     }
 
     fn get(&self, handle: i32) -> Option<Arc<Entry>> {
-        let i = (handle as u32 as usize).checked_sub(1)?;
-        self.table().get(i)?.clone()
+        self.table().get(handle)
     }
 
-    /// Takes `handle` out of the table.
-    fn take(&self, handle: i32) -> Option<Arc<Entry>> {
-        let i = (handle as u32 as usize).checked_sub(1)?;
-        self.table().get_mut(i)?.take()
+    /// Takes the open `handle` out if `keep` says so: its slot stays its
+    /// own until [`Self::put`] or [`Self::release`].
+    fn take_if(&self, handle: i32, keep: impl Fn(&Entry) -> bool) -> Option<Arc<Entry>> {
+        self.table().take_if(handle, keep)
     }
 
-    fn put(&self, handle: i32, entry: Entry) {
-        let i = handle as u32 as usize - 1;
-        if let Some(slot) = self.table().get_mut(i) {
-            *slot = Some(Arc::new(entry));
-        }
+    /// Puts `entry` in the taken-out `handle`.
+    fn put(&self, handle: i32, entry: Arc<Entry>) {
+        self.table().put(handle, entry);
     }
+
+    /// Frees the taken-out `handle`.
+    fn release(&self, handle: i32) {
+        self.table().release(handle);
+    }
+}
+
+/// Whether `entry` is a child that may still be running: one another
+/// thread holds (waiting for it) counts as running.
+fn running(entry: &Entry) -> bool {
+    let Entry::Child(c) = entry else {
+        return false;
+    };
+    let mut c = match c.try_lock() {
+        Ok(c) => c,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return true,
+    };
+    matches!(c.try_wait(), Ok(None))
 }
 
 // WASI's error numbers.
@@ -520,9 +558,13 @@ fn stdio(state: &ProcessState, code: i32, granted: bool, pipe: u32) -> Result<St
         1 if granted => Stdio::inherit(),
         2 => Stdio::piped(),
         3 => {
-            let entry = state.take(pipe as i32).ok_or(EBADF)?;
+            let entry = state
+                .take_if(pipe as i32, |e| {
+                    matches!(e, Entry::Stdout(_) | Entry::Stderr(_) | Entry::Stdin(_))
+                })
+                .ok_or(EBADF)?;
             // (Not while another thread of the program reads from it.)
-            match Arc::try_unwrap(entry) {
+            let stdio = match Arc::try_unwrap(entry) {
                 Ok(Entry::Stdout(p)) => {
                     Stdio::from(p.into_inner().unwrap_or_else(|e| e.into_inner()))
                 }
@@ -533,14 +575,16 @@ fn stdio(state: &ProcessState, code: i32, granted: bool, pipe: u32) -> Result<St
                     Stdio::from(p.into_inner().unwrap_or_else(|e| e.into_inner()))
                 }
                 Ok(other) => {
-                    state.put(pipe as i32, other);
+                    state.put(pipe as i32, Arc::new(other));
                     return Err(EBADF);
                 }
                 Err(entry) => {
-                    state.table()[pipe as usize - 1] = Some(entry);
+                    state.put(pipe as i32, entry);
                     return Err(EBADF);
                 }
-            }
+            };
+            state.release(pipe as i32);
+            stdio
         }
         _ => Stdio::null(),
     })
@@ -766,12 +810,41 @@ fn wait_output(
         if h == 0 {
             return Ok(None);
         }
-        match state.take(h) {
-            Some(e) if matches!(*e, Entry::Stdout(_) | Entry::Stderr(_)) => Ok(Some(e)),
-            _ => Err(EBADF),
+        state
+            .take_if(h, |e| matches!(e, Entry::Stdout(_) | Entry::Stderr(_)))
+            .map(Some)
+            .ok_or(EBADF)
+    };
+    let out_pipe = pipe(out)?;
+    let err_pipe = match pipe(err) {
+        Ok(p) => p,
+        Err(e) => {
+            if let Some(p) = out_pipe {
+                state.put(out, p);
+            }
+            return Err(e);
         }
     };
-    let (out_pipe, err_pipe) = (pipe(out)?, pipe(err)?);
+    let waited = wait_output_taken(state, child, (out, err), (out_pipe, err_pipe));
+    if waited.is_err() {
+        // (The pipes are closed: what they held is lost.)
+        for h in [out, err] {
+            if h != 0 {
+                state.release(h);
+            }
+        }
+    }
+    waited
+}
+
+/// [`wait_output`] with its pipes taken out of the table: put back holding
+/// what they read when it succeeds.
+fn wait_output_taken(
+    state: &ProcessState,
+    child: i32,
+    (out, err): (i32, i32),
+    (out_pipe, err_pipe): (Option<Arc<Entry>>, Option<Arc<Entry>>),
+) -> Result<([u32; 2], usize, usize), i32> {
     let ((out_bytes, out_fits), (err_bytes, err_fits)) = match &state.plugin {
         None => read_pipes(state, out_pipe, err_pipe),
         Some(p) => {
@@ -836,10 +909,10 @@ fn finish_output(
     }
     let (out_len, err_len) = (out_bytes.bytes.len(), err_bytes.bytes.len());
     if out != 0 {
-        state.put(out, Entry::Read(out_bytes));
+        state.put(out, Arc::new(Entry::Read(out_bytes)));
     }
     if err != 0 {
-        state.put(err, Entry::Read(err_bytes));
+        state.put(err, Arc::new(Entry::Read(err_bytes)));
     }
     Ok((status_words(status), out_len, err_len))
 }
@@ -1419,13 +1492,14 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 }
             };
             // The pipes it's given, after where its handle goes (see
-            // `stdio`).
-            let Some(words) = read_bytes(&mut caller, out.wrapping_add(4), 12) else {
+            // `stdio`). (All 16 bytes read, so the handles can be written
+            // there once it has started.)
+            let Some(words) = read_bytes(&mut caller, out, 16) else {
                 return EFAULT;
             };
             let word =
                 |i: usize| u32::from_le_bytes([words[i], words[i + 1], words[i + 2], words[i + 3]]);
-            let pipes = [word(0), word(4), word(8)];
+            let pipes = [word(4), word(8), word(12)];
             let state = caller.data().net.processes.clone();
             let request = Request {
                 program,
@@ -1438,10 +1512,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             match spawn(&state, request) {
                 Ok(handles) if write_u32s(&mut caller, out, &handles) => 0,
                 Ok(handles) => {
-                    // The program can't hear of it: let it go.
-                    for h in handles {
-                        state.take(h as i32);
-                    }
+                    state.forget(handles);
                     EFAULT
                 }
                 Err(e) => e,
@@ -1607,7 +1678,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             {
                 return EBADF;
             }
-            let Some(entry) = state.take(handle) else {
+            let Some(entry) = state.table().remove(handle) else {
                 return EBADF;
             };
             let Entry::Read(bytes) = &*entry else {
@@ -1851,6 +1922,100 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    /// A child the program can't be told of (`spawn`'s handles not
+    /// written) is stopped and counted until it's reaped, its pipes
+    /// closed; one closed while another thread waits for it stays counted
+    /// too. Neither escapes `MAX_CHILDREN` or, for a plugin, the kill at
+    /// unload.
+    #[cfg(unix)]
+    #[test]
+    fn children_let_go_of_stay_counted_until_reaped() {
+        let dir = std::fs::canonicalize(temp("let-go")).unwrap();
+        let state = plugin_state(&dir, Duration::from_secs(20));
+        let children = || state.children.detached.lock().unwrap().len();
+        // Output piped (2 << 2).
+        let handles = start(&state, "sleep", &["30"], 2 << 2);
+        state.forget(handles);
+        assert!(state.get(handles[0] as i32).is_none());
+        assert!(state.get(handles[2] as i32).is_none());
+        assert_eq!(state.table().len(), 0);
+        // Killed: it ends, and is reaped once `room` looks.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while {
+            let _ = state.room();
+            children() > 0
+        } {
+            assert!(Instant::now() < deadline, "the forgotten child still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // A program's child closed while another of its threads holds it
+        // (as `wait` does, under the child's lock).
+        let program = ProcessState::new(
+            &grants(&[], &[]),
+            vec![ProcessGrant {
+                name: "sleep".to_owned(),
+                path: on_path("sleep"),
+            }],
+            1 << 20,
+        );
+        let [child, ..] = start(&program, "sleep", &["30"], 0);
+        let entry = program.get(child as i32).unwrap();
+        let Entry::Child(c) = &*entry else {
+            panic!("not a child")
+        };
+        let mut held = c.lock().unwrap();
+        let closing = program.clone();
+        std::thread::spawn(move || assert!(closing.close(child as i32)))
+            .join()
+            .unwrap();
+        assert_eq!(
+            program.children.detached.lock().unwrap().len(),
+            1,
+            "a closed child another thread waits for isn't counted"
+        );
+        let _ = held.kill();
+        let _ = held.wait();
+        drop(held);
+        let _ = program.room();
+        assert_eq!(program.children.detached.lock().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A plugin's children and pipes together are capped: no child starts
+    /// without room for its handle and its three pipes'.
+    #[cfg(unix)]
+    #[test]
+    fn a_plugins_handles_are_capped() {
+        let dir = std::fs::canonicalize(temp("handles-cap")).unwrap();
+        let state = plugin_state(&dir, Duration::from_secs(20));
+        let held = |state: &ProcessState| {
+            Entry::Read(Held {
+                bytes: Vec::new(),
+                room: state.room_held.clone(),
+            })
+        };
+        let max = crate::handles::PLUGIN_MAX_HANDLES;
+        let hs: Vec<u32> = (0..max - 4).map(|_| state.add(held(&state))).collect();
+        assert!(state.room());
+        let extra = state.add(held(&state));
+        assert!(!state.room());
+        let request = Request {
+            program: "sleep".to_owned(),
+            args: vec!["30".to_owned()],
+            env: Vec::new(),
+            dir: None,
+            stdio: 0,
+            pipes: [0; 3],
+        };
+        assert_eq!(spawn(&state, request).err(), Some(EAGAIN));
+        // A closed handle's slot is given out again.
+        assert!(state.close(extra as i32));
+        assert!(state.room());
+        assert_eq!(state.add(held(&state)), extra);
+        assert_eq!(hs.len() + 1, state.table().len());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A plugin's child starts in the plugin's folder, with no input of

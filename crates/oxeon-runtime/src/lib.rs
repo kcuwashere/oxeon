@@ -21,6 +21,8 @@ mod editor;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
 mod extensions;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
+mod handles;
+#[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
 mod machine;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
