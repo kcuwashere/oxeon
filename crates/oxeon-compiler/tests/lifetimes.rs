@@ -231,6 +231,60 @@ fn a_borrow_cant_outlive_a_temporary() {
     assert_eq!(run(src), "a c c Some(\"d\") e 3\n");
 }
 
+/// A `&` of a constant expression is promoted to a `'static` place, as
+/// rustc's constant promotion does: it borrows no temporary, so a loop
+/// storing it doesn't overwrite a borrowed value (was E0506), and it can be
+/// returned (was E0515). A value rustc doesn't promote (a call's result, a
+/// cell, a `&mut` but of `[]`) still ends with its statement (E0716).
+#[test]
+fn constant_borrows_are_promoted() {
+    let src = r#"
+const K: i32 = 4;
+fn five() -> &'static i32 { &5 }
+fn sums() -> &'static i32 { &(K * 2 + -1) }
+fn pair() -> &'static ((i32, u8), [bool; 2]) { &((1, 2), [true, false]) }
+fn halves() -> &'static [i32; 3] { &[9 / 2, 9 % 2, (K as u8) as i32] }
+fn max() -> &'static i32 { &i32::MAX }
+fn none() -> &'static mut [String; 0] { &mut [] }
+fn main() {
+    let mut c: Vec<&i32> = Vec::new();
+    let p = &mut c;
+    for _ in 0..2 { p.push(&0); }
+    println!("{:?}", c);
+    let r: &'static i32 = &(1 + 2);
+    let s: &'static str = *&"hi";
+    let mut v: Vec<&mut [i32; 0]> = Vec::new();
+    v.push(&mut []);
+    println!("{} {} {} {} {:?} {:?} {} {} {}", r, s, five(), sums(), pair(), halves(), max(), none().len(), v.len());
+}
+"#;
+    // rustc's output.
+    assert_eq!(
+        run(src),
+        "[0, 0]\n3 hi 5 7 ((1, 2), [true, false]) [4, 1, 4] 2147483647 0 1\n"
+    );
+    for (value, ty) in [
+        ("String::new()", "String"),
+        ("std::cell::Cell::new(0)", "std::cell::Cell<i32>"),
+        ("vec![1]", "Vec<i32>"),
+        ("mut 0", "&mut i32"),
+    ] {
+        let ty = if ty.starts_with('&') {
+            ty.to_owned()
+        } else {
+            format!("&{ty}")
+        };
+        let src = format!(
+            "fn main() {{ let mut v: Vec<{ty}> = Vec::new(); v.push(&{value}); println!(\"{{}}\", v.len()); }}\n"
+        );
+        assert_eq!(
+            errors(&src),
+            ["temporary value dropped while borrowed"],
+            "{value}"
+        );
+    }
+}
+
 /// `let x;` then one assignment on each path initializes it; a second one,
 /// or a use before one, is an error.
 #[test]
