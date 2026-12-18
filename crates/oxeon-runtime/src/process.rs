@@ -552,42 +552,37 @@ fn host_dir(state: &ProcessState, dir: &str) -> Result<PathBuf, i32> {
 }
 
 /// How a child's input or output is set up, as the library passes it: 3
-/// gives it `pipe`, one of another child's (`a | b`), which it takes.
+/// gives it a copy of `pipe`, one of another child's (`a | b`). As in
+/// Rust, the command keeps `pipe` (it may start again, giving it again):
+/// the library closes it when the command drops or is set up otherwise.
 fn stdio(state: &ProcessState, code: i32, granted: bool, pipe: u32) -> Result<Stdio, i32> {
     Ok(match code {
         1 if granted => Stdio::inherit(),
         2 => Stdio::piped(),
         3 => {
-            let entry = state
-                .take_if(pipe as i32, |e| {
-                    matches!(e, Entry::Stdout(_) | Entry::Stderr(_) | Entry::Stdin(_))
-                })
-                .ok_or(EBADF)?;
+            let entry = state.get(pipe as i32).ok_or(EBADF)?;
             // (Not while another thread of the program reads from it.)
-            let stdio = match Arc::try_unwrap(entry) {
-                Ok(Entry::Stdout(p)) => {
-                    Stdio::from(p.into_inner().unwrap_or_else(|e| e.into_inner()))
-                }
-                Ok(Entry::Stderr(p)) => {
-                    Stdio::from(p.into_inner().unwrap_or_else(|e| e.into_inner()))
-                }
-                Ok(Entry::Stdin(p)) => {
-                    Stdio::from(p.into_inner().unwrap_or_else(|e| e.into_inner()))
-                }
-                Ok(other) => {
-                    state.put(pipe as i32, Arc::new(other));
-                    return Err(EBADF);
-                }
-                Err(entry) => {
-                    state.put(pipe as i32, entry);
-                    return Err(EBADF);
-                }
+            let copy = match &*entry {
+                Entry::Stdout(p) => copy_pipe(&*p.try_lock().map_err(|_| EBADF)?),
+                Entry::Stderr(p) => copy_pipe(&*p.try_lock().map_err(|_| EBADF)?),
+                Entry::Stdin(p) => copy_pipe(&*p.try_lock().map_err(|_| EBADF)?),
+                _ => return Err(EBADF),
             };
-            state.release(pipe as i32);
-            stdio
+            copy.map_err(|e| errno(&e))?
         }
         _ => Stdio::null(),
     })
+}
+
+/// A copy of a child's pipe for another child, the original kept.
+#[cfg(unix)]
+fn copy_pipe(pipe: &impl std::os::fd::AsFd) -> std::io::Result<Stdio> {
+    Ok(Stdio::from(pipe.as_fd().try_clone_to_owned()?))
+}
+
+#[cfg(windows)]
+fn copy_pipe(pipe: &impl std::os::windows::io::AsHandle) -> std::io::Result<Stdio> {
+    Ok(Stdio::from(pipe.as_handle().try_clone_to_owned()?))
 }
 
 /// What the program asked for: what to run, how.
@@ -815,14 +810,18 @@ fn wait_output(
             .map(Some)
             .ok_or(EBADF)
     };
-    let out_pipe = pipe(out)?;
-    let err_pipe = match pipe(err) {
-        Ok(p) => p,
-        Err(e) => {
-            if let Some(p) = out_pipe {
-                state.put(out, p);
+    // (The pipes are the host's from here: closed when it fails, so the
+    // library never closes them again.)
+    let (out_pipe, err_pipe) = match (pipe(out), pipe(err)) {
+        (Ok(o), Ok(e)) => (o, e),
+        (o, e) => {
+            if let Ok(Some(_)) = o {
+                state.release(out);
             }
-            return Err(e);
+            if let Ok(Some(_)) = e {
+                state.release(err);
+            }
+            return Err(EBADF);
         }
     };
     let waited = wait_output_taken(state, child, (out, err), (out_pipe, err_pipe));
@@ -2015,6 +2014,53 @@ mod tests {
         assert!(state.room());
         assert_eq!(state.add(held(&state)), extra);
         assert_eq!(hs.len() + 1, state.table().len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pipe given to a child (3) is copied, its handle still the
+    /// program's; `wait_output` failing closes the pipes it was given (the
+    /// library doesn't close them again), and nothing else.
+    #[cfg(unix)]
+    #[test]
+    fn given_pipes_are_kept_and_failed_waits_close_theirs() {
+        let dir = std::fs::canonicalize(temp("given-pipes")).unwrap();
+        let state = plugin_state(&dir, Duration::from_secs(20));
+        let [first, _, out, _] = start(&state, "sh", &["-c", "echo hi"], 2 << 2);
+        let request = || Request {
+            program: "sh".to_owned(),
+            args: vec!["-c".to_owned(), "cat".to_owned()],
+            env: Vec::new(),
+            dir: None,
+            stdio: 3 | (2 << 2),
+            pipes: [out, 0, 0],
+        };
+        let [one, _, one_out, _] = spawn(&state, request()).unwrap();
+        assert!(matches!(
+            state.get(out as i32).as_deref(),
+            Some(Entry::Stdout(_))
+        ));
+        let [two, _, two_out, _] = spawn(&state, request()).unwrap();
+        assert!(![one_out, two, two_out].contains(&out));
+        // `err` isn't a pipe (a child): both closed, the child kept.
+        let open = state.table().len();
+        assert_eq!(
+            wait_output(&state, one as i32, out as i32, first as i32),
+            Err(EBADF)
+        );
+        assert!(state.get(out as i32).is_none());
+        assert!(state.get(first as i32).is_some());
+        assert_eq!(state.table().len(), open - 1);
+        let read = |child: u32, pipe: u32| {
+            let (_, len, _) = wait_output(&state, child as i32, pipe as i32, 0).unwrap();
+            let Some(entry) = state.get(pipe as i32) else {
+                panic!("no output held")
+            };
+            let Entry::Read(held) = &*entry else {
+                panic!("not read")
+            };
+            String::from_utf8_lossy(&held.bytes[..len]).into_owned()
+        };
+        assert_eq!(read(one, one_out) + &read(two, two_out), "hi\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
