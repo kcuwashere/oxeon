@@ -52,8 +52,12 @@ These commands are the user's: a plugin that runs them is refused.
 - `:inspect <source>` shows what the plugin asks for, and the `:install` line for it. `:install <source> <grant>..` installs it with the grants you name (none named: none approved). The approval is recorded in `Plugins.lock` in the configuration folder.
 - A source is a folder on this machine, or a git repository: `git+<url>` with `?branch=..`, `?tag=..` or `?rev=..`. A git plugin is pinned to a commit, so an update upstream changes nothing until you install again.
 - A plugin installed from a folder reloads when its files change. If the new version doesn't compile, the old one keeps running and the error shows in the centre. A plugin that asks for more than was approved is refused (`grants_grew`) until you install it again with the new grants.
+- `:inspect` for a folder plugin also shows a digest of its files, and its `install` line carries it: `:install` with it refuses (`changed`) a folder whose files changed between the two, so you install what you looked at. `Plugins.lock` records the digest (`digest = "sha256:.."`); a changed folder still loads with the grants approved, and `:plugins` marks it `changed`.
+- A folder is refused (`bad_plugin`) when it holds more than 4096 files and folders, a source that isn't a regular file, a source over 4 MiB, or sources over 32 MiB in all.
 - `:uninstall <name>` removes the entry and closes the plugin's panels and commands at once. Its folder stays.
 - `:plugins` lists what is installed; a folder plugin whose files changed since install shows `changed`.
+
+Limits worth knowing: a plugin's call to the game waits 100 ms and the user's own command 10 s in all, however many requests it makes; a plugin's call waiting on the machine (a child, the network, a file) fails at 30 s even when its schedule stops; and a panel's title can't hold control, bidirectional or zero-width characters (`bad_argument`). Text from a game or a plugin (errors, answers) is shown with such characters escaped (`\n`, `\u{202e}`), and a plugin's `println!` is logged under its name, so it can't forge the editor's answers.
 
 Start with `--no-plugins` if a plugin holds the editor up.
 
