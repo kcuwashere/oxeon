@@ -563,15 +563,25 @@ fn stdio(state: &ProcessState, code: i32, granted: bool, pipe: u32) -> Result<St
             let entry = state.get(pipe as i32).ok_or(EBADF)?;
             // (Not while another thread of the program reads from it.)
             let copy = match &*entry {
-                Entry::Stdout(p) => copy_pipe(&*p.try_lock().map_err(|_| EBADF)?),
-                Entry::Stderr(p) => copy_pipe(&*p.try_lock().map_err(|_| EBADF)?),
-                Entry::Stdin(p) => copy_pipe(&*p.try_lock().map_err(|_| EBADF)?),
+                Entry::Stdout(p) => copy_pipe(&*unpoisoned(p.try_lock())?),
+                Entry::Stderr(p) => copy_pipe(&*unpoisoned(p.try_lock())?),
+                Entry::Stdin(p) => copy_pipe(&*unpoisoned(p.try_lock())?),
                 _ => return Err(EBADF),
             };
             copy.map_err(|e| errno(&e))?
         }
         _ => Stdio::null(),
     })
+}
+
+/// A pipe's lock taken without waiting: a lock poisoned by a panicking
+/// reader still gives the pipe (as Rust's fd would), a held one is `EBADF`.
+fn unpoisoned<G>(r: std::sync::TryLockResult<G>) -> Result<G, i32> {
+    match r {
+        Ok(g) => Ok(g),
+        Err(std::sync::TryLockError::Poisoned(e)) => Ok(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => Err(EBADF),
+    }
 }
 
 /// A copy of a child's pipe for another child, the original kept.

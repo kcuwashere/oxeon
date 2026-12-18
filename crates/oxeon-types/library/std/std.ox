@@ -9093,7 +9093,8 @@ pub mod std {
                     None => (0, -1),
                 };
                 // (The pipes it's given go in at `out`, after the child's
-                // handle: the host takes them.)
+                // handle: the host gives the child a copy, this `Command`
+                // keeps them and closes them when dropped.)
                 let out = crate::__alloc(16, 4);
                 crate::__write(out, 0u32);
                 crate::__write(out + 4, pipe(self.stdin));
