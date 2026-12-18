@@ -594,6 +594,41 @@ impl Emitter<'_, '_> {
                 )
             }
             Intrinsic::Static(def) => self.static_ref(*def, dest),
+            // The constant's value into its place, at each use (the same
+            // value each time), then the place's address.
+            Intrinsic::Promoted => {
+                let Ty::Ref(_, ty) = self.body.place_ty(dest) else {
+                    return Err(
+                        "promotes a constant to something other than a reference".to_owned()
+                    );
+                };
+                let layout = self.lcx.layout(&ty)?;
+                let slot =
+                    self.calls
+                        .borrow_mut()
+                        .promoted_slot(layout.size, layout.align.max(1)) as i32;
+                match self.lcx.class(&ty)? {
+                    Class::None => {}
+                    Class::Scalar(s) => {
+                        self.emit(I::I32Const(slot));
+                        self.operand(&args[0])?;
+                        self.store(s, 0);
+                    }
+                    Class::Memory(layout) => {
+                        let Operand::Copy(place) = &args[0] else {
+                            return Err("promotes a constant struct".to_owned());
+                        };
+                        let Access::Memory { base, offset, .. } = self.access(place)? else {
+                            return Err("promotes a value it can't address".to_owned());
+                        };
+                        self.emit(I::I32Const(slot));
+                        self.push_address(base, offset);
+                        self.copy_bytes(layout.size);
+                    }
+                }
+                self.emit(I::I32Const(slot));
+                self.store_result(dest, u32_s)
+            }
             Intrinsic::Notify => {
                 let import = self.calls.borrow_mut().import("notify");
                 for a in args {

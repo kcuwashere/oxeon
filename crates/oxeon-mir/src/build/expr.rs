@@ -85,7 +85,8 @@ impl Builder<'_> {
 
     /// The temporaries made since `first` (locals, block) that hold a call's
     /// result, or a copy of one, and that nothing drops: they end with the
-    /// statement too. (Not a constant's: Rust promotes `&5` to a static.)
+    /// statement too, as do those a `&mut` borrows (`v.push(&mut 0)`).
+    /// (Not a promoted constant's: `&5` borrows no temporary.)
     fn computed_temps(&self, first: (usize, usize), value: &Operand) -> Vec<Local> {
         let (locals, block) = first;
         let ours = |l: Local| {
@@ -109,6 +110,7 @@ impl Builder<'_> {
                 _ => None,
             })
             .collect();
+        out.extend(self.mut_ref_temps.iter().copied().filter(|&l| ours(l)));
         for b in blocks {
             for Statement::Assign(dest, rvalue) in &b.statements {
                 if let Rvalue::Use(Operand::Copy(from)) = rvalue
@@ -1500,10 +1502,60 @@ impl Builder<'_> {
                     self.writing = saved;
                     return r;
                 }
+                // `&5`, `&(K * 2)`, `&mut []`: promoted to a `'static`.
+                if self.promotable_ref(m, expr) {
+                    let saved = std::mem::replace(&mut self.writing, false);
+                    let v = self.expr(expr);
+                    self.writing = saved;
+                    let mut v = v?;
+                    // A constant codegen keeps in memory (an `i128`) is
+                    // given a place to copy it from.
+                    if let Operand::Const(c) = &v
+                        && !matches!(
+                            c.ty,
+                            Ty::Float(_)
+                                | Ty::Bool
+                                | Ty::Char
+                                | Ty::Unit
+                                | Ty::Int(
+                                    IntTy::I8
+                                        | IntTy::I16
+                                        | IntTy::I32
+                                        | IntTy::I64
+                                        | IntTy::Isize
+                                        | IntTy::U8
+                                        | IntTy::U16
+                                        | IntTy::U32
+                                        | IntTy::U64
+                                        | IntTy::Usize
+                                )
+                        )
+                    {
+                        let vty = self.ty(expr)?;
+                        v = self.rvalue_temp(vty, Rvalue::Use(v));
+                    }
+                    let r = self.temp(ty);
+                    let target = self.new_block();
+                    self.terminate(Terminator::Intrinsic {
+                        kind: crate::Intrinsic::Promoted,
+                        args: vec![v],
+                        dest: Place::local(r),
+                        target,
+                    });
+                    self.current = target;
+                    return Ok(Operand::Copy(Place::local(r)));
+                }
+                let before = self.locals.len();
                 let saved = std::mem::replace(&mut self.writing, m);
                 let place = self.place_or_temp(expr);
                 self.writing = saved;
                 let place = place?;
+                if m && place.projection.is_empty()
+                    && place.local.index() >= before
+                    && !self.extended.contains_key(&strip_parens(expr).span)
+                {
+                    self.mut_ref_temps.push(place.local);
+                }
                 Ok(self.rvalue_temp(ty, Rvalue::Ref(m, place)))
             }
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, ty),
@@ -2323,6 +2375,106 @@ fn binds_by_ref(p: &ast::Pat) -> bool {
             .iter()
             .any(|f| f.pat.as_ref().is_some_and(binds_by_ref)),
         PatKind::Ref { pat, .. } | PatKind::Paren(pat) => binds_by_ref(pat),
+        _ => false,
+    }
+}
+
+impl Builder<'_> {
+    /// Whether `&e` (`&mut e` when `m`) is one rustc promotes to a
+    /// `'static` (constant promotion): `&mut` only of an empty array (of any type), `&`
+    /// of a literal, a `const` (or a primitive type's, `i32::MAX`), and
+    /// unary and binary operators, casts, tuples and arrays of those, on
+    /// types without interior mutability or drop glue (primitives, `&str`
+    /// and tuples and arrays of them, before generic arguments are put in:
+    /// a `T` could be anything). Not `&&`/`||` (branches), and `/`/`%`
+    /// only by a nonzero literal, as rustc; struct literals, blocks and
+    /// calls aren't promoted here (rustc promotes some: a false refusal,
+    /// never a false acceptance).
+    fn promotable_ref(&self, m: bool, e: &ast::Expr) -> bool {
+        let e = strip_parens(e);
+        // An empty array of any type (rustc's qualifs are the elements').
+        if matches!(&e.kind, ExprKind::Array(elems) if elems.is_empty()) {
+            return true;
+        }
+        !m && self.promotable(e)
+    }
+
+    fn promotable(&self, e: &ast::Expr) -> bool {
+        // Unsubstituted: a type parameter isn't plain.
+        let plain_ty = |span: Span| self.types.expr_types.get(&span).is_some_and(plain);
+        let e = strip_parens(e);
+        if !plain_ty(e.span) {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Lit(_) => true,
+            ExprKind::Path(path) if int_limit(path).is_some() => true,
+            ExprKind::Path(path) => {
+                let Some(def) = self.path_def(path) else {
+                    return false;
+                };
+                match self.res.def(def).kind {
+                    DefKind::Const => true,
+                    // `i32::MAX`, not `T::MAX` or `Self::MAX`.
+                    DefKind::AssocConst => {
+                        path.qself.is_none()
+                            && path.segments.len() == 2
+                            && PRIMITIVES.contains(&path.segments[0].ident.name.as_str())
+                    }
+                    _ => false,
+                }
+            }
+            ExprKind::Unary {
+                op: UnaryOp::Neg | UnaryOp::Not,
+                expr,
+            } => !self.types.operator_methods.contains_key(&e.span) && self.promotable(expr),
+            ExprKind::Binary { op, lhs, rhs } => {
+                let divisor_ok = match op {
+                    BinaryOp::And | BinaryOp::Or => false,
+                    BinaryOp::Div | BinaryOp::Rem => matches!(
+                        &strip_parens(rhs).kind,
+                        ExprKind::Lit(lit) if lit.kind == LitKind::Int
+                            && oxeon_syntax::lit::parse_int(&lit.text).is_some_and(|n| n != 0)
+                    ),
+                    _ => true,
+                };
+                divisor_ok
+                    && !self.types.operator_methods.contains_key(&e.span)
+                    && self.promotable(lhs)
+                    && self.promotable(rhs)
+            }
+            ExprKind::Cast { expr, .. } => {
+                let scalar = |t: Option<&Ty>| {
+                    matches!(t, Some(Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char))
+                };
+                scalar(self.types.expr_types.get(&e.span))
+                    && scalar(self.types.expr_types.get(&strip_parens(expr).span))
+                    && self.promotable(expr)
+            }
+            ExprKind::Tuple(elems) | ExprKind::Array(elems) => {
+                elems.iter().all(|x| self.promotable(x))
+            }
+            ExprKind::ArrayRepeat { value, .. } => self.promotable(value),
+            _ => false,
+        }
+    }
+}
+
+/// The primitive types whose associated constants (`i32::MAX`) a promoted
+/// `&` may name.
+const PRIMITIVES: &[&str] = &[
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32",
+    "f64", "bool", "char",
+];
+
+/// A type a promoted constant may have: no interior mutability, no drop
+/// glue, no type parameter.
+fn plain(t: &Ty) -> bool {
+    match t {
+        Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit => true,
+        Ty::Ref(false, inner) => matches!(&**inner, Ty::Str),
+        Ty::Tuple(elems) => elems.iter().all(plain),
+        Ty::Array(elem, _) => plain(elem),
         _ => false,
     }
 }

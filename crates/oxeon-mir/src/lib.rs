@@ -876,6 +876,12 @@ pub enum Intrinsic {
     /// A reference to a `static` (no arguments): its value has a place of
     /// its own in memory, set by its initializer the first time it's used.
     Static(DefId),
+    /// A `&` of a constant expression (`&5`, `&[1, 2]`, `&mut []`),
+    /// promoted to a `'static` as in Rust: the value (the argument) is
+    /// written to a place of its own in memory, not the frame, and the
+    /// result (a reference) points there. It borrows no local, so it lives
+    /// as long as anything holds it (`fn f() -> &'static i32 { &5 }`).
+    Promoted,
     /// Whether a panic is unwinding.
     Panicking,
     /// Something the file doesn't define (a name from the game, a method
