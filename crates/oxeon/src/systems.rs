@@ -1655,6 +1655,14 @@ impl Call<'_, '_, '_, '_, '_> {
             ..
         } = prepared;
         instance.set_methods(None);
+        // One step budget for all the walks copying what the call left
+        // (observers' and its own captures, kept resources, `Local`s,
+        // `Arc` blocks, components owning memory), within what a call
+        // may keep: the mod's cap, and the captures' rooms.
+        let _walks = crate::captures::CallWalks::begin(
+            crate::components::KeptBytes::cap(m.runtime.config().max_memory_bytes)
+                .saturating_add(2 * crate::events::MAX_CAPTURE_BYTES),
+        );
         // (Never more than it drew.)
         m.return_fuel(frame, instance.remaining_fuel().min(fuel));
         if let Err(e) = result {

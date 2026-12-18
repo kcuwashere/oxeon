@@ -755,6 +755,8 @@ fn keep_system_captures(world: &World, m: &LoadedMod, instance: &mut ModInstance
     let cap = crate::components::KeptBytes::cap(memory);
     let registry = world.resource::<AppTypeRegistry>().read();
     let mut kept = HashMap::new();
+    // One step budget for all their walks.
+    let _walks = crate::captures::CallWalks::begin(cap);
     // What they own together, against the mod's cap: once past it, the
     // rest aren't copied either.
     let mut total = 0usize;
@@ -938,6 +940,8 @@ fn keep_inserted(
     let mut mem = crate::heap::Live::new(instance, memory, &m.handles, &registry);
     let mut rooms = Vec::new();
     let mut total = 0usize;
+    // One step budget for all their walks.
+    let _walks = crate::captures::CallWalks::begin(cap);
     for (i, call) in calls.iter().enumerate() {
         let HostCall::InsertResource { ty, bytes } = call else {
             continue;

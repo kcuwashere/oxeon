@@ -907,25 +907,118 @@ pub(crate) fn save_sharing(
     walk(shape, None, 0, root, mem, room, too_much, Some(arcs))
 }
 
-/// The steps a walk may take with an image of `bytes` bytes so far, in a
-/// room of `room` (a step is a value at an offset): a few per byte, and
-/// some for structs nesting around the first pointer, however large the
-/// room. A walk of the compiler's shapes takes fewer, a value pointing to
-/// memory taking 4 bytes at least; a tampered shape naming many nodes
-/// over a few bytes stops there, so the host's work stays in proportion
-/// to what it copies, which fuel doesn't pay for.
-fn walk_steps(bytes: usize, room: usize) -> usize {
-    const PER_BYTE: usize = 16;
-    const NESTING: usize = 4096;
+/// The steps a call's walks may take together, having copied `bytes`
+/// bytes so far, with `ceiling` bytes the most it may copy (a step is a
+/// value at an offset): a few per byte, and some for structs nesting
+/// around the first pointer, never more than a few per byte of the
+/// ceiling. A walk of the compiler's shapes takes fewer, a value
+/// pointing to memory taking 4 bytes at least; a tampered shape naming
+/// many nodes over a few bytes stops there, so the host's work stays in
+/// proportion to what it copies, which fuel doesn't pay for.
+fn walk_steps(bytes: usize, ceiling: usize) -> usize {
+    const PER_BYTE: usize = 4;
+    const NESTING: usize = 64 << 10;
     bytes
         .saturating_mul(PER_BYTE)
         .saturating_add(NESTING)
-        .min(room.saturating_mul(4))
+        .min(ceiling.saturating_mul(4))
 }
 
-/// The walk of [`save_within`] from `shape`'s node `start`.
+/// What a call's walks took so far: the steps, the bytes they copied,
+/// and the most they may copy together ([`CallWalks`]).
+#[derive(Clone, Copy)]
+struct CallSteps {
+    steps: usize,
+    bytes: usize,
+    ceiling: usize,
+}
+
+thread_local! {
+    static CALL_STEPS: std::cell::Cell<Option<CallSteps>> = const { std::cell::Cell::new(None) };
+}
+
+/// One budget for all the walks of a call (the values, `Local`s, kept
+/// resources, captures and `Arc` blocks it leaves): while one lives, each
+/// walk has the steps and the room the walks before it left, not a
+/// budget of its own, so the host's work for a call stays within a few
+/// steps per byte of `ceiling` however many values a tampered module
+/// gives. One begun while another lives is the same budget.
+pub(crate) struct CallWalks(bool);
+
+impl CallWalks {
+    pub(crate) fn begin(ceiling: usize) -> Self {
+        CALL_STEPS.with(|c| match c.get() {
+            Some(_) => CallWalks(false),
+            None => {
+                c.set(Some(CallSteps {
+                    steps: 0,
+                    bytes: 0,
+                    ceiling,
+                }));
+                CallWalks(true)
+            }
+        })
+    }
+
+    /// The steps the call's walks took so far.
+    #[cfg(test)]
+    fn steps() -> usize {
+        CALL_STEPS.with(|c| c.get().map_or(0, |c| c.steps))
+    }
+}
+
+impl Drop for CallWalks {
+    fn drop(&mut self) {
+        if self.0 {
+            CALL_STEPS.with(|c| c.set(None));
+        }
+    }
+}
+
+/// [`walk_within`], with the steps and room the call's walks left
+/// ([`CallWalks`]), or a budget of its own outside one.
 #[allow(clippy::too_many_arguments)]
 fn walk(
+    shape: &HeapShape,
+    shared: Option<Arc<HeapShape>>,
+    start: u32,
+    root: Vec<u8>,
+    mem: &mut dyn Memory,
+    room: usize,
+    too_much: &dyn Fn() -> String,
+    arcs: Option<(&mut ArcSave, &ArcPlaced)>,
+) -> Result<Image, String> {
+    let call = CALL_STEPS.with(|c| c.get());
+    let mut budget = call.unwrap_or(CallSteps {
+        steps: 0,
+        bytes: 0,
+        ceiling: room,
+    });
+    let room = room.min(budget.ceiling.saturating_sub(budget.bytes));
+    let image = walk_within(
+        shape,
+        shared,
+        start,
+        root,
+        mem,
+        room,
+        too_much,
+        arcs,
+        &mut budget,
+    );
+    if call.is_some() {
+        if let Ok(image) = &image {
+            budget.bytes = budget.bytes.saturating_add(image.room());
+        }
+        CALL_STEPS.with(|c| c.set(Some(budget)));
+    }
+    image
+}
+
+/// The walk of [`save_within`] from `shape`'s node `start`, taking its
+/// steps from `budget`.
+#[allow(clippy::too_many_arguments)]
+fn walk_within(
     shape: &HeapShape,
     mut shared: Option<Arc<HeapShape>>,
     start: u32,
@@ -934,6 +1027,7 @@ fn walk(
     room: usize,
     too_much: &dyn Fn() -> String,
     mut arcs: Option<(&mut ArcSave, &ArcPlaced)>,
+    budget: &mut CallSteps,
 ) -> Result<Image, String> {
     if root.len() > room {
         return Err(too_much());
@@ -944,16 +1038,17 @@ fn walk(
     }
     // Each step is a value at an offset; a struct inside another starts
     // where its first field does, so a few steps per byte at most. The
-    // steps are bounded by the bytes the image holds so far, not by the
-    // room: a tampered shape over a few bytes stops after a few steps.
-    let mut steps = 0usize;
+    // steps are bounded by the bytes the call's walks copied so far, not
+    // by the room: a tampered shape over a few bytes stops after a few
+    // steps, and so do many of them in one call.
     // What the `Vec`s of empty values hold, counted as
     // [`EMPTY_ELEMENT_COST`] bytes each.
     let mut empty = 0usize;
     let mut work = Work::new(room, start);
     while let Some((node, at)) = work.pop() {
-        steps += 1;
-        if steps > walk_steps(image.room(), room) {
+        budget.steps = budget.steps.saturating_add(1);
+        let copied = budget.bytes.saturating_add(image.room());
+        if budget.steps > walk_steps(copied, budget.ceiling) {
             return Err("the captures' shape doesn't end".to_owned());
         }
         let node = shape
@@ -2008,7 +2103,7 @@ mod tests {
         let e =
             save_within(&shape, vec![0; 8], &mut mem, MAX_CAPTURE_BYTES, &too_much).unwrap_err();
         assert!(e.contains("doesn't end"), "{e}");
-        assert!(walk_steps(8, MAX_CAPTURE_BYTES) < 5000);
+        assert!(walk_steps(8, MAX_CAPTURE_BYTES) < 70_000);
         // The compiler's shapes walk as before: a `Vec<String>` of many.
         let (n, each) = (100_000usize, 3usize);
         let mut bytes = vec![b'x'; n * each];
@@ -2043,6 +2138,96 @@ mod tests {
         };
         let image = save_within(&shape, root, &mut mem, 16 << 20, &too_much).unwrap();
         assert_eq!(image.relocs.len(), n + 1);
+    }
+
+    /// Many values in one call, each a tampered shape unfolding many
+    /// nodes that copy nothing: the call's walks share one step budget,
+    /// so the call's steps stay within a few per byte it copied, not a
+    /// budget per value; and each walk has only the room the walks before
+    /// it left. A legal large state (two 8 MiB `Vec<u8>`s) still saves.
+    #[test]
+    fn a_calls_walks_share_one_step_budget() {
+        let ceiling = (16 << 20) + 2 * MAX_CAPTURE_BYTES;
+        // Fields of fields over 8 bytes, many times.
+        let fields = HeapShape {
+            nodes: vec![
+                HeapNode::Fields(vec![(0, 1); 2000]),
+                HeapNode::Fields(vec![(0, 2); 2000]),
+                HeapNode::Fields(Vec::new()),
+            ],
+        };
+        fields.check().unwrap();
+        {
+            let _walks = CallWalks::begin(ceiling);
+            let mut mem = crate::heap::Bytes {
+                base: 0,
+                bytes: Vec::new(),
+                left: 0,
+            };
+            for _ in 0..1000 {
+                let e = save_within(&fields, vec![0; 8], &mut mem, ceiling, &too_much).unwrap_err();
+                assert!(e.contains("doesn't end"), "{e}");
+            }
+            let steps = CallWalks::steps();
+            assert!(steps <= walk_steps(8, ceiling) + 1000, "{steps} steps");
+        }
+        // A `Vec<u8>` whose element unfolds 16 nodes per byte, copied
+        // in full: stops at a few steps per byte copied.
+        let n = 1 << 20;
+        let mut nodes = vec![HeapNode::Vec {
+            size: 1,
+            align: 1,
+            elem: Some(1),
+        }];
+        for i in 1..16 {
+            nodes.push(HeapNode::Fields(vec![(0, i + 1)]));
+        }
+        nodes.push(HeapNode::Fields(Vec::new()));
+        let chain = HeapShape { nodes };
+        chain.check().unwrap();
+        let vec_root = |len: usize| {
+            let mut root = Vec::new();
+            for w in [0u32, len as u32, len as u32] {
+                root.extend(w.to_le_bytes());
+            }
+            root
+        };
+        {
+            let _walks = CallWalks::begin(ceiling);
+            let mut mem = crate::heap::Bytes {
+                base: 0,
+                bytes: vec![1; n],
+                left: usize::MAX,
+            };
+            for _ in 0..4 {
+                let e = save_within(&chain, vec_root(n), &mut mem, ceiling, &too_much).unwrap_err();
+                assert!(e.contains("doesn't end"), "{e}");
+            }
+            let steps = CallWalks::steps();
+            assert!(steps <= walk_steps(n + 64, ceiling) + 4, "{steps} steps");
+        }
+        // Legal: two 8 MiB `Vec<u8>`s in one call save; a third value
+        // has only the room they left.
+        let plain = HeapShape {
+            nodes: vec![HeapNode::Vec {
+                size: 1,
+                align: 1,
+                elem: None,
+            }],
+        };
+        let big = 8 << 20;
+        let _walks = CallWalks::begin(ceiling);
+        let mut mem = crate::heap::Bytes {
+            base: 0,
+            bytes: vec![7; big],
+            left: usize::MAX,
+        };
+        for _ in 0..2 {
+            let image = save_within(&plain, vec_root(big), &mut mem, 16 << 20, &too_much).unwrap();
+            assert_eq!(image.bytes.len(), 12 + big);
+        }
+        let e = save_within(&plain, vec_root(big), &mut mem, 16 << 20, &too_much).unwrap_err();
+        assert_eq!(e, too_much());
     }
 
     /// A `HashMap<(), ()>` claiming more slots than the room: refused
