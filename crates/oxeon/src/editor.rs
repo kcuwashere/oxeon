@@ -27,6 +27,18 @@ pub const MAX_CALLS_PER_FRAME: usize = 64;
 /// waits for a game is cut at the core's own timeout for plugins' calls.)
 pub const MAX_TIME_PER_FRAME: Duration = Duration::from_millis(100);
 
+/// The calls the editor answers from its own memory, never waiting for a
+/// game: made once a plugin's calls have spent [`MAX_TIME_PER_FRAME`],
+/// they still run (they count among [`MAX_CALLS_PER_FRAME`]), so a command
+/// whose edits spent the frame's time still reads its arguments, gives its
+/// answer and sets the selection.
+pub const UNTIMED_CALLS: [&str; 4] = [
+    "command.args",
+    "command.reply",
+    "selection.get",
+    "selection.set",
+];
+
 /// What answers plugins' editor calls: the editor's core, as a resource.
 /// For the length of a plugin's call it's moved out of the resource (the
 /// runtime holds it: no borrow to keep) and its `Default` stands in, which
@@ -158,7 +170,7 @@ impl<R: EditorHost> EditorCall for Lent<R> {
                 ),
             );
         }
-        if self.used.time >= MAX_TIME_PER_FRAME {
+        if self.used.time >= MAX_TIME_PER_FRAME && !untimed(request) {
             return oxeon_runtime::editor_error(
                 "too_slow",
                 &format!(
@@ -172,6 +184,16 @@ impl<R: EditorHost> EditorCall for Lent<R> {
         self.used.time += started.elapsed();
         response
     }
+}
+
+/// Whether `request` is one of [`UNTIMED_CALLS`].
+fn untimed(request: &[u8]) -> bool {
+    let Ok(message) = serde_json::from_slice::<serde_json::Value>(request) else {
+        return false;
+    };
+    message["call"]
+        .as_str()
+        .is_some_and(|call| UNTIMED_CALLS.contains(&call))
 }
 
 fn run_with<R: EditorHost>(

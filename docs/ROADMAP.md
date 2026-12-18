@@ -579,7 +579,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Selecting from the hierarchy (a row pressed sets the selection, the selected rows show it) and editing numbers in the inspector (`-` and `+` through `world.set` and the edit log, `editor::world::set`); tested headless against dodge
 - [x] Text fields for plugins (`editor::TextField`, the core editing and drawing it, `editor::TextSubmitted` on Enter; no keys reach plugins) and editing strings, numbers and bools in the inspector by typing; tested headless against dodge
 - [x] Spawning entities from plugins: world.spawn, undone by a despawn in the edit log
-- [ ] Example plugins to copy and change: a duplicate tool (world.get, then world.spawn), then a keymap plugin
+- [x] The duplicate tool as an example plugin (`editor/examples/duplicate`): the command `:duplicate` copies each selected entity with `world.get`, then `world.spawn` (less what spawn refuses, `ChildOf` kept), one edit-log entry per copy, the copies selected; tested headless against dodge
+- [ ] A keymap plugin, as an example to copy and change
 - [x] The hierarchy example pages through all of a game's entities across frames (500 a frame, collected in the plugin; the tree is built once when the last page is in, the panel showing the last complete tree meanwhile; tested against a 1,200-entity game)
 - [x] Long lists within one call's fuel: `world.entities`, `log.list` and `selection.get` in pages (`offset`, `limit`, at most 500 rows, about 6 million of a call's 10 million fuel; `truncated` counts the rest), `entities_page`, `list_page` and `get_page` in the `editor` library; a plugin reads 1,200 entities in three pages
 - [x] The oxeon.dev/editor/ section (what the editor is, running it, attaching a game, the window and its keys; writing plugins from the examples; the API page rendered from `docs/editor/API.md`)
