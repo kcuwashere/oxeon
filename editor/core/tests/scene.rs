@@ -501,7 +501,7 @@ fn a_kept_resource_edit_is_in_the_next_run() {
     assert_eq!(
         entry,
         json!({
-            "n": 1, "session": 1, "resource": "scene::Speed",
+            "n": 1, "kind": "set", "session": 1, "resource": "scene::Speed",
             "old": 2.5, "new": 4, "state": "applied",
         })
     );

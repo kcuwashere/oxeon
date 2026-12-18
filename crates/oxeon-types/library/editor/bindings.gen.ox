@@ -1696,11 +1696,13 @@ pub struct SessionLost {
 #[derive(Debug)]
 pub struct EditApplied {
     pub n: u32,
+    pub kind: String,
 }
 /// The game's `EditReverted`.
 #[derive(Debug)]
 pub struct EditReverted {
     pub n: u32,
+    pub kind: String,
 }
 /// The game's `EventsDropped`.
 #[derive(Debug)]

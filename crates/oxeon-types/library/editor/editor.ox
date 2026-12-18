@@ -282,6 +282,24 @@ pub mod world {
         super::call(&super::message("world.set", fields))
     }
 
+    /// `world.spawn`: spawns an entity in the game attached as `session`
+    /// with `components`, an object of full type paths to values in the
+    /// JSON `world.get` reads them in, and records the spawn in the edit
+    /// log, where `log.revert` despawns it: the entity, as
+    /// `Entity::to_bits` (an entity of the game's, not the editor's).
+    /// Refused (`bad_argument`, nothing spawned): no components, a stable
+    /// id, `Children`, or a component the game can't make. Needs `edit`.
+    pub fn spawn(session: u32, components: Json) -> Result<u64, Error> {
+        let entry = super::call(&super::message(
+            "world.spawn",
+            vec![
+                ("session".to_string(), Json::Number(session.to_string())),
+                ("components".to_string(), components),
+            ],
+        ))?;
+        Ok(entry.get("entity").and_then(|e| e.as_u64()).unwrap_or(0))
+    }
+
     /// `world.get_resource`: the resource `resource` (a full type path) of
     /// the game attached as `session`, `{ resource, value }`. Needs `read`.
     pub fn get_resource(session: u32, resource: &str) -> Result<Json, Error> {

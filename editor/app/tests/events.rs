@@ -160,11 +160,11 @@ fn attached(e: On<SessionAttached>) {
 }
 
 fn applied(e: On<editor::EditApplied>) {
-    info!("applied {}", e.n);
+    info!("applied {} {}", e.n, e.kind);
 }
 
 fn reverted(e: On<EditReverted>) {
-    info!("reverted {}", e.n);
+    info!("reverted {} {}", e.n, e.kind);
 }
 
 fn detached(e: On<SessionDetached>) {
@@ -247,7 +247,7 @@ fn observers_hear_edits_by_the_user_and_by_plugins() {
         run.reports
     );
     run.frames(1);
-    assert_eq!(run.heard("listener"), ["attached 1", "applied 1"]);
+    assert_eq!(run.heard("listener"), ["attached 1", "applied 1 set"]);
     assert_eq!(run.heard("writer"), ["in_event", "set", "heard 1"]);
 
     run.line("set #player events::Score 9");
@@ -258,9 +258,9 @@ fn observers_hear_edits_by_the_user_and_by_plugins() {
         run.heard("listener"),
         [
             "attached 1",
-            "applied 1",
-            "applied 2",
-            "reverted 2",
+            "applied 1 set",
+            "applied 2 set",
+            "reverted 2 set",
             "detached 1"
         ]
     );
@@ -348,7 +348,7 @@ fn plugins_cannot_trigger_core_events() {
         &root,
         "forger",
         &["read"],
-        "use bevy::prelude::*;\n\nfn forge(mut commands: Commands) {\n    commands.trigger(EditApplied { n: 99 });\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, forge);\n}\n",
+        "use bevy::prelude::*;\n\nfn forge(mut commands: Commands) {\n    commands.trigger(EditApplied { n: 99, kind: \"set\".to_string() });\n}\n\npub fn plugin(app: &mut App) {\n    app.add_systems(Update, forge);\n}\n",
     );
     let mut run = Run::start(editor);
     run.frames(2);
@@ -405,7 +405,7 @@ fn a_flood_is_spread_over_frames_and_bounded() {
     // Every event kept, in order, each once: the first edits, the newest
     // dropped (7 as they came, 1 for the detach), and the detach.
     let mut expected = vec!["attached 1".to_owned()];
-    expected.extend((1..=MAX_QUEUED_EVENTS - 2).map(|n| format!("applied {n}")));
+    expected.extend((1..=MAX_QUEUED_EVENTS - 2).map(|n| format!("applied {n} set")));
     expected.push("detached 1".to_owned());
     assert_eq!(run.heard("listener"), expected);
     assert_eq!(run.heard("dropped"), ["dropped 8"]);
@@ -435,11 +435,11 @@ fn a_failing_observer_stops_no_other() {
     for n in 1..=3 {
         run.line(&format!("set #player events::Score {n}"));
         run.frames(1);
-        expected.push(format!("applied {n}"));
+        expected.push(format!("applied {n} set"));
     }
     run.line("revert 3");
     run.frames(2);
-    expected.push("reverted 3".to_owned());
+    expected.push("reverted 3 set".to_owned());
     assert_eq!(run.heard("listener"), expected, "{:?}", run.reports);
     let failed = |name: &str| {
         run.reports
@@ -570,7 +570,7 @@ pub fn plugin(app: &mut App) {
     run.line("set #player events::Score 9");
     run.frames(2);
     // The core's observer never hears the plugins' own triggers (5, 7).
-    assert_eq!(run.heard("listener"), ["attached 1", "applied 1"]);
+    assert_eq!(run.heard("listener"), ["attached 1", "applied 1 set"]);
     for (name, _, own) in plugins {
         let heard = run.heard(name);
         assert!(!heard.is_empty(), "{name}: {:?}", run.reports);

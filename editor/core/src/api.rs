@@ -171,13 +171,39 @@ pub enum EditState {
     Unverified,
 }
 
-/// One entry of the edit log: what `world.set` changed, from what, to what.
-/// An edit of a component has `entity` and `component`; one of a resource,
-/// `resource`.
+/// What an entry of the edit log did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EditKind {
+    /// `world.set`: a value written.
+    #[default]
+    Set,
+    /// `world.spawn`: an entity spawned; reverting it despawns the entity.
+    Spawn,
+}
+
+impl EditKind {
+    /// As the entry and the events name it: `set`, `spawn`.
+    pub fn name(self) -> &'static str {
+        match self {
+            EditKind::Set => "set",
+            EditKind::Spawn => "spawn",
+        }
+    }
+}
+
+/// One entry of the edit log: what `world.set` changed, from what, to what,
+/// or the entity `world.spawn` spawned. An edit of a component has
+/// `entity` and `component`; one of a resource, `resource`; a spawn,
+/// `entity` (the entity spawned last), its components in `new` and `old`
+/// null.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogEntry {
     /// From 1, never reused in one run of the editor.
     pub n: u32,
+    /// `set` or `spawn` (entries without it are `set`s).
+    #[serde(default)]
+    pub kind: EditKind,
     pub session: SessionId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity: Option<u64>,
@@ -353,6 +379,13 @@ pub enum Call {
         field: Option<String>,
         value: Value,
     },
+    /// Spawns an entity with `components`, by full type path, in the
+    /// JSON `world.get` reads them in.
+    #[serde(rename = "world.spawn")]
+    WorldSpawn {
+        session: SessionId,
+        components: Map<String, Value>,
+    },
     #[serde(rename = "log.list")]
     LogList {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -476,6 +509,7 @@ impl Call {
             | Call::LogList { .. }
             | Call::LogReplayState => &[Read],
             Call::WorldSet { .. }
+            | Call::WorldSpawn { .. }
             | Call::LogRevert { .. }
             | Call::LogRevertAll
             | Call::LogReplay { .. }

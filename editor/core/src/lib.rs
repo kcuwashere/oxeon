@@ -826,6 +826,69 @@ impl Editor {
         self.edit(index, session, place, None, whole, field, value)
     }
 
+    /// `world.spawn`: spawns an entity with `components` (full type path
+    /// to value, as `world.get` reads them) and records the spawn in the
+    /// log, where reverting it despawns the entity. After the game's next
+    /// frame the entity is looked for: if the game despawned it, the entry
+    /// is `overwritten`.
+    pub fn spawn(
+        &mut self,
+        session: SessionId,
+        components: serde_json::Map<String, Value>,
+    ) -> Result<LogEntry, ApiError> {
+        self.not_in_event("`world.spawn`")?;
+        let index = self.writable(session)?;
+        self.not_replaying(session)?;
+        spawnable(&components)?;
+        let bits = self.spawn_entity(index, &components).map_err(|error| {
+            // The game couldn't make the components (a type it doesn't
+            // register, a value that isn't the type's): nothing spawned.
+            if error.code == "game_error" {
+                ApiError::new("bad_argument", printable(&error.message))
+            } else {
+                error
+            }
+        })?;
+        let k = self.log.len();
+        let n = k as u32 + 1;
+        self.log.push(LogEntry {
+            n,
+            kind: EditKind::Spawn,
+            session,
+            entity: Some(bits),
+            id: None,
+            component: None,
+            resource: None,
+            field: None,
+            old: Value::Null,
+            new: Value::Object(components),
+            state: EditState::Applied,
+            warning: None,
+            kept: false,
+        });
+        self.events.push(Event::EditApplied {
+            n,
+            kind: EditKind::Spawn,
+        });
+        self.check(k, index);
+        Ok(self.log[k].clone())
+    }
+
+    /// Spawns an entity with `components` in a session's game: its bits.
+    fn spawn_entity(
+        &mut self,
+        index: usize,
+        components: &serde_json::Map<String, Value>,
+    ) -> Result<u64, ApiError> {
+        let spawned = self.brp(index, SPAWN_METHOD, json!({ "components": components }))?;
+        spawned["entity"].as_u64().ok_or_else(|| {
+            ApiError::new(
+                "game_error",
+                format!("{SPAWN_METHOD}: the answer names no entity"),
+            )
+        })
+    }
+
     /// Writes `value` at `field` of `whole`, the value at `place`, and
     /// records the edit.
     #[allow(clippy::too_many_arguments)]
@@ -853,6 +916,7 @@ impl Editor {
         };
         self.log.push(LogEntry {
             n: k as u32 + 1,
+            kind: EditKind::Set,
             session,
             entity,
             id,
@@ -865,7 +929,10 @@ impl Editor {
             warning: None,
             kept: false,
         });
-        self.events.push(Event::EditApplied { n: k as u32 + 1 });
+        self.events.push(Event::EditApplied {
+            n: k as u32 + 1,
+            kind: EditKind::Set,
+        });
         self.check(k, index);
         Ok(self.log[k].clone())
     }
@@ -875,16 +942,28 @@ impl Editor {
     /// the game removed since counts as overwritten too. If the check
     /// itself fails, the write stands but is unverified.
     fn check(&mut self, k: usize, index: usize) {
-        let place = Place::of(&self.log[k]);
-        let field = self.log[k].field.clone();
-        let field = field.as_deref();
-        let checked = self
-            .next_frame(index)
-            .and_then(|()| match self.value_at(index, &place) {
-                Ok(mut read) => Ok(at(&mut read, field).is_ok_and(|v| same(v, &self.log[k].new))),
-                Err(error) if gone(&error) => Ok(false),
-                Err(error) => Err(error),
-            });
+        let checked = match self.log[k].kind {
+            // A spawn holds while the entity is there; its components are
+            // the game's to change from then on.
+            EditKind::Spawn => {
+                let bits = self.log[k].entity.expect("a spawn has its entity");
+                self.next_frame(index)
+                    .and_then(|()| self.exists(index, bits))
+            }
+            EditKind::Set => {
+                let place = Place::of(&self.log[k]);
+                let field = self.log[k].field.clone();
+                let field = field.as_deref();
+                self.next_frame(index)
+                    .and_then(|()| match self.value_at(index, &place) {
+                        Ok(mut read) => {
+                            Ok(at(&mut read, field).is_ok_and(|v| same(v, &self.log[k].new)))
+                        }
+                        Err(error) if gone(&error) => Ok(false),
+                        Err(error) => Err(error),
+                    })
+            }
+        };
         match checked {
             Ok(true) => {}
             Ok(false) => self.log[k].state = EditState::Overwritten,
@@ -930,19 +1009,22 @@ impl Editor {
                 ));
             }
         }
+        let spawn = entry.kind == EditKind::Spawn;
         if let Some(later) = self.log[k + 1..].iter().rev().find(|e| {
             e.state.is_live()
                 && e.session == entry.session
                 && e.entity == entry.entity
-                && e.component == entry.component
-                && e.resource == entry.resource
+                // A spawn's entity: any later edit of it.
+                && (spawn || (e.component == entry.component && e.resource == entry.resource))
         }) {
             return Err(ApiError::new(
                 "later_edit",
                 format!(
                     "edit {} changed the same {} later: revert it first",
                     later.n,
-                    if entry.resource.is_some() {
+                    if spawn {
+                        "entity"
+                    } else if entry.resource.is_some() {
                         "resource"
                     } else {
                         "component"
@@ -951,6 +1033,9 @@ impl Editor {
             ));
         }
         let index = self.writable(entry.session)?;
+        if spawn {
+            return self.despawn_entry(k, index);
+        }
         let place = Place::of(&entry);
         let field = entry.field.as_deref();
         let mut whole = match self.value_at(index, &place) {
@@ -973,8 +1058,44 @@ impl Editor {
         self.write(index, &place, &paths, entry.old)?;
         self.log[k].state = EditState::Reverted;
         self.log[k].warning = None;
-        self.events.push(Event::EditReverted { n });
+        self.events.push(Event::EditReverted {
+            n,
+            kind: EditKind::Set,
+        });
         Ok(self.log[k].clone())
+    }
+
+    /// Reverts a spawn: despawns its entity, if the game still has it.
+    fn despawn_entry(&mut self, k: usize, index: usize) -> Result<LogEntry, ApiError> {
+        let n = self.log[k].n;
+        let bits = self.log[k].entity.expect("a spawn has its entity");
+        if !self.exists(index, bits)? {
+            self.log[k].state = EditState::Overwritten;
+            return Err(ApiError::new(
+                "overwritten",
+                format!(
+                    "the game despawned {}, spawned by edit {n}, since: nothing was despawned",
+                    bevy::display(bits)
+                ),
+            ));
+        }
+        self.brp(index, DESPAWN_METHOD, json!({ "entity": bits }))?;
+        self.log[k].state = EditState::Reverted;
+        self.log[k].warning = None;
+        self.events.push(Event::EditReverted {
+            n,
+            kind: EditKind::Spawn,
+        });
+        Ok(self.log[k].clone())
+    }
+
+    /// Whether a session's game has the entity `bits`.
+    fn exists(&mut self, index: usize, bits: u64) -> Result<bool, ApiError> {
+        match self.component_paths(index, bits) {
+            Ok(_) => Ok(true),
+            Err(error) if gone(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// `log.revert_all`: reverts every applied edit, newest first; the
@@ -1027,6 +1148,15 @@ impl Editor {
                     format!("edit {n} is reverted: there's nothing to keep"),
                 ));
             }
+        }
+        if let (EditKind::Spawn, Some(bits)) = (entry.kind, entry.entity) {
+            return Err(ApiError::new(
+                "no_stable_id",
+                format!(
+                    "edit {n} spawned {}, which has no stable id: a spawn is live only (`scene.move` writes the entity into the scene file)",
+                    bevy::display(bits)
+                ),
+            ));
         }
         let place = Place::of(&entry);
         if let (Place::Component { bits, .. }, None) = (&place, &entry.id) {
@@ -1256,7 +1386,10 @@ impl Editor {
         let mut edits = Vec::new();
         let mut skipped = Vec::new();
         for e in self.log.iter().filter(|e| e.state.is_live()) {
-            if let (Some(bits), None, true) = (e.entity, &e.id, e.session != session) {
+            // (A spawn needs no id: it makes its entity anew.)
+            if let (EditKind::Set, Some(bits), None, true) =
+                (e.kind, e.entity, &e.id, e.session != session)
+            {
                 skipped.push(Skipped {
                     n: e.n,
                     code: "no_stable_id".to_owned(),
@@ -1337,6 +1470,9 @@ impl Editor {
     fn reapply(&mut self, n: u32, session: SessionId, index: usize) -> Result<(), ApiError> {
         let k = n as usize - 1;
         let entry = self.log[k].clone();
+        if entry.kind == EditKind::Spawn {
+            return self.respawn(k, session, index);
+        }
         let place = match Place::of(&entry) {
             Place::Component { bits, component } => {
                 let reference = match &entry.id {
@@ -1361,7 +1497,40 @@ impl Editor {
         e.old = old;
         e.state = EditState::Applied;
         e.warning = None;
-        self.events.push(Event::EditApplied { n });
+        self.events.push(Event::EditApplied {
+            n,
+            kind: EditKind::Set,
+        });
+        self.check(k, index);
+        Ok(())
+    }
+
+    /// Spawns a spawn's entity again, with the components it had: a new
+    /// entity, which the entry names from then on, and so do the later
+    /// entries of the old one in the same game.
+    fn respawn(&mut self, k: usize, session: SessionId, index: usize) -> Result<(), ApiError> {
+        let entry = self.log[k].clone();
+        let components = match &entry.new {
+            Value::Object(components) => components.clone(),
+            _ => unreachable!("a spawn's `new` is its components"),
+        };
+        let bits = self.spawn_entity(index, &components)?;
+        if entry.session == session {
+            for later in &mut self.log[k + 1..] {
+                if later.session == session && later.entity == entry.entity {
+                    later.entity = Some(bits);
+                }
+            }
+        }
+        let e = &mut self.log[k];
+        e.session = session;
+        e.entity = Some(bits);
+        e.state = EditState::Applied;
+        e.warning = None;
+        self.events.push(Event::EditApplied {
+            n: entry.n,
+            kind: EditKind::Spawn,
+        });
         self.check(k, index);
         Ok(())
     }
@@ -1914,6 +2083,10 @@ impl Editor {
                     ));
                 }
             }),
+            Call::WorldSpawn {
+                session,
+                components,
+            } => to_json(self.spawn(session, components)?),
             Call::LogList { offset, limit } => {
                 let (entries, truncated) = page(self.log(), offset, limit);
                 to_json(LogPage { entries, truncated })
@@ -2196,6 +2369,56 @@ const LEFT_OUT: [(&str, &str); 6] = [
     ("bevy_camera::visibility::ViewVisibility", COMPUTED),
 ];
 const HIERARCHY: &str = "it names other entities, which the scene file doesn't have";
+
+/// BRP's methods spawning and despawning an entity (`world.spawn`, and
+/// reverting it).
+const SPAWN_METHOD: &str = "world.spawn_entity";
+const DESPAWN_METHOD: &str = "world.despawn_entity";
+
+/// The components `world.spawn` refuses, with why: the companion's (an
+/// entity's stable id, which names one entity; its marker of Bevy's own
+/// entities), Bevy's marker of its resources, and `Children`, which would
+/// take the entities it lists from their parent (and a despawn of the
+/// copy, reverting it, would despawn them).
+const NOT_SPAWNED: [(&str, &str); 4] = [
+    (
+        STABLE_ID_TYPE_PATH,
+        "a stable id names one entity: `scene.move` gives a spawned entity one",
+    ),
+    (
+        oxeon_editor_protocol::INTERNAL_TYPE_PATH,
+        "it marks Bevy's own entities, for the editor's companion",
+    ),
+    (
+        "bevy_ecs::resource::IsResource",
+        "it marks the entities Bevy keeps resources in",
+    ),
+    (
+        bevy::CHILDREN,
+        "it would take its entities from their parent: spawn each child with `ChildOf`",
+    ),
+];
+
+/// Refuses (`bad_argument`) components `world.spawn` doesn't spawn: none,
+/// or one of [`NOT_SPAWNED`].
+fn spawnable(components: &serde_json::Map<String, Value>) -> Result<(), ApiError> {
+    if components.is_empty() {
+        return Err(ApiError::new(
+            "bad_argument",
+            "`world.spawn` needs at least one component",
+        ));
+    }
+    match NOT_SPAWNED
+        .iter()
+        .find(|(path, _)| components.contains_key(*path))
+    {
+        Some((path, why)) => Err(ApiError::new(
+            "bad_argument",
+            format!("`world.spawn` can't spawn `{path}`: {why}"),
+        )),
+        None => Ok(()),
+    }
+}
 const COMPUTED: &str = "Bevy computes it";
 
 fn replaying(session: SessionId) -> ApiError {
@@ -3064,6 +3287,7 @@ mod tests {
         });
         editor.log.push(LogEntry {
             n: 1,
+            kind: EditKind::Set,
             session: 1,
             entity: Some(0),
             id: Some("a".to_owned()),
