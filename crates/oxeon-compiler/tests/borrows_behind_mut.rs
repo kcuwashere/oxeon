@@ -721,6 +721,26 @@ fn main() { let mut v: Vec<&String> = vec![]; let a = String::from("a"); call(|v
         "x",
         r#"fn main() { let mut c: Vec<&i32> = vec![]; let p = &mut c; let mut f = |x: i32| { p.push(&x); }; f(1); println!("{}", c.len()); }"#,
     ),
+    // `&mut T` is invariant in `T`: every value of `p` points to the same
+    // type, so what was pushed through the first is in the second's too.
+    (
+        "pushed_through_a_reference_then_pointed_elsewhere",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut d: Vec<&i32> = vec![]; let mut p = &mut c; p.push(&a); p = &mut d; a += 1; p.push(&0); println!("{}", d.len()); }"#,
+    ),
+    (
+        "pushed_then_pointed_elsewhere_only_the_new_vec_used",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut d: Vec<&i32> = vec![]; let mut p = &mut c; p.push(&a); p = &mut d; a += 1; println!("{}", d.len()); }"#,
+    ),
+    (
+        "pushed_then_assigned_before_pointing_elsewhere",
+        "E0506",
+        "a",
+        r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut d: Vec<&i32> = vec![]; let mut p = &mut c; p.push(&a); a += 1; p = &mut d; p.push(&0); println!("{}", d.len()); }"#,
+    ),
 ];
 
 #[test]
@@ -1731,4 +1751,14 @@ fn main() { let mut v: Vec<usize> = vec![]; let a = String::from("a"); let n = c
     assert_eq!(run(entry), "b 1\n");
     let read = r#"fn main() { let mut out: Vec<&str> = vec![]; let mut words = vec!["a", "b"]; let w = words.iter().next().unwrap(); out.push(*w); words.push("c"); println!("{:?} {:?}", out, words); }"#;
     assert_eq!(run(read), "[\"a\"] [\"a\", \"b\", \"c\"]\n");
+}
+
+/// Two references to two `Vec`s, each in a variable of its own, and one
+/// pointed elsewhere but not used after, run as in Rust (rustc's output).
+#[test]
+fn a_reference_pointed_elsewhere_lets_go_when_unused() {
+    let own = r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut d: Vec<&i32> = vec![]; { let p = &mut c; p.push(&a); } let p = &mut d; a += 1; p.push(&0); println!("{} {}", d.len(), a); }"#;
+    assert_eq!(run(own), "1 2\n");
+    let unused = r#"fn main() { let mut a = 1; let mut c: Vec<&i32> = vec![]; let mut d: Vec<&i32> = vec![]; let mut p = &mut c; p.push(&a); p = &mut d; p.push(&0); a += 1; println!("{}", a); }"#;
+    assert_eq!(run(unused), "2\n");
 }

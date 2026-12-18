@@ -13,7 +13,7 @@ use oxeon_types::Ty;
 use oxeon_types::fast::{HashMap, HashSet};
 
 use super::{Access, AccessKind, Checker, Loan, Loc};
-use crate::{Local, Rvalue, Statement};
+use crate::{Local, Operand, Rvalue, Statement};
 
 impl Checker<'_> {
     /// The carriers of `loan` that may hold it before and after each
@@ -100,6 +100,48 @@ impl Checker<'_> {
             let ty = self.body.local_ty(c);
             matches!(ty, Ty::Ref(_, inner)
                 if self.stores_through(ty) && self.may_hold_reference(inner))
+        };
+        // A `&mut` carrier assigned more than once points to one type
+        // through all its values (`&mut T` is invariant in `T`): what's
+        // stored through any of them is in each referent from the borrow
+        // on (`p = &mut c; p.push(&a); p = &mut d;` puts `&a` in `d`'s
+        // type too, E0506 on `a += 1` while `d` or `p` is used, as in
+        // rustc).
+        let rebound: Vec<Local> = {
+            let mut whole_assigned: HashMap<Local, usize> = HashMap::default();
+            let mut made: HashMap<Local, Local> = HashMap::default();
+            let mut copied: Vec<(Local, Local)> = Vec::new();
+            for block in &self.body.blocks {
+                for Statement::Assign(dest, rvalue) in &block.statements {
+                    if !dest.projection.is_empty() {
+                        continue;
+                    }
+                    *whole_assigned.entry(dest.local).or_default() += 1;
+                    match rvalue {
+                        Rvalue::Ref(true, place) if place.projection.is_empty() => {
+                            made.insert(dest.local, place.local);
+                        }
+                        Rvalue::Use(Operand::Copy(src)) if src.projection.is_empty() => {
+                            copied.push((dest.local, src.local));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // (`p = &mut d` is `_t = &mut d; p = copy _t`.)
+            let into = made.iter().map(|(c, x)| (*c, *x)).chain(
+                copied
+                    .iter()
+                    .filter_map(|(c, q)| made.get(q).map(|x| (*c, *x))),
+            );
+            into.filter(|(c, x)| {
+                carriers.contains(c)
+                    && opens(*c)
+                    && whole_assigned.get(c) > Some(&1)
+                    && carriers.contains(x)
+            })
+            .map(|(_, x)| x)
+            .collect()
         };
         let put_together = |(b, i): Loc| {
             matches!(
@@ -188,6 +230,7 @@ impl Checker<'_> {
                     state.insert(loan.place.local);
                 }
                 state.extend(shared.iter().copied());
+                state.extend(rebound.iter().copied());
                 let opened: Vec<Local> = carriers
                     .iter()
                     .copied()
