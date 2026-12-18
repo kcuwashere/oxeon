@@ -400,6 +400,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `impl Trait` in returns (`-> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`): the body's type, hidden
 - [ ] `impl Trait` inside a return type (`-> Rc<impl Fn(&str) -> String>`): only a whole `-> impl Trait` is the body's type now, so calling the result is refused (E0618)
 - [x] Closures dropping what they capture by value: a `Fn` or `FnMut` call borrows the closure, a `FnOnce` call (whose body moves a capture out) consumes it
+- [x] A closure moving a capture out refused wherever it must be `Fn` or `FnMut`, not only given to a bounded parameter: returned as `-> impl Fn()`, made a `Box<dyn Fn()>`, `Rc<dyn Fn()>` or `&dyn Fn()`, put in a `Box<dyn FnMut()>` field (accepted before, and a boxed one called twice dropped what it moved twice); rustc's E0525 for a closure held by a variable, E0507 for one written there
 - [x] `std::net::TcpStream` going out (`connect`, `Read`, `Write`, timeouts, `shutdown`, addresses), where `net = { connect = [..] }` grants, through host functions of Oxeon's own (WASI Preview 1 has no connect); `SocketAddr`, `IpAddr`, `Ipv4Addr`, `Ipv6Addr`
 - [x] `std::net::TcpListener` (`bind`, `accept`, `incoming`, `local_addr`), where `net = { listen = [..] }` grants; `Read` and `Write` for `&mut R`
 - [x] `std::net::UdpSocket` (`bind`, `send_to`, `recv_from`, `connect`, `send`, `recv`, peeking, timeouts, options, `try_clone`), bound where `listen` grants and sending where `connect` grants or to whoever it has heard from
