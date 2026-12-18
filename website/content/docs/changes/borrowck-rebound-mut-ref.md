@@ -1,0 +1,1 @@
+- Borrow checker: a `&mut` variable pointed at another value keeps what was stored through it in both values' types, as `&mut T` is invariant in `T`: `p.push(&a); p = &mut d; a += 1;` while `p` or `d` is used later is refused (E0506), as in rustc.
