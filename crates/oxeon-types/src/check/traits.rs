@@ -1860,7 +1860,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             Ty::Param(p) => self.t.copy_params.contains(p),
             // Bevy's `Query` is `Copy` when read-only.
-            Ty::Query(..) => !ty.is_writing_query(),
+            Ty::Query(..) => !ty.query_moves(),
             Ty::Str | Ty::Slice(_) | Ty::Dyn(..) | Ty::Box(_) => false,
             Ty::Closure(..) => self.closure_is(ty, true),
             // Known once the type is: `vec![x; n]` of an `I::Item`.

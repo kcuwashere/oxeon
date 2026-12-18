@@ -952,6 +952,30 @@ fn read_only_queries_are_copies_as_in_bevy() {
     assert_eq!(run(false), native);
 }
 
+/// A `MessageReader` isn't `Copy` in Bevy (copies would share its
+/// cursor), and neither is a query with an item not known to be read-only
+/// (`&mut` nested in a tuple or an `Option`): moved twice, used after a
+/// move, or a closure holding one copied, is rustc's E0382.
+#[test]
+fn readers_and_nested_writing_items_move() {
+    for body in [
+        "mut r: MessageReader<Hit>) { let mut f = move || { let mut n = 0; \
+         for _ in r.read() { n += 1; } n }; let mut g = move || { let mut n = 0; \
+         for _ in r.read() { n += 1; } n }; info!(\"{} {}\", f(), g()); }\n\
+         #[derive(Message)] struct Hit;",
+        "mut r: MessageReader<Hit>) { let mut f = move || { let mut n = 0; \
+         for _ in r.read() { n += 1; } n }; let mut g = f; \
+         info!(\"{} {}\", f(), g()); }\n#[derive(Message)] struct Hit;",
+        "q: Query<(Entity, (&mut Text, &Node))>) { let f = move || q.iter().len(); \
+         info!(\"{} {}\", f(), q.iter().len()); }",
+        "q: Query<Option<&mut Text>>) { let f = move || q.iter().len(); \
+         info!(\"{} {}\", f(), q.iter().len()); }",
+    ] {
+        let (ok, seen) = refused(body);
+        assert!(!ok && seen.contains("error[E0382]: "), "{body}: {seen}");
+    }
+}
+
 /// A writing query used after it's moved into a closure is rustc's E0382.
 #[test]
 fn a_query_used_after_its_move_is_e0382() {

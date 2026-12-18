@@ -393,6 +393,7 @@ pub(crate) fn query_filters(
             QueryFilter::Changed => &mut out.changed,
             QueryFilter::Added => &mut out.added,
             QueryFilter::Other => return Err(refused(component.display(lcx.res))),
+            QueryFilter::Reader | QueryFilter::NotCopy => continue,
         };
         if !matches!(component, Ty::Adt(..)) {
             return Err(refused(format!(

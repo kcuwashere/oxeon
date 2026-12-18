@@ -93,7 +93,7 @@ pub(crate) fn is_copy(res: &Resolution, types: &TypeckResults, ty: &Ty) -> bool 
             // Bevy's read-only `Query` is.
             c.captures.iter().all(|cap| {
                 let ty = cap.stored_ty().subst(&map);
-                !ty.is_writing_query() && is_copy(res, types, &ty)
+                !ty.query_moves() && is_copy(res, types, &ty)
             })
         }),
         // A box owns its value: moved, like Rust's.
@@ -208,8 +208,8 @@ impl Checker<'_> {
             // is rustc's E0382. (A lent query read through its `&Query`, a
             // place ending in a deref, copies that.)
             let ty = self.body.place_ty(place);
-            let moved_query = ty.is_writing_query()
-                && !matches!(place.projection.last(), Some(Projection::Deref));
+            let moved_query =
+                ty.query_moves() && !matches!(place.projection.last(), Some(Projection::Deref));
             let kind = if self.is_copy(&ty) && !moved_query {
                 AccessKind::Read
             } else {

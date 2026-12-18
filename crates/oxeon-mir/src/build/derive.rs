@@ -521,7 +521,7 @@ impl Builder<'_> {
         }
         match ty {
             // Bevy's read-only `Query` is `Copy`: its rows and count.
-            Ty::Query(..) if !ty.is_writing_query() => Ok(Operand::Copy(place)),
+            Ty::Query(..) if !ty.query_moves() => Ok(Operand::Copy(place)),
             Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::Vec) => {
                 self.vec_call("clone", place, None, ty, ty.clone())
             }

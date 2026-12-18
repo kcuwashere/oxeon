@@ -87,6 +87,13 @@ pub enum QueryFilter {
     Changed,
     Added,
     Other,
+    /// Not a filter: marks a `MessageReader<T>` (lowered as a query over
+    /// its messages), which isn't `Copy` (copies would share its cursor).
+    Reader,
+    /// Not a filter: marks a query with an item not known to be read-only
+    /// (anything but `&T`, `Entity`, `Option` and tuples of those), which
+    /// isn't `Copy`, as Bevy's isn't unless its data is `ReadOnlyQueryData`.
+    NotCopy,
 }
 
 impl QueryFilter {
@@ -106,8 +113,13 @@ impl QueryFilter {
             Self::Without => "Without",
             Self::Changed => "Changed",
             Self::Added => "Added",
-            Self::Other => "",
+            Self::Other | Self::Reader | Self::NotCopy => "",
         }
+    }
+
+    /// Whether it marks the query rather than filtering its rows.
+    pub fn is_marker(self) -> bool {
+        matches!(self, Self::Reader | Self::NotCopy)
     }
 }
 
@@ -267,11 +279,15 @@ pub(crate) fn fill_array_lengths(declared: &Ty, actual: &Ty) -> Ty {
 }
 
 impl Ty {
-    /// Whether the type is a query with a `&mut` item: Bevy's `Query` is
-    /// `Copy` and `Clone` only when read-only (two copies of one that
-    /// writes would both write its rows).
-    pub fn is_writing_query(&self) -> bool {
-        matches!(self, Ty::Query(items, _) if items.iter().any(|(m, _)| *m))
+    /// Whether a query by value moves rather than copies: Bevy's `Query`
+    /// is `Copy` only when its data is read-only (copies of one that
+    /// writes would both write its rows), and a `MessageReader` never is
+    /// (copies would share its cursor). Conservative: an item not known to
+    /// be read-only counts as writing.
+    pub fn query_moves(&self) -> bool {
+        matches!(self, Ty::Query(items, filters)
+            if items.iter().any(|(m, _)| *m)
+                || filters.iter().any(|(f, _)| f.is_marker()))
     }
 
     /// Whether the type contains no [`Ty::Unknown`] or unsolved variables.
@@ -372,6 +388,11 @@ impl Ty {
             Ty::Slice(t) => format!("[{}]", t.display(res)),
             Ty::Range(t) => format!("Range<{}>", t.display(res)),
             // As rustc shows it: `Query<'_, '_, &A, With<B>>`.
+            // A reader as Bevy's: `MessageReader<'_, '_, Hit>`.
+            Ty::Query(items, filters) if filters.iter().any(|(f, _)| *f == QueryFilter::Reader) => {
+                let msg = items.first().map_or(String::new(), |(_, t)| t.display(res));
+                format!("MessageReader<'_, '_, {msg}>")
+            }
             Ty::Query(items, filters) => {
                 let items: Vec<String> = items
                     .iter()
@@ -388,6 +409,7 @@ impl Ty {
                     .collect();
                 let filters: Vec<String> = filters
                     .iter()
+                    .filter(|(f, _)| !f.is_marker())
                     .map(|(f, t)| match f {
                         QueryFilter::Other => t.display(res),
                         f => format!("{}<{}>", f.name(), t.display(res)),
