@@ -31,13 +31,24 @@ pub const MAX_TIME_PER_FRAME: Duration = Duration::from_millis(100);
 /// game: made once a plugin's calls have spent [`MAX_TIME_PER_FRAME`],
 /// they still run (they count among [`MAX_CALLS_PER_FRAME`]), so a command
 /// whose edits spent the frame's time still reads its arguments, gives its
-/// answer and sets the selection.
+/// answer and sets the selection. Only a request of at most
+/// [`MAX_UNTIMED_REQUEST`] bytes, while the frame's
+/// [`MAX_UNTIMED_BYTES`] last: past them, these are timed like the rest.
 pub const UNTIMED_CALLS: [&str; 4] = [
     "command.args",
     "command.reply",
     "selection.get",
     "selection.set",
 ];
+
+/// The longest request that is one of [`UNTIMED_CALLS`] for the time per
+/// frame: a longer one is timed, and its name isn't read.
+pub const MAX_UNTIMED_REQUEST: usize = 256 * 1024;
+
+/// The bytes of requests a plugin's [`UNTIMED_CALLS`] may run past
+/// [`MAX_TIME_PER_FRAME`] in one frame, together: once spent, the rest
+/// that frame are timed like other calls.
+pub const MAX_UNTIMED_BYTES: usize = 1024 * 1024;
 
 /// What answers plugins' editor calls: the editor's core, as a resource.
 /// For the length of a plugin's call it's moved out of the resource (the
@@ -150,6 +161,8 @@ pub struct FrameUse {
     frame: u64,
     calls: usize,
     time: Duration,
+    /// The bytes of [`UNTIMED_CALLS`]' requests run past the time.
+    untimed_bytes: usize,
 }
 
 /// The resource, lent to one call of a plugin's: the calls it makes, as
@@ -170,15 +183,20 @@ impl<R: EditorHost> EditorCall for Lent<R> {
                 ),
             );
         }
-        if self.used.time >= MAX_TIME_PER_FRAME && !untimed(request) {
-            return oxeon_runtime::editor_error(
-                "too_slow",
-                &format!(
-                    "a plugin's editor calls may take {MAX_TIME_PER_FRAME:?} each frame, and this frame's have"
-                ),
-            );
-        }
+        // Every call counts, refused `too_slow` or not: a plugin past its
+        // time can't make more than the 64.
         self.used.calls += 1;
+        if self.used.time >= MAX_TIME_PER_FRAME {
+            if self.used.untimed_bytes + request.len() > MAX_UNTIMED_BYTES || !untimed(request) {
+                return oxeon_runtime::editor_error(
+                    "too_slow",
+                    &format!(
+                        "a plugin's editor calls may take {MAX_TIME_PER_FRAME:?} each frame, and this frame's have"
+                    ),
+                );
+            }
+            self.used.untimed_bytes += request.len();
+        }
         let started = Instant::now();
         let response = self.host.call(&self.plugin, request);
         self.used.time += started.elapsed();
@@ -186,14 +204,17 @@ impl<R: EditorHost> EditorCall for Lent<R> {
     }
 }
 
-/// Whether `request` is one of [`UNTIMED_CALLS`].
+/// Whether `request` is one of [`UNTIMED_CALLS`], at most
+/// [`MAX_UNTIMED_REQUEST`] bytes long: the length is checked first, and
+/// only the name is read (the other fields are skipped, not built).
 fn untimed(request: &[u8]) -> bool {
-    let Ok(message) = serde_json::from_slice::<serde_json::Value>(request) else {
-        return false;
-    };
-    message["call"]
-        .as_str()
-        .is_some_and(|call| UNTIMED_CALLS.contains(&call))
+    #[derive(serde::Deserialize)]
+    struct Name {
+        call: String,
+    }
+    request.len() <= MAX_UNTIMED_REQUEST
+        && serde_json::from_slice::<Name>(request)
+            .is_ok_and(|name| UNTIMED_CALLS.contains(&name.call.as_str()))
 }
 
 fn run_with<R: EditorHost>(
@@ -373,4 +394,89 @@ pub fn run_command<R: EditorHost>(
         )
     });
     (result, lent.host)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Answers every call `ok`, counting them.
+    #[derive(Resource, Default)]
+    struct Host {
+        answered: usize,
+    }
+
+    impl EditorHost for Host {
+        fn call(&mut self, _plugin: &str, _request: &[u8]) -> Vec<u8> {
+            self.answered += 1;
+            b"{\"ok\":null}".to_vec()
+        }
+    }
+
+    /// A plugin's calls whose time this frame is spent.
+    fn spent() -> Lent<Host> {
+        Lent {
+            host: Host::default(),
+            plugin: "p".to_string(),
+            used: FrameUse {
+                time: MAX_TIME_PER_FRAME,
+                ..FrameUse::default()
+            },
+        }
+    }
+
+    fn code(response: &[u8]) -> String {
+        let v: serde_json::Value = serde_json::from_slice(response).unwrap();
+        v["error"]["code"].as_str().unwrap_or("ok").to_string()
+    }
+
+    /// `selection.set` with a padding field making it `len` bytes long.
+    fn selection_set(len: usize) -> Vec<u8> {
+        let head = r#"{"call":"selection.set","entities":[],"pad":""#;
+        let pad = len - head.len() - 2;
+        format!("{head}{}\"}}", "x".repeat(pad)).into_bytes()
+    }
+
+    #[test]
+    fn refused_calls_count_toward_the_calls_per_frame() {
+        let mut lent = spent();
+        for _ in 0..MAX_CALLS_PER_FRAME {
+            assert_eq!(code(&lent.call(br#"{"call":"log.list"}"#)), "too_slow");
+        }
+        // The 65th is past the calls, even one that isn't timed.
+        assert_eq!(
+            code(&lent.call(br#"{"call":"selection.get"}"#)),
+            "too_many_calls"
+        );
+        assert_eq!(lent.host.answered, 0);
+    }
+
+    #[test]
+    fn untimed_calls_run_past_the_time() {
+        let mut lent = spent();
+        assert_eq!(code(&lent.call(br#"{"call":"selection.get"}"#)), "ok");
+        assert_eq!(code(&lent.call(&selection_set(MAX_UNTIMED_REQUEST))), "ok");
+    }
+
+    #[test]
+    fn a_long_untimed_call_is_timed() {
+        let mut lent = spent();
+        let long = selection_set(MAX_UNTIMED_REQUEST + 1);
+        assert_eq!(code(&lent.call(&long)), "too_slow");
+        // Within the time, it runs.
+        let mut fresh = spent();
+        fresh.used.time = Duration::ZERO;
+        assert_eq!(code(&fresh.call(&long)), "ok");
+    }
+
+    #[test]
+    fn untimed_calls_share_a_byte_budget_per_frame() {
+        let mut lent = spent();
+        let request = selection_set(MAX_UNTIMED_REQUEST);
+        for _ in 0..MAX_UNTIMED_BYTES / MAX_UNTIMED_REQUEST {
+            assert_eq!(code(&lent.call(&request)), "ok");
+        }
+        assert_eq!(code(&lent.call(&request)), "too_slow");
+        assert_eq!(code(&lent.call(br#"{"call":"selection.get"}"#)), "too_slow");
+    }
 }

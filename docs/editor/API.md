@@ -425,7 +425,7 @@ fn show() {
 | `bad_call` | the request isn't JSON, or isn't a call (as for every call) |
 | `too_large` | a request over 1 MiB, or a response over 4 MiB |
 | `too_many_calls` | more than 64 calls in a frame, from all the plugin's systems and observers |
-| `too_slow` | a call once the plugin's calls took 100 ms in this frame; not the calls the editor answers from its own memory (`command.args`, `command.reply`, `selection.get`, `selection.set`), so a handler whose edits spent the time still answers |
+| `too_slow` | a call once the plugin's calls took 100 ms in this frame; not the calls the editor answers from its own memory (`command.args`, `command.reply`, `selection.get`, `selection.set`), so a handler whose edits spent the time still answers: each request of these at most 256 KiB, and 1 MiB of them in the frame, past which they are timed too. Refused calls still count toward the 64 |
 | `timed_out` | a game didn't answer the plugin's call within 100 ms (the user's calls wait 10 s); the session stays |
 | `unavailable` | a call outside a system or observer |
 | `not_granted` | a call needing a grant the plugin hasn't |
