@@ -175,6 +175,42 @@ fn a_typed_line_runs_on_enter_and_its_answer_shows_in_the_centre() {
     assert_eq!(shown, pretty.lines().collect::<Vec<_>>());
 }
 
+/// What a game or a plugin wrote shows in the centre as one line, its
+/// hidden characters escaped: an answer holding a right-to-left override
+/// can't pass for other text. (A panel's title can't hold one.)
+#[test]
+fn a_plugins_or_games_text_shows_its_hidden_characters_escaped() {
+    let mut app = start();
+    let plugin = oxeon_editor::Plugin::new("spoof", []);
+    let mut core = app.world_mut().resource_mut::<Core>();
+    assert_eq!(
+        core.editor
+            .call_json_as(
+                &plugin,
+                json!({ "call": "ui.panel", "name": "main", "title": "Left\u{202e}thgir", "dock": "left" }),
+            )
+            .unwrap_err()
+            .code,
+        "bad_argument"
+    );
+    // A command's answer, as a game's or a plugin's would be.
+    let spec = oxeon_editor::CommandSpec {
+        name: "spoof.main".into(),
+        summary: "Spoofs.".into(),
+        args: vec![],
+    };
+    core.editor
+        .register(spec, Box::new(|_, _| Ok(json!("Left\u{202e}thgir"))))
+        .unwrap();
+    press(&mut app, ":spoof.main\n");
+    let shown: Vec<String> = centre(&app).into_iter().map(|(t, _)| t).collect();
+    assert!(
+        shown.iter().any(|l| l.contains("Left\\u{202e}thgir")),
+        "{shown:?}"
+    );
+    assert!(!shown.iter().any(|l| l.contains('\u{202e}')), "{shown:?}");
+}
+
 /// Escape drops the line; Backspace takes back a character, and the line
 /// once it's empty. Neither runs anything.
 #[test]

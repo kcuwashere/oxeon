@@ -1275,6 +1275,32 @@ fn a_plugins_call_to_a_slow_game_times_out() {
     assert!(editor.call_json(get).is_ok());
 }
 
+/// The user's command waits for the game within one time in all, however
+/// many requests it makes (`:get` makes several): a game answering each
+/// in time but slowly can't hold the window's frame for each in turn.
+/// Past it the session is `lost`, as when one request isn't answered; the
+/// next command has its own time.
+#[test]
+fn a_users_command_waits_for_the_game_within_one_time_in_all() {
+    let (mut editor, game) = attach_to(start_game_every(Duration::from_millis(250), |c| c));
+    // Each request alone is answered within 300 ms; three are not.
+    editor.set_command_time(Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    assert_eq!(code(editor.run_line("get #player")), "lost");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+    let sessions = editor.call_json(json!({ "call": "session.list" })).unwrap();
+    assert_eq!(sessions[0]["state"], json!("lost"));
+    editor.set_command_time(Duration::from_secs(10));
+    editor
+        .run_line(&format!(":attach {} {TOKEN}", game.addr))
+        .unwrap();
+    assert!(editor.run_line("get #player").is_ok());
+}
+
 /// The core queues its events as calls change what they name, in order,
 /// and the app takes them (docs/EDITOR.md, "Events"); a refused call
 /// queues none.

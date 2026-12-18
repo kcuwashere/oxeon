@@ -451,18 +451,7 @@ pub(crate) fn byte(text: &str, at: usize) -> usize {
 /// ones, bidirectional marks, overrides and isolates, invisible operators,
 /// line and paragraph separators, the byte order mark).
 fn dropped(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{FEFF}'
-                | '\u{061C}'
-                | '\u{2028}'
-                | '\u{2029}'
-        )
+    oxeon_editor::hidden(c)
 }
 
 /// A paste's `text` as typed: each line break a space (`\r\n` one), other
@@ -610,7 +599,9 @@ pub(crate) fn run(world: &mut World, line: &str) {
 pub(crate) fn push(world: &mut World, lines: Vec<(String, Styled)>) {
     let centre = world.resource::<Frame>().centre;
     for (text, role) in lines {
-        let text = cut(text);
+        // A game's or a plugin's text: one line, its controls and hidden
+        // characters shown escaped (typed lines have none).
+        let text = cut(oxeon_editor::printable(&text));
         let entity = world
             .spawn((
                 Node {

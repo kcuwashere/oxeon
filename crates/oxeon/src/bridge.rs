@@ -1516,7 +1516,11 @@ pub(crate) fn log_line(m: &LoadedMod, site: u32, args: &[(u32, u64)]) -> Option<
     // A log line each: `println!`'s newline is the line's end.
     let mut text = render(&site.pieces, args);
     // A game's own `println!` and `eprintln!` print, as a Rust game's do.
-    let game_prints = m.os.is_some() && matches!(site.level, Level::Print | Level::EPrint);
+    // An editor plugin's (`plugin` bounds) are logged with its name like
+    // any mod's: the editor's standard output carries its answers, which a
+    // plugin's raw print could forge, and its terminal takes escapes.
+    let game_prints = m.os.as_ref().is_some_and(|os| os.plugin.is_none())
+        && matches!(site.level, Level::Print | Level::EPrint);
     if game_prints {
         use std::io::Write;
         let _ = if site.level == Level::Print {

@@ -49,6 +49,54 @@ fn setup(name: &str, sandbox: &str) -> (PathBuf, PathBuf) {
     (plugin, root.join("config"))
 }
 
+/// `:inspect`'s `install` line pins a folder to the files it read: lists
+/// changed in `[sandbox]` before that line runs are refused, `changed`,
+/// and nothing is installed; inspected again, the line installs them.
+#[test]
+fn lists_changed_after_inspect_are_refused() {
+    let (plugin, config) = setup("changed", "fs = { read = [\"data\"] }");
+    let mut editor = Editor::with_config(&config);
+    let asks = editor
+        .run_line(&format!(":inspect {}", quoted(&plugin)))
+        .unwrap();
+    let digest = asks["digest"].as_str().unwrap().to_owned();
+    write_plugin(
+        &plugin,
+        "tool",
+        "fs = { read = [\"data\"], write = [\"out\"] }",
+    );
+    let install = format!(":install {} {digest} fs", quoted(&plugin));
+    let error = editor.run_line(&install).unwrap_err();
+    assert_eq!(error.code, "changed", "{}", error.message);
+    assert!(error.message.contains(&digest), "{}", error.message);
+    assert!(!config.join(PLUGINS_LOCK).exists());
+    // Not a digest, two, and a digest for a git source.
+    for line in [
+        format!(":install {} sha256:12 fs", quoted(&plugin)),
+        format!(":install {} {digest} {digest} fs", quoted(&plugin)),
+        format!(":install git+https://example.com/tool {digest}"),
+    ] {
+        assert_eq!(
+            editor.run_line(&line).unwrap_err().code,
+            "bad_argument",
+            "{line}"
+        );
+    }
+    let asks = editor
+        .run_line(&format!(":inspect {}", quoted(&plugin)))
+        .unwrap();
+    let digest = asks["digest"].as_str().unwrap();
+    let installed = editor
+        .run_line(&format!(":install {} {digest} fs", quoted(&plugin)))
+        .unwrap();
+    assert_eq!(installed["digest"], digest);
+    assert_eq!(
+        installed["machine"]["fs_write"],
+        serde_json::json!(["out"]),
+        "{installed}"
+    );
+}
+
 /// `:inspect` lists each folder, address and program; `:install` approves
 /// each kind whole, and what's approved is pinned in `Plugins.lock` and is
 /// what the plugin reaches.
@@ -61,7 +109,11 @@ fn approved_machine_grants_are_what_a_plugin_reaches() {
         .unwrap();
     assert_eq!(
         asks["install"],
-        format!(":install {} read fs net process", plugin.display())
+        format!(
+            ":install {} {} read fs net process",
+            plugin.display(),
+            asks["digest"].as_str().unwrap()
+        )
     );
     let machine = asks["machine"].as_array().unwrap();
     assert_eq!(machine.len(), 3, "{asks}");

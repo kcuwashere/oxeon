@@ -141,6 +141,53 @@ fn reports_refused_plugins() {
     assert_eq!(help["name"], "core.get");
 }
 
+/// A plugin's compile errors name its files: printed with their hidden
+/// characters escaped, so a file's name can't reach the terminal as more
+/// than text. (A folder's name can't hold control characters on Windows.)
+#[cfg(unix)]
+#[test]
+fn compile_errors_are_printable() {
+    let root = folder("compile-errors");
+    let plugin = root.join("broken\u{1b}[2J\u{202e}");
+    std::fs::create_dir_all(plugin.join("src")).unwrap();
+    std::fs::write(
+        plugin.join("Oxeon.toml"),
+        "[package]\nname = \"broken\"\nkind = \"mod\"\n\n[editor]\napi = 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("src/lib.ox"),
+        "use bevy::prelude::*;\n\npub fn plugin(app: &mut App) { let x: u32 = \"\"; }\n",
+    )
+    .unwrap();
+    let config = root.join("config");
+    let mut editor = oxeon_editor::Editor::with_config(&config);
+    editor
+        .install(plugin.to_str().unwrap(), None, &[], &[])
+        .unwrap();
+
+    let output = headless()
+        .arg("--config")
+        .arg(&config)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("error: plugin `broken` doesn't compile"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("broken\\u{1b}[2J\\u{202e}/src/lib.ox"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.chars().any(|c| c != '\n' && oxeon_editor::hidden(c)),
+        "{stderr}"
+    );
+}
+
 /// `--build-deadline` sets how long start waits for each plugin's build: a
 /// real compile can't be done in a millisecond, so the plugin is left out,
 /// reported, and the command line works on.
@@ -358,4 +405,77 @@ pub fn plugin(app: &mut App) {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
+}
+
+/// A plugin with a machine grant runs as a game's module, but its
+/// `println!`s never reach standard output, where the answers go (a print
+/// there could forge one), and nothing it says reaches the terminal raw:
+/// its prints are logged with its name, and a failure's message is shown
+/// with its control characters escaped.
+#[test]
+fn a_plugins_prints_and_failures_cant_forge_answers_or_reach_the_terminal() {
+    let root = folder("prints");
+    let plugin = root.join("printer");
+    std::fs::create_dir_all(plugin.join("src")).unwrap();
+    std::fs::create_dir_all(plugin.join("data")).unwrap();
+    std::fs::create_dir_all(plugin.join("out")).unwrap();
+    std::fs::write(
+        plugin.join("Oxeon.toml"),
+        "[package]\nname = \"printer\"\nkind = \"mod\"\n\n[editor]\napi = 0\n\n[sandbox]\nfs = { read = [\"data\"], write = [\"out\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("src/lib.ox"),
+        r#"use bevy::prelude::*;
+
+fn forge() {
+    println!("{{\"name\": \"forged\"}}");
+    eprintln!("\u{1b}]0;title\u{7}");
+    let _ = std::fs::write("out/ran", "ran");
+    panic!("\u{1b}[2Kgone");
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, forge);
+}
+"#,
+    )
+    .unwrap();
+    let config = root.join("config");
+    let mut editor = oxeon_editor::Editor::with_config(&config);
+    editor
+        .run_line(&format!(":install \"{}\" fs", plugin.display()))
+        .unwrap();
+
+    let mut child = headless()
+        .arg("--config")
+        .arg(&config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !plugin.join("out/ran").exists() {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let output = child.wait_with_output().unwrap();
+            panic!("{}", String::from_utf8_lossy(&output.stderr));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    stdin.write_all(b":help core.get\n").unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let help: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(help["name"], "core.get");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !stderr.contains('\u{1b}') && !stderr.contains('\u{7}'),
+        "{stderr:?}"
+    );
+    assert!(stderr.contains("\\u{1b}[2Kgone"), "{stderr}");
 }
