@@ -586,10 +586,26 @@ fn despawn_unlinked(In(params): In<Option<Value>>, world: &mut World) -> BrpResu
     Ok(Value::Null)
 }
 
-/// BRP's `world.mutate_components`, refused for an immutable component.
+/// BRP's `world.mutate_components`, refused for an immutable component
+/// and for an entity that is gone: BRP's `entity_mut` would panic on one.
 fn mutate_components(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    if let Some(entity) = params
+        .as_ref()
+        .and_then(|p| p.get("entity"))
+        .and_then(Value::as_u64)
+        .and_then(Entity::try_from_bits)
+    {
+        found(world, entity)?;
+    }
     mutable(world, params.as_ref(), "component")?;
     builtin_methods::process_remote_mutate_components_request(In(params), world)
+}
+
+/// BRP's entity-not-found error unless `entity` is in the world.
+fn found(world: &World, entity: Entity) -> Result<EntityRef<'_>, BrpError> {
+    world
+        .get_entity(entity)
+        .map_err(|_| BrpError::entity_not_found(entity))
 }
 
 /// BRP's `world.mutate_resources`, refused for an immutable resource.
@@ -626,61 +642,116 @@ fn mutable(world: &World, params: Option<&Value>, key: &str) -> Result<(), BrpEr
     Ok(())
 }
 
-/// BRP's `world.spawn_entity`, refused for a `ChildOf` naming a hidden
-/// entity.
+/// BRP's `world.spawn_entity`, refused for a relationship naming a
+/// hidden entity.
 fn spawn_entity(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    shown_parent(world, child_of(world, params.as_ref()))?;
+    shown_targets(world, params.as_ref())?;
+
     builtin_methods::process_remote_spawn_entity_request(In(params), world)
 }
 
-/// BRP's `world.insert_components`, refused for a `ChildOf` naming a
+/// BRP's `world.insert_components`, refused for a relationship naming a
 /// hidden entity.
 fn insert_components(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    shown_parent(world, child_of(world, params.as_ref()))?;
+    shown_targets(world, params.as_ref())?;
+
     builtin_methods::process_remote_insert_components_request(In(params), world)
 }
 
-/// BRP's `world.reparent_entities`, refused for a hidden parent.
+/// BRP's `world.reparent_entities`, refused for a hidden parent or child,
+/// and for a child that is gone: Bevy's `add_child` would panic on one
+/// (BRP checks only the parent).
 fn reparent_entities(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let entity = |value: &Value| value.as_u64().and_then(Entity::try_from_bits);
     let parent = params
         .as_ref()
         .and_then(|p| p.get("parent"))
-        .and_then(Value::as_u64)
-        .and_then(Entity::try_from_bits);
-    shown_parent(world, parent)?;
-    builtin_methods::process_remote_reparent_entities_request(In(params), world)
-}
-
-/// The parent a request's `components` give in `ChildOf`, if its value
-/// reads as one; otherwise BRP's own error comes later.
-fn child_of(world: &World, params: Option<&Value>) -> Option<Entity> {
-    let value = params?
-        .get("components")?
-        .get(<ChildOf as TypePath>::type_path())?;
-    let registry = world.resource::<AppTypeRegistry>().read();
-    let registration = registry.get(TypeId::of::<ChildOf>())?;
-    let read = TypedReflectDeserializer::new(registration, &registry)
-        .deserialize(value)
-        .ok()?;
-    Some(<ChildOf as bevy_reflect::FromReflect>::from_reflect(read.as_ref())?.parent())
-}
-
-/// Refuses a parent that is no part of the game's world: Bevy's resource
-/// entities (`IsResource`) and the entities the companion marks
-/// [`Internal`]. Bevy would write `Children` onto it.
-fn shown_parent(world: &World, parent: Option<Entity>) -> Result<(), BrpError> {
-    let Some(parent) = parent else {
-        return Ok(());
-    };
-    let Ok(found) = world.get_entity(parent) else {
-        return Ok(());
-    };
-    if found.contains::<Internal>() || found.contains::<IsResource>() {
+        .and_then(entity);
+    if let Some(parent) = parent
+        && hidden(world, parent)
+    {
         return Err(invalid(format!(
             "{parent} is one of Bevy's own entities, no part of the game's world: it can't be a parent"
         )));
     }
+    let children = params
+        .as_ref()
+        .and_then(|p| p.get("entities"))
+        .and_then(Value::as_array);
+    for child in children.into_iter().flatten().filter_map(entity) {
+        let child = found(world, child)?;
+        if is_hidden(child) {
+            return Err(invalid(format!(
+                "{} is one of Bevy's own entities, no part of the game's world: it can't be reparented",
+                child.id()
+            )));
+        }
+    }
+    builtin_methods::process_remote_reparent_entities_request(In(params), world)
+}
+
+/// Refuses a component in a request's `components` whose value names an
+/// entity no part of the game's world: for a relationship (`ChildOf` or
+/// any other) Bevy would write its target (`Children`, ...) onto it.
+/// Every component is checked, not only those whose
+/// `relationship_accessor` says relationship: Bevy gives one only once
+/// both sides are registered, so a relationship's first use would pass,
+/// and the editor can't see those entities to name them anyway. A value
+/// that doesn't read is left to BRP's own error.
+fn shown_targets(world: &World, params: Option<&Value>) -> Result<(), BrpError> {
+    let Some(components) = params
+        .and_then(|p| p.get("components"))
+        .and_then(Value::as_object)
+    else {
+        return Ok(());
+    };
+    let registry = world.resource::<AppTypeRegistry>().read();
+    for (path, value) in components {
+        let Some(registration) = registry.get_with_type_path(path) else {
+            continue;
+        };
+        let Ok(read) = TypedReflectDeserializer::new(registration, &registry).deserialize(value)
+        else {
+            continue;
+        };
+        let mut named = Vec::new();
+        entities_in(read.as_ref(), &mut named);
+        if let Some(target) = named.into_iter().find(|&e| hidden(world, e)) {
+            return Err(invalid(format!(
+                "{target} is one of Bevy's own entities, no part of the game's world: `{path}` can't name it (it can't be a parent)"
+            )));
+        }
+    }
     Ok(())
+}
+
+/// The entities in a reflected value, at any depth.
+fn entities_in(value: &dyn PartialReflect, out: &mut Vec<Entity>) {
+    use bevy_reflect::ReflectRef;
+    if let Some(entity) = value.try_downcast_ref::<Entity>() {
+        out.push(*entity);
+        return;
+    }
+    match value.reflect_ref() {
+        ReflectRef::Struct(s) => s.iter_fields().for_each(|(_, f)| entities_in(f, out)),
+        ReflectRef::TupleStruct(s) => s.iter_fields().for_each(|f| entities_in(f, out)),
+        ReflectRef::Tuple(s) => s.iter_fields().for_each(|f| entities_in(f, out)),
+        ReflectRef::List(s) => s.iter().for_each(|f| entities_in(f, out)),
+        ReflectRef::Array(s) => s.iter().for_each(|f| entities_in(f, out)),
+        ReflectRef::Enum(s) => s.iter_fields().for_each(|f| entities_in(f.value(), out)),
+        _ => {}
+    }
+}
+
+/// Whether `entity` is no part of the game's world: one of Bevy's resource
+/// entities (`IsResource`) or an entity the companion marks [`Internal`].
+/// An entity that is gone isn't (BRP answers for it).
+fn hidden(world: &World, entity: Entity) -> bool {
+    world.get_entity(entity).is_ok_and(is_hidden)
+}
+
+fn is_hidden(entity: EntityRef) -> bool {
+    entity.contains::<Internal>() || entity.contains::<IsResource>()
 }
 
 /// The live component `registration` of the entity `bits`.

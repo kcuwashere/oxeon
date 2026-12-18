@@ -64,6 +64,17 @@ struct Branch;
 #[reflect(Component)]
 struct Leaf;
 
+/// A reflected relationship of the game's own, as `ChildOf` but not it.
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+#[relationship(relationship_target = LikedBy)]
+struct Likes(Entity);
+
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+#[relationship_target(relationship = Likes)]
+struct LikedBy(Vec<Entity>);
+
 const SCORE: &str = "companion::Score";
 const SECRET: &str = "companion::Secret";
 const SEED: &str = "companion::Seed";
@@ -100,6 +111,8 @@ fn start_limited_game(
             .register_type::<Branch>()
             .register_type::<Leaf>()
             .register_type::<ChildOf>()
+            .register_type::<Likes>()
+            .register_type::<LikedBy>()
             .register_type::<bevy_ecs::resource::IsResource>()
             .insert_resource(Level(3))
             .insert_resource(Seed(42))
@@ -1050,6 +1063,121 @@ fn a_hidden_entity_cant_be_a_parent() {
         addr,
         "world.spawn_entity",
         json!({ "components": { CHILD_OF: branch } }),
+    );
+    assert!(spawned["result"]["entity"].is_u64(), "{spawned}");
+}
+
+/// A change in place of a component on an entity that is gone answers
+/// BRP's entity-not-found error, where BRP's `entity_mut` would panic the
+/// game; the game goes on answering.
+#[test]
+fn mutating_a_despawned_entity_is_refused() {
+    let addr = start_game();
+    let spawned = call(addr, "world.spawn_entity", json!({ "components": {} }));
+    let gone = spawned["result"]["entity"].as_u64().unwrap();
+    let answer = call(addr, "world.despawn_entity", json!({ "entity": gone }));
+    assert_eq!(answer["result"], Value::Null, "{answer}");
+    let refused = call(
+        addr,
+        "world.mutate_components",
+        json!({ "entity": gone, "component": SCORE, "path": ".0", "value": 8 }),
+    );
+    assert_eq!(
+        refused["error"]["code"],
+        json!(bevy_remote::error_codes::ENTITY_NOT_FOUND),
+        "{refused}"
+    );
+    assert!(player(addr) > 0);
+}
+
+/// A reparent naming a child that is gone answers BRP's entity-not-found
+/// error naming it, where Bevy's `add_child` would panic the game; nothing
+/// is reparented.
+#[test]
+fn reparenting_a_despawned_child_is_refused() {
+    let addr = start_game();
+    let branch = entity_with(addr, "companion::Branch").unwrap();
+    let spawned = call(addr, "world.spawn_entity", json!({ "components": {} }));
+    let gone = spawned["result"]["entity"].as_u64().unwrap();
+    call(addr, "world.despawn_entity", json!({ "entity": gone }));
+    let player = player(addr);
+    let refused = call(
+        addr,
+        "world.reparent_entities",
+        json!({ "entities": [player, gone], "parent": branch }),
+    );
+    assert_eq!(
+        refused["error"]["code"],
+        json!(bevy_remote::error_codes::ENTITY_NOT_FOUND),
+        "{refused}"
+    );
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("not found"), "{message}");
+    assert!(!has(addr, player, CHILD_OF));
+}
+
+/// One of Bevy's own entities can't be reparented either: Bevy would put
+/// `ChildOf` on it, or take it off.
+#[test]
+fn a_hidden_entity_cant_be_a_child() {
+    let addr = start_game();
+    let observer = entities(addr, json!({ "with": [INTERNAL] }))[0];
+    let resource = entities(addr, json!({ "with": ["bevy_ecs::resource::IsResource"] }))[0];
+    let branch = entity_with(addr, "companion::Branch").unwrap();
+    for hidden in [observer, resource] {
+        for parent in [branch.clone(), Value::Null] {
+            let refused = call(
+                addr,
+                "world.reparent_entities",
+                json!({ "entities": [hidden], "parent": parent }),
+            );
+            assert_eq!(refused["error"]["code"], json!(-32602), "{refused}");
+            assert!(
+                refused["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("can't be reparented"),
+                "{refused}"
+            );
+        }
+        assert!(!has(addr, hidden, CHILD_OF));
+    }
+}
+
+/// Any relationship, not only `ChildOf`, naming one of Bevy's own entities
+/// is refused in a spawn and an insert: Bevy would write its target there.
+#[test]
+fn a_relationship_cant_name_a_hidden_entity() {
+    const LIKES: &str = "companion::Likes";
+    let addr = start_game();
+    let observer = entities(addr, json!({ "with": [INTERNAL] }))[0];
+    let leaf = entity_with(addr, "companion::Leaf").unwrap();
+    let branch = entity_with(addr, "companion::Branch").unwrap();
+    for (method, params) in [
+        (
+            "world.spawn_entity",
+            json!({ "components": { LIKES: observer } }),
+        ),
+        (
+            "world.insert_components",
+            json!({ "entity": leaf, "components": { LIKES: observer } }),
+        ),
+    ] {
+        let refused = call(addr, method, params);
+        assert_eq!(
+            refused["error"]["code"],
+            json!(-32602),
+            "{method}: {refused}"
+        );
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(message.contains(LIKES), "{message}");
+    }
+    assert!(!has(addr, observer, "companion::LikedBy"));
+    assert!(!has(addr, leaf.as_u64().unwrap(), LIKES));
+    let spawned = call(
+        addr,
+        "world.spawn_entity",
+        json!({ "components": { LIKES: branch } }),
     );
     assert!(spawned["result"]["entity"].is_u64(), "{spawned}");
 }
