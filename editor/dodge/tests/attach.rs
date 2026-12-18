@@ -115,6 +115,47 @@ fn edits_dodges_score_text() {
     assert_eq!(states, [&json!("reverted"), &json!("overwritten")]);
 }
 
+/// `world.set` of an immutable component (`ChildOf` in Bevy 0.20) is
+/// refused as `bad_argument` naming it immutable, nothing logged: Bevy's
+/// reflection would have panicked the game, which goes on answering.
+#[test]
+fn an_immutable_component_isnt_set() {
+    let port = free_port();
+    let _game = start_dodge(port);
+    let mut editor = Editor::new();
+    attach(&mut editor, port);
+    let rows = editor.run_line("entities").unwrap();
+    let mark = rows["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Centre mark")
+        .unwrap_or_else(|| panic!("{rows}"))
+        .clone();
+    let score = editor.run_line("get #score").unwrap()["entity"].clone();
+    let error = editor
+        .run_line(&format!(
+            "set {} ChildOf {score}",
+            mark["display"].as_str().unwrap()
+        ))
+        .expect_err("refused");
+    assert_eq!(error.code, "bad_argument", "{error:?}");
+    assert!(
+        error.message.contains("bevy_ecs::hierarchy::ChildOf")
+            && error.message.contains("immutable"),
+        "{error:?}"
+    );
+    assert_eq!(editor.run_line("log").unwrap(), json!([]));
+    let again = editor.run_line("entities").unwrap();
+    let parent = again["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Centre mark")
+        .map(|row| row["parent"].clone());
+    assert_eq!(parent, Some(mark["parent"].clone()), "{again}");
+}
+
 fn code_of(result: Result<Value, oxeon_editor::ApiError>) -> String {
     result.expect_err("an error").code
 }

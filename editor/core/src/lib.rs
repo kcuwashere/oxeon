@@ -41,9 +41,9 @@ pub use machine::{Access, AccessDir, Machine, MachineGrant};
 /// `session.timing`'s answer.
 pub use oxeon_editor_protocol::Timing;
 use oxeon_editor_protocol::{
-    DESPAWN_UNLINKED_METHOD, FROM_RON_METHOD, HELLO_METHOD, HIDDEN_CODE, Hello, LINKED_CODE,
-    MAX_TOKEN_LEN, PROTOCOL, READ_ONLY_CODE, READING_METHODS, STABLE_ID_TYPE_PATH, TIMING_METHOD,
-    TO_RON_METHOD,
+    DESPAWN_UNLINKED_METHOD, FROM_RON_METHOD, HELLO_METHOD, HIDDEN_CODE, Hello, IMMUTABLE_CODE,
+    LINKED_CODE, MAX_TOKEN_LEN, PROTOCOL, READ_ONLY_CODE, READING_METHODS, STABLE_ID_TYPE_PATH,
+    TIMING_METHOD, TO_RON_METHOD,
 };
 pub use ports::{Ports, SessionPort};
 use scene::Scene;
@@ -512,6 +512,11 @@ impl Editor {
             }
             BrpFailure::Rpc { code, message } if code == i64::from(LINKED_CODE) => {
                 ApiError::new("has_children", message)
+            }
+            // The companion names the type, which a plugin may read:
+            // escaped as every game text shown is.
+            BrpFailure::Rpc { code, message } if code == i64::from(IMMUTABLE_CODE) => {
+                ApiError::new("bad_argument", printable(&message))
             }
             BrpFailure::Http(message) | BrpFailure::Rpc { message, .. } => {
                 ApiError::new("game_error", format!("{method}: {message}"))
