@@ -147,7 +147,8 @@ fn a_result_borrows_only_the_fields_its_lifetime_names() {
                      fn first(&self) -> &'a str { self.a }\n\
                      fn second(&self) -> &'b str { self.b }\n\
                  }\n\
-                 fn by_ref<'p, 'q>(l: &L<'p, 'q>) -> &'p str { l.a }\n";
+                 fn by_ref<'p, 'q>(l: &L<'p, 'q>) -> &'p str { l.a }\n\
+                 struct O<'a, 'b> { inner: L<'a, 'b>, z: u8 }\n";
     let src = format!(
         "{decls}fn main() {{ let a = String::from(\"A\"); let r; let s; \
          {{ let b = String::from(\"B\"); let l = L {{ a: &a, b: &b }}; \
@@ -164,6 +165,13 @@ fn a_result_borrows_only_the_fields_its_lifetime_names() {
         "let mut l = L { a: &a, b: &a }; l.a = &b; r = l.first();",
         // A free function's argument, its fields the other way round.
         "let l = L { a: &b, b: &a }; r = by_ref(&l);",
+        // A struct inside a larger value: the rule is for the whole
+        // struct only.
+        "let o = O { inner: L { a: &b, b: &a }, z: 0 }; r = o.inner.first();",
+        "let arr = [L { a: &b, b: &a }]; r = arr[0].first();",
+        "let t = (L { a: &b, b: &a }, 0); r = t.0.first();",
+        // Struct update syntax.
+        "let base = L { a: &b, b: &a }; let l = L { b: &a, ..base }; r = l.first();",
     ] {
         let src = format!(
             "{decls}fn main() {{ let a = String::from(\"A\"); let r; \

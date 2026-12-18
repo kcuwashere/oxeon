@@ -1728,6 +1728,11 @@ impl Checker<'_> {
         // (`&*r`, as a deref coercion does): the local each points into.
         let mut pointee: HashMap<Local, Local> = HashMap::default();
         let mut reborrows: Vec<(Local, Local)> = Vec::new();
+        // The references among those that point to the whole of their
+        // local (`&x`, `&*r` or a copy of `r` for such an `r`), not into
+        // a part of it (`&x.f`, `&x[0]`).
+        let mut whole: HashSet<Local> = HashSet::default();
+        let mut whole_reborrows: Vec<(Local, Local)> = Vec::new();
         // The locals put whole into a struct's, tuple's, array's or
         // closure's fields (`W { v: p }`, `[p]`, a closure capturing `p`),
         // by field, and whole copies of such values (`let g = f;`).
@@ -1781,8 +1786,14 @@ impl Checker<'_> {
                 {
                     if self.through_reference(place).is_none() {
                         pointee.insert(dest.local, place.local);
+                        if place.projection.is_empty() {
+                            whole.insert(dest.local);
+                        }
                     } else if place.projection.first() == Some(&Projection::Deref) {
                         reborrows.push((dest.local, place.local));
+                        if place.projection.len() == 1 {
+                            whole_reborrows.push((dest.local, place.local));
+                        }
                     }
                 }
                 // A slice (or a `Vec` view) made of a reference's address
@@ -1815,6 +1826,7 @@ impl Checker<'_> {
                     && matches!(self.body.local_ty(place.local), Ty::Ref(..))
                 {
                     reborrows.push((dest.local, place.local));
+                    whole_reborrows.push((dest.local, place.local));
                 }
             }
             if let Some(d) = block.terminator.dest() {
@@ -1891,6 +1903,9 @@ impl Checker<'_> {
                     && let Some(p) = pointee.get(from).copied()
                 {
                     pointee.insert(*dest, p);
+                    if whole.contains(from) && whole_reborrows.contains(&(*dest, *from)) {
+                        whole.insert(*dest);
+                    }
                     changed = true;
                 }
             }
@@ -2089,10 +2104,18 @@ impl Checker<'_> {
                             // holds only what it was put together with.
                             let fields = (self.types.result_fields.get(func))
                                 .and_then(|f| f.get(i)?.as_ref());
+                            // Only for a reference to the whole struct (`&l`),
+                            // not to a part of a larger value (`&o.inner`,
+                            // `&arr[0]`, `&t.0`): `aggregates` has the
+                            // outer value's fields.
                             let parts = pointee.get(local).and_then(|p| {
                                 let fields = fields?;
                                 let built = aggregates.get(p)?;
-                                (assigned.get(p) == Some(&1)
+                                let is_whole = whole.contains(local)
+                                    && matches!(self.body.local_ty(*local),
+                                        Ty::Ref(_, t) if **t == *self.body.local_ty(*p));
+                                (is_whole
+                                    && assigned.get(p) == Some(&1)
                                     && !mut_borrowed.contains(p)
                                     && !self.interior_mut(&self.body.local_ty(*p)))
                                 .then(|| {
