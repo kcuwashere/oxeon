@@ -507,9 +507,24 @@ fn plan(
                     // entities, exposed like components.
                     let (component, id) = registered(world, registry, bindings, m, ty)
                         .map_err(|_| format!("the resource `{ty}` isn't exposed to mods"))?;
+                    // Only a resource: `Res<T>` of an exposed component
+                    // (tampered metadata, as code generation refuses it)
+                    // would otherwise reach every entity with it, the
+                    // host's and other mods' included, with none of a
+                    // query's filters.
+                    if let ComponentRef::Host { type_id, .. } = &component
+                        && registry
+                            .get_type_data::<bevy_ecs::reflect::ReflectResource>(*type_id)
+                            .is_none()
+                    {
+                        return Err(format!(
+                            "`{ty}` is one of the game's components, not a resource: `Res<{ty}>` can't take it (query it with `Query<&{ty}>`)"
+                        ));
+                    }
                     let layout = layout(ty)?;
+                    // As Bevy's own `Res<T>`: the resource's entity only.
                     let mut spec = QuerySpec {
-                        with: vec![id],
+                        with: vec![id, bevy_ecs::resource::IS_RESOURCE],
                         ..Default::default()
                     };
                     if *mutable {
@@ -888,9 +903,10 @@ fn call_wait(m: &LoadedMod) -> Option<std::time::Duration> {
 /// The components calls waiting on the machine write back when they
 /// end, by mod: another mod's system writing one of them doesn't run
 /// meanwhile, so the waiting call's write isn't refused for it (see
-/// [`Call::stale`]).
+/// [`Call::stale`]). With them, the systems' calls waiting with a bound
+/// ([`WaitingSystems`]: one resource, so a game gets no extra entity).
 #[derive(Resource, Clone, Default)]
-pub(crate) struct PendingWrites(Arc<std::sync::Mutex<Vec<WaitingWrites>>>);
+pub(crate) struct PendingWrites(Arc<std::sync::Mutex<Vec<WaitingWrites>>>, WaitingSystems);
 
 /// The editor's core as lent to a plugin's calls.
 type Lent = Option<Box<dyn oxeon_runtime::EditorCall>>;
@@ -944,6 +960,11 @@ fn start_locals(
         return Ok(());
     };
     let runner = *runner;
+    // One step budget for all the walks of the `Local`s it starts, and of
+    // the `Arc` blocks they hold.
+    let _walks = crate::captures::CallWalks::begin(crate::components::KeptBytes::cap(
+        m.runtime.config().max_memory_bytes,
+    ));
     for (index, param) in params.iter().enumerate() {
         let Param::Local {
             size,
@@ -970,9 +991,9 @@ fn start_locals(
                     .unwrap_or("its `add_systems` didn't run in `plugin`")
             )));
         }
-        let base = instance.global_i32("oxeon_data_base").unwrap_or(0) as usize;
         let limit = m.runtime.config().max_memory_bytes;
-        if base + size > limit {
+        let base = bridge::data_base(instance, limit).map_err(host)?;
+        if base.checked_add(*size).is_none_or(|end| end > limit) {
             return Err(host("a `Local` is larger than the mod's memory".into()));
         }
         let budget = instance.fuel_budget();
@@ -1064,10 +1085,10 @@ impl Call<'_, '_, '_, '_, '_> {
         let host = |e: String| (CallFailure::from(e), Vec::new());
         // The data goes where the module says (after its stack); pointers
         // passed to the system are relative to that.
-        let base = instance.global_i32("oxeon_data_base").unwrap_or(0) as usize;
-        let mut buf: Vec<u8> = Vec::new();
         // What the call's data may take: no more than the mod's memory.
         let limit = m.runtime.config().max_memory_bytes;
+        let base = bridge::data_base(instance, limit).map_err(host)?;
+        let mut buf: Vec<u8> = Vec::new();
         let mut args = Vec::new();
         let mut write_backs = Vec::new();
         // Where a closure observer's captures are in the call's data.
@@ -1337,10 +1358,15 @@ impl Call<'_, '_, '_, '_, '_> {
                             })
                         })
                         .collect();
-                    if let Some(ty) = resource
-                        && found.is_empty()
-                    {
-                        return Err(host(format!("the game has no `{ty}` resource")));
+                    if let Some(ty) = resource {
+                        if found.is_empty() {
+                            return Err(host(format!("the game has no `{ty}` resource")));
+                        }
+                        // A resource is one entity: more would be rows of
+                        // a component, which `Res` mustn't reach.
+                        if found.len() > 1 {
+                            return Err(host(format!("`{ty}` isn't a resource")));
+                        }
                     }
                     let rows = align(&mut buf, 8);
                     grow(&mut buf, rows, *row_size, found.len(), limit).map_err(host)?;
@@ -1655,6 +1681,14 @@ impl Call<'_, '_, '_, '_, '_> {
             ..
         } = prepared;
         instance.set_methods(None);
+        // One step budget for all the walks copying what the call left
+        // (observers' and its own captures, kept resources, `Local`s,
+        // `Arc` blocks, components owning memory), within what a call
+        // may keep: the mod's cap, and the captures' rooms.
+        let _walks = crate::captures::CallWalks::begin(
+            crate::components::KeptBytes::cap(m.runtime.config().max_memory_bytes)
+                .saturating_add(2 * crate::events::MAX_CAPTURE_BYTES),
+        );
         // (Never more than it drew.)
         m.return_fuel(frame, instance.remaining_fuel().min(fuel));
         if let Err(e) = result {
@@ -2251,13 +2285,102 @@ struct Runner {
     /// The query reaching what answers the editor's calls, for a plugin
     /// that makes them (`crate::editor`).
     editor: Option<(usize, EditorHook)>,
-    /// Its call waiting on the machine, polled each frame until it ends.
-    pending: Option<Pending>,
+    /// Its call waiting on the machine, polled each frame until it ends
+    /// (shared with [`WaitingSystems`], which drops it past its bound).
+    pending: Arc<std::sync::Mutex<Option<Pending>>>,
     /// The components it writes (not what answers the editor's calls,
     /// lent for each poll), and the shared list of those that calls
     /// waiting on the machine write.
     writes: Vec<ComponentId>,
     pending_writes: PendingWrites,
+    waiting: WaitingSystems,
+}
+
+impl Runner {
+    /// Its call waits on the machine.
+    fn waits(&self) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+}
+
+/// Systems' calls waiting on the machine with a bound (`Pending::ends`):
+/// each frame, [`resume_observers`] drops those past it, failing with
+/// `TimedOut`, even when their own schedule doesn't run (a `FixedUpdate`
+/// system while time is paused, a state's schedule left): otherwise the
+/// plugin's other systems, and other mods' writing what it writes,
+/// wouldn't run until it unloads.
+#[derive(Clone, Default)]
+pub(crate) struct WaitingSystems(Arc<std::sync::Mutex<Vec<WaitingSystem>>>);
+
+struct WaitingSystem {
+    ends: std::time::Instant,
+    pending: std::sync::Weak<std::sync::Mutex<Option<Pending>>>,
+    m: std::sync::Weak<LoadedMod>,
+    system: String,
+}
+
+/// The failure of a call waiting on the machine past its bound.
+fn waited_too_long(m: &LoadedMod) -> CallFailure {
+    let limit = call_wait(m).unwrap_or_default();
+    CallFailure {
+        kind: crate::ModFailureKind::TimedOut,
+        message: format!("the call waited on the machine longer than {limit:?}"),
+    }
+}
+
+/// Drops the systems' calls waiting past their bound ([`WaitingSystems`]),
+/// each reported as its own poll would have (unless the system was
+/// disabled meanwhile), and forgets those that ended.
+fn drop_overdue(world: &mut World) {
+    let Some(waiting) = world.get_resource::<PendingWrites>().map(|p| p.1.clone()) else {
+        return;
+    };
+    let now = std::time::Instant::now();
+    let mut overdue = Vec::new();
+    // Taken out, so no slot is locked under the list's lock (a call
+    // going pending locks its slot, then the list).
+    let mut all = std::mem::take(&mut *waiting.0.lock().unwrap_or_else(|e| e.into_inner()));
+    all.retain(|w| {
+        let Some(slot) = w.pending.upgrade() else {
+            return false;
+        };
+        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        // Ended, or another call since (its own entry).
+        if !slot.as_ref().is_some_and(|p| p.ends == Some(w.ends)) {
+            return false;
+        }
+        if now < w.ends {
+            return true;
+        }
+        // Dropped: its child killed, its instance and writes let go.
+        *slot = None;
+        overdue.extend(w.m.upgrade().map(|m| (m, w.system.clone())));
+        false
+    });
+    // Those added meanwhile (none: this runs with the world to itself) after.
+    let mut list = waiting.0.lock().unwrap_or_else(|e| e.into_inner());
+    all.append(&mut list);
+    *list = all;
+    drop(list);
+    if overdue.is_empty() {
+        return;
+    }
+    let policy = world.resource::<ModFailurePolicy>().clone();
+    let frame = world.resource::<ModFrame>().0;
+    for (m, system) in overdue {
+        if !m.may_run(&system, frame) {
+            continue;
+        }
+        match decide(&m, &system, waited_too_long(&m), &policy, frame) {
+            Ok(failure) => {
+                world.write_message(ModReport::Failed(failure));
+            }
+            Err(panic) => std::panic::panic_any(panic),
+        }
+    }
 }
 
 /// An editor plugin's call that waits on the machine, while it does: its
@@ -2432,9 +2555,10 @@ impl Runner {
             receivers,
             state,
             editor,
-            pending: None,
+            pending: Arc::default(),
             writes,
             pending_writes: world.get_resource_or_init::<PendingWrites>().clone(),
+            waiting: world.resource::<PendingWrites>().1.clone(),
         };
         (runner, specs)
     }
@@ -2454,7 +2578,11 @@ impl Runner {
             pending,
             writes,
             pending_writes,
+            waiting,
         } = self;
+        let slot = Arc::clone(pending);
+        let mut pending = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let pending = &mut *pending;
         let frame = given.frame;
         let registry = given.registry.read();
         // How deep in mods' triggers it runs: a waiting call's as it
@@ -2510,12 +2638,7 @@ impl Runner {
                 && std::time::Instant::now() >= ends
             {
                 *pending = None;
-                let limit = call_wait(m).unwrap_or_default();
-                let e = crate::failures::CallFailure {
-                    kind: crate::ModFailureKind::TimedOut,
-                    message: format!("the call waited on the machine longer than {limit:?}"),
-                };
-                return done(Err((e, Vec::new())), commands);
+                return done(Err((waited_too_long(m), Vec::new())), commands);
             }
             // (An observer's is polled by `resume_observers`, each frame.)
             let Pending {
@@ -2545,9 +2668,15 @@ impl Runner {
         // While one of the plugin's calls waits on the machine, its other
         // systems and observers don't run (their events are missed, and
         // counted), nor other mods' systems writing what it writes.
-        if m.is_suspended() || pending_writes.conflicts(&m.path, writes) {
+        let suspended = m.is_suspended();
+        if suspended || pending_writes.conflicts(&m.path, writes) {
             if event.is_some() {
                 m.missed_event();
+            }
+            // Held off by another mod's call: counted, so a plugin that
+            // keeps suspending can't starve it unseen.
+            if !suspended {
+                m.held_off();
             }
             return;
         }
@@ -2591,12 +2720,23 @@ impl Runner {
                         if let Some(arcs) = &prepared.arcs {
                             arcs.waits();
                         }
+                        let ends = call_wait(m).map(|w| started_at + w);
+                        if let Some(ends) = ends {
+                            waiting.0.lock().unwrap_or_else(|e| e.into_inner()).push(
+                                WaitingSystem {
+                                    ends,
+                                    pending: Arc::downgrade(&slot),
+                                    m: Arc::downgrade(m),
+                                    system: system.name.clone(),
+                                },
+                            );
+                        }
                         *pending = Some(Pending {
                             call: suspended,
                             prepared,
                             door,
                             _writes: pending_writes.add(&m.path, writes.clone()),
-                            ends: call_wait(m).map(|w| started_at + w),
+                            ends,
                             _in_call: InCall::new(&call.state.locals.values),
                             depth,
                         });
@@ -2783,12 +2923,12 @@ impl Observing {
     /// the plugin's other observers' are.
     fn call(&self, given: Given, commands: &mut Commands, fired: Fired) {
         let mut runner = self.runner.lock().unwrap_or_else(|e| e.into_inner());
-        if runner.pending.is_some() {
+        if runner.waits() {
             runner.m.missed_event();
             return;
         }
         runner.call(given, commands, Some(fired));
-        if runner.pending.is_some() {
+        if runner.waits() {
             let (runner, specs) = (Arc::downgrade(&self.runner), self.specs.clone());
             commands.queue(move |world: &mut World| resume_later(world, runner, specs));
         }
@@ -2824,11 +2964,11 @@ fn resume_later(
             return false;
         };
         let mut runner = runner.lock().unwrap_or_else(|e| e.into_inner());
-        if runner.pending.is_none() {
+        if !runner.waits() {
             return false;
         }
         runner.call(given, &mut commands, None);
-        runner.pending.is_some()
+        runner.waits()
     });
     let mut poll: Box<dyn System<In = (), Out = bool>> = Box::new(system);
     poll.initialize(world);
@@ -2847,6 +2987,8 @@ fn resume_later(
 /// frame's systems see them, as they see what an observer did before
 /// them.
 pub fn resume_observers(world: &mut World) {
+    // Systems' calls past their bound go first, polled or not.
+    drop_overdue(world);
     let Some(mut waiting) = world
         .get_resource_mut::<WaitingObservers>()
         .map(|mut w| std::mem::take(&mut w.0))
@@ -2860,7 +3002,8 @@ pub fn resume_observers(world: &mut World) {
         // suspension ends with it.
         Err(_) => {
             if let Some(runner) = w.runner.upgrade() {
-                runner.lock().unwrap_or_else(|e| e.into_inner()).pending = None;
+                let runner = runner.lock().unwrap_or_else(|e| e.into_inner());
+                *runner.pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
             false
         }

@@ -1335,6 +1335,100 @@ pub fn plugin(app: &mut App) {
     );
 }
 
+/// A call waiting in `FixedUpdate` when time is paused (so its schedule
+/// no longer runs) still fails at the pending limit, dropped by
+/// `resume_observers` in `First`: the plugin's other systems then run
+/// again. Before, it stayed pending, and they never did.
+#[cfg(unix)]
+#[test]
+fn a_call_waiting_in_a_schedule_that_stops_still_fails_at_the_limit() {
+    let root = folder("paused-waits");
+    let dir = waiter(
+        &root,
+        "paused",
+        "\"sleep\"",
+        r#"use bevy::prelude::*;
+
+#[derive(Resource, Default)]
+struct Seen(u32);
+
+fn count(mut seen: ResMut<Seen>) {
+    seen.0 += 1;
+    info!("count {}", seen.0);
+}
+
+fn waits(seen: Res<Seen>) {
+    if seen.0 >= 3 {
+        loop {
+            let _ = std::process::Command::new("sleep").arg("1").status();
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Seen>();
+    app.add_systems(Update, count);
+    app.add_systems(FixedUpdate, waits);
+}
+"#,
+    );
+    let limit = std::time::Duration::from_secs(2);
+    let mut app = oxeon_editor_app::app(with_waiter(&root, &dir));
+    app.insert_resource(oxeon_editor_app::PluginBuild {
+        call_wait: limit,
+        ..Default::default()
+    });
+    app.finish();
+    app.cleanup();
+    let (mut reports, mut logs) = (Vec::new(), Vec::new());
+    let counted =
+        |logs: &[(String, String)]| logs.iter().filter(|(_, t)| t.starts_with("count ")).count();
+    // Until `waits` suspends: `count` stops (three frames without one).
+    let start = std::time::Instant::now();
+    let mut quiet = 0;
+    while quiet < 3 {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "{reports:?} {logs:?}"
+        );
+        let (r, l) = frames(&mut app, 1);
+        let before = counted(&logs);
+        reports.extend(r);
+        logs.extend(l);
+        quiet = if counted(&logs) >= 3 && counted(&logs) == before {
+            quiet + 1
+        } else {
+            0
+        };
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // `FixedUpdate` stops running.
+    app.world_mut()
+        .resource_mut::<bevy_time::Time<bevy_time::Virtual>>()
+        .pause();
+    let paused_at = counted(&logs);
+    let mut failed = false;
+    while !failed {
+        assert!(
+            start.elapsed() < limit + std::time::Duration::from_secs(30),
+            "never failed: {reports:?} {logs:?}"
+        );
+        let (r, l) = frames(&mut app, 1);
+        failed = r.iter().any(|r| {
+            matches!(r, ModReport::Failed(f)
+            if f.kind == oxeon::ModFailureKind::TimedOut
+                && f.error.contains("waited on the machine longer than"))
+        });
+        reports.extend(r);
+        logs.extend(l);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Its other system runs again.
+    let (_, after) = frames(&mut app, 2);
+    logs.extend(after);
+    assert!(counted(&logs) > paused_at, "{reports:?} {logs:?}");
+}
+
 /// Changes the editor's theme (to a copy of the current one named
 /// `name`), so plugins' observers of `editor::ThemeChanged` run in the
 /// next frame.
