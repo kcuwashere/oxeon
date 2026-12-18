@@ -1,0 +1,1 @@
+- Editor: `world.set` of an immutable component (`ChildOf` in Bevy 0.20) is refused with `bad_argument` instead of panicking the game; the companion refuses it for any BRP client (`world.mutate_components`, `world.mutate_resources`), and refuses a `ChildOf` or reparent naming one of Bevy's own entities (an observer, a registered system, a resource's entity).

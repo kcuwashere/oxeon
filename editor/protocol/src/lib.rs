@@ -91,6 +91,11 @@ pub const READ_ONLY_CODE: i16 = -23902;
 /// entity other entities are linked to.
 pub const LINKED_CODE: i16 = -23903;
 
+/// The JSON-RPC error code of a change in place (`world.mutate_components`,
+/// `world.mutate_resources`) of an immutable component or resource, which
+/// Bevy's reflection would panic on (`ChildOf` in Bevy 0.20).
+pub const IMMUTABLE_CODE: i16 = -23904;
+
 /// The type path of the companion's `StableId` component (scene files keep
 /// it, so the companion's crate keeps its name for every Bevy version).
 pub const STABLE_ID_TYPE_PATH: &str = "oxeon_editor_companion::StableId";

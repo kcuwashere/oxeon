@@ -37,19 +37,25 @@ use bevy_asset::{
 use bevy_ecs::prelude::*;
 use bevy_ecs::reflect::AppTypeRegistry;
 use bevy_ecs::reflect::ReflectComponent;
+use bevy_ecs::resource::IsResource;
 use bevy_ecs::system::SystemIdMarker;
 use bevy_reflect::serde::{
     ReflectSerializerProcessor, TypedReflectDeserializer, TypedReflectSerializer,
 };
 use bevy_reflect::{PartialReflect, Reflect, TypePath, TypeRegistration, TypeRegistry};
+use bevy_remote::builtin_methods::{
+    self, BRP_INSERT_COMPONENTS_METHOD, BRP_MUTATE_COMPONENTS_METHOD, BRP_MUTATE_RESOURCE_METHOD,
+    BRP_REPARENT_ENTITIES_METHOD, BRP_SPAWN_ENTITY_METHOD,
+};
 use bevy_remote::error_codes::INVALID_PARAMS;
 use bevy_remote::{
     BrpError, BrpResult, BrpSender, RemoteLast, RemoteMethodSystemId, RemoteMethods, RemotePlugin,
     RemoteSystems,
 };
 use oxeon_editor_protocol::{
-    DEFAULT_PORT, DESPAWN_UNLINKED_METHOD, FROM_RON_METHOD, HELLO_METHOD, Hello, LINKED_CODE,
-    MAX_TOKEN_LEN, PORT_ENV, PROTOCOL, TIMING_METHOD, TO_RON_METHOD, TOKEN_ENV, Timing, is_token,
+    DEFAULT_PORT, DESPAWN_UNLINKED_METHOD, FROM_RON_METHOD, HELLO_METHOD, Hello, IMMUTABLE_CODE,
+    LINKED_CODE, MAX_TOKEN_LEN, PORT_ENV, PROTOCOL, TIMING_METHOD, TO_RON_METHOD, TOKEN_ENV,
+    Timing, is_token,
 };
 use serde::de::DeserializeSeed;
 use serde_json::Value;
@@ -278,7 +284,22 @@ impl Plugin for OxeonEditorCompanion {
         let to_ron = world.register_system(to_ron);
         let from_ron = world.register_system(from_ron);
         let despawn_unlinked = world.register_system(despawn_unlinked);
+        let mutate_components = world.register_system(mutate_components);
+        let mutate_resources = world.register_system(mutate_resources);
+        let spawn_entity = world.register_system(spawn_entity);
+        let insert_components = world.register_system(insert_components);
+        let reparent_entities = world.register_system(reparent_entities);
         let mut methods = world.resource_mut::<RemoteMethods>();
+        // BRP's own methods, checked first: these replace its entries.
+        for (method, system) in [
+            (BRP_MUTATE_COMPONENTS_METHOD, mutate_components),
+            (BRP_MUTATE_RESOURCE_METHOD, mutate_resources),
+            (BRP_SPAWN_ENTITY_METHOD, spawn_entity),
+            (BRP_INSERT_COMPONENTS_METHOD, insert_components),
+            (BRP_REPARENT_ENTITIES_METHOD, reparent_entities),
+        ] {
+            methods.insert(method, RemoteMethodSystemId::Instant(system));
+        }
         methods.insert(HELLO_METHOD, RemoteMethodSystemId::Instant(hello));
         methods.insert(TIMING_METHOD, RemoteMethodSystemId::Instant(timing));
         methods.insert(TO_RON_METHOD, RemoteMethodSystemId::Instant(to_ron));
@@ -563,6 +584,103 @@ fn despawn_unlinked(In(params): In<Option<Value>>, world: &mut World) -> BrpResu
     }
     world.despawn(entity);
     Ok(Value::Null)
+}
+
+/// BRP's `world.mutate_components`, refused for an immutable component.
+fn mutate_components(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    mutable(world, params.as_ref(), "component")?;
+    builtin_methods::process_remote_mutate_components_request(In(params), world)
+}
+
+/// BRP's `world.mutate_resources`, refused for an immutable resource.
+fn mutate_resources(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    mutable(world, params.as_ref(), "resource")?;
+    builtin_methods::process_remote_mutate_resources_request(In(params), world)
+}
+
+/// Refuses ([`IMMUTABLE_CODE`]) a change in place of the immutable
+/// component or resource `params` names at `key`: Bevy's
+/// `ReflectComponent::reflect_mut` panics on one (`ChildOf` in Bevy 0.20),
+/// which would end the game. A type the world doesn't know is left to
+/// BRP's own error.
+fn mutable(world: &World, params: Option<&Value>, key: &str) -> Result<(), BrpError> {
+    let Some(path) = params.and_then(|p| p.get(key)).and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let Some(registration) = registry.get_with_type_path(path) else {
+        return Ok(());
+    };
+    let components = world.components();
+    let immutable = components
+        .get_id(registration.type_id())
+        .and_then(|id| components.get_info(id))
+        .is_some_and(|info| !info.mutable());
+    if immutable {
+        return Err(BrpError {
+            code: IMMUTABLE_CODE,
+            message: format!("`{path}` is immutable: it can't be changed in place"),
+            data: None,
+        });
+    }
+    Ok(())
+}
+
+/// BRP's `world.spawn_entity`, refused for a `ChildOf` naming a hidden
+/// entity.
+fn spawn_entity(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    shown_parent(world, child_of(world, params.as_ref()))?;
+    builtin_methods::process_remote_spawn_entity_request(In(params), world)
+}
+
+/// BRP's `world.insert_components`, refused for a `ChildOf` naming a
+/// hidden entity.
+fn insert_components(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    shown_parent(world, child_of(world, params.as_ref()))?;
+    builtin_methods::process_remote_insert_components_request(In(params), world)
+}
+
+/// BRP's `world.reparent_entities`, refused for a hidden parent.
+fn reparent_entities(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let parent = params
+        .as_ref()
+        .and_then(|p| p.get("parent"))
+        .and_then(Value::as_u64)
+        .and_then(Entity::try_from_bits);
+    shown_parent(world, parent)?;
+    builtin_methods::process_remote_reparent_entities_request(In(params), world)
+}
+
+/// The parent a request's `components` give in `ChildOf`, if its value
+/// reads as one; otherwise BRP's own error comes later.
+fn child_of(world: &World, params: Option<&Value>) -> Option<Entity> {
+    let value = params?
+        .get("components")?
+        .get(<ChildOf as TypePath>::type_path())?;
+    let registry = world.resource::<AppTypeRegistry>().read();
+    let registration = registry.get(TypeId::of::<ChildOf>())?;
+    let read = TypedReflectDeserializer::new(registration, &registry)
+        .deserialize(value)
+        .ok()?;
+    Some(<ChildOf as bevy_reflect::FromReflect>::from_reflect(read.as_ref())?.parent())
+}
+
+/// Refuses a parent that is no part of the game's world: Bevy's resource
+/// entities (`IsResource`) and the entities the companion marks
+/// [`Internal`]. Bevy would write `Children` onto it.
+fn shown_parent(world: &World, parent: Option<Entity>) -> Result<(), BrpError> {
+    let Some(parent) = parent else {
+        return Ok(());
+    };
+    let Ok(found) = world.get_entity(parent) else {
+        return Ok(());
+    };
+    if found.contains::<Internal>() || found.contains::<IsResource>() {
+        return Err(invalid(format!(
+            "{parent} is one of Bevy's own entities, no part of the game's world: it can't be a parent"
+        )));
+    }
+    Ok(())
 }
 
 /// The live component `registration` of the entity `bits`.

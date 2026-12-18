@@ -55,6 +55,15 @@ struct HeldBy(Entity);
 #[relationship_target(relationship = HeldBy, linked_spawn)]
 struct Holds(Vec<Entity>);
 
+/// An entity and its child (`ChildOf`, immutable in Bevy 0.20).
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Branch;
+
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Leaf;
+
 const SCORE: &str = "companion::Score";
 const SECRET: &str = "companion::Secret";
 const SEED: &str = "companion::Seed";
@@ -88,6 +97,10 @@ fn start_limited_game(
             .register_type::<Seed>()
             .register_type::<Holder>()
             .register_type::<Item>()
+            .register_type::<Branch>()
+            .register_type::<Leaf>()
+            .register_type::<ChildOf>()
+            .register_type::<bevy_ecs::resource::IsResource>()
             .insert_resource(Level(3))
             .insert_resource(Seed(42))
             // An observer, an entity of Bevy's (as are BRP's methods,
@@ -101,6 +114,8 @@ fn start_limited_game(
         ));
         let holder = app.world_mut().spawn(Holder).id();
         app.world_mut().spawn((Item, HeldBy(holder)));
+        let branch = app.world_mut().spawn(Branch).id();
+        app.world_mut().spawn((Leaf, ChildOf(branch)));
         app.finish();
         app.cleanup();
         tx.send(app.world().resource::<CompanionAddress>().0)
@@ -944,4 +959,97 @@ fn despawn_unlinked_refuses_linked_entities() {
     let holder = entity_with(addr, "companion::Holder").unwrap();
     let answer = call(addr, DESPAWN_UNLINKED_METHOD, json!({ "entity": holder }));
     assert_eq!(answer["error"]["code"], json!(READ_ONLY_CODE), "{answer}");
+}
+
+const CHILD_OF: &str = "bevy_ecs::hierarchy::ChildOf";
+
+/// A change in place of an immutable component (`ChildOf`) is refused
+/// before BRP, whose `reflect_mut` would panic the game: the game goes on
+/// answering, and the leaf keeps its parent. Mutable ones are still served.
+#[test]
+fn immutable_components_are_refused_in_place() {
+    use oxeon_editor_protocol::IMMUTABLE_CODE;
+    let addr = start_game();
+    let leaf = entity_with(addr, "companion::Leaf").unwrap();
+    let branch = entity_with(addr, "companion::Branch").unwrap();
+    let player = player(addr);
+    let refused = call(
+        addr,
+        "world.mutate_components",
+        json!({ "entity": leaf, "component": CHILD_OF, "path": ".0", "value": player }),
+    );
+    assert_eq!(refused["error"]["code"], json!(IMMUTABLE_CODE), "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(CHILD_OF) && message.contains("immutable"),
+        "{message}"
+    );
+    let read = call(
+        addr,
+        "world.get_components",
+        json!({ "entity": leaf, "components": [CHILD_OF], "strict": true }),
+    );
+    assert_eq!(read["result"][CHILD_OF], branch, "{read}");
+    let changed = call(
+        addr,
+        "world.mutate_components",
+        json!({ "entity": player, "component": SCORE, "path": ".0", "value": 8 }),
+    );
+    assert_eq!(changed["result"], Value::Null, "{changed}");
+    let changed = call(
+        addr,
+        "world.mutate_resources",
+        json!({ "resource": SEED, "path": ".0", "value": 43 }),
+    );
+    assert_eq!(changed["result"], Value::Null, "{changed}");
+}
+
+/// A `ChildOf` naming one of Bevy's own entities (an observer, marked
+/// `Internal`, or a resource's entity) is refused in a spawn, an insert
+/// and a reparent: Bevy would write `Children` onto a hidden entity.
+#[test]
+fn a_hidden_entity_cant_be_a_parent() {
+    let addr = start_game();
+    let observer = entities(addr, json!({ "with": [INTERNAL] }))[0];
+    let resource = entities(addr, json!({ "with": ["bevy_ecs::resource::IsResource"] }))[0];
+    let leaf = entity_with(addr, "companion::Leaf").unwrap();
+    let branch = entity_with(addr, "companion::Branch").unwrap();
+    for hidden in [observer, resource] {
+        for (method, params) in [
+            (
+                "world.spawn_entity",
+                json!({ "components": { CHILD_OF: hidden } }),
+            ),
+            (
+                "world.insert_components",
+                json!({ "entity": leaf, "components": { CHILD_OF: hidden } }),
+            ),
+            (
+                "world.reparent_entities",
+                json!({ "entities": [leaf], "parent": hidden }),
+            ),
+        ] {
+            let refused = call(addr, method, params);
+            assert_eq!(
+                refused["error"]["code"],
+                json!(-32602),
+                "{method}: {refused}"
+            );
+            assert!(
+                refused["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("can't be a parent"),
+                "{refused}"
+            );
+        }
+        assert!(!has(addr, hidden, "bevy_ecs::hierarchy::Children"));
+    }
+    // A game entity still can.
+    let spawned = call(
+        addr,
+        "world.spawn_entity",
+        json!({ "components": { CHILD_OF: branch } }),
+    );
+    assert!(spawned["result"]["entity"].is_u64(), "{spawned}");
 }
