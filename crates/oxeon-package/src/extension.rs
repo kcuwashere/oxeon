@@ -315,7 +315,13 @@ pub fn files_hash_within(
     max_file: u64,
     max_total: u64,
 ) -> Result<String, String> {
-    Ok(bytes_hash(&files_read_within(files, max_file, max_total)?))
+    // One file in memory at a time: an extension's folder may hold
+    // large assets.
+    let mut hash = FilesHash::default();
+    read_each(files, max_file, max_total, |rel, bytes| {
+        hash.add(&rel, &bytes)
+    })?;
+    Ok(hash.finish())
 }
 
 /// The contents of `files`, read once as [`files_hash_within`] reads
@@ -323,13 +329,27 @@ pub fn files_hash_within(
 /// [`bytes_hash`] and use the same bytes, so what is used is what was
 /// hashed.
 pub fn files_read_within(
-    mut files: Vec<(String, PathBuf)>,
+    files: Vec<(String, PathBuf)>,
     max_file: u64,
     max_total: u64,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut read = Vec::with_capacity(files.len());
+    read_each(files, max_file, max_total, |rel, bytes| {
+        read.push((rel, bytes))
+    })?;
+    Ok(read)
+}
+
+/// Reads `files` in order of path within the limits, giving each one's
+/// bytes to `each`.
+fn read_each(
+    mut files: Vec<(String, PathBuf)>,
+    max_file: u64,
+    max_total: u64,
+    mut each: impl FnMut(String, Vec<u8>),
+) -> Result<(), String> {
     use std::io::Read;
     files.sort();
-    let mut read = Vec::with_capacity(files.len());
     let mut total: u64 = 0;
     for (rel, path) in files {
         let shown = || plain(&path.display().to_string());
@@ -348,23 +368,42 @@ pub fn files_read_within(
             });
         }
         total += bytes.len() as u64;
-        read.push((rel, bytes));
+        each(rel, bytes);
     }
-    Ok(read)
+    Ok(())
 }
 
 /// The SHA-256 [`files_hash`] gives, of files already read (in order of
 /// path, as [`files_read_within`] gives them).
 pub fn bytes_hash(files: &[(String, Vec<u8>)]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
+    let mut hash = FilesHash::default();
     for (rel, bytes) in files {
-        hash.update((rel.len() as u64).to_le_bytes());
-        hash.update(rel.as_bytes());
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
+        hash.add(rel, bytes);
     }
-    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hash.finish()
+}
+
+/// The framing both hashes use: each file's name and bytes, length first.
+#[derive(Default)]
+struct FilesHash(sha2::Sha256);
+
+impl FilesHash {
+    fn add(&mut self, rel: &str, bytes: &[u8]) {
+        use sha2::Digest;
+        self.0.update((rel.len() as u64).to_le_bytes());
+        self.0.update(rel.as_bytes());
+        self.0.update((bytes.len() as u64).to_le_bytes());
+        self.0.update(bytes);
+    }
+
+    fn finish(self) -> String {
+        use sha2::Digest;
+        self.0
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
 }
 
 #[cfg(test)]
