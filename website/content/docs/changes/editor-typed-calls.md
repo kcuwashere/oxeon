@@ -1,1 +1,0 @@
-- Editor plugins: every level-0 call has a typed function in the `editor` library: `editor::session::attach`, `detach`, `scene` and `timing`; `editor::world::get_resource` and `set_resource`; `editor::log::revert`, `revert_all`, `keep`, `replay`, `step`, `back`, `replay_state` and `replay_end`; and `editor::scene::move_entity` (`scene.move`).

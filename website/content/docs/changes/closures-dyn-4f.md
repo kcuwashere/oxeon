@@ -1,4 +1,0 @@
-- A closure is `Copy` and `Clone` when what it captures is, as in Rust: `let g = f.clone();` compiles (each capture is cloned), and a closure capturing a `String` by move (or a `&mut`) given where `F: Copy` (`F: Clone`) is asked for is refused (E0277).
-- `self: Box<Self>` methods can be called on a `Box<dyn Trait>`, and on a `Box<T>` they get the box itself (a `Box<i32>`'s method read the wrong value before).
-- `fn` pointers and `Box<dyn Fn>`s can be used as a `dyn Fn`, `dyn FnMut` or `dyn FnOnce` (`let g: &dyn Fn() = &p;`, `Box::new(boxed_fn) as Box<dyn FnOnce()>`).
-- An assignment expects the place's type of its value, as a `let` does: `a = Some(Box::new(|x| ..))` with `a: Option<Box<dyn FnMut(i32)>>` compiles.

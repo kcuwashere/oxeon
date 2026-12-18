@@ -4505,7 +4505,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -4527,7 +4527,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-codegen"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "oxeon-diagnostics",
  "oxeon-host",
@@ -4539,7 +4539,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-compiler"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "oxeon-codegen",
  "oxeon-diagnostics",
@@ -4552,7 +4552,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-diagnostics"
-version = "0.0.15"
+version = "0.0.16"
 
 [[package]]
 name = "oxeon-editor"
@@ -4645,18 +4645,18 @@ dependencies = [
 
 [[package]]
 name = "oxeon-game"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "bevy",
 ]
 
 [[package]]
 name = "oxeon-host"
-version = "0.0.15"
+version = "0.0.16"
 
 [[package]]
 name = "oxeon-mir"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "oxeon-diagnostics",
  "oxeon-syntax",
@@ -4665,7 +4665,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-package"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "serde",
  "sha2",
@@ -4674,7 +4674,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-runtime"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "crossterm",
  "js-sys",
@@ -4696,7 +4696,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-syntax"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "logos",
  "oxeon-diagnostics",
@@ -4704,7 +4704,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-types"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "foldhash 0.2.0",
  "oxeon-diagnostics",

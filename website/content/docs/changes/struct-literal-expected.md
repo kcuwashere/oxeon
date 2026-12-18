@@ -1,1 +1,0 @@
-- A struct or enum variant literal with a type expected (`let q: Q<i32> = Q { f: Some(|| 1) }`) takes its type arguments from it, so its fields' closures become `fn` pointers, as in Rust.

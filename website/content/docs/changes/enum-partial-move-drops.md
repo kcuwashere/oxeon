@@ -1,1 +1,0 @@
-- What's left of an enum moved out of in part is dropped, as in Rust: after `if let E::A(a, _) = e` (or a `match` arm, `let`-`else`, in a struct's field or a `Box`), the variant's other fields, or the whole value when it's in another variant, are dropped where the enum goes out of scope or is assigned again. They were leaked: their `Drop` impls never ran.

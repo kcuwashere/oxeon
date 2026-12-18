@@ -1,1 +1,0 @@
-- Mods: a system's own query moved into a `move` closure (`move |e| q.get(e)`, `move |e| { q.get_mut(e) .. }`) is compiled: the closure reads, writes, lends and moves it on, and using the query after the move is rustc's E0382. A closure observing an entity still can't hold one, with a note.

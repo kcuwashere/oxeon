@@ -1,1 +1,0 @@
-- A mod's `Local<T>` may have a `T` with an `impl Drop`, and a closure system may capture such a value: the host runs the mod's `Drop` when the system goes (the mod unloaded or reloaded), in Bevy's order (a closure's captures in capture order, then `Local`s in the order they're written). A `Drop` that panics or runs out of fuel is reported like a failed call.

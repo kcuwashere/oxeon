@@ -3057,7 +3057,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "oxeon"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "bevy",
  "bevy_app",
@@ -3092,7 +3092,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-cli"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "clap",
  "clap_complete",
@@ -3114,7 +3114,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-codegen"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "oxeon-diagnostics",
  "oxeon-host",
@@ -3128,7 +3128,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-compiler"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "libm",
  "oxeon-codegen",
@@ -3145,7 +3145,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-diagnostics"
-version = "0.0.15"
+version = "0.0.16"
 
 [[package]]
 name = "oxeon-ext-test"
@@ -3156,11 +3156,11 @@ dependencies = [
 
 [[package]]
 name = "oxeon-host"
-version = "0.0.15"
+version = "0.0.16"
 
 [[package]]
 name = "oxeon-lsp"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "lsp-server",
  "lsp-types",
@@ -3180,7 +3180,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-mir"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "oxeon-diagnostics",
  "oxeon-syntax",
@@ -3189,7 +3189,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-package"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "serde",
  "sha2",
@@ -3198,7 +3198,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-runner"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "oxeon-compiler",
  "oxeon-runtime",
@@ -3206,7 +3206,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-runtime"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "crossterm",
  "js-sys",
@@ -3230,7 +3230,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-shim"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -3239,7 +3239,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-standalone"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "ctrlc",
  "getrandom 0.4.3",
@@ -3252,7 +3252,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-syntax"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "logos",
  "oxeon-diagnostics",
@@ -3260,7 +3260,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-types"
-version = "0.0.15"
+version = "0.0.16"
 dependencies = [
  "foldhash",
  "oxeon-diagnostics",

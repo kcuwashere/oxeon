@@ -1,1 +1,0 @@
-- A closure observer capturing the mod's own struct with `unsafe impl Send` and `Sync` is kept, as rustc accepts it, even when the struct wraps a `Cell` or `RefCell`; one wrapping an `Rc` is refused for the `Rc`'s sharing (the host would keep a copy apart from its clones) rather than with an error[E0277] rustc wouldn't give.

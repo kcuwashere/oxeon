@@ -1,4 +1,0 @@
-- Security: a mod whose metadata claims `Res<T>` or `ResMut<T>` of a type the game exposes as a component (not a resource) no longer gets every entity with that component, the host's hidden ones and other mods' included: such a system fails, saying the type isn't a resource, and a game's resource is reached only on its own entity.
-- An editor plugin's system no longer freezes the editor when it waits for the plugin's only instance while another of its systems suspends: it's skipped, as the plugin's other systems are while one waits.
-- A plugin's call waiting on the machine fails at its limit (30 s) even when its schedule stops running (a `FixedUpdate` system while time is paused); before, it stayed pending until the plugin unloaded, and the plugin's other systems didn't run meanwhile.
-- `ModHealth::held_off` counts a mod's system and observer runs skipped because another mod's waiting call writes what they write.
