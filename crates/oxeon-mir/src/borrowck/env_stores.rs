@@ -10,7 +10,8 @@ use oxeon_diagnostics::{Diagnostic, Span};
 
 use super::{Checker, Loan};
 use crate::{
-    AggregateKind, Context, Local, Operand, Place, Projection, Rvalue, Statement, Terminator,
+    AggregateKind, Context, Local, Operand, Place, Projection, Rvalue, Statement, StatementKind,
+    Terminator,
 };
 
 /// In [`closure_stores`]' pairs, a `from` that is one of the closure's
@@ -52,6 +53,14 @@ pub fn param_index(name: &str) -> Option<usize> {
 /// which the call it's passed to may store where it stores
 /// (`m.entry(k).or_insert_with(|| &a)`).
 pub const RETURN: &str = "(return)";
+
+/// An origin in [`Checker::stores_from_env`]: a borrow, made at a block's
+/// statement, that lasts only as long as a call of the closure.
+const ESCAPE: &str = "(escape ";
+
+fn escape(b: usize, i: usize) -> String {
+    format!("{ESCAPE}{b} {i})")
+}
 
 /// For the closure `id` (with these generic arguments): the pairs of
 /// capture fields `(into, from)` such that its body may store what `from`
@@ -148,6 +157,18 @@ impl Checker<'_> {
     /// For a closure's body, [`closure_stores`]: flow-insensitive, each
     /// local with the captures its value may come from.
     fn env_stores(&self) -> Vec<(String, String)> {
+        self.stores_from_env(None)
+            .into_iter()
+            .map(|(into, from, _)| (into, from))
+            .collect()
+    }
+
+    /// [`Self::env_stores`], with the type each store goes into (what the
+    /// reference stored through points to). Given which locals are
+    /// constants, a borrow that lasts only as long as a call of the closure
+    /// ([`Self::ends_with_call`]) is an origin of its own too, [`escape`]
+    /// with its block and statement.
+    fn stores_from_env(&self, constant: Option<&[bool]>) -> Vec<(String, String, Ty)> {
         let Some(env) = self.body.env else {
             return Vec::new();
         };
@@ -229,14 +250,31 @@ impl Checker<'_> {
             .enumerate()
             .map(|(i, l)| (l, HashSet::from_iter([param(i)])))
             .collect();
+        let escape = |b: usize, i: usize, rv: &Rvalue| -> Option<String> {
+            let constant = constant?;
+            match rv {
+                Rvalue::Ref(_, p)
+                    if self.body.blocks[b].info[i].kind != StatementKind::View
+                        && self.ends_with_call(p, constant) =>
+                {
+                    Some(escape(b, i))
+                }
+                _ => None,
+            }
+        };
         let mut changed = true;
         while changed {
             changed = false;
-            for block in &self.body.blocks {
+            for (b, block) in self.body.blocks.iter().enumerate() {
                 let mut flows: Vec<(Local, HashSet<String>)> = block
                     .statements
                     .iter()
-                    .map(|Statement::Assign(dest, rv)| (dest.local, value_origins(rv, &from)))
+                    .enumerate()
+                    .map(|(i, Statement::Assign(dest, rv))| {
+                        let mut o = value_origins(rv, &from);
+                        o.extend(escape(b, i, rv));
+                        (dest.local, o)
+                    })
                     .collect();
                 if let Some(dest) = block.terminator.dest() {
                     let o = match &block.terminator {
@@ -291,28 +329,34 @@ impl Checker<'_> {
             matches!(&ty, Ty::Ref(_, inner)
                 if self.stores_through(&ty) && self.may_hold_reference(inner))
         };
-        let mut stores: Vec<(String, String)> = Vec::new();
+        let mut stores: Vec<(String, String, Ty)> = Vec::new();
         // What the closure returns, from its captures.
-        if self.may_hold_reference(self.body.local_ty(Local(0))) {
+        let ret = self.body.local_ty(Local(0));
+        if self.may_hold_reference(ret) {
             for w in from.get(&Local(0)).into_iter().flatten() {
-                if param_index(w).is_none() && w != PARAM_TARGET {
-                    stores.push((RETURN.to_string(), w.clone()));
+                if param_index(w).is_none() && w != PARAM_TARGET && !w.starts_with(ESCAPE) {
+                    stores.push((RETURN.to_string(), w.clone(), ret.clone()));
                 }
             }
         }
-        let mut add = |into: HashSet<String>, what: HashSet<String>| {
+        // (What's behind the reference stored through.)
+        let behind = |r: &Place| match self.body.place_ty(r) {
+            Ty::Ref(_, inner) => *inner,
+            other => other,
+        };
+        let mut add = |into: HashSet<String>, what: HashSet<String>, ty: Ty| {
             for i in &into {
                 for w in &what {
-                    let pair = (i.clone(), w.clone());
-                    if i != w && !stores.contains(&pair) {
-                        stores.push(pair);
+                    let store = (i.clone(), w.clone(), ty.clone());
+                    if i != w && !stores.contains(&store) {
+                        stores.push(store);
                     }
                 }
             }
         };
-        for block in &self.body.blocks {
+        for (b, block) in self.body.blocks.iter().enumerate() {
             // `*r = x`, `r` from a capture.
-            for Statement::Assign(dest, rv) in &block.statements {
+            for (i, Statement::Assign(dest, rv)) in block.statements.iter().enumerate() {
                 // (The reference the last `*` goes through.)
                 let Some(last) = dest
                     .projection
@@ -326,8 +370,9 @@ impl Checker<'_> {
                     projection: dest.projection[..last].to_vec(),
                 };
                 if opens(&base) {
-                    let what = value_origins(rv, &from);
-                    add(origins(&base, &from), what);
+                    let mut what = value_origins(rv, &from);
+                    what.extend(escape(b, i, rv));
+                    add(origins(&base, &from), what, behind(&base));
                 }
             }
             // `r.push(x)`, as `carriers` reads such a call.
@@ -360,11 +405,126 @@ impl Checker<'_> {
                         .flat_map(|(_, b)| operand_places(&mut std::iter::once(b)))
                         .flat_map(|p| read(&p, &from))
                         .collect();
-                    add(origins(r, &from), what);
+                    add(origins(r, &from), what, behind(r));
                 }
             }
         }
         stores
+    }
+
+    /// Whether a borrow of `place` in a closure's body lasts only as long
+    /// as a call of the closure: a borrow of one of the body's own values
+    /// (a local, a parameter, a temporary not promoted to `'static`), of a
+    /// capture moved into the closure, or of what a captured `&mut` points
+    /// to (reborrowed through the closure, which a call lends only for the
+    /// call), unless a shared reference on the way gives its own lifetime
+    /// (`&*r` for a captured `r: &i32`, or `a` captured by reference).
+    /// A closure that consumes itself owns what it captured: a `&mut` moved
+    /// into it may be reborrowed for as long as it lives.
+    fn ends_with_call(&self, place: &Place, constant: &[bool]) -> bool {
+        if Some(place.local) != self.body.env {
+            return self.through_reference(place).is_none()
+                && !constant[place.local.index()]
+                && place.local != Local::RETURN;
+        }
+        let consumes = self.body.owns_env
+            || matches!(self.body.local_ty(place.local),
+                Ty::Closure(id, generics) if (self.consumes)(*id, generics));
+        let mut through_mut = false;
+        for (j, p) in place.projection.iter().enumerate().rev() {
+            if *p != Projection::Deref {
+                continue;
+            }
+            let prefix = Place {
+                local: place.local,
+                projection: place.projection[..j].to_vec(),
+            };
+            match self.body.place_ty(&prefix) {
+                Ty::Ref(true, _) => through_mut = true,
+                Ty::Box(_) => {}
+                _ => return false,
+            }
+        }
+        !(through_mut && consumes)
+    }
+
+    /// In a closure's body, a borrow that lasts only as long as the call
+    /// ([`Self::ends_with_call`]) stored where a capture points, which
+    /// outlives the call (rustc's E0521; E0597 for the body's own values):
+    /// `move || p.push(&a)` for a capture `p: &mut Vec<&i32>` and an `a`
+    /// moved in, `|| r = &mut y`, `|| { let s = 5; p.push(&s); }`.
+    pub(super) fn check_closure_escapes(&mut self) {
+        let Some(env) = self.body.env else {
+            return;
+        };
+        let constant = self.constants();
+        let mut reported = HashSet::default();
+        for (into, from, holder) in self.stores_from_env(Some(&constant)) {
+            let Some(at) = from.strip_prefix(ESCAPE).and_then(|r| r.strip_suffix(')')) else {
+                continue;
+            };
+            let capture = into.trim_start_matches('*');
+            let Some((b, i)) = at
+                .split_once(' ')
+                .and_then(|(b, i)| Some((b.parse::<usize>().ok()?, i.parse::<usize>().ok()?)))
+            else {
+                continue;
+            };
+            let Some(Statement::Assign(_, Rvalue::Ref(_, place))) =
+                self.body.blocks[b].statements.get(i)
+            else {
+                continue;
+            };
+            // (A capture, not a parameter or another such borrow; and only
+            // where what's stored into can point into what's borrowed:
+            // `p.extend(q.iter())` copies the references `q` holds.)
+            if capture.starts_with('(')
+                || !self.may_point_into(&holder, &self.body.place_ty(place))
+                || !reported.insert((b, i))
+            {
+                continue;
+            }
+            let span = self.body.blocks[b].info[i].span;
+            let name = match self.body.local_ty(env) {
+                Ty::Closure(id, _) => capture
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|c| self.types.closures.get(id)?.captures.get(c))
+                    .map(|c| c.name(self.res)),
+                _ => None,
+            }
+            .unwrap_or_else(|| capture.to_string());
+            let own = place.local;
+            let d = if own == env {
+                Diagnostic::error("borrowed data escapes outside of closure", span)
+                    .with_code("E0521")
+                    .with_label(span, "a temporary borrow escapes the closure body here")
+                    .with_note(format!(
+                        "`{name}` is declared outside the closure, so any data borrowed \
+                         inside the closure cannot be stored into it"
+                    ))
+            } else if self.body.locals[own.index()].name.is_none() {
+                Diagnostic::error("temporary value dropped while borrowed", span)
+                    .with_code("E0716")
+                    .with_label(
+                        span,
+                        format!("creates a temporary value which is freed while still in use, but stored in `{name}`, declared outside the closure"),
+                    )
+            } else {
+                let what = self.describe(place);
+                let mut d = Diagnostic::error(format!("`{what}` does not live long enough"), span)
+                    .with_code("E0597")
+                    .with_label(
+                        span,
+                        format!("stored in `{name}`, declared outside the closure, which requires that `{what}` outlives the call"),
+                    );
+                if let Some((.., end)) = self.body.dead.iter().find(|(l, ..)| *l == own) {
+                    d = d.with_label(*end, format!("`{what}` dropped here while still borrowed"));
+                }
+                d
+            };
+            self.error(d);
+        }
     }
 
     /// What a closure stores where its parameter's type has lifetimes of

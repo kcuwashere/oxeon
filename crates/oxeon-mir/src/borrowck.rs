@@ -167,6 +167,7 @@ impl Checker<'_> {
         self.check_moves(&reachable, &accesses);
         let mut live = None;
         self.check_borrows(&reachable, &accesses, &mut live);
+        self.check_closure_escapes();
         self.check_behind_mut(&reachable, &accesses, &mut live);
         self.check_lifetimes(&reachable);
         self.check_observers(&reachable);
@@ -1074,42 +1075,7 @@ impl Checker<'_> {
         // in `keep.0 = Some(t)`) would outlive it (rustc's E0597).
         // (rustc promotes a borrowed constant to `'static`: `&5`, `&[1, 2]`,
         // `&(1, 2)`, `&Unit`: a temporary made of constants only.)
-        let mut constant: Vec<bool> = self.body.locals.iter().map(|l| l.name.is_none()).collect();
-        for block in &self.body.blocks {
-            if let Some(dest) = block.terminator.dest() {
-                constant[dest.local.index()] = false;
-            }
-        }
-        loop {
-            let mut changed = false;
-            for Statement::Assign(dest, rvalue) in
-                self.body.blocks.iter().flat_map(|b| &b.statements)
-            {
-                let d = dest.local.index();
-                if !constant[d] {
-                    continue;
-                }
-                let of_constants = |op: &Operand| match op {
-                    Operand::Const(_) => true,
-                    Operand::Copy(p) => constant[p.local.index()],
-                };
-                let ok = dest.projection.is_empty()
-                    && match rvalue {
-                        Rvalue::Use(op) => of_constants(op),
-                        Rvalue::Aggregate(_, fields) => {
-                            fields.iter().all(|(_, op)| of_constants(op))
-                        }
-                        _ => false,
-                    };
-                if !ok {
-                    constant[d] = false;
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
+        let constant = self.constants();
         for (b, block) in self.body.blocks.iter().enumerate() {
             if !reachable[b] {
                 continue;
@@ -1678,6 +1644,48 @@ impl Checker<'_> {
                 .any(|&g| type_args.get(g).is_none_or(|t| self.may_hold_reference(t))),
             _ => true,
         }
+    }
+
+    /// The temporaries made of constants only, which rustc promotes to
+    /// `'static` when borrowed (`&5`, `&[1, 2]`, `&(1, 2)`, `&Unit`).
+    fn constants(&self) -> Vec<bool> {
+        let mut constant: Vec<bool> = self.body.locals.iter().map(|l| l.name.is_none()).collect();
+        for block in &self.body.blocks {
+            if let Some(dest) = block.terminator.dest() {
+                constant[dest.local.index()] = false;
+            }
+        }
+        loop {
+            let mut changed = false;
+            for Statement::Assign(dest, rvalue) in
+                self.body.blocks.iter().flat_map(|b| &b.statements)
+            {
+                let d = dest.local.index();
+                if !constant[d] {
+                    continue;
+                }
+                let of_constants = |op: &Operand| match op {
+                    Operand::Const(_) => true,
+                    Operand::Copy(p) => constant[p.local.index()],
+                };
+                let ok = dest.projection.is_empty()
+                    && match rvalue {
+                        Rvalue::Use(op) => of_constants(op),
+                        Rvalue::Aggregate(_, fields) => {
+                            fields.iter().all(|(_, op)| of_constants(op))
+                        }
+                        _ => false,
+                    };
+                if !ok {
+                    constant[d] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        constant
     }
 
     /// For each loan, the locals that may hold it.
