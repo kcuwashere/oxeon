@@ -887,6 +887,40 @@ fn a_spawn_and_its_revert() {
     );
 }
 
+/// Reverting a spawn whose entity has children is refused, nothing
+/// despawned: despawning it would take them along, and they may be the
+/// game's. (`ChildOf` is immutable in Bevy: an entity gets a parent as it
+/// is spawned, here by a second spawn.) Once the child is gone, the revert
+/// despawns the entity.
+#[test]
+fn a_spawn_with_children_isnt_reverted() {
+    let (mut editor, _game) = attached();
+    let parent = editor.call_json(spawn(json!({ SCORE: 5 }))).unwrap()["entity"].clone();
+    let child = editor
+        .call_json(spawn(
+            json!({ "bevy_ecs::hierarchy::ChildOf": parent, SCORE: 6 }),
+        ))
+        .unwrap()["entity"]
+        .clone();
+    let error = editor.run_line("revert 1").unwrap_err();
+    assert_eq!(error.code, "has_children", "{error:?}");
+    assert!(error.message.contains("has children"), "{error:?}");
+    assert!(get_bits(&mut editor, &parent).is_ok());
+    assert_eq!(
+        get_bits(&mut editor, &child).unwrap()["bevy_ecs::hierarchy::ChildOf"],
+        parent
+    );
+    assert_eq!(
+        editor.run_line("log").unwrap()[0]["state"],
+        json!("applied")
+    );
+
+    editor.run_line("revert 2").unwrap();
+    let reverted = editor.run_line("revert 1").unwrap();
+    assert_eq!(reverted["state"], json!("reverted"));
+    assert_eq!(get_bits(&mut editor, &parent), Err("no_entity".to_owned()));
+}
+
 /// `ChildOf` is spawned (a copy of a child is its sibling); what
 /// `world.spawn` can't spawn is refused, and nothing is spawned or logged.
 #[test]
@@ -907,6 +941,9 @@ fn what_world_spawn_refuses() {
         json!({ oxeon_editor_protocol::INTERNAL_TYPE_PATH: null }),
         json!({ "bevy_ecs::hierarchy::Children": [level] }),
         json!({ "bevy_ecs::resource::IsResource": null }),
+        json!({ "bevy_window::window::Window": {} }),
+        json!({ "bevy_window::window::PrimaryWindow": {} }),
+        json!({ "bevy_ecs::entity_disabling::Disabled": {} }),
         // A type the game doesn't register, and a value that isn't the type's.
         json!({ "attach::Nope": 1 }),
         json!({ SCORE: "seven" }),
@@ -919,6 +956,16 @@ fn what_world_spawn_refuses() {
         .call_json(spawn(json!({ "attach::Nope": 1 })))
         .unwrap_err();
     assert!(error.message.contains("attach::Nope"), "{error:?}");
+    // Refused by the editor, not the game (which may not register them).
+    for path in [
+        "bevy_window::window::Window",
+        "bevy_window::window::PrimaryWindow",
+        "bevy_ecs::entity_disabling::Disabled",
+    ] {
+        let error = editor.call_json(spawn(json!({ path: {} }))).unwrap_err();
+        let refusal = format!("`world.spawn` can't spawn `{path}`");
+        assert!(error.message.contains(&refusal), "{error:?}");
+    }
     assert_eq!(code(editor.call_json(spawn(json!({ BADGE: 1 })))), "hidden");
     assert_eq!(
         code(editor.call_json(json!({ "call": "world.spawn", "session": 1 }))),

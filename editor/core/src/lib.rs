@@ -1069,12 +1069,29 @@ impl Editor {
     fn despawn_entry(&mut self, k: usize, index: usize) -> Result<LogEntry, ApiError> {
         let n = self.log[k].n;
         let bits = self.log[k].entity.expect("a spawn has its entity");
-        if !self.exists(index, bits)? {
+        let components = match self.component_paths(index, bits) {
+            Ok(components) => Some(components),
+            Err(error) if gone(&error) => None,
+            Err(error) => return Err(error),
+        };
+        let Some(components) = components else {
             self.log[k].state = EditState::Overwritten;
             return Err(ApiError::new(
                 "overwritten",
                 format!(
                     "the game despawned {}, spawned by edit {n}, since: nothing was despawned",
+                    bevy::display(bits)
+                ),
+            ));
+        };
+        // BRP's despawn takes the entity's children along, which may be
+        // the game's or other edits' (Bevy removes an empty `Children`).
+        if components.iter().any(|path| path == bevy::CHILDREN) {
+            return Err(ApiError::new(
+                "has_children",
+                format!(
+                    "{}, spawned by edit {n}, has children, which despawning it would take along: \
+                     move or despawn them first; nothing was despawned",
                     bevy::display(bits)
                 ),
             ));
@@ -2379,8 +2396,11 @@ const DESPAWN_METHOD: &str = "world.despawn_entity";
 /// entity's stable id, which names one entity; its marker of Bevy's own
 /// entities), Bevy's marker of its resources, and `Children`, which would
 /// take the entities it lists from their parent (and a despawn of the
-/// copy, reverting it, would despawn them).
-const NOT_SPAWNED: [(&str, &str); 4] = [
+/// copy, reverting it, would despawn them); Bevy's `Window` and
+/// `PrimaryWindow`, which would open an OS window or break the game's
+/// queries of its one primary window; and `Disabled`, which hides the
+/// entity from `world.entities`, other plugins and the game's queries.
+const NOT_SPAWNED: [(&str, &str); 7] = [
     (
         STABLE_ID_TYPE_PATH,
         "a stable id names one entity: `scene.move` gives a spawned entity one",
@@ -2396,6 +2416,18 @@ const NOT_SPAWNED: [(&str, &str); 4] = [
     (
         bevy::CHILDREN,
         "it would take its entities from their parent: spawn each child with `ChildOf`",
+    ),
+    (
+        "bevy_window::window::Window",
+        "it would open a window of the operating system's",
+    ),
+    (
+        "bevy_window::window::PrimaryWindow",
+        "the game's queries of its primary window expect one",
+    ),
+    (
+        "bevy_ecs::entity_disabling::Disabled",
+        "it would hide the entity from `world.entities`, other plugins and the game's queries",
     ),
 ];
 
