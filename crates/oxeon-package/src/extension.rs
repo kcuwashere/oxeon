@@ -311,14 +311,25 @@ pub fn files_hash(files: Vec<(String, PathBuf)>) -> Result<String, String> {
 /// is never read whole. For a list of paths whoever gives them checks
 /// are regular files: opening a FIFO waits for a writer.
 pub fn files_hash_within(
-    mut files: Vec<(String, PathBuf)>,
+    files: Vec<(String, PathBuf)>,
     max_file: u64,
     max_total: u64,
 ) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
+    Ok(bytes_hash(&files_read_within(files, max_file, max_total)?))
+}
+
+/// The contents of `files`, read once as [`files_hash_within`] reads
+/// them (the same limits), in order of path: hash them with
+/// [`bytes_hash`] and use the same bytes, so what is used is what was
+/// hashed.
+pub fn files_read_within(
+    mut files: Vec<(String, PathBuf)>,
+    max_file: u64,
+    max_total: u64,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
     use std::io::Read;
     files.sort();
-    let mut hash = Sha256::new();
+    let mut read = Vec::with_capacity(files.len());
     let mut total: u64 = 0;
     for (rel, path) in files {
         let shown = || plain(&path.display().to_string());
@@ -337,12 +348,23 @@ pub fn files_hash_within(
             });
         }
         total += bytes.len() as u64;
+        read.push((rel, bytes));
+    }
+    Ok(read)
+}
+
+/// The SHA-256 [`files_hash`] gives, of files already read (in order of
+/// path, as [`files_read_within`] gives them).
+pub fn bytes_hash(files: &[(String, Vec<u8>)]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for (rel, bytes) in files {
         hash.update((rel.len() as u64).to_le_bytes());
         hash.update(rel.as_bytes());
         hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(&bytes);
+        hash.update(bytes);
     }
-    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

@@ -305,22 +305,6 @@ pub(crate) fn install(
     machine_approved: &[MachineGrant],
 ) -> Result<Installed, ApiError> {
     let source = Source::parse(source)?;
-    let unchanged = |dir: &Path| -> Result<(), ApiError> {
-        let Some(expected) = expected else {
-            return Ok(());
-        };
-        let now = digest(dir)?;
-        if now == expected {
-            return Ok(());
-        }
-        Err(ApiError::new(
-            "changed",
-            format!(
-                "`{}` changed since it was inspected: its files are `{now}`, not `{expected}`; `:inspect` it again",
-                dir.display()
-            ),
-        ))
-    };
     match (&source, expected) {
         (Source::Git(_), Some(_)) => {
             return Err(ApiError::new(
@@ -334,11 +318,32 @@ pub(crate) fn install(
                 format!("a digest is `{DIGEST_PREFIX}` and 64 hexadecimal digits"),
             ));
         }
-        (Source::Folder(dir), _) => unchanged(dir)?,
-        (Source::Git(_), None) => {}
+        _ => {}
     }
     let fetched = fetch(config, &source, None)?;
-    let declared = read(&fetched.dir, &source)?;
+    // A folder's files are read once: the `Oxeon.toml` whose grants are
+    // recorded is the one in the digest checked and recorded, even if the
+    // folder changes meanwhile.
+    let (declared, digest) = match &source {
+        Source::Folder(dir) => {
+            let snapshot = snapshot(dir)?;
+            if let Some(expected) = expected
+                && snapshot.digest != expected
+            {
+                return Err(ApiError::new(
+                    "changed",
+                    format!(
+                        "`{}` changed since it was inspected: its files are `{}`, not `{expected}`; `:inspect` it again",
+                        dir.display(),
+                        snapshot.digest
+                    ),
+                ));
+            }
+            let declared = read_snapshot(&snapshot, dir, &source)?;
+            (declared, Some(snapshot.digest))
+        }
+        Source::Git(_) => (read(&fetched.dir, &source)?, None),
+    };
     dependencies(&fetched.dir, &declared.manifest)?;
     let asked = given(&declared.grants);
     for &grant in approved {
@@ -371,13 +376,6 @@ pub(crate) fn install(
             ));
         }
     }
-    let digest = match &source {
-        Source::Folder(dir) => {
-            unchanged(dir)?;
-            Some(digest(dir)?)
-        }
-        Source::Git(_) => None,
-    };
     let mut lock = read_lock(config)?;
     same_namespace(&lock, &declared.name)?;
     let approved_machine = declared.machine.only(machine_approved);
@@ -625,14 +623,29 @@ fn check(config: &Path, name: &str) -> Result<Checked, ApiError> {
 /// wait forever or never end), one past [`MAX_PLUGIN_FILE_BYTES`], or
 /// sources past [`MAX_PLUGIN_BYTES`] in all.
 pub fn digest(dir: &Path) -> Result<String, ApiError> {
+    Ok(snapshot(dir)?.digest)
+}
+
+/// A plugin folder's files as [`digest`] reads them, read once: their
+/// digest, and their bytes to use instead of reading them again.
+struct Snapshot {
+    digest: String,
+    files: Vec<(String, Vec<u8>)>,
+}
+
+fn snapshot(dir: &Path) -> Result<Snapshot, ApiError> {
     let bad = |message: String| ApiError::new("bad_plugin", message);
     let files = sources(dir)?;
     // The sizes are checked again while reading: a file can grow, or be
     // replaced, after it was listed.
-    let hash =
-        oxeon_package::extension::files_hash_within(files, MAX_PLUGIN_FILE_BYTES, MAX_PLUGIN_BYTES)
+    let files =
+        oxeon_package::extension::files_read_within(files, MAX_PLUGIN_FILE_BYTES, MAX_PLUGIN_BYTES)
             .map_err(bad)?;
-    Ok(format!("{DIGEST_PREFIX}{hash}"))
+    let digest = format!(
+        "{DIGEST_PREFIX}{}",
+        oxeon_package::extension::bytes_hash(&files)
+    );
+    Ok(Snapshot { digest, files })
 }
 
 /// The files of the plugin in `dir` that [`digest`] hashes, each with its
@@ -892,6 +905,32 @@ fn read(dir: &Path, source: &Source) -> Result<Declared, ApiError> {
     }
     let text = std::fs::read_to_string(&path)
         .map_err(|e| bad(format!("{}: could not read it: {e}", path.display())))?;
+    declared(text, &path)
+}
+
+/// [`read`], of the `Oxeon.toml` in `snapshot` (the bytes its digest
+/// hashed) rather than the file as it is now.
+fn read_snapshot(snapshot: &Snapshot, dir: &Path, source: &Source) -> Result<Declared, ApiError> {
+    let path = dir.join(MANIFEST);
+    let bad = |message: String| ApiError::new("bad_plugin", message);
+    let Some((_, bytes)) = snapshot.files.iter().find(|(rel, _)| rel == MANIFEST) else {
+        return Err(bad(format!(
+            "`{}` has no `{MANIFEST}`: a plugin is an Oxeon package",
+            source.typed()
+        )));
+    };
+    let text = String::from_utf8(bytes.clone()).map_err(|_| {
+        bad(format!(
+            "{}: could not read it: it isn't UTF-8",
+            path.display()
+        ))
+    })?;
+    declared(text, &path)
+}
+
+/// What the manifest `text`, read from `path`, declares.
+fn declared(text: String, path: &Path) -> Result<Declared, ApiError> {
+    let bad = |message: String| ApiError::new("bad_plugin", message);
     let manifest = Manifest::parse(&text).map_err(|e| bad(format!("{}: {e}", path.display())))?;
     let Some(package) = manifest.package.clone() else {
         return Err(bad(format!(
@@ -930,7 +969,7 @@ fn read(dir: &Path, source: &Source) -> Result<Declared, ApiError> {
         version: package.version,
         api: editor.api,
         grants: manifest.sandbox.editor.clone().unwrap_or_default(),
-        machine: Machine::declared(&manifest.sandbox, &path)?,
+        machine: Machine::declared(&manifest.sandbox, path)?,
         text,
         manifest,
     })
@@ -1126,4 +1165,36 @@ fn quoted(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(name: &str) -> String {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nkind = \"mod\"\n\n[editor]\napi = {API_LEVEL}\n"
+        )
+    }
+
+    /// The manifest `install` records is the one in the digest it checked:
+    /// a swap after the folder was read changes neither.
+    #[test]
+    fn the_manifest_used_is_the_one_hashed() {
+        let dir =
+            std::env::temp_dir().join(format!("oxeon-editor-snapshot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(MANIFEST), manifest("first")).unwrap();
+        let source = Source::Folder(dir.clone());
+        let snapshot = snapshot(&dir).unwrap();
+        assert_eq!(snapshot.digest, digest(&dir).unwrap());
+        // Swapped between hashing and parsing.
+        std::fs::write(dir.join(MANIFEST), manifest("second")).unwrap();
+        let declared = read_snapshot(&snapshot, &dir, &source).unwrap();
+        assert_eq!(declared.name, "first");
+        assert_ne!(snapshot.digest, digest(&dir).unwrap());
+        assert_eq!(read(&dir, &source).unwrap().name, "second");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -159,8 +159,10 @@ fn report(mut refused: MessageReader<PluginRefused>, mut reports: MessageReader<
             ModReport::Loaded { .. } => {}
             ModReport::CompileFailed { name, errors, .. } => {
                 eprintln!("error: plugin `{name}` doesn't compile");
-                for error in errors {
-                    eprintln!("{error}");
+                // A diagnostic quotes the plugin's source: each line is
+                // printed as it holds, its hidden characters escaped.
+                for line in errors.iter().flat_map(|error| error.lines()) {
+                    eprintln!("{}", printable(line));
                 }
             }
             ModReport::Failed(failure) => eprintln!(

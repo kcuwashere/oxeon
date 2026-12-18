@@ -385,7 +385,13 @@ fn a_path_dependency_outside_the_plugin_is_refused() {
         let error = editor
             .run_line(&format!(":install \"{}\"", linked.display()))
             .unwrap_err();
-        assert_eq!(error.code, "bad_dependency", "{error:?}");
+        // Reading the folder's files (once, for its digest and manifest)
+        // refuses the link before its dependencies are looked at.
+        assert_eq!(error.code, "bad_plugin", "{error:?}");
+        assert!(
+            error.message.contains("outside the plugin's folder"),
+            "{error:?}"
+        );
     }
 
     // Installed without, then given one: refused at start.

@@ -141,6 +141,53 @@ fn reports_refused_plugins() {
     assert_eq!(help["name"], "core.get");
 }
 
+/// A plugin's compile errors name its files: printed with their hidden
+/// characters escaped, so a file's name can't reach the terminal as more
+/// than text. (A folder's name can't hold control characters on Windows.)
+#[cfg(unix)]
+#[test]
+fn compile_errors_are_printable() {
+    let root = folder("compile-errors");
+    let plugin = root.join("broken\u{1b}[2J\u{202e}");
+    std::fs::create_dir_all(plugin.join("src")).unwrap();
+    std::fs::write(
+        plugin.join("Oxeon.toml"),
+        "[package]\nname = \"broken\"\nkind = \"mod\"\n\n[editor]\napi = 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("src/lib.ox"),
+        "use bevy::prelude::*;\n\npub fn plugin(app: &mut App) { let x: u32 = \"\"; }\n",
+    )
+    .unwrap();
+    let config = root.join("config");
+    let mut editor = oxeon_editor::Editor::with_config(&config);
+    editor
+        .install(plugin.to_str().unwrap(), None, &[], &[])
+        .unwrap();
+
+    let output = headless()
+        .arg("--config")
+        .arg(&config)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("error: plugin `broken` doesn't compile"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("broken\\u{1b}[2J\\u{202e}/src/lib.ox"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.chars().any(|c| c != '\n' && oxeon_editor::hidden(c)),
+        "{stderr}"
+    );
+}
+
 /// `--build-deadline` sets how long start waits for each plugin's build: a
 /// real compile can't be done in a millisecond, so the plugin is left out,
 /// reported, and the command line works on.

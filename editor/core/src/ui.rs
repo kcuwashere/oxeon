@@ -150,6 +150,15 @@ impl Editor {
                 ),
             ));
         }
+        if title.chars().any(line::hidden) {
+            return Err(ApiError::new(
+                "bad_argument",
+                format!(
+                    "a panel's title is shown as it is, so it can't hold control, bidirectional or zero-width characters, and `{}` does",
+                    line::printable(title)
+                ),
+            ));
+        }
         let owner = self.ui_caller();
         if let Some(entry) = self.ui.panels.get(&name)
             && entry.owner != owner

@@ -61,6 +61,19 @@ fn panels_are_named_in_the_plugins_namespace() {
         ),
         Err("bad_argument".into())
     );
+    // A title shows what it holds: no control, bidirectional or zero-width
+    // characters.
+    for title in ["a\u{1b}[2J", "a\nb", "evil\u{202e}txt", "a\u{200b}b"] {
+        assert_eq!(
+            call(
+                &mut editor,
+                &alpha,
+                json!({ "call": "ui.panel", "name": "x", "title": title, "dock": "left" })
+            ),
+            Err("bad_argument".into()),
+            "{title:?}"
+        );
+    }
     // Another plugin can't close it; the user's name may be any, but not
     // one a plugin has.
     assert_eq!(
