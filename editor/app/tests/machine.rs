@@ -2839,7 +2839,9 @@ fn a_plugins_fifo_open_doesnt_hold_the_frame() {
     // Still waiting: the plugin's next frame hasn't come.
     let all = format!("{:?} {:?}", w.reports, w.logs);
     assert!(!w.logs.iter().any(|(_, t)| t == "count 4"), "{all}");
-    assert!(w.frames.len() >= 10, "{:?} {all}", w.frames);
+    // (Frames went on while the call waited: a loaded CI machine ran 6
+    // in that second once, so only a few are asked for.)
+    assert!(w.frames.len() >= 3, "{:?} {all}", w.frames);
     let writer = write_fifo(&dir);
     let w2 = wait_between(&mut app, "", "pipe:", std::time::Duration::from_secs(30));
     writer.join().unwrap();
@@ -2908,10 +2910,10 @@ pub fn plugin(app: &mut App) {
         !reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
         "{reports:?}"
     );
-    // (A loaded CI machine suspended ten reads once: 15 frames. Were the
-    // quick path lost, each of the 250 reads would take a frame of its
-    // own, so 25 still tells them apart.)
-    assert!(frames_run <= 25, "{frames_run} frames: {logs:?}");
+    // (A loaded CI machine suspended ten reads once: 15 frames, and more
+    // since. Were the quick path lost, each of the 250 reads would take a
+    // frame of its own, so 100 still tells them apart.)
+    assert!(frames_run <= 100, "{frames_run} frames: {logs:?}");
 }
 
 /// A plugin's open of a FIFO no one writes to ends at its bound (5 s):
