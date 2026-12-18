@@ -642,7 +642,7 @@ impl<'a> Tables<'a> {
             // system last ran: `for hit in reader.read()`.
             "MessageReader" => Some(Ty::Query(
                 vec![(false, self.lower(first, self_ty, allowed))],
-                Vec::new(),
+                vec![(QueryFilter::Reader, Ty::Unit)],
             )),
             "Query" => {
                 // `D`: one item or a tuple of them, written out or through
@@ -664,6 +664,14 @@ impl<'a> Tables<'a> {
                 {
                     self.lower_query_filters(f, self_ty, allowed, &mut filters, 0);
                 }
+                // An item not known to be read-only makes the query not
+                // `Copy` (a top-level `&mut T` already says so).
+                if items
+                    .iter()
+                    .any(|t| !matches!(t, Ty::Ref(true, _)) && !self.read_only_item(t))
+                {
+                    filters.push((QueryFilter::NotCopy, Ty::Unit));
+                }
                 Some(Ty::Query(
                     items
                         .into_iter()
@@ -677,6 +685,22 @@ impl<'a> Tables<'a> {
                 ))
             }
             _ => None,
+        }
+    }
+
+    /// Whether a query item is known to be read-only, as Bevy's
+    /// `ReadOnlyQueryData`: `&T`, `Entity`, and `Option`s and tuples of
+    /// those. Anything else (`&mut T` nested, `Mut<T>`, generics, ..)
+    /// isn't.
+    fn read_only_item(&self, t: &Ty) -> bool {
+        let res = self.res;
+        match t {
+            Ty::Ref(false, inner) => !matches!(**inner, Ty::Ref(..) | Ty::Tuple(_)),
+            Ty::Tuple(ts) => ts.iter().all(|t| self.read_only_item(t)),
+            Ty::Adt(d, args) if res.lang(LangItem::Option) == Some(*d) => {
+                args.iter().all(|t| self.read_only_item(t))
+            }
+            t => crate::check::is_entity(t, res),
         }
     }
 

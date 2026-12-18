@@ -207,8 +207,7 @@ pub fn closure_moves_out(cx: &Context, id: u32, generics: &[Ty]) -> bool {
                 // when read-only (`is_copy` keeps every `Query` copyable
                 // for the reads lent queries make).
                 env_moves(cx, &body, &|t| {
-                    matches!(t, Ty::Query(items, _) if items.iter().any(|(m, _)| *m))
-                        || !crate::borrowck::is_copy(cx.res, cx.types, t)
+                    t.query_moves() || !crate::borrowck::is_copy(cx.res, cx.types, t)
                 })
             })
         });

@@ -390,7 +390,7 @@ impl PlaceUses<'_, '_, '_> {
             // read-only: two copies would both write its rows), so a
             // closure moving one it holds on, into an inner `move`
             // closure, is `FnOnce`.
-            Ty::Query(items, _) if items.iter().any(|(m, _)| *m) => false,
+            t if t.query_moves() => false,
             t => self.cx.is_copy(t),
         }
     }

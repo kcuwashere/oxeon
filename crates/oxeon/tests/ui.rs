@@ -919,29 +919,86 @@ fn lent_queries_returned_and_reassigned_match_bevys() {
     assert_eq!(run(false), native);
 }
 
-/// A query used after it's moved into a closure is rustc's E0382.
+/// `tests/mods/copied.ox`, compiled by rustc: the native side of
+/// [`read_only_queries_are_copies_as_in_bevy`].
+#[path = "mods/copied.ox"]
+mod copied_mod;
+
+/// A read-only query is `Copy` in Bevy: used after it's moved into a
+/// closure, moved into two, in a tuple moved twice, and a closure holding
+/// one copied and cloned, the texts a mod writes are rustc's.
+#[test]
+fn read_only_queries_are_copies_as_in_bevy() {
+    let run = |native: bool| {
+        let mut app = game_with(|app| {
+            if native {
+                app.add_plugins(copied_mod::plugin);
+            }
+        });
+        if native {
+            app.update();
+        } else {
+            let reports = load(&mut app, include_str!("mods/copied.ox"));
+            assert!(loaded(&reports), "{reports:?}");
+        }
+        app.update();
+        tree(app.world_mut())
+    };
+    let native = run(true);
+    assert_eq!(
+        native,
+        "sum 7 7 7 twice 4 after 2 pair 12 22 outer 5 5[a bb c]\n"
+    );
+    assert_eq!(run(false), native);
+}
+
+/// A `MessageReader` isn't `Copy` in Bevy (copies would share its
+/// cursor), and neither is a query with an item not known to be read-only
+/// (`&mut` nested in a tuple or an `Option`): moved twice, used after a
+/// move, or a closure holding one copied, is rustc's E0382.
+#[test]
+fn readers_and_nested_writing_items_move() {
+    for body in [
+        "mut r: MessageReader<Hit>) { let mut f = move || { let mut n = 0; \
+         for _ in r.read() { n += 1; } n }; let mut g = move || { let mut n = 0; \
+         for _ in r.read() { n += 1; } n }; info!(\"{} {}\", f(), g()); }\n\
+         #[derive(Message)] struct Hit;",
+        "mut r: MessageReader<Hit>) { let mut f = move || { let mut n = 0; \
+         for _ in r.read() { n += 1; } n }; let mut g = f; \
+         info!(\"{} {}\", f(), g()); }\n#[derive(Message)] struct Hit;",
+        "q: Query<(Entity, (&mut Text, &Node))>) { let f = move || q.iter().len(); \
+         info!(\"{} {}\", f(), q.iter().len()); }",
+        "q: Query<Option<&mut Text>>) { let f = move || q.iter().len(); \
+         info!(\"{} {}\", f(), q.iter().len()); }",
+    ] {
+        let (ok, seen) = refused(body);
+        assert!(!ok && seen.contains("error[E0382]: "), "{body}: {seen}");
+    }
+}
+
+/// A writing query used after it's moved into a closure is rustc's E0382.
 #[test]
 fn a_query_used_after_its_move_is_e0382() {
     let (ok, seen) = refused(
-        "q: Query<&Text>) { let f = move |e: Entity| q.get(e).is_ok(); \
+        "mut q: Query<&mut Text>) { let mut f = move |e: Entity| q.get_mut(e).is_ok(); \
          info!(\"{} {}\", f(E), q.get(E).is_ok()); }",
     );
     assert!(!ok && seen.contains("error[E0382]: "), "{seen}");
 }
 
-/// A closure holding a query by value isn't `Copy` or `Clone` (rustc's
-/// E0382 and E0277): two copies would both write the same rows.
+/// A closure holding a writing query by value isn't `Copy` or `Clone`
+/// (rustc's E0382 and E0277): two copies would both write the same rows.
 #[test]
 fn a_closure_holding_a_query_is_neither_copy_nor_clone() {
     for (body, code) in [
         (
-            "q: Query<&Text>) { let f = move |e: Entity| q.get(e).is_ok(); let g = f; \
-             info!(\"{} {}\", f(E), g(E)); }",
+            "mut q: Query<&mut Text>) { let mut f = move |e: Entity| q.get_mut(e).is_ok(); \
+             let mut g = f; info!(\"{} {}\", f(E), g(E)); }",
             "error[E0382]: ",
         ),
         (
-            "q: Query<&Text>) { let f = move |e: Entity| q.get(e).is_ok(); let g = f.clone(); \
-             info!(\"{} {}\", f(E), g(E)); }",
+            "mut q: Query<&mut Text>) { let mut f = move |e: Entity| q.get_mut(e).is_ok(); \
+             let mut g = f.clone(); info!(\"{} {}\", f(E), g(E)); }",
             "error[E0277]: ",
         ),
     ] {
@@ -950,15 +1007,17 @@ fn a_closure_holding_a_query_is_neither_copy_nor_clone() {
     }
 }
 
-/// A query a move closure holds, moved again into two inner ones, is
-/// E0382 (rustc's), as is a query in a tuple moved twice.
+/// A writing query a move closure holds, moved again into two inner ones,
+/// is E0382 (rustc's), as is one in a tuple moved twice.
 #[test]
 fn a_held_query_moved_twice_is_e0382() {
     for body in [
-        "q: Query<&Text>) { let f = move || { let a = move |e: Entity| q.get(e).is_ok(); \
-         let b = move |e: Entity| q.get(e).is_ok(); a(E) && b(E) }; info!(\"{}\", f()); }",
-        "q: Query<&Text>) { let t = (q, 1); let a = move |e: Entity| t.0.get(e).is_ok(); \
-         let b = move |e: Entity| t.0.get(e).is_ok(); info!(\"{} {}\", a(E), b(E)); }",
+        "mut q: Query<&mut Text>) { let mut f = move || { let mut a = move |e: Entity| \
+         q.get_mut(e).is_ok(); let mut b = move |e: Entity| q.get_mut(e).is_ok(); \
+         a(E) && b(E) }; info!(\"{}\", f()); }",
+        "mut q: Query<&mut Text>) { let mut t = (q, 1); let mut a = move |e: Entity| \
+         t.0.get_mut(e).is_ok(); let mut b = move |e: Entity| t.0.get_mut(e).is_ok(); \
+         info!(\"{} {}\", a(E), b(E)); }",
     ] {
         let (ok, seen) = refused(body);
         assert!(!ok && seen.contains("error[E0382]: "), "{body}: {seen}");
