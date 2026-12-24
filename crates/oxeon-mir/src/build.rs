@@ -507,6 +507,9 @@ struct Builder<'a> {
     uninit: Vec<(Local, BasicBlock, usize)>,
     /// The variables declared in each open scope, alongside `drop_scopes`.
     live_scopes: Vec<Vec<Local>>,
+    /// The temporaries a `&mut` of a value borrows (`v.push(&mut 0)`):
+    /// never promoted (but `&mut []`), so they end with their statement.
+    mut_ref_temps: Vec<Local>,
     /// The expressions in a `let`'s initializer whose temporaries live as
     /// long as its variable (`let r = &make();`), and the drop scope they
     /// go in ([`Builder::extend_temporaries`]).
@@ -582,6 +585,7 @@ impl<'a> Builder<'a> {
             current: BasicBlock::ENTRY,
             uninit: Vec::new(),
             live_scopes: vec![Vec::new()],
+            mut_ref_temps: Vec::new(),
             extended: HashMap::default(),
             dead: Vec::new(),
             vars: HashMap::default(),

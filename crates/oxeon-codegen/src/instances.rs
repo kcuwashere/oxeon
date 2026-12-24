@@ -192,6 +192,19 @@ impl Instances<'_> {
         (state, value)
     }
 
+    /// A place of `size` bytes of its own in memory for a promoted
+    /// constant ([`oxeon_mir::Intrinsic::Promoted`]), one per use.
+    pub(crate) fn promoted_slot(&mut self, size: u32, align: u32) -> u32 {
+        while !(STACK_TOP + self.strings.len() as u32).is_multiple_of(align.max(1)) {
+            self.strings.push(0);
+        }
+        let at = STACK_TOP + self.strings.len() as u32;
+        // At least a byte, so two zero-sized ones still differ.
+        self.strings
+            .extend(std::iter::repeat_n(0, size.max(1) as usize));
+        at
+    }
+
     /// Where `plugin` writes the closure system `id`'s value of `size`
     /// bytes ([`Self::system_slots`]): its state word and the value, 8
     /// bytes after it (aligned to 8, as closure values need no more).
