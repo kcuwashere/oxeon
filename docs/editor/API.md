@@ -107,6 +107,7 @@ Selection = { session?: SessionId, entities: [u64], truncated: u64 }
 - **On the command line**, `:select <entity>*` selects entities of the current session (`12v0`, or `#id`, which the game is asked for, as `:get` does); none selects nothing.
 - **In the `editor` library**: `editor::selection::get()`, `editor::selection::set(session, entities)` (`entities` a `Vec<u64>`), and the event `editor::SelectionChanged`.
 - **The hierarchy panel** sets it: pressing an entity's row selects that entity, and the selected rows show it.
+- **The duplicate tool** built on it and `world.spawn` is an example plugin (`editor/examples/duplicate`, [EDITOR.md](../EDITOR.md), "Running in the editor"): `:duplicate` copies each selected entity and selects the copies.
 - **The inspector panel** built on it is an example plugin (`editor/examples/inspector`, [EDITOR.md](../EDITOR.md), "Running in the editor"): the first selected entity's components and their values, each number with `-` and `+` buttons that write it a step away with `world.set` (so it needs `edit`, and the edit log undoes it).
 
 ## Reading a resource
@@ -425,7 +426,7 @@ fn show() {
 | `bad_call` | the request isn't JSON, or isn't a call (as for every call) |
 | `too_large` | a request over 1 MiB, or a response over 4 MiB |
 | `too_many_calls` | more than 64 calls in a frame, from all the plugin's systems and observers |
-| `too_slow` | a call once the plugin's calls took 100 ms in this frame |
+| `too_slow` | a call once the plugin's calls took 100 ms in this frame; not the calls the editor answers from its own memory (`command.args`, `command.reply`, `selection.get`, `selection.set`), so a handler whose edits spent the time still answers: each request of these at most 256 KiB, and 1 MiB of them in the frame, past which they are timed too. Refused calls still count toward the 64 |
 | `timed_out` | a game didn't answer the plugin's call within 100 ms (the user's calls wait 10 s); the session stays |
 | `unavailable` | a call outside a system or observer |
 | `not_granted` | a call needing a grant the plugin hasn't |
